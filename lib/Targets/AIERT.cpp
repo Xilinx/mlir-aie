@@ -222,6 +222,10 @@ llvm::raw_ostream &operator<<(llvm::raw_ostream &os,
 #define EVEN_BD_NUM_START 0
 #define ODD_BD_NUM_START 24
 
+// The packet type of the packet headers a channel sends, where it is a setting
+// of the channel rather than a BD field, keyed by (col, row, channel).
+using ChannelPacketTypes = llvm::DenseMap<std::tuple<int, int, int>, int>;
+
 struct xilinx::AIE::AIERTControl::AIERtImpl {
   XAie_Config configPtr;
   XAie_DevInst devInst;
@@ -233,6 +237,10 @@ struct xilinx::AIE::AIERTControl::AIERtImpl {
   // One Location per operation in the exported transaction binary. Derived
   // from txnCmdLocs by exportSerializedTransaction().
   std::vector<mlir::Location> txnOpLocs;
+
+  // The packet type written to each MM2S channel on tiles where it is a
+  // channel setting.
+  ChannelPacketTypes channelPacketTypes;
 };
 
 // Walk DevInst->TxnList to find the active XAie_TxnInst (single-threaded
@@ -470,12 +478,20 @@ static bool usesPrivateBdPool(const AIE::AIETargetModel &targetModel, int col,
          AIE::getDMAChannelBundle(dir) != AIE::WireBundle::DMA;
 }
 
-static LogicalResult configureBdInBlock(const AIE::AIETargetModel &targetModel,
-                                        XAie_DevInst *devInst,
-                                        XAie_DmaDesc &dmaTileBd, Block &block,
-                                        int col, int row, int channel,
-                                        AIE::DMAChannelDir dir, int bdId,
-                                        std::optional<int> nextBdId) {
+// Whether a BD run by a channel in `dir` on the tile has no packet type field,
+// so that the packet type of the headers it sends is a channel setting.
+static bool hasChannelPacketType(const AIE::AIETargetModel &targetModel,
+                                 int col, int row, AIE::DMAChannelDir dir) {
+  const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(col, row, dir);
+  return layout && !layout->packetType.exists();
+}
+
+static LogicalResult
+configureBdInBlock(const AIE::AIETargetModel &targetModel,
+                   XAie_DevInst *devInst, XAie_DmaDesc &dmaTileBd, Block &block,
+                   int col, int row, int channel, AIE::DMAChannelDir dir,
+                   int bdId, std::optional<int> nextBdId,
+                   ChannelPacketTypes &channelPacketTypes, bool writeBd) {
   std::optional<int> packetType;
   std::optional<int> packetID;
 
@@ -655,13 +671,17 @@ static LogicalResult configureBdInBlock(const AIE::AIETargetModel &targetModel,
   }
 
   const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(col, row, dir);
+  // A BD without a packet type field sends the packet type of its channel.
+  bool channelPacketType = hasChannelPacketType(targetModel, col, row, dir);
   if (packetID) {
     if (!packetType)
       return bdOp.emitError("must have packetType with packetID");
-    if (*packetType && layout && !layout->packetType.exists())
-      return bdOp.emitOpError("the buffer descriptors of tile (")
-             << col << ", " << row
-             << ") have no packet type field: it is a DMA channel setting";
+    if (channelPacketType && dir != AIE::DMAChannelDir::MM2S && *packetType)
+      return bdOp.emitOpError("packet type ")
+             << *packetType << " on " << AIE::stringifyDMAChannelDir(dir)
+             << " channel " << channel << " of tile (" << col << ", " << row
+             << "): the packet type is a setting of the MM2S channels that "
+                "send the packets on this tile";
     // getConstantLen() is nullopt for a runtime len operand, so this guard only
     // catches a compile-time-zero length. A runtime len that happens to be 0 is
     // not diagnosed here (runtime len is not yet reachable on this static
@@ -680,13 +700,31 @@ static LogicalResult configureBdInBlock(const AIE::AIETargetModel &targetModel,
   if (!layout || layout->validBd.exists())
     TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaEnableBd, &dmaTileBd);
   auto tileLoc = XAie_TileLoc(col, row);
-  if (usesPrivateBdPool(targetModel, col, row, dir))
-    TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaWriteBdPvtBuffPool, devInst,
-                            &dmaTileBd, tileLoc, static_cast<uint8_t>(channel),
-                            toXAieDmaDirection(dir), bdId);
-  else
-    TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaWriteBd, devInst, &dmaTileBd, tileLoc,
-                            bdId);
+  if (writeBd) {
+    if (usesPrivateBdPool(targetModel, col, row, dir))
+      TRY_XAIE_API_EMIT_ERROR(
+          bdOp, XAie_DmaWriteBdPvtBuffPool, devInst, &dmaTileBd, tileLoc,
+          static_cast<uint8_t>(channel), toXAieDmaDirection(dir), bdId);
+    else
+      TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaWriteBd, devInst, &dmaTileBd,
+                              tileLoc, bdId);
+  }
+  // Write the channel's packet type with its first packet BD; the channel's
+  // other packet BDs must have the same.
+  if (packetID && channelPacketType && dir == AIE::DMAChannelDir::MM2S) {
+    auto [it, inserted] =
+        channelPacketTypes.try_emplace({col, row, channel}, *packetType);
+    if (!inserted && it->second != *packetType)
+      return bdOp.emitOpError("has packet type ")
+             << *packetType << ", but another BD of MM2S channel " << channel
+             << " has " << it->second
+             << ": the packet type is a setting of the channel on tile (" << col
+             << ", " << row << ")";
+    if (inserted)
+      TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaChannelWritePktType, devInst,
+                              &dmaTileBd, tileLoc,
+                              static_cast<uint8_t>(channel), DMA_MM2S);
+  }
   LLVM_DEBUG(llvm::dbgs() << "\nend configuring bds\n");
   return success();
 };
@@ -745,11 +783,10 @@ LogicalResult xilinx::AIE::AIERTControl::pushToBdQueueAndEnable(
   return success();
 };
 
-LogicalResult xilinx::AIE::AIERTControl::configureLocksAndBd(Block &block,
-                                                             int col, int row,
-                                                             int channel,
-                                                             DMAChannelDir dir,
-                                                             bool outOfOrder) {
+LogicalResult
+xilinx::AIE::AIERTControl::configureLocksAndBd(Block &block, int col, int row,
+                                               int channel, DMAChannelDir dir,
+                                               bool outOfOrder, bool writeBd) {
   DMABDOp bd = *block.getOps<DMABDOp>().begin();
   auto bdId = bd.getBdId();
   assert(bdId.has_value() &&
@@ -772,7 +809,7 @@ LogicalResult xilinx::AIE::AIERTControl::configureLocksAndBd(Block &block,
       failed(configureBdInBlock(
           targetModel, &aiert->devInst, dmaTileBd, block, col, row, channel,
           dir, *bdId, // NOLINT(bugprone-unchecked-optional-access)
-          nextBdId)))
+          nextBdId, aiert->channelPacketTypes, writeBd)))
     return failure();
   return success();
 }
@@ -1159,12 +1196,19 @@ xilinx::AIE::AIERTControl::addInitConfig(DeviceOp &targetOp,
             return failure();
           continue;
         }
+        // A BD of a tile-wide pool is written once; every channel that runs
+        // it still gets the packet type it sends, where that is a channel
+        // setting.
+        bool tileBdWritten = false;
         for (auto [channel, dir] : it->second) {
+          bool privatePool = usesPrivateBdPool(targetModel, col, row, dir);
+          bool writeBd = privatePool || !tileBdWritten;
+          if (!writeBd && !hasChannelPacketType(targetModel, col, row, dir))
+            continue;
           if (failed(configureLocksAndBd(*block, col, row, channel, dir,
-                                         outOfOrder)))
+                                         outOfOrder, writeBd)))
             return failure();
-          if (!usesPrivateBdPool(targetModel, col, row, dir))
-            break;
+          tileBdWritten |= !privatePool;
         }
       }
     }

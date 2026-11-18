@@ -301,12 +301,18 @@ mlir::LogicalResult verifyRuntimeBdTarget(
     int tileCol, int tileRow,
     xilinx::AIE::DMAChannelDir direction = xilinx::AIE::DMAChannelDir::MM2S);
 
-// Fails with a diagnostic for a nonzero packet type on a BD without that
-// field (the packet type is then a channel setting).
-mlir::LogicalResult
-verifyBdPacketType(mlir::Operation *op,
-                   const xilinx::AIE::AIETargetModel &targetModel, int tileCol,
-                   int tileRow, uint32_t packetType);
+// Whether the packet type is a channel setting rather than a BD field (an
+// AIE4 memtile or shim).
+bool hasChannelPacketType(const xilinx::AIE::AIETargetModel &targetModel,
+                          int tileCol, int tileRow);
+
+// On such a tile, emit the masked write of `packetType` into the control
+// register of `channel` in `direction`. Only MM2S channels send packet
+// headers, so other directions accept only packet type 0.
+mlir::LogicalResult emitChannelPacketType(
+    mlir::OpBuilder &builder, mlir::Operation *op,
+    const xilinx::AIE::AIETargetModel &targetModel, int tileCol, int tileRow,
+    int channel, xilinx::AIE::DMAChannelDir direction, uint32_t packetType);
 
 // Lock, packet and next_bd fields, gathered by the caller from the DMA
 // structure and baked into the template words. Only next_bd and the lock values

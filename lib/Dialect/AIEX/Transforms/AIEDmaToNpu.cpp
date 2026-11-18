@@ -464,12 +464,17 @@ public:
     // enable_packet
     if (auto packetInfo =
             op.getPacket() ? op.getPacket() : infoOp.getPacket()) {
-      if (failed(verifyBdPacketType(op, targetModel, tileCol, tileRow,
-                                    packetInfo->getPktType())))
-        return failure();
       enable_packet = IntegerAttr::get(i32ty, 1);
-      packet_type = IntegerAttr::get(i32ty, packetInfo->getPktType());
       packet_id = IntegerAttr::get(i32ty, packetInfo->assignedId());
+      // Where the packet type is a channel setting, write it to the channel.
+      if (hasChannelPacketType(targetModel, tileCol, tileRow)) {
+        if (failed(emitChannelPacketType(rewriter, op, targetModel, tileCol,
+                                         tileRow, infoOp.getChannelIndex(),
+                                         channelDir, packetInfo->getPktType())))
+          return failure();
+      } else {
+        packet_type = IntegerAttr::get(i32ty, packetInfo->getPktType());
+      }
     }
 
     // out_of_order_id - stays 0; senders stamp it via aie.dma_bd,
@@ -733,12 +738,17 @@ public:
     BdTemplateFields fields;
     if (auto packetInfo =
             op.getPacket() ? op.getPacket() : infoOp.getPacket()) {
-      if (failed(verifyBdPacketType(op, targetModel, tileCol, tileRow,
-                                    packetInfo->getPktType())))
-        return failure();
       fields.enable_packet = 1;
-      fields.packet_type = packetInfo->getPktType();
       fields.packet_id = packetInfo->assignedId();
+      // Where the packet type is a channel setting, write it to the channel.
+      if (hasChannelPacketType(targetModel, tileCol, tileRow)) {
+        if (failed(emitChannelPacketType(rewriter, op, targetModel, tileCol,
+                                         tileRow, infoOp.getChannelIndex(),
+                                         channelDir, packetInfo->getPktType())))
+          return failure();
+      } else {
+        fields.packet_type = packetInfo->getPktType();
+      }
     }
     auto issue_token = BoolAttr::get(ctx, op.getIssueToken());
     if (!isMM2S)

@@ -370,16 +370,56 @@ LogicalResult verifyRuntimeBdTarget(Operation *op,
   return success();
 }
 
-LogicalResult verifyBdPacketType(Operation *op,
-                                 const AIE::AIETargetModel &targetModel,
-                                 int tileCol, int tileRow,
-                                 uint32_t packetType) {
+bool hasChannelPacketType(const AIE::AIETargetModel &targetModel, int tileCol,
+                          int tileRow) {
   const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(tileCol, tileRow);
-  if (!packetType || !layout || layout->packetType.exists())
-    return success();
-  return op->emitOpError("the buffer descriptors of tile (")
-         << tileCol << ", " << tileRow
-         << ") have no packet type field: it is a DMA channel setting";
+  return layout && !layout->packetType.exists();
+}
+
+LogicalResult emitChannelPacketType(OpBuilder &builder, Operation *op,
+                                    const AIE::AIETargetModel &targetModel,
+                                    int tileCol, int tileRow, int channel,
+                                    AIE::DMAChannelDir direction,
+                                    uint32_t packetType) {
+  if (direction != AIE::DMAChannelDir::MM2S) {
+    if (packetType == 0)
+      return success();
+    return op->emitOpError("packet type ")
+           << packetType << " on " << AIE::stringifyDMAChannelDir(direction)
+           << " channel " << channel << " of tile (" << tileCol << ", "
+           << tileRow
+           << "): the packet type is a setting of the MM2S channels that "
+              "send the packets on this tile";
+  }
+  std::string ctrlRegName = "DMA_MM2S_" + std::to_string(channel) + "_Ctrl";
+  const AIE::RegisterInfo *ctrlReg = targetModel.lookupRegister(
+      ctrlRegName, {tileCol, tileRow}, /*isMem=*/true);
+  if (!ctrlReg)
+    return op->emitOpError("target has no ")
+           << ctrlRegName << " register in its register database";
+  const AIE::BitFieldInfo *field = ctrlReg->getField("Packet_Type");
+  if (!field)
+    return op->emitOpError()
+           << ctrlRegName
+           << " has no Packet_Type field in the register database";
+  std::optional<uint32_t> mask = targetModel.getFieldMask(*field);
+  std::optional<uint32_t> value =
+      targetModel.encodeFieldValue(*field, packetType);
+  if (!mask || !value)
+    return op->emitOpError("packet type ")
+           << packetType << " does not fit the Packet_Type field of "
+           << ctrlRegName;
+  Location loc = op->getLoc();
+  uint32_t ctrlAddr = targetModel.getLocalDmaControlAddress(
+      tileCol, tileRow, channel, AIE::DMAChannelDir::MM2S);
+  // Created in order: argument evaluation order is unspecified.
+  Value addrVal = createConstantI32(builder, loc, ctrlAddr);
+  Value dataVal = createConstantI32(builder, loc, *value);
+  Value maskVal = createConstantI32(builder, loc, *mask);
+  NpuMaskWrite32Op::create(builder, loc, addrVal, dataVal, maskVal, nullptr,
+                           builder.getI32IntegerAttr(tileCol),
+                           builder.getI32IntegerAttr(tileRow));
+  return success();
 }
 
 namespace {

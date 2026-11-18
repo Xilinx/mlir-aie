@@ -529,11 +529,11 @@ struct AIEDMATasksToNPUPass
                           "header at this level must carry it");
         return failure();
       }
-      if (failed(verifyBdPacketType(bd_op, target_model, tile.getCol(),
-                                    tile.getRow(), info.getPktType())))
-        return failure();
       f.enable_packet = 1;
-      f.packet_type = info.getPktType();
+      // Where the packet type is a channel setting, the task lowering writes
+      // it to the channel (emitTaskPacketType).
+      if (!hasChannelPacketType(target_model, tile.getCol(), tile.getRow()))
+        f.packet_type = info.getPktType();
       f.packet_id = info.assignedId();
     }
 
@@ -806,11 +806,15 @@ struct AIEDMATasksToNPUPass
     if (failed(verifyRuntimeBdTarget(bd_op, target_model, tile.getCol(),
                                      tile.getRow(), channelDir)))
       return failure();
-    // A channel-local BD id names a register only within its channel's pool.
+    // A pinned BD id must be one the channel can run: a slot of its pool
+    // where BD ids are channel-local, and a BD of its bank where the tile's
+    // BDs are split between channels. Only the pool is checked here, and only
+    // on AIE4: earlier targets leave this to
+    // --aie-assign-runtime-sequence-bd-ids.
     if (std::optional<uint32_t> id = bd_op.getBdId();
-        id && target_model.hasChannelLocalBdIds(tile.getCol(), tile.getRow()) &&
-        !target_model.isBdChannelAccessible(tile.getCol(), tile.getRow(), *id,
-                                            channel, channelDir))
+        id && llvm::isa<AIE::AIE4TargetModel>(target_model) &&
+        !target_model.isBdInChannelPool(tile.getCol(), tile.getRow(), *id,
+                                        channel, channelDir))
       return bd_op->emitOpError("BD ID ")
              << *id << " is not in the BD pool of "
              << AIE::stringifyDMAChannelDir(channelDir) << " channel "
@@ -1277,6 +1281,40 @@ struct AIEDMATasksToNPUPass
     return success();
   }
 
+  // On a tile whose BDs have no packet type field, the packet type is a
+  // setting of the channel: the task's packet-enabled BDs must share one, which
+  // is written to the channel before the task's BDs.
+  LogicalResult emitTaskPacketType(OpBuilder &builder, DMAConfigureTaskOp op,
+                                   AIE::TileOp tile) {
+    const AIE::AIETargetModel &tm = AIE::getTargetModel(op);
+    int col = tile.getCol();
+    int row = tile.getRow();
+    if (!hasChannelPacketType(tm, col, row))
+      return success();
+    std::optional<uint32_t> packetType;
+    WalkResult walk = op.getBody().walk([&](AIE::DMABDOp bd) {
+      auto info = bd.getPacket().value_or(op.getPacket().value_or(nullptr));
+      if (!info)
+        return WalkResult::advance();
+      uint32_t type = info.getPktType();
+      if (packetType && *packetType != type) {
+        bd.emitOpError("has packet type ")
+            << type << ", but another BD of the task has " << *packetType
+            << ": the packet type is a setting of the channel on tile (" << col
+            << ", " << row << ")";
+        return WalkResult::interrupt();
+      }
+      packetType = type;
+      return WalkResult::advance();
+    });
+    if (walk.wasInterrupted())
+      return failure();
+    if (!packetType)
+      return success();
+    return emitChannelPacketType(builder, op, tm, col, row, op.getChannel(),
+                                 op.getDirection(), *packetType);
+  }
+
   LogicalResult rewriteSingleDMAConfigureTaskOp(
       DMAConfigureTaskOp op,
       const llvm::DenseMap<Operation *, bool> &onlyPushedOnce) {
@@ -1319,6 +1357,9 @@ struct AIEDMATasksToNPUPass
       if (failed(emitOutOfOrderChannelEnable(builder, op, tile)))
         return failure();
     }
+
+    if (failed(emitTaskPacketType(builder, op, tile)))
+      return failure();
 
     // Hoist next_bd operations into next_bd_id attribute of the dma_bd
     runtimeNextBdId.clear();

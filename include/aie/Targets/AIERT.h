@@ -62,9 +62,13 @@ struct AIERTControl {
                          bool pushTask = true);
   /// Write the BD of `block`, run by `channel` in direction `dir`, with its
   /// locks. The channel names the BD's pool where BD ids are channel-local.
+  /// With `writeBd` false, another channel has written the BD already: only
+  /// the setting it implies for this channel (its packet type, where that is
+  /// a channel setting) is written.
   mlir::LogicalResult configureLocksAndBd(mlir::Block &block, int col, int row,
                                           int channel, DMAChannelDir dir,
-                                          bool outOfOrder = false);
+                                          bool outOfOrder = false,
+                                          bool writeBd = true);
   mlir::LogicalResult initLocks(DeviceOp &targetOp);
   mlir::LogicalResult initBuffers(DeviceOp &targetOp);
   mlir::LogicalResult configureSwitches(DeviceOp &targetOp,
