@@ -271,11 +271,16 @@ LogicalResult AIEPathfinderPass::runOnFlow(DeviceOp d,
 }
 
 /// Whether the connection out of `out` at `tile` leads, through `settings`, to
-/// `finalPort` at `finalTile`.
+/// `finalPort` at `finalTile`. `visited` holds the outputs already followed: a
+/// width bridge leads back into the same tile, so the settings of a tile with
+/// two stream switches can loop.
 static bool findPathToDest(const SwitchSettings &settings, TileID tile,
-                           Port out, TileID finalTile, Port finalPort) {
+                           Port out, TileID finalTile, Port finalPort,
+                           std::set<std::pair<TileID, Port>> &visited) {
   if (tile == finalTile && out == finalPort)
     return true;
+  if (!visited.insert({tile, out}).second)
+    return false;
   std::optional<std::pair<TileID, Port>> next = getLinkedInput(tile, out);
   if (!next)
     return false;
@@ -287,9 +292,15 @@ static bool findPathToDest(const SwitchSettings &settings, TileID tile,
   return llvm::any_of(
       llvm::zip(setting->second.srcs, setting->second.dsts), [&](auto link) {
         auto [src, dest] = link;
-        return src == in &&
-               findPathToDest(settings, neighbour, dest, finalTile, finalPort);
+        return src == in && findPathToDest(settings, neighbour, dest, finalTile,
+                                           finalPort, visited);
       });
+}
+
+static bool findPathToDest(const SwitchSettings &settings, TileID tile,
+                           Port out, TileID finalTile, Port finalPort) {
+  std::set<std::pair<TileID, Port>> visited;
+  return findPathToDest(settings, tile, out, finalTile, finalPort, visited);
 }
 
 /// Every node `successors` reaches from `start`, with the node a breadth-first

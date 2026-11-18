@@ -42,7 +42,8 @@ int shimMuxChannelTo(Port dst);
 
 // The connections from the source ports to the destination ports of a
 // switchbox's crossbar, if `isCrossbar`, or of the wires from one switchbox to
-// the one at `dstCoords`.
+// the one at `dstCoords`; on a tile with two stream switches, the width bridges
+// between them are wires from the tile to itself.
 struct SwitchboxConnect {
   // A connection from a source port to a destination port.
   struct Cell {
@@ -74,6 +75,8 @@ struct SwitchboxConnect {
 
   TileID srcCoords, dstCoords;
   bool isCrossbar = true;
+  // Set on the width bridges described above.
+  bool changesWidth = false;
   std::vector<Port> srcPorts;
   std::vector<Port> dstPorts;
   // The connection from srcPorts[i] to dstPorts[j] is cells[i * dstPorts.size()
@@ -141,8 +144,9 @@ struct SwitchboxConnect {
     unitPacketFlows[other].clear();
   }
 
-  // update demand at the beginning of each dijkstraShortestPaths iteration
-  void updateDemand();
+  // update demand at the beginning of each dijkstraShortestPaths iteration;
+  // history (overCapacity) counts `historyScale` times.
+  void updateDemand(double historyScale);
 
   // Bumps the demand of the connection from srcPorts[i] to dstPorts[j] if it
   // is at capacity, all but ruling it out if a prioritized flow uses it, to

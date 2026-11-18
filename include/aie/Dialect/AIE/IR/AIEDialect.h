@@ -293,8 +293,12 @@ using Port = struct Port {
 };
 
 /// The switchbox input driven by an output's physical wire, with the channel
-/// preserved. Endpoint bundles have no wire and return nullopt. This describes
-/// geometry, not device bounds or port availability, which callers validate.
+/// preserved. The 32-bit links (North32/South32/East32/West32) reach the
+/// neighbour like their wide counterparts; NorthControl drives the next row's
+/// SouthControl, which is input only; Switch512 and Switch32 bridge the two
+/// stream switches of one tile, so they link to the same tile. Endpoint
+/// bundles have no wire and return nullopt. This describes geometry, not device
+/// bounds or port availability, which callers validate.
 std::optional<std::pair<TileID, Port>> getLinkedInput(TileID tile, Port output);
 
 /// getLinkedInput, restricted to tiles on the device.

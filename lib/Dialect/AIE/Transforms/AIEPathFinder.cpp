@@ -86,6 +86,10 @@ constexpr double demandBase = 1.0;
 constexpr double demandCoeff = 1.1;
 constexpr double priorityDemandCoeff =
     static_cast<double>(std::numeric_limits<int>::max());
+// Cost of crossing a width bridge between a tile's two stream switches, so a
+// route takes one only where it must: to reach a port of the other switch, or
+// around a congested link.
+constexpr double widthChangePenalty = 256.0;
 constexpr int maxCircuitStreamCapacity = 1;
 constexpr int maxPacketStreamCapacity = 32;
 // Demand added to a connection into an avoided port. It exceeds what a long
@@ -134,11 +138,12 @@ constexpr int maxRejectedStall = 600;
 constexpr int stallHistory = 4;
 } // namespace
 
-void SwitchboxConnect::updateDemand() {
+void SwitchboxConnect::updateDemand(double historyScale) {
   for (Cell &c : cells)
-    c.demand = (demandBase + overCapacityCoeff * c.overCapacity) *
-                   (demandBase + usedCapacityCoeff * c.usedCapacity) +
-               c.avoidance;
+    c.demand =
+        (demandBase + overCapacityCoeff * historyScale * c.overCapacity) *
+            (demandBase + usedCapacityCoeff * c.usedCapacity) +
+        c.avoidance;
 }
 
 void SwitchboxConnect::bumpDemand(size_t i, size_t j) {
@@ -390,15 +395,61 @@ void Pathfinder::initialize(int maxCol, int maxRow,
             isMuxed(pIn) || isMuxed(pOut);
   };
 
-  auto interconnect = [&](int col, int row, int targetCol, int targetRow,
-                          WireBundle srcBundle, WireBundle dstBundle) {
-    TileID src = {col, row}, dst = {targetCol, targetRow};
+  // The wires from a switchbox to its neighbour: the wide `srcBundle`
+  // channels, then those of any narrow `extraBundles` (32-bit, control) both
+  // ends have.
+  auto interconnect =
+      [&](int col, int row, int targetCol, int targetRow, WireBundle srcBundle,
+          WireBundle dstBundle,
+          ArrayRef<std::pair<WireBundle, WireBundle>> extraBundles = {}) {
+        TileID src = {col, row}, dst = {targetCol, targetRow};
+        SwitchboxConnect &sb =
+            graph.try_emplace(wireKey(src, dst), src, dst).first->second;
+        sb.isCrossbar = false;
+        for (int channel = 0; channel < maxChannels[srcBundle]; channel++) {
+          sb.srcPorts.push_back(Port{srcBundle, channel});
+          sb.dstPorts.push_back(Port{dstBundle, channel});
+        }
+        for (auto [out, in] : extraBundles) {
+          int channels = std::min(
+              targetModel.getNumDestSwitchboxConnections(col, row, out),
+              targetModel.getNumSourceSwitchboxConnections(targetCol, targetRow,
+                                                           in));
+          for (int channel = 0; channel < channels; channel++) {
+            sb.srcPorts.push_back(Port{out, channel});
+            sb.dstPorts.push_back(Port{in, channel});
+          }
+        }
+        sb.resize();
+        for (size_t i = 0; i < sb.srcPorts.size(); i++)
+          sb.at(i, i).available = true;
+      };
+
+  // A tile with two stream switches joins them by same-index wires: a
+  // Switch512 output enters the other switch at Switch32, and the reverse.
+  // These are wires, not crossbar connections, though both ends are on one
+  // tile, and crossing one changes the stream's width.
+  auto bridgeconnect = [&](int col, int row) {
+    TileID tile = {col, row};
+    SmallVector<std::pair<Port, Port>> wires;
+    for (auto [out, in] :
+         {std::pair{WireBundle::Switch512, WireBundle::Switch32},
+          std::pair{WireBundle::Switch32, WireBundle::Switch512}}) {
+      int channels =
+          std::min(targetModel.getNumDestSwitchboxConnections(col, row, out),
+                   targetModel.getNumSourceSwitchboxConnections(col, row, in));
+      for (int channel = 0; channel < channels; channel++)
+        wires.push_back({Port{out, channel}, Port{in, channel}});
+    }
+    if (wires.empty())
+      return;
     SwitchboxConnect &sb =
-        graph.try_emplace(wireKey(src, dst), src, dst).first->second;
+        graph.try_emplace(wireKey(tile, tile), tile, tile).first->second;
     sb.isCrossbar = false;
-    for (int channel = 0; channel < maxChannels[srcBundle]; channel++) {
-      sb.srcPorts.push_back(Port{srcBundle, channel});
-      sb.dstPorts.push_back(Port{dstBundle, channel});
+    sb.changesWidth = true;
+    for (auto [out, in] : wires) {
+      sb.srcPorts.push_back(out);
+      sb.dstPorts.push_back(in);
     }
     sb.resize();
     for (size_t i = 0; i < sb.srcPorts.size(); i++)
@@ -410,27 +461,31 @@ void Pathfinder::initialize(int maxCol, int maxRow,
       maxChannels.clear();
       // connections within the same switchbox
       intraconnect(col, row);
+      bridgeconnect(col, row);
 
       // connections between switchboxes
       if (row > 0) {
         // from south to north
         interconnect(col, row, col, row - 1, WireBundle::South,
-                     WireBundle::North);
+                     WireBundle::North,
+                     {{WireBundle::South32, WireBundle::North32}});
       }
       if (row < maxRow) {
-        // from north to south
+        // from north to south; control streams only go north
         interconnect(col, row, col, row + 1, WireBundle::North,
-                     WireBundle::South);
+                     WireBundle::South,
+                     {{WireBundle::North32, WireBundle::South32},
+                      {WireBundle::NorthControl, WireBundle::SouthControl}});
       }
       if (col > 0) {
         // from east to west
-        interconnect(col, row, col - 1, row, WireBundle::West,
-                     WireBundle::East);
+        interconnect(col, row, col - 1, row, WireBundle::West, WireBundle::East,
+                     {{WireBundle::West32, WireBundle::East32}});
       }
       if (col < maxCol) {
         // from west to east
-        interconnect(col, row, col + 1, row, WireBundle::East,
-                     WireBundle::West);
+        interconnect(col, row, col + 1, row, WireBundle::East, WireBundle::West,
+                     {{WireBundle::East32, WireBundle::West32}});
       }
     }
   }
@@ -898,19 +953,12 @@ void Pathfinder::buildRoutingGraph() {
           if (pIn == src.port && sb.at(i, j).available)
             dests.push_back({{src.coords, pOut}, &sb});
     }
-    std::pair<TileID, Port> neighbors[] = {
-        {{src.coords.col, src.coords.row - 1},
-         {WireBundle::North, src.port.channel}},
-        {{src.coords.col - 1, src.coords.row},
-         {WireBundle::East, src.port.channel}},
-        {{src.coords.col, src.coords.row + 1},
-         {WireBundle::South, src.port.channel}},
-        {{src.coords.col + 1, src.coords.row},
-         {WireBundle::West, src.port.channel}}};
-    for (const auto &[neighborCoords, neighborPort] : neighbors) {
+    // The input the port's wire drives: a neighbour's, or the other switch's
+    // across a width bridge.
+    if (auto linked = getLinkedInput(src.coords, src.port)) {
+      auto [neighborCoords, neighborPort] = *linked;
       auto nIt = graph.find(wireKey(src.coords, neighborCoords));
       if (nIt != graph.end() &&
-          src.port.bundle == getConnectingBundle(neighborPort.bundle) &&
           llvm::is_contained(nIt->second.dstPorts, neighborPort))
         dests.push_back({{neighborCoords, neighborPort}, &nIt->second});
     }
@@ -970,6 +1018,8 @@ double Pathfinder::edgeWeight(const Edge &e, std::optional<int> packetId,
       if (flows && llvm::any_of(e.sb->unitFlows(e.j),
                                 [&](int f) { return flows->test(f); }))
         w += conflictSharePenalty;
+  if (e.sb->changesWidth)
+    w += widthChangePenalty;
   return w;
 }
 
@@ -1499,7 +1549,9 @@ llvm::Error Pathfinder::cutOverflow() const {
   for (const auto &[ends, sb] : graph) {
     const auto &[a, b, isCrossbar] = ends;
     auto xbar = graph.find(crossbarKey(a));
-    if (isCrossbar || !onDevice(a) || !onDevice(b) || xbar == graph.end())
+    // A width bridge joins two switches of one tile and crosses no boundary.
+    if (isCrossbar || a == b || !onDevice(a) || !onDevice(b) ||
+        xbar == graph.end())
       continue;
     std::tuple<bool, int, bool> cut = boundaryOf(a, b);
     const SwitchboxConnect &x = xbar->second;
@@ -2837,6 +2889,15 @@ llvm::Expected<Routing>
 Pathfinder::negotiate(const int maxIterations,
                       std::vector<llvm::hash_code> *trajectory) {
   RouteState st(*this);
+  // A route that must cross a width bridge and back costs two penalties, so
+  // where there are bridges history grows faster, to outweigh such a round
+  // trip once a congested wide link stays overused. A smaller step lets
+  // competing wide routes settle before one takes the narrow detour.
+  const double historyScale =
+      llvm::any_of(graph,
+                   [](const auto &entry) { return entry.second.changesWidth; })
+          ? widthChangePenalty / 4
+          : 1.0;
 
   int iterationCount = -1;
   int illegalEdges = 0;
@@ -2881,16 +2942,21 @@ Pathfinder::negotiate(const int maxIterations,
       auto packets = [](const SwitchboxConnect::Cell &c) {
         return c.packetGroupId >= 0;
       };
+      // A width bridge joins two switches of one tile and crosses no
+      // boundary.
+      auto crossesBoundary = [](const SwitchboxConnect &sb) {
+        return !sb.isCrossbar && sb.srcCoords != sb.dstCoords;
+      };
       std::set<std::tuple<bool, int, bool>> full;
       for (const auto &[_, sb] : graph)
-        if (!sb.isCrossbar && llvm::any_of(sb.cells, overused))
+        if (crossesBoundary(sb) && llvm::any_of(sb.cells, overused))
           full.insert(boundaryOf(sb.srcCoords, sb.dstCoords));
       packetsFailed =
           !checkReason.empty() || llvm::any_of(graph, [&](const auto &entry) {
             const SwitchboxConnect &sb = entry.second;
             return llvm::any_of(sb.cells, packets) &&
                    (llvm::any_of(sb.cells, overused) ||
-                    (!sb.isCrossbar &&
+                    (crossesBoundary(sb) &&
                      full.count(boundaryOf(sb.srcCoords, sb.dstCoords))));
           });
       return explainNoRouting(st);
@@ -2900,7 +2966,7 @@ Pathfinder::negotiate(const int maxIterations,
                             << iterationCount << "---\n");
     // update demand at the beginning of each iteration
     for (auto &[_, sb] : graph) {
-      sb.updateDemand();
+      sb.updateDemand(historyScale);
     }
 
     // "rip up" all routes
