@@ -108,6 +108,10 @@ using xilinx::AIE::printTypedDynamicIndexList;
 
   Note: strides are expressed offset by one from user input strides, because the
   hardware does not support a 0 stride (repeat).
+
+  On a tile whose BDs have a fourth addressing dimension, the lists may have
+  five entries, [d0, d1, d2, d3, iteration]: d2 then has a wrap of its own and
+  d3 is encoded like d1 and d2.
   */
 void AIEX::getHardwareStridesWraps(const AIE::AIETargetModel &targetModel,
                                    mlir::Operation *op, int tileCol,
@@ -117,9 +121,10 @@ void AIEX::getHardwareStridesWraps(const AIE::AIETargetModel &targetModel,
                                    llvm::SmallVector<int64_t, 4> inputStrides,
                                    llvm::SmallVector<int64_t, 4> &sizes,
                                    llvm::SmallVector<int64_t, 4> &strides) {
-  assert(inputSizes.size() == inputStrides.size());
-  assert(sizes.size() == 4);
-  assert(strides.size() == 4);
+  size_t n = inputSizes.size();
+  assert((n == 4 || n == 5) && inputStrides.size() == n);
+  assert(sizes.size() == n);
+  assert(strides.size() == n);
 
   DataLayout dataLayout = DataLayout::closest(op);
   auto elemWidth =
@@ -137,16 +142,28 @@ void AIEX::getHardwareStridesWraps(const AIE::AIETargetModel &targetModel,
   }
 
   ConstStridePolicy policy;
-  int64_t inS[4] = {inputSizes[0], inputSizes[1], inputSizes[2], inputSizes[3]};
+  int64_t stepBias = targetModel.getDmaBdStepBias(tileCol, tileRow);
+  int64_t inS[4] = {inputSizes[0], inputSizes[1], inputSizes[2],
+                    inputSizes[n - 1]};
   int64_t inT[4] = {inputStrides[0], inputStrides[1], inputStrides[2],
-                    inputStrides[3]};
+                    inputStrides[n - 1]};
   int64_t outS[4], outT[4];
-  encodeHardwareStridesWraps(policy, elemWidth, addressGranularity,
-                             targetModel.getDmaBdStepBias(tileCol, tileRow),
+  encodeHardwareStridesWraps(policy, elemWidth, addressGranularity, stepBias,
                              inS, inT, outS, outT);
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 3; i++) {
     sizes[i] = outS[i];
     strides[i] = outT[i];
+  }
+  sizes[n - 1] = outS[3];
+  strides[n - 1] = outT[3];
+  if (n == 5) {
+    // d3 is encoded like d2: put it in d2's place.
+    inS[2] = inputSizes[3];
+    inT[2] = inputStrides[3];
+    encodeHardwareStridesWraps(policy, elemWidth, addressGranularity, stepBias,
+                               inS, inT, outS, outT);
+    sizes[3] = outS[2];
+    strides[3] = outT[2];
   }
 }
 
@@ -175,7 +192,15 @@ mlir::LogicalResult AIEX::verifyStridesWraps(
   uint32_t wrap_bits = targetModel.getDmaBdWrapBits(tileCol, tileRow);
   uint32_t step_bits = targetModel.getDmaBdStepBits(tileCol, tileRow);
 
-  for (int i = 0; i < 4; i++) {
+  // [d0, d1, d2, iteration], or [d0, d1, d2, d3, iteration] where the BD has a
+  // fourth addressing dimension.
+  int n = inputSizes.size();
+  assert((n == 4 || n == 5) && inputStrides.size() == (size_t)n &&
+         hardwareSizes.size() == (size_t)n &&
+         hardwareStrides.size() == (size_t)n);
+  int iter = n - 1;
+
+  for (int i = 0; i < n; i++) {
     if (inputSizes[i] <= 0) {
       return emitError() << "Size " << i << " must be a positive integer.";
     }
@@ -191,7 +216,7 @@ mlir::LogicalResult AIEX::verifyStridesWraps(
     return emitError() << msg.str();
   }
 
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < iter; i++) {
     if (inputSizes[i] > 1 && inputStrides[i] < 1) {
       // If inputSize[i] == 1, anything is allowable in the stride, since that
       // stride will never be applied. For any larger size, we must verify that
@@ -199,13 +224,14 @@ mlir::LogicalResult AIEX::verifyStridesWraps(
       return emitError() << "Stride " << i << " must be a positive integer.";
     }
   }
-  // A value of zero is allowable for the fourth-dimension stride
+  // A value of zero is allowable for the iteration stride
   // (this indicates an interation stride for the repeat of 0)
-  if (inputSizes[3] > 1 && inputStrides[3] < 0) {
-    return emitError() << "Stride 3 must be a non-negative integer.";
+  if (inputSizes[iter] > 1 && inputStrides[iter] < 0) {
+    return emitError() << "Stride " << iter
+                       << " must be a non-negative integer.";
   }
 
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < n; i++) {
     // strides[0] == 1 is ok iff the transfer size is a multiple of
     // addressGranularity, which is checked below
     if (i == 0 && inputStrides[i] == 1)
@@ -255,26 +281,35 @@ mlir::LogicalResult AIEX::verifyStridesWraps(
       return outOfRange("Size", dim, inputSizes[dim], hardwareSizes[dim], 0,
                         maxWrap);
   }
-  // A zero d3 stride is a pure repeat: the lowerings leave the iteration fields
-  // 0 and carry the count on the queue push, so the repeat limit applies.
-  bool pureRepeat = inputStrides[3] == 0;
+  // With a fourth addressing dimension, d2 wraps too.
+  if (n == 5 && !skipTransformationChecks) {
+    int64_t maxD2Wrap =
+        layout && layout->d2Size.exists() ? layout->d2Size.mask() : maxWrap;
+    if (hardwareSizes[2] > maxD2Wrap)
+      return outOfRange("Size", 2, inputSizes[2], hardwareSizes[2], 0,
+                        maxD2Wrap);
+  }
+  // A zero iteration stride is a pure repeat: the lowerings leave the
+  // iteration fields 0 and carry the count on the queue push, so the repeat
+  // limit applies.
+  bool pureRepeat = inputStrides[iter] == 0;
   int64_t maxCount =
       pureRepeat ? targetModel.getMaxRepeatCount() + 1
                  : 1LL << targetModel.getDmaBdIterBits(tileCol, tileRow);
-  if (inputSizes[3] > maxCount)
+  if (inputSizes[iter] > maxCount)
     return emitError() << (pureRepeat ? "repeat count " : "iteration count ")
-                       << inputSizes[3] << " exceeds the [1:" << maxCount
+                       << inputSizes[iter] << " exceeds the [1:" << maxCount
                        << "] range.";
-  for (int dim : {0, 1, 2}) {
+  for (int dim = 0; dim < iter; dim++) {
     if (hardwareStrides[dim] > maxStep - 1)
       return outOfRange("Stride", dim, inputStrides[dim], hardwareStrides[dim],
                         1, maxStride);
   }
-  // strides[3] exceeding the range is ok iff the sizes[3] is one, which is
-  // checked below
-  if (hardwareStrides[3] > maxStep - 1 && hardwareSizes[3] > 0)
-    return outOfRange("Stride", 3, inputStrides[3], hardwareStrides[3], 1,
-                      maxStride);
+  // The iteration stride exceeding the range is ok iff the iteration size is
+  // one, which is checked below
+  if (hardwareStrides[iter] > maxStep - 1 && hardwareSizes[iter] > 0)
+    return outOfRange("Stride", iter, inputStrides[iter], hardwareStrides[iter],
+                      1, maxStride);
 
   return success();
 }
@@ -401,6 +436,22 @@ bool AIEX::isContiguousTransfer(llvm::ArrayRef<int64_t> sizes,
     return false;
   if (sizes[2] > 1 && strides[2] != sizes[0] * sizes[1])
     return false;
+  return true;
+}
+
+bool AIEX::isLinearModeD3Transfer(const AIE::AIETargetModel &targetModel,
+                                  int col, int row,
+                                  llvm::ArrayRef<int64_t> sizes,
+                                  llvm::ArrayRef<int64_t> strides) {
+  assert(sizes.size() == 5 && strides.size() == 5);
+  if (!targetModel.isShimNOCTile(col, row) || strides[0] != 1)
+    return false;
+  int64_t inner = sizes[0];
+  for (int i = 1; i < 4; i++) {
+    if (sizes[i] > 1 && strides[i] != inner)
+      return false;
+    inner *= sizes[i];
+  }
   return true;
 }
 
@@ -1048,7 +1099,24 @@ LogicalResult AIEX::NpuWriteBdOp::verify() {
   if (getBufferLength() > maxLen)
     return emitOpError() << "Buffer length exceeds the [0:" << maxLen
                          << "] range.";
-  if (targetModel.isShimNOCTile(getColumn(), getRow()) && getD2Size() != 0)
+  // A fourth addressing dimension programs the d2 wrap and the d3 step.
+  bool hasD3 = getD3Size() || getD3Stride();
+  if (hasD3) {
+    const AIE::DmaBdLayout *d3Layout =
+        targetModel.getDmaBdLayout(getColumn(), getRow());
+    if (!d3Layout || !d3Layout->d2Size.exists() || !d3Layout->d3Stride.exists())
+      return emitOpError("d3_size/d3_stride need a fourth addressing "
+                         "dimension, which this tile's buffer descriptors do "
+                         "not have");
+    if (getD2Size() > d3Layout->d2Size.mask())
+      return emitOpError() << "D2 Size exceeds the [0:"
+                           << d3Layout->d2Size.mask() << "] range.";
+    if (getD3Stride().value_or(0) > d3Layout->d3Stride.mask())
+      return emitOpError() << "D3 Stride exceeds the [0:"
+                           << d3Layout->d3Stride.mask() << "] range.";
+  }
+  if (targetModel.isShimNOCTile(getColumn(), getRow()) && getD2Size() != 0 &&
+      !hasD3)
     return emitOpError("ShimTile only supports 3 dimensions of sizes.");
   // DMABDOp::verify() skips BDs inside aiex.dma_configure_task, so their pads
   // are first checked here.
@@ -1626,11 +1694,11 @@ static LogicalResult
 verifyTaskBDDimensions(const AIE::AIETargetModel &targetModel, int col, int row,
                        Region &body) {
   size_t maxNDims = targetModel.getBDMaxDims(col, row);
-  if (!targetModel.isMemTile(col, row))
-    ++maxNDims; // leading dim is hoisted into the iteration/repeat register
-  // A d3 step adds a fourth dimension, which no lowering programs yet.
-  const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(col, row);
-  bool d3Unsupported = layout && layout->d3Stride.exists();
+  // The leading dim is hoisted into the iteration/repeat register, on top of a
+  // d3 where the BD has one.
+  if (!targetModel.isMemTile(col, row) ||
+      targetModel.hasBdD3AddressDim(col, row))
+    ++maxNDims;
   LogicalResult result = success();
   body.walk([&](AIE::DMABDOp bd) {
     // The BD's own verifier skips it here, so nothing has yet established that
@@ -1652,14 +1720,6 @@ verifyTaskBDDimensions(const AIE::AIETargetModel &targetModel, int col, int row,
                          << " dimensions for step sizes and wraps alongside "
                             "the iteration attribute on this tile (got "
                          << std::to_string(numDims) << " dimensions).";
-        result = failure();
-      } else if (d3Unsupported && numDims > 3) {
-        bd.emitOpError() << "Cannot give more than 3 dimensions for step sizes "
-                            "and wraps alongside the iteration attribute on "
-                            "this tile (got "
-                         << std::to_string(numDims)
-                         << " dimensions): its fourth addressing dimension "
-                            "(d3) is not supported yet.";
         result = failure();
       }
       return;

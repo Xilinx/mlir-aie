@@ -583,8 +583,8 @@ public:
         // Channel-local BD ids need the channel to name a register.
         channelLocalIds ? IntegerAttr::get(i32ty, infoOp.getChannelIndex())
                         : IntegerAttr(),
-        channelLocalIds ? infoOp.getChannelDirAttr()
-                        : AIE::DMAChannelDirAttr());
+        channelLocalIds ? infoOp.getChannelDirAttr() : AIE::DMAChannelDirAttr(),
+        /*d3_size=*/IntegerAttr(), /*d3_stride=*/IntegerAttr());
 
     // Resolve the buffer's runtime-sequence arg and emit the address patch
     // (plus any offset-state update).
@@ -878,6 +878,12 @@ public:
     set(layout->d1Size, op.getD1Size());
     set(layout->d1Stride, op.getD1Stride());
     set(layout->d2Stride, op.getD2Stride());
+    // With a fourth addressing dimension the BD wraps d2 and steps d3; without
+    // one, buffer_length ends the transfer before d2 would wrap.
+    if (op.getD3Size() || op.getD3Stride()) {
+      set(layout->d2Size, op.getD2Size());
+      set(layout->d3Stride, op.getD3Stride().value_or(0));
+    }
     set(layout->iterationCurrent, op.getIterationCurrent());
     set(layout->iterationSize, op.getIterationSize());
     set(layout->iterationStride, op.getIterationStride());

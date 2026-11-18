@@ -674,6 +674,12 @@ struct AIEDMATasksToNPUPass
       return bd_op->emitOpError(
           "At most four data layout transformation dimensions may be "
           "provided; aie-decompose-large-dma-bd splits a longer one.");
+    // Four dimensions alongside the iteration attribute need a fourth
+    // addressing dimension, which this encoder does not program.
+    if (bd_op.getIteration() && sizes.size() == 4)
+      return bd_op->emitOpError(
+          "a fourth addressing dimension (d3) is not supported with runtime "
+          "values yet");
     OpFoldResult one = builder.getI64IntegerAttr(1);
     OpFoldResult zeroOfr = builder.getI64IntegerAttr(0);
     SmallVector<OpFoldResult, 4> sizes4(4, one), strides4(4, zeroOfr);
@@ -906,11 +912,33 @@ struct AIEDMATasksToNPUPass
       dimsStorage->push_back(AIE::BDDimLayoutAttr::get(
           builder.getContext(), len / bd_op.getBufferElementTypeWidthInBytes(),
           1));
+    // On a tile whose BDs have a fourth addressing dimension, five entries
+    // are [iteration, d3, d2, d1, d0], and so are four alongside the iteration
+    // attribute. Four entries without it keep their [iteration, d2, d1, d0]
+    // meaning everywhere. A d3 of size 1 needs no fourth dimension.
+    bool useD3 = false;
+    if (target_model.hasBdD3AddressDim(tile.getCol(), tile.getRow()) &&
+        (dimsStorage->size() == 5 || (iter && dimsStorage->size() == 4))) {
+      size_t d3Index = dimsStorage->size() == 5 ? 1 : 0;
+      if ((*dimsStorage)[d3Index].getSize() == 1)
+        dimsStorage->erase(dimsStorage->begin() + d3Index);
+      else
+        useD3 = true;
+    }
+    if (useD3 && bd_op.getLengthStateTableIdxAttr())
+      return bd_op->emitOpError(
+          "a runtime length is not supported with a fourth addressing "
+          "dimension (d3)");
+    // [d0, d1, d2, iteration], or [d0, d1, d2, d3, iteration] with d3.
+    size_t numSlots = useD3 ? 5 : 4;
+    size_t iterSlot = numSlots - 1;
     std::optional<llvm::ArrayRef<AIE::BDDimLayoutAttr>> dims;
     if (!dimsStorage->empty())
       dims = llvm::ArrayRef<AIE::BDDimLayoutAttr>(*dimsStorage);
-    llvm::SmallVector<int64_t, 4> sizes = llvm::SmallVector<int64_t, 4>(4, 0);
-    llvm::SmallVector<int64_t, 4> strides = llvm::SmallVector<int64_t, 4>(4, 0);
+    llvm::SmallVector<int64_t, 4> sizes =
+        llvm::SmallVector<int64_t, 4>(numSlots, 0);
+    llvm::SmallVector<int64_t, 4> strides =
+        llvm::SmallVector<int64_t, 4>(numSlots, 0);
 
     // Padding
     std::optional<llvm::ArrayRef<AIE::BDPadLayoutAttr>> padDims =
@@ -928,15 +956,17 @@ struct AIEDMATasksToNPUPass
     auto d1stride = 0;
     auto d2size = 0;
     auto d2stride = 0;
+    auto d3size = 0;
+    auto d3stride = 0;
     auto iteration_size = 0;
     auto iteration_stride = 0;
 
     if (dims && !dims->empty()) {
       llvm::SmallVector<int64_t, 4> input_sizes =
-          llvm::SmallVector<int64_t, 4>(4, 1);
+          llvm::SmallVector<int64_t, 4>(numSlots, 1);
       llvm::SmallVector<int64_t, 4> input_strides =
-          llvm::SmallVector<int64_t, 4>(4, 0);
-      if (dims->size() > 4) {
+          llvm::SmallVector<int64_t, 4>(numSlots, 0);
+      if (dims->size() > numSlots) {
         return bd_op->emitOpError(
             "At most four data layout transformation dimensions may be "
             "provided; aie-decompose-large-dma-bd splits a longer one.");
@@ -951,8 +981,8 @@ struct AIEDMATasksToNPUPass
         input_strides[i] = (*dims)[j].getStride();
       }
       if (iter) {
-        input_sizes[3] = iter->getSize();
-        input_strides[3] = iter->getStride();
+        input_sizes[iterSlot] = iter->getSize();
+        input_strides[iterSlot] = iter->getStride();
       }
 
       // d3 (repeat) is excluded; a repeated linear transfer is still linear.
@@ -963,8 +993,12 @@ struct AIEDMATasksToNPUPass
       // A linear transfer leaves the wraps unset, and the pads apply to them.
       bool treatAsLinear =
           !padDims.has_value() &&
-          isLinearModeTransfer(target_model, tile.getCol(), tile.getRow(),
-                               input_sizes, input_strides);
+          (useD3 ? isLinearModeD3Transfer(target_model, tile.getCol(),
+                                          tile.getRow(), input_sizes,
+                                          input_strides)
+                 : isLinearModeTransfer(target_model, tile.getCol(),
+                                        tile.getRow(), input_sizes,
+                                        input_strides));
       if (!treatAsLinear && bd_op.getLengthStateTableIdxAttr())
         AIE::placeRuntimeLengthDimension(input_sizes, input_strides);
 
@@ -988,10 +1022,14 @@ struct AIEDMATasksToNPUPass
         if (channelDir == AIE::DMAChannelDir::MM2S) {
           for (size_t i = 0; i < padDims->size(); i++) {
             int j = padDims->size() - i - 1;
+            // Only d0, d1 and d2 have pad fields; a d3 pad is refused above.
+            if (useD3 && i >= 3)
+              continue;
             padBefore[i] = (*padDims)[j].getConstPadBefore();
             padAfter[i] = (*padDims)[j].getConstPadAfter();
           }
-          for (size_t i = padDims->size(); i < dims->size(); i++) {
+          for (size_t i = padDims->size();
+               i < std::min<size_t>(dims->size(), 4); i++) {
             padBefore[i] = 0;
             padAfter[i] = 0;
           }
@@ -1018,8 +1056,8 @@ struct AIEDMATasksToNPUPass
         return failure();
       }
 
-      iteration_size = sizes[3];
-      iteration_stride = strides[3];
+      iteration_size = sizes[iterSlot];
+      iteration_stride = strides[iterSlot];
 
       if (!treatAsLinear) {
         // d0_size, d0_stride
@@ -1039,8 +1077,15 @@ struct AIEDMATasksToNPUPass
         d2size = (target_model.isMemTile(tile.getCol(), tile.getRow()))
                      ? sizes[2]
                      : 0;
+
+        // With a fourth addressing dimension, d2 wraps and d3 steps.
+        if (useD3) {
+          d2size = sizes[2];
+          d3size = sizes[3];
+          d3stride = strides[3];
+        }
       }
-      if (input_sizes[3] > 1 && input_strides[3] == 0) {
+      if (input_sizes[iterSlot] > 1 && input_strides[iterSlot] == 0) {
         // We allow users to encode the repeat_count as a dimension 3 stride
         // of 0. This must lower to a iteration wrap of 0, so no stride is
         // ever added. We then repeat the BD using the repeat_count in
@@ -1054,7 +1099,7 @@ struct AIEDMATasksToNPUPass
       // iteration/repeat count and repeats the whole BD, so should not be
       // incorporated in length of a single BD invocation.)
       uint64_t len_dims_addr_granularity = 1;
-      for (size_t i = 0; i < 3; i++) {
+      for (size_t i = 0; i < iterSlot; i++) {
         len_dims_addr_granularity *= sizes[i] + padBefore[i] + padAfter[i];
       }
       // A runtime length from zero keeps the pattern for the units it adds.
@@ -1062,15 +1107,17 @@ struct AIEDMATasksToNPUPass
           len_addr_granularity == 0 && bd_op.getLengthStateTableIdxAttr();
       if (len_dims_addr_granularity != len_addr_granularity &&
           !runtimeLengthFromZero) {
+        StringRef addressDims = useD3 ? "four" : "three";
         auto err =
-            bd_op->emitOpError(
-                "Buffer descriptor length does not match length of transfer "
-                "expressed by lowest three dimensions of data layout "
-                "transformation strides/wraps. ")
+            bd_op->emitOpError("Buffer descriptor length does not match length "
+                               "of transfer expressed by lowest ")
+            << addressDims
+            << " dimensions of data layout transformation strides/wraps. "
             << "BD length is " << (len_addr_granularity * addr_granularity / 8)
             << " bytes. "
-            << "Lowest three dimensions of data layout transformation would "
-               "result in transfer of "
+            << "Lowest " << addressDims
+            << " dimensions of data layout transformation would result in "
+               "transfer of "
             << (len_dims_addr_granularity * addr_granularity / 8) << " bytes. ";
         err.attachNote() << "Do not include the highest dimension size in "
                             "transfer length, as this is the BD repeat count.";
@@ -1130,7 +1177,9 @@ struct AIEDMATasksToNPUPass
         channelLocalIds ? builder.getI32IntegerAttr(channel) : IntegerAttr(),
         channelLocalIds
             ? AIE::DMAChannelDirAttr::get(builder.getContext(), channelDir)
-            : AIE::DMAChannelDirAttr());
+            : AIE::DMAChannelDirAttr(),
+        d3size ? builder.getI32IntegerAttr(d3size) : IntegerAttr(),
+        d3size ? builder.getI32IntegerAttr(d3stride) : IntegerAttr());
     if (failed(setAddressForSingleBD(
             builder, bd_op, tile, channel, channelDir, {},
             builder.getI64IntegerAttr(len_addr_granularity))))
@@ -1290,7 +1339,7 @@ struct AIEDMATasksToNPUPass
         std::optional<int64_t> iterations;
         if (std::optional<AIE::BDIterationAttr> iter = bd_op.getIteration())
           iterations = iter->getSize();
-        else if (sizes.size() == 4)
+        else if (sizes.size() == 4 || sizes.size() == 5)
           iterations = getConstantIntValue(sizes.front());
         if (iterations && *iterations > 1)
           unrepeatedIterations.emplace_back(bd_op.getLoc(), *iterations);

@@ -74,6 +74,12 @@ bool isLinearModeTransfer(const AIE::AIETargetModel &targetModel, int col,
                           int row, llvm::ArrayRef<int64_t> sizes,
                           llvm::ArrayRef<int64_t> strides);
 
+// isLinearModeTransfer for [d0, d1, d2, d3, iteration] where the BD has a d3:
+// a contiguous scan of all four on a shim NOC tile.
+bool isLinearModeD3Transfer(const AIE::AIETargetModel &targetModel, int col,
+                            int row, llvm::ArrayRef<int64_t> sizes,
+                            llvm::ArrayRef<int64_t> strides);
+
 // Folds an SSA value to a compile-time uint32_t if it is a constant integer,
 // otherwise returns nullopt. Used by ops whose operands carry
 // compile-time-known values in the static lowering path.

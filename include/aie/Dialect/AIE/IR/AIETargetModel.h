@@ -648,6 +648,13 @@ public:
     return getDmaBdStepBias(getTileType(col, row));
   }
 
+  /// True if the tile's data BDs have a fourth addressing dimension (a d3
+  /// step, with d2 wrapping).
+  bool hasBdD3AddressDim(int col, int row) const {
+    const DmaBdLayout *layout = getDmaBdLayout(col, row);
+    return layout && layout->d3Stride.exists();
+  }
+
   /// True if data BD ids are channel-local, so a BD's address depends on its
   /// channel and direction.
   virtual bool hasChannelLocalBdIds(int col, int row) const { return false; }

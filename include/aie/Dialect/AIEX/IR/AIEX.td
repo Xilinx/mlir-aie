@@ -1446,7 +1446,8 @@ def AIE_NpuWriteBdOp : AIEX_Op<"npu.writebd", []> {
       DefaultValuedOptionalAttr<I32Attr, "0">:$burst_length,
       OptionalAttr<ConfinedAttr<I32Attr, [IntMinValue<0>,
                                           IntMaxValue<15>]>>:$axcache,
-      OptionalAttr<I32Attr>:$channel, OptionalAttr<DMAChannelDir>:$direction);
+      OptionalAttr<I32Attr>:$channel, OptionalAttr<DMAChannelDir>:$direction,
+      OptionalAttr<I32Attr>:$d3_size, OptionalAttr<I32Attr>:$d3_stride);
   let results = (outs);
   let assemblyFormat = [{ attr-dict }];
   let hasVerifier = 1;
@@ -1460,6 +1461,11 @@ def AIE_NpuWriteBdOp : AIEX_Op<"npu.writebd", []> {
     `channel` and `direction` name the DMA channel the BD is written for. They
     are required where a BD id names a slot of the channel's own BD pool rather
     than of the tile (an AIE4 memtile), and optional elsewhere.
+
+    `d3_size` and `d3_stride` describe a fourth addressing dimension, on tiles
+    whose buffer descriptors have one (AIE4 memtile and shim). With them, the
+    BD also programs `d2_size` as the d2 wrap; `d3_size` itself has no field,
+    as the d3 extent is carried by `buffer_length`.
 
     ###  Iteration convention: raw register values
 

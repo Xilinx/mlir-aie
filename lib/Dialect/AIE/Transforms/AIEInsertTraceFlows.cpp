@@ -872,7 +872,8 @@ struct AIEInsertTraceFlowsPass
             // axcache left unset: the blockwrite lowering resolves the
             // target default, so baking it here would only duplicate it.
             mlir::IntegerAttr(), /*channel=*/mlir::IntegerAttr(),
-            /*direction=*/DMAChannelDirAttr());
+            /*direction=*/DMAChannelDirAttr(), /*d3_size=*/mlir::IntegerAttr(),
+            /*d3_stride=*/mlir::IntegerAttr());
 
         // 4d. Address patch -- the channels split the buffer between them, so
         // channel i starts bufferSizeBytes past channel i-1.

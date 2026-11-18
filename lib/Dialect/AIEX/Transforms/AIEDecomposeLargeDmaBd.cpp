@@ -61,6 +61,53 @@ static std::optional<NdDmaPattern> constantPattern(NpuDmaMemcpyNdOp op) {
   return pattern;
 }
 
+// Whether `op`, on a tile whose BDs have a fourth addressing dimension, is a
+// constant descriptor with no padding that one BD holds as it is: five
+// entries [iteration, d3, d2, d1, d0], or four alongside the iteration
+// attribute, whose length covers d3 too and whose sizes and strides fit the
+// BD's fields. NdDmaPattern has no d3 slot, so reducing such a descriptor here
+// would turn d3 into the iteration dimension.
+static bool fitsWithD3(AIE::DMABDOp op, const AIE::AIETargetModel &tm, int col,
+                       int row) {
+  std::optional<AIE::BDIterationAttr> iter = op.getIteration();
+  size_t numDims = op.getMixedSizes().size();
+  if (!tm.hasBdD3AddressDim(col, row) ||
+      (numDims != kNdDmaDims + 1 && (!iter || numDims != kNdDmaDims)) ||
+      op.getPadDimensions().has_value() ||
+      (op.getOffset() && !op.getConstantOffset()))
+    return false;
+  std::optional<SmallVector<int64_t>> outerSizes =
+      getConstantIntValues(op.getMixedSizes());
+  std::optional<SmallVector<int64_t>> outerStrides =
+      getConstantIntValues(op.getMixedStrides());
+  if (!outerSizes || !outerStrides)
+    return false;
+  // Innermost first: [d0, d1, d2, d3, iteration].
+  SmallVector<int64_t, 4> sizes(outerSizes->rbegin(), outerSizes->rend());
+  SmallVector<int64_t, 4> strides(outerStrides->rbegin(), outerStrides->rend());
+  if (iter) {
+    sizes.push_back(iter->getSize());
+    strides.push_back(iter->getStride());
+  }
+  auto bufferType = cast<BaseMemRefType>(op.getBuffer().getType());
+  std::optional<int64_t> len;
+  if (op.hasLen())
+    len = op.getConstantLen();
+  else if (bufferType.hasStaticShape())
+    len = bufferType.getNumElements();
+  if (!len || *len != sizes[0] * sizes[1] * sizes[2] * sizes[3])
+    return false;
+  SmallVector<int64_t, 4> hwSizes(5), hwStrides(5);
+  getHardwareStridesWraps(tm, op, col, row, bufferType, sizes, strides, hwSizes,
+                          hwStrides);
+  ScopedDiagnosticHandler quiet(op->getContext(),
+                                [](Diagnostic &) { return success(); });
+  return succeeded(verifyStridesWraps(
+      op, [&] { return mlir::emitError(op->getLoc()); }, bufferType, col, row,
+      sizes, strides, hwSizes, hwStrides,
+      isLinearModeD3Transfer(tm, col, row, sizes, strides)));
+}
+
 static SmallVector<int64_t, 4> toOuter(ArrayRef<int64_t> inner) {
   return llvm::map_to_vector(llvm::reverse(inner), [](int64_t v) { return v; });
 }
@@ -596,6 +643,9 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
   int col = tile.getCol();
   int row = tile.getRow();
   const AIE::AIETargetModel &targetModel = AIE::getTargetModel(op);
+  // A BD with a fourth addressing dimension holds such a descriptor whole.
+  if (fitsWithD3(op, targetModel, col, row))
+    return success();
   FailureOr<TaskBdDecomposition> plan =
       decomposeTaskBdPattern(op, targetModel, col, row);
   if (failed(plan)) {
