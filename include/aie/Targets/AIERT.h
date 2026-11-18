@@ -118,6 +118,16 @@ struct AIERTControl {
                                             int destChannel);
   mlir::LogicalResult resetPerfCounters(int col, int row);
 
+  // Emit the reset of the partition (AIE4 only) that aiex.npu.write_reset
+  // writes: hold every core in reset, clear every stream switch, pulse every
+  // core-tile and memtile DMA channel reset, clear the memtile MM2S constant
+  // pad values, return the shim data channels to their default modes, and
+  // leave every core disabled. With `incoming`, the device whose configuration
+  // follows, packet slots are cleared only on the tiles where it has packet
+  // rules; without it, everywhere.
+  mlir::LogicalResult addPartitionReset(DeviceOp &targetOp,
+                                        DeviceOp incoming = {});
+
 private:
   const AIETargetModel &targetModel;
   struct AIERtImpl;

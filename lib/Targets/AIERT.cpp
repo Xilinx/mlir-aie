@@ -16,10 +16,13 @@
 
 extern "C" {
 #include "aie_codegen.h"
+#include "aie_codegen_inc/xaie_helper.h"
 }
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
+#include <set>
 
 #define AIERC_STR(x) x, #x
 static const std::map<AieRC, std::string> AIERCTOSTR = {
@@ -1286,6 +1289,294 @@ LogicalResult xilinx::AIE::AIERTControl::addAieElf(uint8_t col, uint8_t row,
                               XAie_TileLoc(col, row), elfPath.str().c_str(),
                               /*loadSym*/ aieSim);
 
+  return success();
+}
+
+// Upper bound for each core reset readback. aie-codegen does not serialize it:
+// aiex.npu.maskpoll and cert MASK_POLL_32 carry no timeout.
+static constexpr uint32_t kResetPollTimeoutUs = 1000;
+
+// The reset of an AIE4 partition, which aiex.npu.write_reset writes. Every tile
+// in the partition is visited, not only those the device declares: a previous
+// design may have left cores running or DMA channels armed on tiles this one
+// does not use. Each phase completes over all tiles before the next starts.
+LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
+                                                           DeviceOp incoming) {
+  if (!isa<AIE4TargetModel>(targetModel))
+    return targetOp.emitOpError(
+        "the partition reset is only written as registers on AIE4; elsewhere "
+        "aie-expand-load-pdi lowers aiex.npu.write_reset to the load of an "
+        "empty device");
+  TxnLocBracket bracket(*this, targetOp.getLoc());
+
+  int numCols = targetModel.columns();
+  int numRows = targetModel.rows();
+  // Register offsets are tile-relative and identical in every column, so
+  // resolve them once on column 0's first tile of each kind.
+  auto firstRow = [&](auto isKind) -> std::optional<TileID> {
+    for (int row = 0; row < numRows; row++)
+      if (isKind(0, row))
+        return TileID{0, row};
+    return std::nullopt;
+  };
+  std::optional<TileID> coreTile = firstRow(
+      [&](int col, int row) { return targetModel.isCoreTile(col, row); });
+  std::optional<TileID> memTile = firstRow(
+      [&](int col, int row) { return targetModel.isMemTile(col, row); });
+  // Only NOC shims have DMA channels; PL shims have none to quiesce.
+  std::optional<TileID> shimTile = firstRow(
+      [&](int col, int row) { return targetModel.isShimNOCTile(col, row); });
+  if (!coreTile || !memTile || !shimTile)
+    return targetOp.emitOpError(
+        "the partition reset needs core, memory and shim tiles");
+
+  const RegisterInfo *coreCtl =
+      targetModel.lookupRegister("Core_Control", *coreTile, /*isMem=*/false);
+  if (!coreCtl)
+    return targetOp.emitOpError(
+        "register database has no Core_Control for core tiles");
+  const BitFieldInfo *coreReset = coreCtl->getField("Reset");
+  const BitFieldInfo *coreEnable = coreCtl->getField("Enable");
+  if (!coreReset || !coreEnable)
+    return targetOp.emitOpError(
+        "Core_Control has no Reset or Enable field in the register database");
+  std::optional<uint32_t> coreResetMask = targetModel.getFieldMask(*coreReset);
+  std::optional<uint32_t> coreEnableMask =
+      targetModel.getFieldMask(*coreEnable);
+  if (!coreResetMask || !coreEnableMask)
+    return targetOp.emitOpError(
+        "Core_Control Reset or Enable field does not fit in 32 bits");
+  // Reset asserted, enable clear; the readback checks both.
+  auto coreAssert = targetModel.encodeFieldValue(*coreReset, 1);
+  if (!coreAssert)
+    return targetOp.emitOpError(
+        "Core_Control Reset value does not fit in the register field");
+  uint32_t corePollMask = *coreResetMask | *coreEnableMask;
+
+  // The number of data channels in each direction of `tile`'s kind, counted
+  // from the register database's DMA_{S2MM,MM2S}_<n>_Ctrl registers.
+  // aie-codegen numbers the shim's control-packet and trace channels after the
+  // data channels, so only these may be reset.
+  struct DmaChannels {
+    int s2mm = 0, mm2s = 0;
+  };
+  auto countDmaChannels = [&](TileID tile, StringRef kind,
+                              DmaChannels &channels) -> LogicalResult {
+    for (auto [prefix, count] :
+         {std::pair<StringRef, int *>{"DMA_S2MM_", &channels.s2mm},
+          std::pair<StringRef, int *>{"DMA_MM2S_", &channels.mm2s}}) {
+      while (targetModel.lookupRegister(
+          (Twine(prefix) + Twine(*count) + "_Ctrl").str(), tile,
+          /*isMem=*/true))
+        ++*count;
+      if (*count == 0)
+        return targetOp.emitOpError() << "register database has no " << prefix
+                                      << "0_Ctrl for " << kind << " tiles";
+    }
+    return success();
+  };
+  // The memtile MM2S channels' DMA_MM2S_<n>_Constant_Pad_Value registers.
+  // Starting a BD queue entry only writes the pad value when it is non-zero,
+  // so a previous design's pad would otherwise leak into this one. Probed by
+  // name like the Ctrl registers and checked against the MM2S Ctrl count.
+  SmallVector<uint32_t> memPadValue;
+  for (int n = 0;; n++) {
+    std::string name =
+        (Twine("DMA_MM2S_") + Twine(n) + "_Constant_Pad_Value").str();
+    const RegisterInfo *reg =
+        targetModel.lookupRegister(name, *memTile, /*isMem=*/true);
+    if (!reg)
+      break;
+    memPadValue.push_back(reg->offset);
+  }
+  if (memPadValue.empty())
+    return targetOp.emitOpError(
+        "register database has no DMA_MM2S_0_Constant_Pad_Value for memory "
+        "tiles");
+  auto memMm2sCtrl = [&](size_t n) {
+    return targetModel.lookupRegister(
+        (Twine("DMA_MM2S_") + Twine(n) + "_Ctrl").str(), *memTile,
+        /*isMem=*/true);
+  };
+  if (!memMm2sCtrl(memPadValue.size() - 1) || memMm2sCtrl(memPadValue.size()))
+    return targetOp.emitOpError(
+        "register database has a different number of memory tile MM2S "
+        "channels and constant pad value registers");
+  // The registers the reset zeroes in each stream switch: those of both the
+  // 512b data switch and the 32b switch (port configuration, packet slots,
+  // deterministic merge; see getStreamSwitchRegisters). All reset to 0, which
+  // disables every port, slot and arbiter, so writing 0 returns the switch to
+  // its fresh-context state. Grouped into runs of consecutive offsets; a run
+  // never covers an offset without a register (the address map has holes,
+  // and an access to one is a slave error).
+  struct SwitchRun {
+    uint32_t offset;
+    uint32_t words;
+  };
+  //
+  // A packet slot matters only on a subordinate port in packet mode, and S
+  // takes every port out of packet mode. With the incoming device known, the
+  // slots are cleared only on the tiles where its configuration puts ports in
+  // packet mode again (it has packet rules there, the control-packet overlay's
+  // included); elsewhere a stale slot stays inert.
+  auto collectSwitchRuns =
+      [&](TileID tile, StringRef kind, bool slots,
+          SmallVectorImpl<SwitchRun> &runs) -> LogicalResult {
+    for (const RegisterInfo *reg : targetModel.getStreamSwitchRegisters(tile)) {
+      StringRef name = reg->name;
+      if (!slots && name.contains_insensitive("_Slot"))
+        continue;
+      uint64_t resetValue;
+      if (reg->width != 32 ||
+          StringRef(reg->reset).getAsInteger(0, resetValue) || resetValue != 0)
+        return targetOp.emitOpError()
+               << name << " of " << kind
+               << " tiles is not a 32-bit register that resets to 0 in the "
+                  "register database";
+      if (!runs.empty() &&
+          runs.back().offset + 4 * runs.back().words == reg->offset)
+        runs.back().words++;
+      else
+        runs.push_back({reg->offset, 1});
+    }
+    if (runs.empty())
+      return targetOp.emitOpError()
+             << "register database has no stream switch registers for " << kind
+             << " tiles";
+    return success();
+  };
+  // Indexed by whether the runs include the slots.
+  std::array<SmallVector<SwitchRun>, 2> coreSwitch, memSwitch, shimSwitch;
+  for (bool slots : {false, true})
+    if (failed(
+            collectSwitchRuns(*coreTile, "core", slots, coreSwitch[slots])) ||
+        failed(
+            collectSwitchRuns(*memTile, "memory", slots, memSwitch[slots])) ||
+        failed(collectSwitchRuns(*shimTile, "shim", slots, shimSwitch[slots])))
+      return failure();
+  std::set<std::pair<int, int>> packetTiles;
+  if (incoming)
+    for (auto switchbox : incoming.getOps<SwitchboxOp>())
+      if (!switchbox.getConnections().front().getOps<PacketRulesOp>().empty())
+        packetTiles.insert({switchbox.colIndex(), switchbox.rowIndex()});
+  auto clearsSlots = [&](int col, int row) {
+    return !incoming || packetTiles.count({col, row});
+  };
+
+  DmaChannels coreChannels, memChannels, shimChannels;
+  if (failed(countDmaChannels(*coreTile, "core", coreChannels)) ||
+      failed(countDmaChannels(*memTile, "memory", memChannels)) ||
+      failed(countDmaChannels(*shimTile, "shim", shimChannels)))
+    return failure();
+
+  // Tiles, column-major with rows ascending.
+  SmallVector<XAie_LocType> coreTiles, memTiles, shimTiles;
+  // The core and memory tiles, with their data channel counts.
+  SmallVector<std::pair<XAie_LocType, DmaChannels>> dmaTiles;
+  // Every tile, with its stream switch register runs.
+  SmallVector<std::pair<XAie_LocType, ArrayRef<SwitchRun>>> switchTiles;
+  for (int col = 0; col < numCols; col++) {
+    for (int row = 0; row < numRows; row++) {
+      XAie_LocType tile = XAie_TileLoc(col, row);
+      if (targetModel.isCoreTile(col, row)) {
+        coreTiles.push_back(tile);
+        dmaTiles.push_back({tile, coreChannels});
+        switchTiles.push_back({tile, coreSwitch[clearsSlots(col, row)]});
+      } else if (targetModel.isMemTile(col, row)) {
+        memTiles.push_back(tile);
+        dmaTiles.push_back({tile, memChannels});
+        switchTiles.push_back({tile, memSwitch[clearsSlots(col, row)]});
+      } else if (targetModel.isShimNOCTile(col, row)) {
+        // Only NoC shim tiles: the register layout of a PL shim tile may
+        // differ, and a write to an undefined offset is a slave error.
+        shimTiles.push_back(tile);
+        switchTiles.push_back({tile, shimSwitch[clearsSlots(col, row)]});
+      }
+    }
+  }
+  auto forEachChannel = [&](DmaChannels channels, auto fn) -> LogicalResult {
+    for (auto [dir, count] : {std::pair{DMA_S2MM, channels.s2mm},
+                              std::pair{DMA_MM2S, channels.mm2s}})
+      for (int ch = 0; ch < count; ch++)
+        if (failed(fn(static_cast<u8>(ch), dir)))
+          return failure();
+    return success();
+  };
+  // Writing a channel's default descriptor clears its Reset field and returns
+  // every other field of its control register, such as out-of-order mode, to
+  // its reset value (as AIERTControl::resetDmaChannels does for a teardown).
+  auto writeDefaultChannel = [&](XAie_LocType tile, u8 ch,
+                                 XAie_DmaDirection dir) -> LogicalResult {
+    XAie_DmaChannelDesc defaults;
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_DmaChannelDescInit, &aiert->devInst,
+                            &defaults, tile);
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_DmaWriteChannel, &aiert->devInst,
+                            &defaults, tile, ch, dir);
+    return success();
+  };
+
+  // Hold every core in reset with its enable clear.
+  for (XAie_LocType tile : coreTiles) {
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_CoreReset, &aiert->devInst, tile);
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_CoreDisable, &aiert->devInst, tile);
+  }
+  // Read each Core_Control back, so the core resets have reached the
+  // array before any channel is reset.
+  for (XAie_LocType tile : coreTiles)
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_MaskPoll, &aiert->devInst,
+                            targetModel.getTileAddress(tile.Col, tile.Row) +
+                                coreCtl->offset,
+                            corePollMask, *coreAssert, kResetPollTimeoutUs);
+  // Clear every stream switch in the partition, one block set per run of
+  // consecutive registers. The configuration reinstalls this device's routes
+  // (control-packet overlay included) in configureSwitches. Stream data left
+  // in switch FIFOs is not removed: the outgoing design must have drained its
+  // streams.
+  for (auto [tile, runs] : switchTiles)
+    for (const SwitchRun &run : runs)
+      TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_BlockSet32, &aiert->devInst,
+                              targetModel.getTileAddress(tile.Col, tile.Row) +
+                                  run.offset,
+                              0, run.words);
+  // Assert the reset of every core-tile and memtile data channel, and only
+  // then release them, writing each channel's default mode.
+  for (auto [entryTile, channels] : dmaTiles) {
+    auto tile = entryTile;
+    if (failed(forEachChannel(
+            channels, [&](u8 ch, XAie_DmaDirection dir) -> LogicalResult {
+              TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_DmaChannelReset,
+                                      &aiert->devInst, tile, ch, dir,
+                                      DMA_CHANNEL_RESET);
+              return success();
+            })))
+      return failure();
+  }
+  for (auto [entryTile, channels] : dmaTiles) {
+    auto tile = entryTile;
+    if (failed(forEachChannel(
+            channels, [&](u8 ch, XAie_DmaDirection dir) -> LogicalResult {
+              return writeDefaultChannel(tile, ch, dir);
+            })))
+      return failure();
+  }
+  // Clear every memtile MM2S channel's constant pad value, which the
+  // channel descriptor does not cover.
+  for (XAie_LocType tile : memTiles)
+    for (uint32_t offset : memPadValue)
+      TRY_XAIE_API_EMIT_ERROR(
+          targetOp, XAie_Write32, &aiert->devInst,
+          targetModel.getTileAddress(tile.Col, tile.Row) + offset, 0);
+  // Shim channels have no Reset field; return their modes to default.
+  for (XAie_LocType tile : shimTiles)
+    if (failed(forEachChannel(
+            shimChannels, [&](u8 ch, XAie_DmaDirection dir) -> LogicalResult {
+              return writeDefaultChannel(tile, ch, dir);
+            })))
+      return failure();
+  // Release the cores' reset and leave them disabled; the configuration
+  // that follows enables the cores it loads.
+  for (XAie_LocType tile : coreTiles)
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_CoreUnreset, &aiert->devInst, tile);
   return success();
 }
 

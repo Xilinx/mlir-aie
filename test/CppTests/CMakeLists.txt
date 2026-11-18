@@ -25,6 +25,7 @@ add_executable(taken_bds_pools  taken_bds_pools.cpp)
 llvm_update_compile_flags(taken_bds_pools)
 target_link_libraries(taken_bds_pools PRIVATE AIETransforms AIEXUtils AIEX MLIRParser)
 add_executable(register_database  register_database.cpp)
+add_executable(stream_switch_registers_npu3 stream_switch_registers_npu3.cpp)
 add_executable(bd_register_base  bd_register_base.cpp)
 llvm_update_compile_flags(bd_register_base)
 # BdLowering (AIEXUtils) uses helpers of the AIEX dialect library.
@@ -47,6 +48,7 @@ add_test(NAME DeviceCache COMMAND device_cache)
 add_test(NAME TargetModel COMMAND target_model)
 add_test(NAME TargetModelRtti COMMAND target_model_rtti)
 add_test(NAME TargetModelNPU3 COMMAND target_model_npu3)
+add_test(NAME StreamSwitchRegistersNPU3 COMMAND stream_switch_registers_npu3)
 add_test(NAME TargetModelBdPools COMMAND target_model_bd_pools)
 add_test(NAME TargetModelBdLayoutNPU3 COMMAND target_model_bd_layout_npu3)
 add_test(NAME TargetModelDmaChannels COMMAND target_model_dma_channels)
@@ -92,7 +94,7 @@ set(EXECUTABLES target_model target_model_rtti target_model_npu3
     target_model_unknown_device target_model_tile_address
     target_model_local_bases
     dma_channel_capacity taken_bds_pools register_database device_cache
-    bd_register_base stream_dependency_aie4)
+    bd_register_base stream_dependency_aie4 stream_switch_registers_npu3)
 
 set(CPP_TEST_DEPENDS ${EXECUTABLES} bfloat16_fallback_test stack_size_analysis
     aievec_shuffle_modes stream_wait_graph)

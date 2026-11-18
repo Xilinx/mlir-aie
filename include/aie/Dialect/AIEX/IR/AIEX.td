@@ -1536,6 +1536,9 @@ def AIE_NpuWriteConfigOp
     adds. A `write_teardown` may stand in for the reset, and a skipped reset is
     fine if every configuration since that PDI was loaded is torn down.
 
+    An `aiex.npu.write_reset` may stand in for that load. On AIE4, where
+    loading a PDI does not reset the array, it must.
+
     Example:
     ```
       aiex.npu.load_pdi {device_ref = @empty_0}
@@ -1545,6 +1548,32 @@ def AIE_NpuWriteConfigOp
   let arguments = (ins FlatSymbolRefAttr:$device_ref);
   let assemblyFormat = [{ $device_ref attr-dict }];
   let hasVerifier = 1;
+}
+
+def AIE_NpuWriteResetOp
+    : AIEX_Op<"npu.write_reset", [HasParent<"AIE::RuntimeSequenceOp">]> {
+  let summary = "Reset the array before the configuration written after it";
+  let description = [{
+    Resets the array, as the `aiex.npu.write_config` that follows it needs.
+    `aie-expand-load-pdi` places one before each configuration it writes in
+    line, where it would otherwise place the `load_pdi` of an empty device.
+
+    On AIE4, where loading a PDI does not reset the array, the op stays and is
+    written as the reset of the partition of the device that holds the
+    sequence: every core is held in reset and left disabled, every stream
+    switch is cleared, every core-tile and memtile DMA channel is reset, the
+    memtile constant pad values are cleared and the shim data channels return
+    to their default modes. On other targets `aie-expand-load-pdi` lowers it
+    to the `load_pdi` of an empty device, alternating between two empty
+    devices so that no load is skipped, and nothing else writes it.
+
+    Example:
+    ```
+      aiex.npu.write_reset
+      aiex.npu.write_config @dev
+    ```
+  }];
+  let assemblyFormat = [{ attr-dict }];
 }
 
 def AIE_NpuWriteTeardownOp

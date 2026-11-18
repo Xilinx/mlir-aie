@@ -920,6 +920,14 @@ def AIEExpandLoadPdi : Pass<"aie-expand-load-pdi", "mlir::ModuleOp"> {
     configuration and its first when the host runs it again. Every load_pdi
     resets the array unless the firmware skips it as the PDI it loaded last;
     under `teardown`, an expanded load resets it only through its preload.
+
+    On AIE4, loading a PDI does not reset the array, so the reset is an
+    `aiex.npu.write_reset` instead of the load of an empty device: no empty
+    device is created and no trailing reset is appended. The expansion to
+    control packets is refused there, since control packets cannot carry the
+    reset. A device holding a `cert.preempt` cannot have its loads expanded on
+    AIE4: restoring a preempted command replays the section the uC loaded last,
+    not configuration written in line.
   }];
 
   let constructor = "xilinx::AIEX::createAIEExpandLoadPdiPass()";

@@ -1129,15 +1129,40 @@ LogicalResult xilinx::AIE::generateAndInsertTeardownOps(
   return insertCoreLockDrain(builder, device, blockwriteData, outputType);
 }
 
+LogicalResult xilinx::AIE::generateAndInsertPartitionResetOps(
+    OpBuilder &builder, xilinx::AIE::DeviceOp device,
+    AIEX::BlockwriteData &blockwriteData,
+    AIE::AIEToConfigurationOutputType outputType, Operation *incoming) {
+  const AIETargetModel &targetModel =
+      (const AIETargetModel &)device.getTargetModel();
+  // Checked before an AIERTControl is made: it cannot be made for every
+  // target.
+  if (!isa<AIE4TargetModel>(targetModel))
+    return device.emitOpError(
+        "the partition reset is only written as registers on AIE4; elsewhere "
+        "aie-expand-load-pdi lowers aiex.npu.write_reset to the load of an "
+        "empty device");
+
+  AIERTControl ctl(targetModel);
+  if (failed(ctl.setIOBackend(/*aieSim=*/false, /*xaieDebug=*/false)))
+    return failure();
+  ctl.startTransaction();
+  if (failed(
+          ctl.addPartitionReset(device, dyn_cast_or_null<DeviceOp>(incoming))))
+    return failure();
+  return insertRecordedTransaction(ctl, builder, outputType, blockwriteData);
+}
+
 LogicalResult
 xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
                              AIE::AIEToConfigurationOutputType outputType) {
   bool ctrlPkt = outputType == AIE::AIEToConfigurationOutputType::ControlPacket;
-  // Indexed by whether the site is a teardown.
-  std::array<llvm::DenseMap<DeviceOp, AIEX::BlockwriteData>, 2> blockwriteData;
+  // Indexed by what the site writes: a configuration, a teardown or a reset.
+  enum Kind { Config, Teardown, Reset };
+  std::array<llvm::DenseMap<DeviceOp, AIEX::BlockwriteData>, 3> blockwriteData;
   std::array<llvm::DenseMap<std::pair<Operation *, Operation *>,
                             std::unique_ptr<Block>>,
-             2>
+             3>
       configs;
   struct ConstantPool {
     Operation *last = nullptr;
@@ -1148,25 +1173,37 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
     auto device = at->getParentOfType<DeviceOp>();
     if (!device)
       return at->emitError("expected to be nested under an aie.device op");
-    bool teardown = isa<AIEX::NpuWriteTeardownOp>(at);
-    std::unique_ptr<Block> &config = configs[teardown][{configured, device}];
+    Kind kind = isa<AIEX::NpuWriteTeardownOp>(at) ? Teardown
+                : isa<AIEX::NpuWriteResetOp>(at)  ? Reset
+                                                  : Config;
+    std::unique_ptr<Block> &config = configs[kind][{configured, device}];
     if (!config) {
+      static constexpr const char *prefixes[] = {"loadpdi_", "teardown_",
+                                                 "reset_"};
       AIEX::BlockwriteData &payloads =
-          blockwriteData[teardown]
-              .try_emplace(device, device, teardown ? "teardown_" : "loadpdi_")
+          blockwriteData[kind]
+              .try_emplace(device, device, prefixes[kind])
               .first->second;
       auto generated = std::make_unique<Block>();
       OpBuilder configBuilder(at->getContext());
       configBuilder.setInsertionPointToEnd(generated.get());
-      if (teardown ? failed(generateAndInsertTeardownOps(
-                         configBuilder, configured, payloads, outputType))
-                   : failed(generateAndInsertConfigOps(
-                         configBuilder, configured, payloads,
-                         /*clElfDir=*/"", outputType,
-                         /*skipCtrlPktOverlay=*/ctrlPkt)))
-        return at->emitError(teardown ? "Failed to generate teardown operations"
-                                      : "Failed to generate configuration "
-                                        "operations");
+      LogicalResult result =
+          kind == Teardown
+              ? generateAndInsertTeardownOps(configBuilder, configured,
+                                             payloads, outputType)
+          : kind == Reset
+              ? generateAndInsertPartitionResetOps(configBuilder, configured,
+                                                   payloads, outputType)
+              : generateAndInsertConfigOps(configBuilder, configured, payloads,
+                                           /*clElfDir=*/"", outputType,
+                                           /*skipCtrlPktOverlay=*/ctrlPkt);
+      if (failed(result))
+        return at->emitError(kind == Teardown ? "Failed to generate teardown "
+                                                "operations"
+                             : kind == Reset  ? "Failed to generate reset "
+                                                "operations"
+                                              : "Failed to generate "
+                                                "configuration operations");
       config = std::move(generated);
     }
     auto seq = at->getParentOfType<RuntimeSequenceOp>();
@@ -1202,6 +1239,11 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
 LogicalResult xilinx::AIE::inlineWriteConfigs(ModuleOp module) {
   SmallVector<std::pair<Operation *, DeviceOp>> sites;
   WalkResult walk = module.walk([&](Operation *write) {
+    // A reset writes the partition of the device that holds the sequence.
+    if (isa<AIEX::NpuWriteResetOp>(write)) {
+      sites.emplace_back(write, write->getParentOfType<DeviceOp>());
+      return WalkResult::advance();
+    }
     FlatSymbolRefAttr ref;
     if (auto config = dyn_cast<AIEX::NpuWriteConfigOp>(write))
       ref = config.getDeviceRefAttr();

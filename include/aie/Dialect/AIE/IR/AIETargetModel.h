@@ -885,6 +885,13 @@ public:
 
   bool isOrdinaryWriteAddress(TileID tile, uint32_t offset) const;
 
+  /// The registers that configure `tile`'s stream switches, sorted by offset:
+  /// every `Stream_Switch_*` register (port configuration, packet slots,
+  /// deterministic merge; on AIE4 both the data switch and the 32-bit switch),
+  /// excluding parity and event port selection. Empty if the target has no
+  /// register database.
+  std::vector<const RegisterInfo *> getStreamSwitchRegisters(TileID tile) const;
+
   /// Lookup event number by name and tile.
   /// Return Event number if found, nullopt otherwise
   std::optional<uint32_t> lookupEvent(llvm::StringRef name, TileID tile,

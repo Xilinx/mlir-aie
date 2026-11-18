@@ -109,6 +109,24 @@ bool AIETargetModel::isOrdinaryWriteAddress(TileID tile,
           (name == "Mux_Config" || name == "Demux_Config"));
 }
 
+std::vector<const RegisterInfo *>
+AIETargetModel::getStreamSwitchRegisters(TileID tile) const {
+  const auto *db = getRegisterDatabase();
+  if (!db)
+    return {};
+  std::vector<const RegisterInfo *> regs =
+      db->getRegistersInModule(getModuleForTile(*this, tile, /*isMem=*/false));
+  // Selected by name: the AIE4 database has no access types. Names are matched
+  // case-insensitively, as register lookups are.
+  llvm::erase_if(regs, [](const RegisterInfo *reg) {
+    StringRef name = reg->name;
+    return !name.starts_with_insensitive("Stream_Switch_") ||
+           name.contains_insensitive("Parity") ||
+           name.contains_insensitive("Event_Port_Selection");
+  });
+  return regs;
+}
+
 std::optional<uint32_t> AIETargetModel::lookupEvent(llvm::StringRef name,
                                                     TileID tile,
                                                     bool isMem) const {

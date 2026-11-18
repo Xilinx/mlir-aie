@@ -2744,13 +2744,13 @@ LogicalResult AIEX::NpuLoadPdiOp::canonicalize(AIEX::NpuLoadPdiOp op,
 
 static bool writesConfig(Operation *op) {
   return isa<AIEX::NpuLoadPdiOp, AIEX::NpuWriteConfigOp,
-             AIEX::NpuWriteTeardownOp>(op);
+             AIEX::NpuWriteTeardownOp, AIEX::NpuWriteResetOp>(op);
 }
 
-// Visits the load_pdi, write_config and write_teardown ops before `op` in its
-// block, nearest first, then those after it from the block's end, as the host
-// runs the sequence again on each dispatch, then `op` itself. Returns the first
-// for which `visit` returns true.
+// Visits the load_pdi, write_config, write_teardown and write_reset ops before
+// `op` in its block, nearest first, then those after it from the block's end,
+// as the host runs the sequence again on each dispatch, then `op` itself.
+// Returns the first for which `visit` returns true.
 static Operation *findConfigOpBefore(Operation *op,
                                      function_ref<bool(Operation *)> visit) {
   for (Operation *prev = op->getPrevNode(); prev; prev = prev->getPrevNode())
@@ -2765,12 +2765,23 @@ static Operation *findConfigOpBefore(Operation *op,
   return visit(op) ? op : nullptr;
 }
 
-// The load_pdi that resets the array for `op`, or the write_teardown that
-// leaves it so, or null.
+// On AIE4 loading a PDI does not reset the array: a write_config follows a
+// write_reset instead.
+static bool inAie4Device(Operation *op) {
+  auto device = op->getParentOfType<AIE::DeviceOp>();
+  return device && isa<AIE::AIE4TargetModel>(device.getTargetModel());
+}
+
+// The write_reset or (except on AIE4) load_pdi that resets the array for `op`,
+// or the write_teardown that leaves it so, or null.
 static Operation *precedingReset(Operation *op) {
+  bool aie4 = inAie4Device(op);
   return findConfigOpBefore(op, [&](Operation *prev) {
-    return prev != op &&
-           isa<AIEX::NpuLoadPdiOp, AIEX::NpuWriteTeardownOp>(prev);
+    if (prev == op)
+      return false;
+    if (isa<AIEX::NpuWriteTeardownOp, AIEX::NpuWriteResetOp>(prev))
+      return true;
+    return !aie4 && isa<AIEX::NpuLoadPdiOp>(prev);
   });
 }
 
@@ -2783,7 +2794,9 @@ bool AIEX::NpuLoadPdiOp::loadsSamePdi(NpuLoadPdiOp other) {
 LogicalResult AIEX::NpuWriteConfigOp::verify() {
   Operation *found = precedingReset(*this);
   if (!found)
-    return emitOpError("must follow the load_pdi that resets the array");
+    return emitOpError(inAie4Device(*this)
+                           ? "must follow the write_reset that resets the array"
+                           : "must follow the load_pdi that resets the array");
   auto reset = dyn_cast<AIEX::NpuLoadPdiOp>(found);
   if (!reset)
     return success();
@@ -2827,6 +2840,8 @@ AIEX::NpuWriteConfigOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   if (!isa_and_present<AIE::DeviceOp>(
           symbolTable.lookupSymbolIn(scope, getDeviceRefAttr())))
     return emitOpError() << getDeviceRefAttr() << " is not a device";
+  if (inAie4Device(*this))
+    return success();
   auto reset = dyn_cast_or_null<AIEX::NpuLoadPdiOp>(precedingReset(*this));
   FlatSymbolRefAttr resetRef = reset ? reset.getDeviceRefAttr() : nullptr;
   auto empty = resetRef ? dyn_cast_or_null<AIE::DeviceOp>(
