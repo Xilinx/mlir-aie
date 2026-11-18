@@ -34,6 +34,10 @@ add_executable(stream_wait_graph stream_wait_graph.cpp)
 llvm_update_compile_flags(stream_wait_graph)
 target_link_libraries(stream_wait_graph PRIVATE AIETransforms MLIRParser)
 add_test(NAME StreamWaitGraph COMMAND stream_wait_graph)
+add_executable(stream_dependency_aie4 stream_dependency_aie4.cpp)
+llvm_update_compile_flags(stream_dependency_aie4)
+target_link_libraries(stream_dependency_aie4 PRIVATE AIETransforms AIEX MLIRParser)
+add_test(NAME StreamDependencyAie4 COMMAND stream_dependency_aie4)
 # aiecc's headers define cl::opt globals, whose typeinfo must match LLVM's
 # RTTI setting; take aiecc's compile flags so rtti=OFF builds link.
 llvm_update_compile_flags(device_cache)
@@ -88,7 +92,7 @@ set(EXECUTABLES target_model target_model_rtti target_model_npu3
     target_model_unknown_device target_model_tile_address
     target_model_local_bases
     dma_channel_capacity taken_bds_pools register_database device_cache
-    bd_register_base)
+    bd_register_base stream_dependency_aie4)
 
 set(CPP_TEST_DEPENDS ${EXECUTABLES} bfloat16_fallback_test stack_size_analysis
     aievec_shuffle_modes stream_wait_graph)
