@@ -3528,6 +3528,52 @@ void AIEPathfinderPass::runOnOperation() {
       if (!tile || !sw)
         continue;
       Location loc = tile.getLoc();
+      const AIETargetModel &targetModel = d.getTargetModel();
+      auto inputs = [&](TileID at, WireBundle bundle) {
+        return targetModel.getNumSourceSwitchboxConnections(at.col, at.row,
+                                                            bundle);
+      };
+      auto outputs = [&](TileID at, WireBundle bundle) {
+        return targetModel.getNumDestSwitchboxConnections(at.col, at.row,
+                                                          bundle);
+      };
+      // A tile with Switch512 ports also has 32-bit and control links to its
+      // neighbours, and its endpoints, shim DMA included, attach to the
+      // switches directly.
+      if (outputs({col, row}, WireBundle::Switch512) ||
+          inputs({col, row}, WireBundle::Switch512)) {
+        // A wire stands for both directions of an adjacency; emit it where
+        // either direction has a driving and a receiving port.
+        auto link = [&](SwitchboxOp a, WireBundle out, SwitchboxOp b,
+                        WireBundle in) {
+          TileID from = a.getTileOp().getTileID();
+          TileID to = b.getTileOp().getTileID();
+          if ((outputs(from, out) && inputs(to, in)) ||
+              (outputs(to, in) && inputs(from, out)))
+            wire(loc, a, out, b, in);
+        };
+        link(sw, WireBundle::Switch512, sw, WireBundle::Switch32);
+        if (col > 0)
+          if (SwitchboxOp west = analyzer.lookupSwitchbox({col - 1, row})) {
+            link(west, WireBundle::East, sw, WireBundle::West);
+            link(west, WireBundle::East32, sw, WireBundle::West32);
+          }
+        if (row > 0)
+          if (SwitchboxOp south = analyzer.lookupSwitchbox({col, row - 1})) {
+            link(south, WireBundle::North, sw, WireBundle::South);
+            link(south, WireBundle::North32, sw, WireBundle::South32);
+            link(south, WireBundle::NorthControl, sw, WireBundle::SouthControl);
+          }
+        for (WireBundle bundle :
+             {WireBundle::Core, WireBundle::DMA, WireBundle::DMAControl,
+              WireBundle::DMATrace, WireBundle::Control32,
+              WireBundle::Controller32, WireBundle::TileControl,
+              WireBundle::Trace, WireBundle::Trace32, WireBundle::PLIO,
+              WireBundle::PLIO32, WireBundle::NOC})
+          if (inputs({col, row}, bundle) || outputs({col, row}, bundle))
+            wire(loc, tile, bundle, sw, bundle);
+        continue;
+      }
       // connections east-west between stream switches
       if (col > 0)
         if (SwitchboxOp westsw = analyzer.lookupSwitchbox({col - 1, row}))
