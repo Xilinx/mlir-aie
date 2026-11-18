@@ -588,6 +588,44 @@ struct AIE4ReduceOpConversion : ConvertOpToLLVMPattern<aievec::AIE4ReduceOp> {
   }
 };
 
+// The intrinsic takes and returns vector<16xi32> for every mode, so other
+// element types are bitcast. Single-operand modes ignore the second source;
+// it is passed `lhs`.
+xllvm::AIE4ShuffleMode convertAIE4ShuffleMode(aievec::AIE4ShuffleMode mode) {
+  switch (mode) {
+  case aievec::AIE4ShuffleMode::T32_4X4:
+    return xllvm::AIE4ShuffleMode::T32_4X4;
+  case aievec::AIE4ShuffleMode::T8_8X8:
+    return xllvm::AIE4ShuffleMode::T8_8X8;
+  case aievec::AIE4ShuffleMode::T32_2X16_LO:
+    return xllvm::AIE4ShuffleMode::T32_2X16_LO;
+  case aievec::AIE4ShuffleMode::T32_2X16_HI:
+    return xllvm::AIE4ShuffleMode::T32_2X16_HI;
+  }
+  llvm_unreachable("unhandled aievec::AIE4ShuffleMode");
+}
+
+struct AIE4ShuffleOpConversion : ConvertOpToLLVMPattern<aievec::AIE4ShuffleOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4ShuffleOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    Type i32x16Ty = VectorType::get({16}, rewriter.getI32Type());
+    Value lhs = bitcastIfNeeded(rewriter, loc, adaptor.getLhs(), i32x16Ty);
+    Value rhs = adaptor.getRhs()
+                    ? bitcastIfNeeded(rewriter, loc, adaptor.getRhs(), i32x16Ty)
+                    : lhs;
+    Value shuffled =
+        xllvm::ShuffleAIE4IntrOp::create(rewriter, loc, i32x16Ty, lhs, rhs,
+                                         convertAIE4ShuffleMode(op.getMode()));
+    rewriter.replaceOp(
+        op, bitcastIfNeeded(rewriter, loc, shuffled, op.getResult().getType()));
+    return success();
+  }
+};
+
 } // namespace
 
 void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
@@ -600,7 +638,7 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
                AIE4ConvF32BF16OpConversion, AIE4ConvF32I32OpConversion,
                AIE4MinMaxOpConversion, AIE4CmpOpConversion, AIE4SelOpConversion,
                AIE4FMinMaxOpConversion, AIE4FCmpOpConversion,
-               AIE4ReduceOpConversion>(converter);
+               AIE4ReduceOpConversion, AIE4ShuffleOpConversion>(converter);
 }
 
 } // namespace xilinx::aievec

@@ -6664,6 +6664,117 @@ struct LowerAIE4VectorReductionOp : OpConversionPattern<vector::ReductionOp> {
   }
 };
 
+//===----------------------------------------------------------------------===//
+// Shuffle / transpose
+//===----------------------------------------------------------------------===//
+
+// Flatten square transposes to one 512-bit vector, then restore the shape.
+struct LowerVectorTransposeOpToAIE4ShuffleOpPattern
+    : OpConversionPattern<vector::TransposeOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  static std::optional<aievec::AIE4ShuffleMode>
+  matchMode(vector::TransposeOp transpOp) {
+    auto resTy = transpOp.getResultVectorType();
+    auto resShape = resTy.getShape();
+    if (resTy.isScalable() || resShape.size() != 2)
+      return std::nullopt;
+
+    Type elemTy = resTy.getElementType();
+    if (!elemTy.isSignlessInteger(8) && !elemTy.isSignlessInteger(32) &&
+        !elemTy.isF32())
+      return std::nullopt;
+
+    auto elemTyBitWidth = resTy.getElementTypeBitWidth();
+    auto vBitWidth = resShape[0] * resShape[1] * elemTyBitWidth;
+    if (vBitWidth != 512)
+      return std::nullopt;
+
+    ArrayRef<int64_t> perm = transpOp.getPermutation();
+    if (perm.size() != 2 || perm[0] != 1 || perm[1] != 0)
+      return std::nullopt;
+    if (resShape[0] != resShape[1])
+      return std::nullopt;
+
+    if (elemTyBitWidth == 32 && resShape[0] == 4)
+      return aievec::AIE4ShuffleMode::T32_4X4;
+    if (elemTyBitWidth == 8 && resShape[0] == 8)
+      return aievec::AIE4ShuffleMode::T8_8X8;
+    return std::nullopt;
+  }
+
+  LogicalResult
+  matchAndRewrite(vector::TransposeOp transpOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto modeOr = matchMode(transpOp);
+    if (!modeOr)
+      return failure();
+
+    auto resTy = transpOp.getResultVectorType();
+    auto elemTyBitWidth = resTy.getElementTypeBitWidth();
+    auto loc = transpOp.getLoc();
+    auto flatVecTy =
+        VectorType::get({512 / elemTyBitWidth}, resTy.getElementType());
+    auto flatInput = vector::ShapeCastOp::create(rewriter, loc, flatVecTy,
+                                                 adaptor.getVector());
+    auto shuffOp = aievec::AIE4ShuffleOp::create(
+        rewriter, loc, flatVecTy, flatInput, /*rhs=*/nullptr, *modeOr);
+    rewriter.replaceOpWithNewOp<vector::ShapeCastOp>(transpOp, resTy, shuffOp);
+    return success();
+  }
+};
+
+// Match interleaves of lanes 0-7 (lo) or 8-15 (hi) of two 16-lane i32
+// vectors. The mask alternates v1[base+i] and v2[base+i] for i in [0, 8).
+struct LowerVectorShuffleOpToAIE4ShuffleOpPattern
+    : OpConversionPattern<vector::ShuffleOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  static SmallVector<int64_t, 16> interleaveMask(int64_t base) {
+    SmallVector<int64_t, 16> m;
+    for (int64_t i = 0; i < 8; ++i) {
+      m.push_back(base + i);
+      m.push_back(base + i + 16);
+    }
+    return m;
+  }
+
+  static std::optional<aievec::AIE4ShuffleMode>
+  matchMode(vector::ShuffleOp shuffleOp) {
+    auto v1Ty = dyn_cast<VectorType>(shuffleOp.getV1().getType());
+    auto v2Ty = dyn_cast<VectorType>(shuffleOp.getV2().getType());
+    if (!v1Ty || !v2Ty || v1Ty.isScalable() || v2Ty.isScalable() ||
+        v1Ty.getRank() != 1 || v2Ty.getRank() != 1)
+      return std::nullopt;
+    if (v1Ty.getShape()[0] != 16 || v2Ty.getShape()[0] != 16 ||
+        !v1Ty.getElementType().isSignlessInteger(32) ||
+        !v2Ty.getElementType().isSignlessInteger(32))
+      return std::nullopt;
+
+    ArrayRef<int64_t> mask = shuffleOp.getMask();
+    if (mask.size() != 16)
+      return std::nullopt;
+
+    if (mask == ArrayRef<int64_t>(interleaveMask(0)))
+      return aievec::AIE4ShuffleMode::T32_2X16_LO;
+    if (mask == ArrayRef<int64_t>(interleaveMask(8)))
+      return aievec::AIE4ShuffleMode::T32_2X16_HI;
+    return std::nullopt;
+  }
+
+  LogicalResult
+  matchAndRewrite(vector::ShuffleOp shuffleOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto modeOr = matchMode(shuffleOp);
+    if (!modeOr)
+      return failure();
+    rewriter.replaceOpWithNewOp<aievec::AIE4ShuffleOp>(
+        shuffleOp, cast<VectorType>(shuffleOp.getV1().getType()),
+        adaptor.getV1(), adaptor.getV2(), *modeOr);
+    return success();
+  }
+};
+
 static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
                                                bool flushSubnormals) {
   patterns.add<
@@ -6678,7 +6789,9 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
                LowerAIE4MinUIOp, LowerAIE4MaxUIOp, LowerAIE4CmpIOp,
                LowerAIE4SelectOp, LowerAIE4MinimumFOp, LowerAIE4MaximumFOp,
                LowerAIE4MinNumFOp, LowerAIE4MaxNumFOp, LowerAIE4CmpFOp,
-               LowerAIE4MaskExtractOp, LowerAIE4VectorReductionOp>(
+               LowerAIE4MaskExtractOp, LowerAIE4VectorReductionOp,
+               LowerVectorTransposeOpToAIE4ShuffleOpPattern,
+               LowerVectorShuffleOpToAIE4ShuffleOpPattern>(
       patterns.getContext());
 }
 
@@ -6764,6 +6877,14 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
 
   target.addDynamicallyLegalOp<vector::ReductionOp>(
       [](vector::ReductionOp op) { return !matchAIE4Reduction(op); });
+
+  target.addLegalOp<vector::ShapeCastOp>();
+  target.addDynamicallyLegalOp<vector::TransposeOp>([](vector::TransposeOp op) {
+    return !LowerVectorTransposeOpToAIE4ShuffleOpPattern::matchMode(op);
+  });
+  target.addDynamicallyLegalOp<vector::ShuffleOp>([](vector::ShuffleOp op) {
+    return !LowerVectorShuffleOpToAIE4ShuffleOpPattern::matchMode(op);
+  });
 }
 
 // The lane counts at which the AIE2P lowering of `op` takes one op, smallest
