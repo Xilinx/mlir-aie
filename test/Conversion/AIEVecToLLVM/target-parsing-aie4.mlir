@@ -48,3 +48,14 @@ func.func @no_aievec(%a : vector<4xf32>, %b : vector<4xf32>) -> vector<4xf32> {
   %0 = arith.divf %a, %b : vector<4xf32>
   return %0 : vector<4xf32>
 }
+
+// -----
+
+// AIE4 XLLVM intrinsic ops are already lowered, and are kept.
+// CHECK-LABEL: func.func @xllvm
+// CHECK-NEXT: "xllvm.intr.aie4.add.reduce.FP1024"
+// CHECK-NEXT: return
+func.func @xllvm(%a : vector<32xf32>) -> f32 {
+  %0 = "xllvm.intr.aie4.add.reduce.FP1024"(%a) : (vector<32xf32>) -> f32
+  return %0 : f32
+}
