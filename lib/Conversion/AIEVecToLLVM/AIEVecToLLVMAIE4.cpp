@@ -147,6 +147,81 @@ struct AIE4MscEwiseBf16F32OpConversion
   }
 };
 
+// The shift and sign become trailing i32 arguments.
+struct AIE4SRSI32I16OpConversion
+    : ConvertOpToLLVMPattern<aievec::AIE4SRSI32I16Op> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4SRSI32I16Op op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<xllvm::I512V32Acc32SrsAIE4IntrOp>(
+        op, op.getResult().getType(), adaptor.getSource(), op.getShift(),
+        op.getIsSigned() ? xllvm::AIE4SRSSign::Signed
+                         : xllvm::AIE4SRSSign::Unsigned);
+    return success();
+  }
+};
+
+struct AIE4UPSI16I32OpConversion
+    : ConvertOpToLLVMPattern<aievec::AIE4UPSI16I32Op> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4UPSI16I32Op op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<xllvm::Acc32V32I512UpsAIE4IntrOp>(
+        op, op.getResult().getType(), adaptor.getSource(), op.getShift(),
+        op.getIsSigned() ? xllvm::AIE4UPSSign::Signed
+                         : xllvm::AIE4UPSSign::Unsigned);
+    return success();
+  }
+};
+
+struct AIE4ConvBF16F32OpConversion
+    : ConvertOpToLLVMPattern<aievec::AIE4ConvBF16F32Op> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4ConvBF16F32Op op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<xllvm::V32Bf16ToV32AccFloatAIE4IntrOp>(
+        op, op.getResult().getType(), adaptor.getSource());
+    return success();
+  }
+};
+
+struct AIE4ConvF32BF16OpConversion
+    : ConvertOpToLLVMPattern<aievec::AIE4ConvF32BF16Op> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4ConvF32BF16Op op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<xllvm::V32AccFloatToV32Bfloat16AIE4IntrOp>(
+        op, op.getResult().getType(), adaptor.getSource());
+    return success();
+  }
+};
+
+// aievec.aie4.conv_f32_i32 -> llvm.aie4.v32float.to.v32int32, with no scaling.
+// The rounding mode is not set here: Peano fuses a conversion that feeds a
+// store into vst.conv and drops adjacent control-register writes.
+struct AIE4ConvF32I32OpConversion
+    : ConvertOpToLLVMPattern<aievec::AIE4ConvF32I32Op> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4ConvF32I32Op op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<xllvm::V32FloatToV32Int32AIE4IntrOp>(
+        op, op.getResult().getType(), adaptor.getSource(), /*scale=*/0,
+        op.getIsSigned() ? xllvm::AIE4SRSSign::Signed
+                         : xllvm::AIE4SRSSign::Unsigned);
+    return success();
+  }
+};
+
 } // namespace
 
 void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
@@ -154,7 +229,10 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
   patterns.add<AIE4MulEwiseF32OpConversion, AIE4MacEwiseI16I32OpConversion,
                AIE4MacEwiseF32OpConversion, AIE4MscEwiseF32OpConversion,
                AIE4MulEwiseBf16F32OpConversion, AIE4MacEwiseBf16F32OpConversion,
-               AIE4MscEwiseBf16F32OpConversion>(converter);
+               AIE4MscEwiseBf16F32OpConversion, AIE4SRSI32I16OpConversion,
+               AIE4UPSI16I32OpConversion, AIE4ConvBF16F32OpConversion,
+               AIE4ConvF32BF16OpConversion, AIE4ConvF32I32OpConversion>(
+      converter);
 }
 
 } // namespace xilinx::aievec

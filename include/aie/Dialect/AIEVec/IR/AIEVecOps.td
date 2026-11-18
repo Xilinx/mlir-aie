@@ -209,6 +209,127 @@ def AIEVec_AIE4MscEwiseBf16F32Op
   let hasVerifier = 0;
 }
 
+//===----------------------------------------------------------------------===//
+// AIE4 SRS, UPS and conversions
+//===----------------------------------------------------------------------===//
+
+def AIEVec_AIE4CRRndRes : Resource<"::xilinx::xllvm::AIE4CRRndResource">;
+def AIEVec_AIE4CRSatRes : Resource<"::xilinx::xllvm::AIE4CRSatResource">;
+def AIEVec_AIE4SRSStatusRes
+    : Resource<"::xilinx::xllvm::AIE4SRSStatusResource">;
+
+def AIEVec_AIE4SRSI32I16Op
+    : AIEVec_Op<"aie4.srs_i32_i16",
+                [MemoryEffects<[MemRead<AIEVec_AIE4CRRndRes>,
+                                MemRead<AIEVec_AIE4CRSatRes>,
+                                MemWrite<AIEVec_AIE4SRSStatusRes>]>]>,
+      Arguments<(
+          ins FixedVectorOfRankAndLengthAndType<[1], [32], [I32]>:$source,
+          ConfinedAttr<I32Attr, [IntMinValue<0>, IntMaxValue<31>]>:$shift,
+          DefaultValuedAttr<BoolAttr, "true">:$isSigned)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [I16]>:$result)> {
+  let summary = "AIE4 shift-round-saturate: i32 accumulator -> i16 vector";
+  let description = [{
+    Narrows a `vector<32xi32>` accumulator to `vector<32xi16>` with the AIE4
+    SRS instruction. Each lane is shifted right by `$shift` (0..31), rounded
+    by `crRnd`, then saturated or truncated by `crSat` into the signed
+    (`$isSigned`, the default) or unsigned output range.
+
+    The op reads the rounding and saturation modes and writes the SRS
+    overflow status; it does not establish or restore the modes. Callers must
+    arrange the modes their computation needs. For that reason no pattern
+    fuses `arith.shrsi` and `arith.trunci` into this op.
+
+    Lowers to `llvm.aie4.I512.v32.acc32.srs`.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4UPSI16I32Op
+    : AIEVec_Op<"aie4.ups_i16_i32", []>,
+      Arguments<(
+          ins FixedVectorOfRankAndLengthAndType<[1], [32], [I16]>:$source,
+          ConfinedAttr<I32Attr, [IntMinValue<0>, IntMaxValue<31>]>:$shift,
+          DefaultValuedAttr<BoolAttr, "true">:$isSigned)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [I32]>:$result)> {
+  let summary = "AIE4 up-shift: i16 vector -> i32 accumulator";
+  let description = [{
+    Sign- or zero-extends `vector<32xi16>` to `vector<32xi32>`, then shifts
+    left by `$shift`. Reads `crSat`, `crUPSMode`, and the selected
+    `upsSign0`/`upsSign1` field, and updates `srUPS_of`. It declares no
+    memory effects, so MLIR treats it conservatively.
+
+    Widening with a zero shift is exact under the ABI signedness modes, and
+    is used for `arith.extsi`/`arith.extui`. A nonzero shift can overflow;
+    whether it wraps or saturates depends on the ambient modes. Lowers to
+    `vups.2x` or the load-fused `vlda.ups.2x`.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4ConvBF16F32Op
+    : AIEVec_Op<"aie4.conv_bf16_f32", [Pure]>,
+      Arguments<(
+          ins FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$source)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$result)> {
+  let summary = "AIE4 widen bf16 vector -> f32 accumulator, exact";
+  let description = [{
+    Exactly widens `vector<32xbf16>` to `vector<32xf32>` without reading or
+    updating control registers. Lowers to `vconv.fp32.bf16` or the
+    load-fused `vlda.conv.fp32.bf16`.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4ConvF32BF16Op
+    : AIEVec_Op<"aie4.conv_f32_bf16", []>,
+      Arguments<(
+          ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$source)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$result)> {
+  let summary = "AIE4 narrow f32 accumulator -> bf16 vector, ambient rounding";
+  let description = [{
+    Narrows `vector<32xf32>` to `vector<32xbf16>` with the ambient rounding
+    and saturation modes. Reads `crRnd`, `crFPConvSat`, and `crF2FMask`, and
+    updates `srF2FFlags`. With `crRnd == 0`, rounding is toward negative
+    infinity. The op does not establish or restore these modes, and does not
+    implement the rounding contract of `arith.truncf`.
+
+    Lowers to `vconv.bf16.fp32` or the store-fused `vst.conv.bf16.fp32`.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4ConvF32I32Op
+    : AIEVec_Op<"aie4.conv_f32_i32", []>,
+      Arguments<(
+          ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$source,
+          DefaultValuedAttr<BoolAttr, "true">:$isSigned)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [I32]>:$result)> {
+  let summary = "AIE4 convert an f32 vector to an i32 vector";
+  let description = [{
+    Converts `vector<32xf32>` to `vector<32xi32>`. `$isSigned` selects the
+    signed or unsigned form of the instruction.
+
+    The discarded fraction is rounded by the ambient `crRnd`, as for
+    `aie4.conv_f32_bf16`; the op does not establish that mode. It matches
+    `arith.fptosi` and `arith.fptoui` only when `crRnd` rounds toward zero.
+    The instruction always saturates, and reads `crSat` bit 1 to choose the
+    symmetric bound, which clips the in-range -2^31.
+
+    Lowers to `llvm.aie4.v32float.to.v32int32`, one instruction for 32 lanes.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
 
 def AIEVec_SubElemOp
     : AIEVec_Op<"sub_elem", [Pure, AllTypesMatch<["lhs", "rhs", "result"]>]>,

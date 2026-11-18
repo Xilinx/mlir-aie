@@ -150,3 +150,20 @@ func.func @bf16_mac_no_contract_does_not_fuse(
   %s = arith.addf %acc, %m : vector<32xf32>
   return %s : vector<32xf32>
 }
+
+// -----
+
+// Adding two widened bf16 values must remain a plain f32 add.
+// CHECK-LABEL: func.func @f32_add_of_two_bf16_widenings_is_not_a_mac
+// CHECK: %[[A:.*]] = aievec.aie4.conv_bf16_f32 %arg0
+// CHECK: %[[B:.*]] = aievec.aie4.conv_bf16_f32 %arg1
+// CHECK: arith.addf %[[A]], %[[B]]
+// CHECK-NOT: aievec.aie4.mac_ewise_f32
+// CHECK-NOT: aievec.aie4.mac_ewise_bf16_f32
+func.func @f32_add_of_two_bf16_widenings_is_not_a_mac(
+    %a : vector<32xbf16>, %b : vector<32xbf16>) -> vector<32xf32> {
+  %ea = arith.extf %a : vector<32xbf16> to vector<32xf32>
+  %eb = arith.extf %b : vector<32xbf16> to vector<32xf32>
+  %s = arith.addf %ea, %eb fastmath<contract> : vector<32xf32>
+  return %s : vector<32xf32>
+}

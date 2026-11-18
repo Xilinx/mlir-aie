@@ -6002,13 +6002,75 @@ struct ConvertIntMacToAIE4MacPattern : OpConversionPattern<arith::AddIOp> {
   }
 };
 
+// Keep extensions used only by supported widened products, so that the
+// multiply or MAC lowering can consume them.
+static bool feedsAIE4WidenedProduct(arith::ExtSIOp extOp) {
+  Value res = extOp.getResult();
+  return !res.use_empty() && llvm::all_of(res.getUsers(), [](Operation *user) {
+    auto mulOp = dyn_cast<arith::MulIOp>(user);
+    Value a, b;
+    return mulOp && matchWidenedI16Product(mulOp.getResult(), a, b);
+  });
+}
+
+template <typename SrcOpTy>
+struct ConvertExtToAIE4UPSPattern : OpConversionPattern<SrcOpTy> {
+  using OpConversionPattern<SrcOpTy>::OpConversionPattern;
+  using OpAdaptor = typename SrcOpTy::Adaptor;
+
+  static bool matches(SrcOpTy extOp) {
+    if (!isVecOfIntN(extOp.getIn().getType(), 32, 16) ||
+        !isVecOfIntN(extOp.getOut().getType(), 32, 32))
+      return false;
+    if constexpr (std::is_same_v<SrcOpTy, arith::ExtSIOp>)
+      return !feedsAIE4WidenedProduct(extOp);
+    return true;
+  }
+
+  LogicalResult
+  matchAndRewrite(SrcOpTy extOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(extOp))
+      return failure();
+
+    constexpr bool isSigned = std::is_same_v<SrcOpTy, arith::ExtSIOp>;
+    rewriter.replaceOpWithNewOp<aievec::AIE4UPSI16I32Op>(
+        extOp, extOp.getType(), adaptor.getIn(), rewriter.getI32IntegerAttr(0),
+        rewriter.getBoolAttr(isSigned));
+    return success();
+  }
+};
+
+using ConvertExtSIToAIE4UPSPattern = ConvertExtToAIE4UPSPattern<arith::ExtSIOp>;
+using ConvertExtUIToAIE4UPSPattern = ConvertExtToAIE4UPSPattern<arith::ExtUIOp>;
+
+struct ConvertExtFToAIE4ConvPattern : OpConversionPattern<arith::ExtFOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  static bool matches(arith::ExtFOp extOp) {
+    return isVecBf16x32(extOp.getIn().getType()) &&
+           isVecF32x32(extOp.getOut().getType());
+  }
+
+  LogicalResult
+  matchAndRewrite(arith::ExtFOp extOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(extOp))
+      return failure();
+    rewriter.replaceOpWithNewOp<aievec::AIE4ConvBF16F32Op>(
+        extOp, extOp.getType(), adaptor.getIn());
+    return success();
+  }
+};
+
 static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns) {
   patterns.add<
       ConvertMulFToAIE4MulEwiseF32Pattern, ConvertMulFToAIE4MulEwiseBf16Pattern,
       ConvertMacFToAIE4MacEwiseF32Pattern, ConvertMacFToAIE4MacEwiseBf16Pattern,
       ConvertMscFToAIE4MscEwiseF32Pattern, ConvertMscFToAIE4MscEwiseBf16Pattern,
-      ConvertIntMulToAIE4MacPattern, ConvertIntMacToAIE4MacPattern>(
-      patterns.getContext());
+      ConvertIntMulToAIE4MacPattern, ConvertIntMacToAIE4MacPattern,
+      ConvertExtSIToAIE4UPSPattern, ConvertExtUIToAIE4UPSPattern,
+      ConvertExtFToAIE4ConvPattern>(patterns.getContext());
 }
 
 static void configureAIEVecV4Legalizations(ConversionTarget &target) {
@@ -6034,6 +6096,22 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target) {
       [](arith::AddFOp op) { return !matchFloatMacChain(op); });
   target.addDynamicallyLegalOp<arith::SubFOp>(
       [](arith::SubFOp op) { return !matchFloatMscChain(op); });
+
+  target.addDynamicallyLegalOp<arith::ExtSIOp>([](arith::ExtSIOp op) {
+    return !ConvertExtSIToAIE4UPSPattern::matches(op);
+  });
+  target.addDynamicallyLegalOp<arith::ExtUIOp>([](arith::ExtUIOp op) {
+    return !ConvertExtUIToAIE4UPSPattern::matches(op);
+  });
+  target.addDynamicallyLegalOp<arith::ExtFOp>([](arith::ExtFOp op) {
+    return !ConvertExtFToAIE4ConvPattern::matches(op);
+  });
+
+  // Narrowing stays arithmetic. SRS and the f32 -> bf16 conversion read the
+  // mutable rounding and saturation modes, which the source ops do not
+  // depend on; they could only be used by a lowering that establishes the
+  // modes it needs and restores the caller's.
+  target.addLegalOp<arith::ShRSIOp, arith::TruncIOp, arith::TruncFOp>();
 }
 
 // The lane counts at which the AIE2P lowering of `op` takes one op, smallest
