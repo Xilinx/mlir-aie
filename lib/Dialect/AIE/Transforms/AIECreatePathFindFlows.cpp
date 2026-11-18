@@ -1343,6 +1343,8 @@ struct PacketPlan {
   // ports it reaches, provided it alone feeds them and every packet goes to
   // all of them.
   std::map<TileID, SmallVector<Connect, 4>> circuitHops;
+  // The circuit hops that carry priority-route flows, emitted with the mark.
+  std::set<std::pair<TileID, Connect>> markedCircuitHops;
   std::map<TileID, ArbiterPlan> plans;
 };
 
@@ -1698,6 +1700,55 @@ void PacketFlowRouting::findCircuitHops() {
         for (Port p : setting.dsts)
           claimedMasters.insert({tileId, p});
       }
+  // A control DMA (DMAControl) feeds its switch by a circuit connection,
+  // whatever circuitSwitchHops says, when every packet id it sends reaches the
+  // same masters, nothing else drives them, and none is a stream endpoint: a
+  // circuit master ignores drop-header, and the in-band header must not reach
+  // an endpoint. Otherwise the port is packet-switched like any other slave.
+  for (auto &[tileId, connects] : switchboxes) {
+    std::set<Port> injecting;
+    for (const auto &[conn, flowID] : connects)
+      if (conn.src.bundle == WireBundle::DMAControl)
+        injecting.insert(conn.src);
+    for (Port slave : injecting) {
+      std::set<Port> reached;
+      std::map<int, std::set<Port>> reachedByID;
+      for (const auto &[conn, flowID] : connects)
+        if (conn.src == slave) {
+          reached.insert(conn.dst);
+          reachedByID[flowID].insert(conn.dst);
+        }
+      bool exclusive =
+          !claimedSlaves.count({tileId, slave}) &&
+          llvm::all_of(reached,
+                       [&, tileId = tileId](Port m) {
+                         return getLinkedInput(tileId, m).has_value() &&
+                                !claimedMasters.count({tileId, m});
+                       }) &&
+          llvm::all_of(
+              reachedByID,
+              [&](const auto &ids) { return ids.second == reached; }) &&
+          llvm::all_of(connects, [&](const auto &entry) {
+            return !reached.count(entry.first.dst) || entry.first.src == slave;
+          });
+      if (!exclusive)
+        continue;
+      for (const auto &[conn, flowID] : connects) {
+        if (conn.src != slave)
+          continue;
+        SmallVector<Connect, 4> &hops = circuitHops[tileId];
+        if (!llvm::is_contained(hops, conn))
+          hops.push_back(conn);
+        if (markedFlows.contains({{tileId, conn.src}, flowID}))
+          markedCircuitHops.insert({tileId, conn});
+        claimedMasters.insert({tileId, conn.dst});
+      }
+      claimedSlaves.insert({tileId, slave});
+      llvm::erase_if(connects, [&](const auto &entry) {
+        return entry.first.src == slave;
+      });
+    }
+  }
   for (auto &[tileId, connects] : switchboxes) {
     if (!circuitSwitchHops || targetModel.hasShimMux(tileId.col, tileId.row))
       continue;
@@ -2752,8 +2803,11 @@ LogicalResult PacketPlan::emit(DeviceOp device, OpBuilder &builder,
         for (const auto &flow : llvm::make_first_range(slaveFlowLocs))
           if (flow.first == PhysPort{tileId, hop.src})
             passing.push_back(flow);
-        ConnectOp::create(builder, locOf(passing, tileLoc), hop.src.bundle,
-                          hop.src.channel, hop.dst.bundle, hop.dst.channel);
+        auto connect =
+            ConnectOp::create(builder, locOf(passing, tileLoc), hop.src.bundle,
+                              hop.src.channel, hop.dst.bundle, hop.dst.channel);
+        if (markedCircuitHops.count({tileId, hop}))
+          priority.setAttr(connect, unit);
       }
 
     // The master sets of this tile, in port order, and the amsels they take.
