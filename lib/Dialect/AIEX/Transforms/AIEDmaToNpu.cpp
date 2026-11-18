@@ -855,10 +855,12 @@ public:
     int row = op.getRow();
 
     std::optional<AIE::DMAChannelDir> dir = op.getDirection();
-    if (failed(verifyRuntimeBdTarget(op, tm, col, row,
-                                     dir.value_or(AIE::DMAChannelDir::MM2S))))
+    AIE::DMAChannelDir direction = dir.value_or(AIE::DMAChannelDir::MM2S);
+    // A trace DMA BD is written whole here, in its own layout.
+    if (direction != AIE::DMAChannelDir::TraceS2MM &&
+        failed(verifyRuntimeBdTarget(op, tm, col, row, direction)))
       return failure();
-    const AIE::DmaBdLayout *layout = tm.getDmaBdLayout(col, row);
+    const AIE::DmaBdLayout *layout = tm.getDmaBdLayout(col, row, direction);
     if (!layout)
       return op->emitOpError("has no buffer descriptor layout on this tile");
     if (op.getPacketType() && !layout->packetType.exists())
