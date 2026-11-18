@@ -65,7 +65,14 @@ const RegisterInfo *AIETargetModel::lookupRegister(llvm::StringRef name,
   const auto *db = getRegisterDatabase();
   if (!db)
     return nullptr;
-  return db->lookupRegister(name, getModuleForTile(*this, tile, isMem));
+  std::string module = getModuleForTile(*this, tile, isMem);
+  const RegisterInfo *reg = db->lookupRegister(name, module);
+  // An AIE4 compute tile has no memory-side trace unit, timer or event
+  // registers of its own: both trace units and the timer are in the core
+  // module (as are the tile's events, see getModuleForTileEvents).
+  if (!reg && module == "memory" && getTargetArch() == AIEArch::AIE4)
+    reg = db->lookupRegister(name, "core");
+  return reg;
 }
 
 bool AIETargetModel::isOrdinaryWriteAddress(TileID tile,

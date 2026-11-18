@@ -25,6 +25,50 @@ using namespace xilinx::AIE;
 
 namespace {
 
+/// Return the first of `names` that the tile's register database has, or the
+/// first name if it has none of them (or the target has no database). The
+/// first name is the AIE1/AIE2 one; the others are the names other
+/// architectures give the same register.
+static std::string pickRegisterName(const AIETargetModel &tm, TileID tile,
+                                    bool isMem, ArrayRef<std::string> names) {
+  for (const std::string &name : names)
+    if (tm.lookupRegister(name, tile, isMem))
+      return name;
+  return names.front();
+}
+
+/// Return the register name prefix of the trace unit that a trace of the
+/// tile uses. An AIE1/AIE2 tile has one trace unit per module (Trace_*). An
+/// AIE4 compute tile has two, both in its core module: Trace0_* traces core
+/// events and Trace1_* memory and DMA events. An AIE4 memtile or shim has one,
+/// Trace_A_*.
+static std::string getTraceRegisterPrefix(const AIETargetModel &tm, TileID tile,
+                                          bool isMem) {
+  std::string name = pickRegisterName(
+      tm, tile, isMem,
+      {"Trace_Control0", isMem ? "Trace1_Control0" : "Trace0_Control0",
+       "Trace_A_Control0"});
+  return name.substr(0, name.size() - StringRef("Control0").size());
+}
+
+/// Resolve broadcast channel `channel` to the event the tile sees when it
+/// fires. A shim names it BROADCAST_A_<n> on AIE1/AIE2 and BROADCAST_<n> on
+/// AIE4; other tiles name it BROADCAST_<n>. On failure `eventName` is the
+/// AIE1/AIE2 name.
+static std::optional<uint32_t> lookupBroadcastEvent(const AIETargetModel &tm,
+                                                    TileOp tile, bool isMem,
+                                                    uint32_t channel,
+                                                    std::string &eventName) {
+  std::string plain = "BROADCAST_" + std::to_string(channel);
+  eventName =
+      tile.isShimTile() ? "BROADCAST_A_" + std::to_string(channel) : plain;
+  std::optional<uint32_t> event =
+      tm.lookupEvent(eventName, tile.getTileID(), isMem);
+  if (!event && tile.isShimTile())
+    event = tm.lookupEvent(plain, tile.getTileID(), isMem);
+  return event;
+}
+
 struct AIETraceToConfigPass
     : xilinx::AIE::impl::AIETraceToConfigBase<AIETraceToConfigPass> {
   void runOnOperation() override {
@@ -35,12 +79,6 @@ struct AIETraceToConfigPass
     // Collect all trace operations
     SmallVector<TraceOp> traces;
     device.walk([&](TraceOp trace) { traces.push_back(trace); });
-
-    // The writes below use the AIE2 trace-unit registers.
-    if (!traces.empty() && isa<AIE4TargetModel>(targetModel)) {
-      traces.front().emitOpError("trace is not yet supported on AIE4");
-      return signalPassFailure();
-    }
 
     for (auto trace : traces) {
       // Create config symbol name
@@ -70,6 +108,20 @@ struct AIETraceToConfigPass
       OpBuilder configBuilder = OpBuilder::atBlockEnd(configBody);
 
       bool isMem = (packetType == TracePacketType::Mem);
+      std::string tracePrefix =
+          getTraceRegisterPrefix(targetModel, tileID, isMem);
+      std::string comboInputsReg =
+          pickRegisterName(targetModel, tileID, isMem,
+                           {"Combo_event_inputs", "Combo_Event_Inputs_A_D",
+                            "Combo_Event_Inputs_A_D_A"});
+      std::string comboControlReg =
+          pickRegisterName(targetModel, tileID, isMem,
+                           {"Combo_event_control", "Combo_Event_Control_0_2",
+                            "Combo_Event_Control_0_2_A"});
+      std::string edgeControlReg = pickRegisterName(
+          targetModel, tileID, isMem,
+          {"Edge_Detection_event_control", "Edge_Detection_Event_Control_0_1",
+           "Edge_Detection_Event_Control_0_1_A"});
 
       // Process combo/edge events FIRST (before other trace config)
       // This ensures COMBO_EVENT_*/EDGE_DETECTION_EVENT_* are configured
@@ -129,7 +181,7 @@ struct AIETraceToConfigPass
 
           // Emit Combo_event_inputs register fields
           TraceRegOp::create(configBuilder, comboOp.getLoc(),
-                             builder.getStringAttr("Combo_event_inputs"),
+                             builder.getStringAttr(comboInputsReg),
                              builder.getStringAttr(eventAField),
                              comboOp.getEventA(),
                              /*mask=*/nullptr,
@@ -137,7 +189,7 @@ struct AIETraceToConfigPass
                                  "combo" + std::to_string(slot) + " eventA"));
 
           TraceRegOp::create(configBuilder, comboOp.getLoc(),
-                             builder.getStringAttr("Combo_event_inputs"),
+                             builder.getStringAttr(comboInputsReg),
                              builder.getStringAttr(eventBField),
                              comboOp.getEventB(),
                              /*mask=*/nullptr,
@@ -147,7 +199,7 @@ struct AIETraceToConfigPass
           // Emit Combo_event_control register field
           TraceRegOp::create(
               configBuilder, comboOp.getLoc(),
-              builder.getStringAttr("Combo_event_control"),
+              builder.getStringAttr(comboControlReg),
               builder.getStringAttr(controlField),
               builder.getI32IntegerAttr(static_cast<uint32_t>(logic)),
               /*mask=*/nullptr,
@@ -189,7 +241,7 @@ struct AIETraceToConfigPass
           // Source event
           TraceRegOp::create(
               configBuilder, edgeOp.getLoc(),
-              builder.getStringAttr("Edge_Detection_event_control"),
+              builder.getStringAttr(edgeControlReg),
               builder.getStringAttr(eventField), edgeOp.getEvent(),
               /*mask=*/nullptr,
               builder.getStringAttr("edge" + std::to_string(slot) + " source"));
@@ -202,20 +254,19 @@ struct AIETraceToConfigPass
 
           TraceRegOp::create(
               configBuilder, edgeOp.getLoc(),
-              builder.getStringAttr("Edge_Detection_event_control"),
+              builder.getStringAttr(edgeControlReg),
               builder.getStringAttr(risingField),
               builder.getI32IntegerAttr(rising ? 1 : 0),
               /*mask=*/nullptr,
               builder.getStringAttr("edge" + std::to_string(slot) + " rising"));
 
-          TraceRegOp::create(
-              configBuilder, edgeOp.getLoc(),
-              builder.getStringAttr("Edge_Detection_event_control"),
-              builder.getStringAttr(fallingField),
-              builder.getI32IntegerAttr(falling ? 1 : 0),
-              /*mask=*/nullptr,
-              builder.getStringAttr("edge" + std::to_string(slot) +
-                                    " falling"));
+          TraceRegOp::create(configBuilder, edgeOp.getLoc(),
+                             builder.getStringAttr(edgeControlReg),
+                             builder.getStringAttr(fallingField),
+                             builder.getI32IntegerAttr(falling ? 1 : 0),
+                             /*mask=*/nullptr,
+                             builder.getStringAttr(
+                                 "edge" + std::to_string(slot) + " falling"));
         }
       }
 
@@ -225,15 +276,10 @@ struct AIETraceToConfigPass
         if (auto startOp = dyn_cast<TraceStartEventOp>(op)) {
           uint32_t startEvent = 0;
           if (auto broadcast = startOp.getBroadcast()) {
-            uint32_t broadcastNum = *broadcast;
             // Resolve broadcast channel to hardware event ID
             std::string eventName;
-            if (tile.isShimTile()) {
-              eventName = "BROADCAST_A_" + std::to_string(broadcastNum);
-            } else {
-              eventName = "BROADCAST_" + std::to_string(broadcastNum);
-            }
-            auto eventNum = targetModel.lookupEvent(eventName, tileID, isMem);
+            auto eventNum = lookupBroadcastEvent(targetModel, tile, isMem,
+                                                 *broadcast, eventName);
             if (eventNum) {
               startEvent = *eventNum;
             } else {
@@ -261,7 +307,7 @@ struct AIETraceToConfigPass
           }
 
           TraceRegOp::create(configBuilder, trace.getLoc(),
-                             builder.getStringAttr("Trace_Control0"),
+                             builder.getStringAttr(tracePrefix + "Control0"),
                              builder.getStringAttr("Trace_Start_Event"),
                              builder.getI32IntegerAttr(startEvent),
                              /*mask=*/nullptr,
@@ -271,15 +317,10 @@ struct AIETraceToConfigPass
         if (auto stopOp = dyn_cast<TraceStopEventOp>(op)) {
           uint32_t stopEvent = 0;
           if (auto broadcast = stopOp.getBroadcast()) {
-            uint32_t broadcastNum = *broadcast;
             // Resolve broadcast channel to hardware event ID
             std::string eventName;
-            if (tile.isShimTile()) {
-              eventName = "BROADCAST_A_" + std::to_string(broadcastNum);
-            } else {
-              eventName = "BROADCAST_" + std::to_string(broadcastNum);
-            }
-            auto eventNum = targetModel.lookupEvent(eventName, tileID, isMem);
+            auto eventNum = lookupBroadcastEvent(targetModel, tile, isMem,
+                                                 *broadcast, eventName);
             if (eventNum) {
               stopEvent = *eventNum;
             } else {
@@ -306,7 +347,7 @@ struct AIETraceToConfigPass
           }
 
           TraceRegOp::create(configBuilder, trace.getLoc(),
-                             builder.getStringAttr("Trace_Control0"),
+                             builder.getStringAttr(tracePrefix + "Control0"),
                              builder.getStringAttr("Trace_Stop_Event"),
                              builder.getI32IntegerAttr(stopEvent),
                              /*mask=*/nullptr,
@@ -319,7 +360,7 @@ struct AIETraceToConfigPass
         bool isCore = (packetType == TracePacketType::Core);
         if (auto modeOp = dyn_cast<TraceModeOp>(op); modeOp && isCore) {
           TraceRegOp::create(configBuilder, trace.getLoc(),
-                             builder.getStringAttr("Trace_Control0"),
+                             builder.getStringAttr(tracePrefix + "Control0"),
                              builder.getStringAttr("Mode"),
                              builder.getI32IntegerAttr(
                                  static_cast<uint32_t>(modeOp.getMode())),
@@ -337,12 +378,12 @@ struct AIETraceToConfigPass
                  "-aie-insert-trace-flows");
           TraceRegOp::create(
               configBuilder, trace.getLoc(),
-              builder.getStringAttr("Trace_Control1"),
+              builder.getStringAttr(tracePrefix + "Control1"),
               builder.getStringAttr("ID"), builder.getI32IntegerAttr(*packetId),
               /*mask=*/nullptr, builder.getStringAttr("packet ID"));
 
           TraceRegOp::create(configBuilder, trace.getLoc(),
-                             builder.getStringAttr("Trace_Control1"),
+                             builder.getStringAttr(tracePrefix + "Control1"),
                              builder.getStringAttr("Packet_Type"),
                              builder.getI32IntegerAttr(
                                  static_cast<uint32_t>(packetOp.getType())),
@@ -421,7 +462,8 @@ struct AIETraceToConfigPass
         }
 
         // Determine which register and field
-        StringRef registerName = (i < 4) ? "Trace_Event0" : "Trace_Event1";
+        std::string registerName =
+            tracePrefix + ((i < 4) ? "Event0" : "Event1");
         std::string fieldName = "Trace_Event" + std::to_string(i);
 
         // Emit register write with event number as integer

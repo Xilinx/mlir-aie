@@ -5,17 +5,14 @@
 //
 //===----------------------------------------------------------------------===//
 
-// Unsupported AIE4 runtime lowerings: control/trace BDs and trace
-// programming.
+// Unsupported AIE4 runtime lowerings: control/trace BDs and the trace DMA
+// program.
 
 // RUN: not aie-opt --split-input-file --aie-dma-tasks-to-npu %s 2>&1 | FileCheck %s --check-prefix=TASK
 // TASK: error: 'aie.dma_bd' op cannot write a buffer descriptor for a ControlMM2S channel from the runtime sequence yet
 
 // RUN: not aie-opt --split-input-file --aie-insert-trace-flows %s 2>&1 | FileCheck %s --check-prefix=TRACE
 // TRACE: error: 'aie.trace' op trace is not yet supported on AIE4
-
-// RUN: not aie-opt --split-input-file --aie-trace-to-config %s 2>&1 | FileCheck %s --check-prefix=TRACECFG
-// TRACECFG: error: 'aie.trace' op trace is not yet supported on AIE4
 
 aie.device(npu3) {
   %shim = aie.tile(0, 0)
