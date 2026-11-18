@@ -22,6 +22,7 @@ std::optional<AIEVecTargetInfo> parseAIEVecTarget(StringRef spelling) {
       .Cases({"aieml", "aie2"}, AIEVecTargetInfo{AIEVecArch::AIE2})
       .Case("aie2p", AIEVecTargetInfo{AIEVecArch::AIE2P})
       .Case("aie2ps", AIEVecTargetInfo{AIEVecArch::AIE2PS})
+      .Cases({"aie4", "aie4b"}, AIEVecTargetInfo{AIEVecArch::AIE4})
       .Default(std::nullopt);
 }
 
@@ -56,6 +57,8 @@ StringRef getAIEVecTargetName(AIEVecTargetInfo info) {
     return "aie2p";
   case AIEVecArch::AIE2PS:
     return "aie2ps";
+  case AIEVecArch::AIE4:
+    return "aie4";
   }
   llvm_unreachable("unknown AIEVecArch");
 }

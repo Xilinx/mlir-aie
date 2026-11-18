@@ -21,6 +21,17 @@
 // RUN: not aie-opt %s --convert-vector-to-aievec="aie-target=aie2ps" 2>&1 | FileCheck %s --check-prefix=AIE2PS
 // AIE2PS: error: AIEVec has no vector lowering for target 'aie2ps'
 
+// AIE4 is a known target without an AIEVec lowering yet. "aie4b", the AIE4
+// core that Peano selects, is an alias; "aie4a" is not accepted.
+// RUN: not aie-opt %s --canonicalize-vector-for-aievec="aie-target=aie4" 2>&1 | FileCheck %s --check-prefix=AIE4
+// RUN: not aie-opt %s --lower-vector-to-aievec="aie-target=aie4" 2>&1 | FileCheck %s --check-prefix=AIE4
+// RUN: not aie-opt %s --optimize-aievec="aie-target=aie4" 2>&1 | FileCheck %s --check-prefix=AIE4
+// RUN: not aie-opt %s --convert-vector-to-aievec="aie-target=aie4" 2>&1 | FileCheck %s --check-prefix=AIE4
+// RUN: not aie-opt %s --convert-vector-to-aievec="aie-target=aie4b" 2>&1 | FileCheck %s --check-prefix=AIE4
+// RUN: not aie-opt %s --convert-vector-to-aievec="aie-target=aie4a" 2>&1 | FileCheck %s --check-prefix=AIE4A
+// AIE4: error: AIEVec has no vector lowering for target 'aie4'
+// AIE4A: error: unknown AIE target 'aie4a'
+
 // "aieml" is "aie2", and an empty value is "aie" (the default).
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aieml" | FileCheck %s --check-prefix=AIE2
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie2" | FileCheck %s --check-prefix=AIE2
