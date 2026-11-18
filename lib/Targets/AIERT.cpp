@@ -838,11 +838,21 @@ LogicalResult xilinx::AIE::AIERTControl::initLocks(DeviceOp &targetOp) {
 
   // Set locks with explicit initializers
   targetOp.walkOutsideRuntimeSequences<LockOp>([&](LockOp lockOp) {
+    TileOp tileOp = lockOp.getTileOp();
     if (lockOp.getLockID() && lockOp.getInit()) {
       TxnLocBracket bracket(*this, lockOp.getLoc());
-      auto tileLoc = XAie_TileLoc(lockOp.getTileOp().colIndex(),
-                                  lockOp.getTileOp().rowIndex());
+      auto tileLoc = XAie_TileLoc(tileOp.colIndex(), tileOp.rowIndex());
       auto locInit = XAie_LockInit(*lockOp.getLockID(), *lockOp.getInit());
+      TRY_XAIE_API_FATAL_ERROR(XAie_LockSetValue, &aiert->devInst, tileLoc,
+                               locInit);
+    } else if (zeroUninitializedLocks && lockOp.getLockID() &&
+               !tileOp.isShimTile() && !tileOp.getCoreOp()) {
+      // A declared lock without an initializer starts at zero rather than at
+      // the count the previous dispatch left. Tiles with a core already zeroed
+      // all their locks above.
+      TxnLocBracket bracket(*this, lockOp.getLoc());
+      auto tileLoc = XAie_TileLoc(tileOp.colIndex(), tileOp.rowIndex());
+      auto locInit = XAie_LockInit(*lockOp.getLockID(), 0);
       TRY_XAIE_API_FATAL_ERROR(XAie_LockSetValue, &aiert->devInst, tileLoc,
                                locInit);
     } else

@@ -77,6 +77,12 @@ generateAndInsertTeardownOps(mlir::OpBuilder &builder,
                                  AIEToConfigurationOutputType::Transaction,
                              bool skipCtrlPktOverlay = false);
 
+// Whether `device` is an AIE4 pure dispatcher: its program configures other
+// devices, and it configures nothing beyond its own routing. It gets no
+// configuration, so no reset: the devices it configures set up their own
+// routes after the reset their configuration starts with.
+bool isPureDispatcher(xilinx::AIE::DeviceOp device);
+
 // Insert the AIE4 reset of `device`'s partition (see aiex.npu.write_reset).
 // `incoming`, if known, is the device configured right after; the reset then
 // clears packet slots only where that configuration uses them (see

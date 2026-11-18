@@ -118,6 +118,11 @@ struct AIERTControl {
                                             int destChannel);
   mlir::LogicalResult resetPerfCounters(int col, int row);
 
+  // Zero declared non-shim locks without an initializer on tiles without a
+  // core, instead of leaving the count an earlier configuration or dispatch
+  // left. Set by generateAndInsertConfigOps for AIE4.
+  bool zeroUninitializedLocks = false;
+
   // Emit the reset of the partition (AIE4 only) that aiex.npu.write_reset
   // writes: hold every core in reset, clear every stream switch, pulse every
   // core-tile and memtile DMA channel reset, clear the memtile MM2S constant

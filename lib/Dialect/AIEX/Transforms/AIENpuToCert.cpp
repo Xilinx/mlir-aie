@@ -7,6 +7,7 @@
 
 #include "aie/Conversion/AIEToConfiguration/AIEToConfiguration.h"
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIEX/AIEUtils.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 #include "aie/Dialect/AIEX/Transforms/AIEXPasses.h"
 
@@ -83,6 +84,29 @@ static AIE::RuntimeSequenceOp findGeneratedConfigure(AIE::DeviceOp device) {
     if (isGeneratedConfigure(seq))
       return seq;
   return nullptr;
+}
+
+// On AIE4 loading a PDI does not reset the array, so every AIE4 configuration
+// starts with the reset of the partition (see aiex.npu.write_reset), an empty
+// one included, as loading an empty device resets the array elsewhere. Only
+// configuration convert-aie-to-transaction generated gets it (hand-written
+// cert code is left as written), and not a pure dispatcher's, which stays
+// empty.
+static LogicalResult prependPartitionReset(AIE::DeviceOp device) {
+  if (!isa<AIE::AIE4TargetModel>(device.getTargetModel()) ||
+      AIE::isPureDispatcher(device))
+    return success();
+  AIE::RuntimeSequenceOp seq = findGeneratedConfigure(device);
+  if (!seq)
+    return success();
+  if (seq.getBody().empty())
+    seq.getBody().emplaceBlock();
+  OpBuilder builder = OpBuilder::atBlockBegin(&seq.getBody().front());
+  AIEX::BlockwriteData payloads(device, "reset_");
+  // The reset is the top of `device`'s own configuration, which follows it.
+  return AIE::generateAndInsertPartitionResetOps(
+      builder, device, payloads, AIE::AIEToConfigurationOutputType::Transaction,
+      /*incoming=*/device);
 }
 
 // Returns the PDI id to use for a cert.load_pdi that references `deviceSymName`
@@ -1065,6 +1089,12 @@ struct AIENpuToCertPass
     : xilinx::AIEX::impl::AIENpuToCertBase<AIENpuToCertPass> {
   void runOnOperation() override {
     auto moduleOp = getOperation();
+    // Before inlineWriteConfigs, which hides whether a device is a pure
+    // dispatcher, and before the name fallback tags hand-written configuration
+    // too.
+    for (auto dev : moduleOp.getOps<AIE::DeviceOp>())
+      if (failed(prependPartitionReset(dev)))
+        return signalPassFailure();
     if (failed(AIE::inlineWriteConfigs(moduleOp)))
       return signalPassFailure();
 
