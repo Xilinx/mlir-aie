@@ -245,7 +245,19 @@ def AIECertPages : Pass<"cert-legalize-pages", "AIE::DeviceOp"> {
     limit of the aiebu tools and cert firmware. After splitting, it moves job
     IDs that collide modulo 64 on a page to unused slots. A page with more
     than 64 jobs is an error.
+
+    By default a page over the limit is cut about in half. With `fill-pages`
+    it is cut where the earlier page is as full as fits under the limit, so a
+    long job sequence, such as a large configuration, becomes as few pages as
+    possible, each with its own page overhead.
   }];
+
+  let options =
+      [Option<
+           "fillPages", "fill-pages", "bool", /*default=*/"false",
+           "Cut an oversized page where the earlier page is as full as fits, "
+           "instead of about in half">,
+  ];
 
   let constructor = "xilinx::AIEX::createAIECertPagesPass()";
   let dependentDialects = ["mlir::func::FuncDialect", "xilinx::AIE::AIEDialect",

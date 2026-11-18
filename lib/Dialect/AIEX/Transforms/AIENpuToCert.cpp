@@ -1803,19 +1803,22 @@ static bool cutSeparatesSpan(ArrayRef<IndivisibleSpan> spans, int p,
 
 // Choose the span-safe cut closest to split_target, allowing both interior
 // and job-boundary cuts. Each half needs content so repeated splitting
-// progresses.
-static bool findLegalSplitPoint(AIEX::CertPageOp page,
-                                const SymbolTable &symbolTable,
-                                uint32_t split_target,
-                                const std::map<Operation *, int> &flatIndex,
-                                ArrayRef<IndivisibleSpan> spans,
-                                AIEX::CertJobOp &split_job,
-                                Block::iterator &split_iter) {
+// progresses. With `fill`, choose instead the cut that fills the earlier page
+// most without exceeding split_target, or, if every cut exceeds it, the one
+// that exceeds it least.
+static bool
+findLegalSplitPoint(AIEX::CertPageOp page, const SymbolTable &symbolTable,
+                    uint32_t split_target,
+                    const std::map<Operation *, int> &flatIndex,
+                    ArrayRef<IndivisibleSpan> spans, AIEX::CertJobOp &split_job,
+                    Block::iterator &split_iter, bool fill = false) {
   uint32_t text_cost = 32; // page header, mirrors estimateCost
   uint32_t data_cost = 0;
   PageDataSeen seen;
   bool found = false;
   uint32_t best_delta = 0;
+  bool best_fits = false;
+  uint32_t best_cost = 0;
   // Whether some job already visited holds a real op, i.e. whether cutting at
   // the current job's first op would leave content on the earlier page.
   bool sawOpInEarlierJob = false;
@@ -1839,9 +1842,20 @@ static bool findLegalSplitPoint(AIEX::CertPageOp page,
           uint32_t cost = text_cost + data_cost;
           uint32_t delta =
               cost > split_target ? cost - split_target : split_target - cost;
-          if (!found || delta < best_delta) {
+          // Filling compares what the earlier page will cost: an interior cut
+          // ends it with this job's END_JOB, and a job-boundary cut leaves
+          // this job's START_JOB to the later page.
+          uint32_t pageCost = sawOpInJob ? cost + cert_job_end_cost
+                                         : cost - cert_job_start_cost;
+          bool fits = pageCost <= split_target;
+          bool better = fill ? (fits && (!best_fits || pageCost > best_cost)) ||
+                                   (!fits && !best_fits && pageCost < best_cost)
+                             : delta < best_delta;
+          if (!found || better) {
             found = true;
             best_delta = delta;
+            best_fits = fits;
+            best_cost = pageCost;
             split_job = job;
             split_iter = current;
           }
@@ -2021,10 +2035,13 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
   // after applyPatternsGreedily and calls signalPassFailure().
   // symbolTable is the device's; splitting only clones jobs, so it stays
   // current.
+  // With `fillPages`, a page over the limit is cut where the earlier page is as
+  // full as fits under cert_page_size, so it becomes as few pages as possible.
+  // Otherwise it is cut about in half.
   SplitCertPageOpPattern(MLIRContext *context, const SymbolTable &symbolTable,
-                         bool *hadError)
-      : OpRewritePattern(context), symbolTable(symbolTable),
-        hadError(hadError) {}
+                         bool *hadError, bool fillPages)
+      : OpRewritePattern(context), symbolTable(symbolTable), hadError(hadError),
+        fill(fillPages) {}
 
   LogicalResult matchAndRewrite(AIEX::CertPageOp op,
                                 PatternRewriter &rewriter) const override {
@@ -2034,7 +2051,10 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
     AIEX::CertJobOp split_job;
     Block::iterator split_iter;
     bool found_split_point = false;
-    uint32_t cost = estimateCost(op, symbolTable, cert_page_size / 2, split_job,
+    // A page is split once its cost reaches split_threshold, so a filled
+    // page has to stay below it.
+    uint32_t split_target = fill ? split_threshold - 1 : cert_page_size / 2;
+    uint32_t cost = estimateCost(op, symbolTable, split_target, split_job,
                                  split_iter, found_split_point);
     LLVM_DEBUG(llvm::outs()
                << "Estimate cost for page: " << " is " << cost << "\n");
@@ -2049,13 +2069,14 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
     computeIndivisibleSpans(op, symbolTable, flatIndex, spans);
 
     // The initial estimate can miss a job-boundary cut or an earlier candidate;
-    // search all positions before declaring the page unsplittable. Spans are
-    // not applied here: a page whose cuts are all blocked by a span has split
-    // points, and the span check below reports which constraint blocks them.
-    if (!found_split_point)
+    // search all positions before declaring the page unsplittable. Filling a
+    // page always uses this exhaustive search. Spans are not applied here: a
+    // page whose cuts are all blocked by a span has split points, and the span
+    // check below reports which constraint blocks them.
+    if (fill || !found_split_point)
       found_split_point =
-          findLegalSplitPoint(op, symbolTable, cert_page_size / 2, flatIndex,
-                              {}, split_job, split_iter);
+          findLegalSplitPoint(op, symbolTable, split_target, flatIndex, {},
+                              split_job, split_iter, fill);
 
     // Over the split trigger but with nowhere to cut. Every cut has to leave at
     // least one op on each side, so a page whose bulk sits in a single one-op
@@ -2101,8 +2122,8 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
       int p = fi == flatIndex.end() ? 0 : fi->second;
       SpanKind kind = SpanKind::LocalBarrier;
       if (cutSeparatesSpan(spans, p, &kind)) {
-        if (!findLegalSplitPoint(op, symbolTable, cert_page_size / 2, flatIndex,
-                                 spans, split_job, split_iter)) {
+        if (!findLegalSplitPoint(op, symbolTable, split_target, flatIndex,
+                                 spans, split_job, split_iter, fill)) {
           // Leave the page whole: a severed span hangs the firmware or pushes
           // stale addresses, so an oversized page is the better of the two.
           // That is only survivable while the page still fits; past
@@ -2253,6 +2274,7 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
 
   const SymbolTable &symbolTable;
   bool *hadError;
+  bool fill;
 };
 
 // Explicit group 0 shares the default stream. Flatten it before page formation
@@ -2502,7 +2524,8 @@ struct AIECertPagesPass
     // illegal-to-split page would otherwise print an error and still compile.
     bool splitError = false;
     RewritePatternSet p1(&getContext());
-    p1.insert<SplitCertPageOpPattern>(&getContext(), symbolTable, &splitError);
+    p1.insert<SplitCertPageOpPattern>(&getContext(), symbolTable, &splitError,
+                                      fillPages);
     if (failed(applyPatternsGreedily(getOperation(), std::move(p1))))
       signalPassFailure();
     if (splitError)
