@@ -6096,6 +6096,427 @@ struct ConvertExtFToAIE4ConvPattern : OpConversionPattern<arith::ExtFOp> {
   }
 };
 
+// Integer shapes of the native min/max, compare and select.
+static bool isAIE4VAddShape(VectorType vecTy) {
+  if (vecTy.isScalable() || vecTy.getRank() != 1 ||
+      !vecTy.getElementType().isSignlessInteger())
+    return false;
+  unsigned elWidth = vecTy.getElementType().getIntOrFloatBitWidth();
+  int64_t lanes = vecTy.getShape()[0];
+  return (elWidth == 8 && lanes == 64) || (elWidth == 16 && lanes == 32) ||
+         (elWidth == 16 && lanes == 64) || (elWidth == 32 && lanes == 16) ||
+         (elWidth == 32 && lanes == 32);
+}
+
+// Match the mask widths enforced by AIE4CmpOp and AIE4SelOp verifiers.
+static Type getAIE4MaskCarrierType(MLIRContext *ctx, VectorType vecTy) {
+  unsigned elWidth = vecTy.getElementType().getIntOrFloatBitWidth();
+  int64_t lanes = vecTy.getShape()[0];
+  unsigned bits =
+      (elWidth == 8 && lanes == 64) || (elWidth == 16 && lanes == 64) ? 64 : 32;
+  return IntegerType::get(ctx, bits, IntegerType::Unsigned);
+}
+
+// Reinterpret the packed mask bits as Boolean lanes. The i32 carrier for
+// vector<16xi32> uses only its low 16 bits.
+static Value unpackAIE4Mask(Location loc, Value mask, VectorType resultType,
+                            ConversionPatternRewriter &rewriter) {
+  unsigned bits = cast<IntegerType>(mask.getType()).getWidth();
+  auto scalarType = rewriter.getIntegerType(bits);
+  Value scalar =
+      UnrealizedConversionCastOp::create(rewriter, loc, scalarType, mask)
+          .getResult(0);
+  auto laneBitsType = rewriter.getIntegerType(resultType.getNumElements());
+  if (laneBitsType != scalarType)
+    scalar = arith::TruncIOp::create(rewriter, loc, laneBitsType, scalar);
+  Value singleton = vector::BroadcastOp::create(
+      rewriter, loc, VectorType::get({1}, laneBitsType), scalar);
+  return vector::BitCastOp::create(rewriter, loc, resultType, singleton);
+}
+
+// Pack lane i into bit i. Sign-extending a scalar condition selects the
+// same operand in every lane; vector masks zero their unused carrier bits.
+static Value packAIE4Mask(Location loc, Value condition, Type carrierType,
+                          int64_t lanes, ConversionPatternRewriter &rewriter) {
+  auto scalarType =
+      rewriter.getIntegerType(cast<IntegerType>(carrierType).getWidth());
+  Value scalar;
+  if (condition.getType().isInteger(1)) {
+    scalar = arith::ExtSIOp::create(rewriter, loc, scalarType, condition);
+  } else {
+    auto laneBitsType = rewriter.getIntegerType(lanes);
+    Value singleton = vector::BitCastOp::create(
+        rewriter, loc, VectorType::get({1}, laneBitsType), condition);
+    scalar = vector::ExtractOp::create(rewriter, loc, singleton,
+                                       ArrayRef<int64_t>{0});
+    if (laneBitsType != scalarType)
+      scalar = arith::ExtUIOp::create(rewriter, loc, scalarType, scalar);
+  }
+  if (scalar.getType() == carrierType)
+    return scalar;
+  // Signedness changes no bits and disappears during LLVM type conversion.
+  return UnrealizedConversionCastOp::create(rewriter, loc, carrierType, scalar)
+      .getResult(0);
+}
+
+// Float vectors lowered through an integer bitcast.
+static bool isAIE4VFCmpShape(VectorType vecTy) {
+  if (vecTy.isScalable() || vecTy.getRank() != 1)
+    return false;
+  Type elTy = vecTy.getElementType();
+  int64_t lanes = vecTy.getShape()[0];
+  return (elTy.isBF16() && (lanes == 32 || lanes == 64)) ||
+         (elTy.isF16() && (lanes == 32 || lanes == 64)) ||
+         (elTy.isF32() && (lanes == 16 || lanes == 32));
+}
+
+// The caller must check isAIE4VFCmpShape first.
+static Value bitcastToAIE4SelIntType(ConversionPatternRewriter &rewriter,
+                                     Location loc, Value v) {
+  auto vecTy = cast<VectorType>(v.getType());
+  Type intElemTy =
+      rewriter.getIntegerType(vecTy.getElementType().getIntOrFloatBitWidth());
+  Type intVecTy = VectorType::get(vecTy.getShape(), intElemTy);
+  return vector::BitCastOp::create(rewriter, loc, intVecTy, v);
+}
+
+template <typename SrcOpTy>
+struct LowerAIE4MinMaxOp : OpConversionPattern<SrcOpTy> {
+  using OpConversionPattern<SrcOpTy>::OpConversionPattern;
+  using OpAdaptor = typename SrcOpTy::Adaptor;
+
+  LogicalResult
+  matchAndRewrite(SrcOpTy srcOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto resultType = dyn_cast<VectorType>(srcOp.getType());
+    if (!resultType || !isAIE4VAddShape(resultType))
+      return failure();
+
+    constexpr bool isSigned = std::is_same_v<SrcOpTy, arith::MinSIOp> ||
+                              std::is_same_v<SrcOpTy, arith::MaxSIOp>;
+    constexpr bool isMin = std::is_same_v<SrcOpTy, arith::MinSIOp> ||
+                           std::is_same_v<SrcOpTy, arith::MinUIOp>;
+    auto kind =
+        isMin ? aievec::AIE4MinMaxKind::Min : aievec::AIE4MinMaxKind::Max;
+
+    rewriter.replaceOpWithNewOp<aievec::AIE4MinMaxOp>(
+        srcOp, resultType, adaptor.getLhs(), adaptor.getRhs(), kind, isSigned);
+    return success();
+  }
+};
+
+using LowerAIE4MinSIOp = LowerAIE4MinMaxOp<arith::MinSIOp>;
+using LowerAIE4MaxSIOp = LowerAIE4MinMaxOp<arith::MaxSIOp>;
+using LowerAIE4MinUIOp = LowerAIE4MinMaxOp<arith::MinUIOp>;
+using LowerAIE4MaxUIOp = LowerAIE4MinMaxOp<arith::MaxUIOp>;
+
+// The native predicates are lt/ge; gt/le swap operands. Equality stays
+// generic.
+struct LowerAIE4CmpIOp : OpConversionPattern<arith::CmpIOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::CmpIOp srcOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto lhsType = dyn_cast<VectorType>(srcOp.getLhs().getType());
+    if (!lhsType || !isAIE4VAddShape(lhsType))
+      return failure();
+
+    Value lhs = adaptor.getLhs();
+    Value rhs = adaptor.getRhs();
+    bool isSigned;
+    aievec::AIE4CmpPredicate predicate;
+    switch (srcOp.getPredicate()) {
+    case arith::CmpIPredicate::slt:
+      isSigned = true;
+      predicate = aievec::AIE4CmpPredicate::Lt;
+      break;
+    case arith::CmpIPredicate::sge:
+      isSigned = true;
+      predicate = aievec::AIE4CmpPredicate::Ge;
+      break;
+    case arith::CmpIPredicate::sgt:
+      isSigned = true;
+      predicate = aievec::AIE4CmpPredicate::Lt;
+      std::swap(lhs, rhs);
+      break;
+    case arith::CmpIPredicate::sle:
+      isSigned = true;
+      predicate = aievec::AIE4CmpPredicate::Ge;
+      std::swap(lhs, rhs);
+      break;
+    case arith::CmpIPredicate::ult:
+      isSigned = false;
+      predicate = aievec::AIE4CmpPredicate::Lt;
+      break;
+    case arith::CmpIPredicate::uge:
+      isSigned = false;
+      predicate = aievec::AIE4CmpPredicate::Ge;
+      break;
+    case arith::CmpIPredicate::ugt:
+      isSigned = false;
+      predicate = aievec::AIE4CmpPredicate::Lt;
+      std::swap(lhs, rhs);
+      break;
+    case arith::CmpIPredicate::ule:
+      isSigned = false;
+      predicate = aievec::AIE4CmpPredicate::Ge;
+      std::swap(lhs, rhs);
+      break;
+    default:
+      return failure();
+    }
+
+    Location loc = srcOp.getLoc();
+    Type maskTy = getAIE4MaskCarrierType(srcOp.getContext(), lhsType);
+    auto cmpOp = aievec::AIE4CmpOp::create(rewriter, loc, maskTy, lhs, rhs,
+                                           predicate, isSigned);
+
+    VectorType resultType = cast<VectorType>(srcOp.getResult().getType());
+    rewriter.replaceOp(
+        srcOp, unpackAIE4Mask(loc, cmpOp.getResult(), resultType, rewriter));
+    return success();
+  }
+};
+
+// Native select chooses rhs for a set mask bit, so the false value is lhs.
+struct LowerAIE4SelectOp : OpConversionPattern<arith::SelectOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::SelectOp srcOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto resultType = dyn_cast<VectorType>(srcOp.getType());
+    if (!resultType)
+      return failure();
+    bool isFloatShape = isAIE4VFCmpShape(resultType);
+    if (!isAIE4VAddShape(resultType) && !isFloatShape)
+      return failure();
+
+    Location loc = srcOp.getLoc();
+    Type maskTy = getAIE4MaskCarrierType(srcOp.getContext(), resultType);
+    Value mask = packAIE4Mask(loc, adaptor.getCondition(), maskTy,
+                              resultType.getNumElements(), rewriter);
+
+    if (!isFloatShape) {
+      rewriter.replaceOpWithNewOp<aievec::AIE4SelOp>(
+          srcOp, resultType, adaptor.getFalseValue(), adaptor.getTrueValue(),
+          mask);
+      return success();
+    }
+
+    // AIE4SelOp takes integer lanes.
+    Value falseInt =
+        bitcastToAIE4SelIntType(rewriter, loc, adaptor.getFalseValue());
+    Value trueInt =
+        bitcastToAIE4SelIntType(rewriter, loc, adaptor.getTrueValue());
+    Value selInt = aievec::AIE4SelOp::create(rewriter, loc, falseInt.getType(),
+                                             falseInt, trueInt, mask);
+    rewriter.replaceOpWithNewOp<vector::BitCastOp>(srcOp, resultType, selInt);
+    return success();
+  }
+};
+
+// Compare IEEE encodings with integer instructions so ambient crFPOrder cannot
+// change source arithmetic. Masks use signless scalars for Boolean composition.
+class AIE4FloatOrder {
+public:
+  AIE4FloatOrder(ConversionPatternRewriter &rewriter, Location loc, Value a,
+                 Value b)
+      : rewriter(rewriter), loc(loc), floatType(cast<VectorType>(a.getType())),
+        maskType(getAIE4MaskCarrierType(rewriter.getContext(), floatType)),
+        scalarType(rewriter.getIntegerType(maskType.getIntOrFloatBitWidth())) {
+    lhs = bitcastToAIE4SelIntType(rewriter, loc, a);
+    rhs = bitcastToAIE4SelIntType(rewriter, loc, b);
+    unsigned width = floatType.getElementTypeBitWidth();
+    Value signBit = splat(uint64_t(1) << (width - 1));
+    Value magnitudeMask = splat((uint64_t(1) << (width - 1)) - 1);
+    lhsMagnitude = arith::AndIOp::create(rewriter, loc, lhs, magnitudeMask);
+    rhsMagnitude = arith::AndIOp::create(rewriter, loc, rhs, magnitudeMask);
+    // Complement negative encodings; flip the sign bit on positive encodings.
+    // Unsigned key order then places -0 immediately before +0.
+    auto key = [&](Value bits) -> Value {
+      Value negative = cmp(bits, splat(0), true);
+      Value flipped = arith::XOrIOp::create(rewriter, loc, bits, signBit);
+      Value inverted = arith::XOrIOp::create(rewriter, loc, bits, splat(-1));
+      return select(flipped, inverted, negative);
+    };
+    lhsKey = key(lhs);
+    rhsKey = key(rhs);
+    uint64_t infinity = floatType.getElementType().isF32()   ? 0x7f800000
+                        : floatType.getElementType().isF16() ? 0x7c00
+                                                             : 0x7f80;
+    Value firstNaN = splat(infinity + 1);
+    // Clearing the sign puts every NaN above infinity in unsigned order.
+    lhsNumber = cmp(lhsMagnitude, firstNaN);
+    rhsNumber = cmp(rhsMagnitude, firstNaN);
+  }
+
+  Value constant(int64_t value) {
+    return arith::ConstantOp::create(
+        rewriter, loc, scalarType, rewriter.getIntegerAttr(scalarType, value));
+  }
+  Value bitNot(Value value) {
+    return arith::XOrIOp::create(rewriter, loc, value, constant(-1));
+  }
+  Value bitAnd(Value a, Value b) {
+    return arith::AndIOp::create(rewriter, loc, a, b);
+  }
+  Value bitOr(Value a, Value b) {
+    return arith::OrIOp::create(rewriter, loc, a, b);
+  }
+  Value ordered() { return bitAnd(lhsNumber, rhsNumber); }
+  Value less(bool swap = false) {
+    Value lt = swap ? cmp(rhsKey, lhsKey) : cmp(lhsKey, rhsKey);
+    // IEEE comparisons treat -0 and +0 as equal, unlike the sortable keys.
+    Value magnitudes =
+        arith::OrIOp::create(rewriter, loc, lhsMagnitude, rhsMagnitude);
+    Value nonzero = bitNot(cmp(magnitudes, splat(1)));
+    return bitAnd(bitAnd(lt, nonzero), ordered());
+  }
+  Value minimumMaximum(bool isMin, bool numberSemantics) {
+    Value lt = cmp(lhsKey, rhsKey);
+    Value result = isMin ? select(rhs, lhs, lt) : select(lhs, rhs, lt);
+    // minnum/maxnum prefer the numeric operand; minimum/maximum propagate NaN.
+    if (numberSemantics) {
+      result = select(lhs, result, rhsNumber);
+      result = select(rhs, result, lhsNumber);
+    } else {
+      result = select(rhs, result, rhsNumber);
+      result = select(lhs, result, lhsNumber);
+    }
+    return vector::BitCastOp::create(rewriter, loc, floatType, result);
+  }
+
+private:
+  Value splat(int64_t value) {
+    auto type = cast<VectorType>(lhs.getType());
+    return arith::ConstantOp::create(
+        rewriter, loc, type,
+        DenseElementsAttr::get(
+            type, rewriter.getIntegerAttr(type.getElementType(), value)));
+  }
+  Value cmp(Value a, Value b, bool isSigned = false) {
+    Value mask = aievec::AIE4CmpOp::create(
+        rewriter, loc, maskType, a, b, aievec::AIE4CmpPredicate::Lt, isSigned);
+    return UnrealizedConversionCastOp::create(rewriter, loc, scalarType, mask)
+        .getResult(0);
+  }
+  Value select(Value a, Value b, Value mask) {
+    Value carrier =
+        UnrealizedConversionCastOp::create(rewriter, loc, maskType, mask)
+            .getResult(0);
+    return aievec::AIE4SelOp::create(rewriter, loc, a.getType(), a, b, carrier);
+  }
+
+  ConversionPatternRewriter &rewriter;
+  Location loc;
+  VectorType floatType;
+  Type maskType, scalarType;
+  Value lhs, rhs, lhsMagnitude, rhsMagnitude, lhsKey, rhsKey;
+  Value lhsNumber, rhsNumber;
+};
+
+template <typename SrcOpTy>
+struct LowerAIE4FloatMinMaxOp : OpConversionPattern<SrcOpTy> {
+  using OpConversionPattern<SrcOpTy>::OpConversionPattern;
+  using OpAdaptor = typename SrcOpTy::Adaptor;
+
+  LogicalResult
+  matchAndRewrite(SrcOpTy srcOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto resultType = dyn_cast<VectorType>(srcOp.getType());
+    if (!resultType || !isAIE4VFCmpShape(resultType))
+      return failure();
+    constexpr bool isMin = std::is_same_v<SrcOpTy, arith::MinimumFOp> ||
+                           std::is_same_v<SrcOpTy, arith::MinNumFOp>;
+    constexpr bool numberSemantics =
+        std::is_same_v<SrcOpTy, arith::MinNumFOp> ||
+        std::is_same_v<SrcOpTy, arith::MaxNumFOp>;
+    AIE4FloatOrder order(rewriter, srcOp.getLoc(), adaptor.getLhs(),
+                         adaptor.getRhs());
+    rewriter.replaceOp(srcOp, order.minimumMaximum(isMin, numberSemantics));
+    return success();
+  }
+};
+
+using LowerAIE4MinimumFOp = LowerAIE4FloatMinMaxOp<arith::MinimumFOp>;
+using LowerAIE4MaximumFOp = LowerAIE4FloatMinMaxOp<arith::MaximumFOp>;
+using LowerAIE4MinNumFOp = LowerAIE4FloatMinMaxOp<arith::MinNumFOp>;
+using LowerAIE4MaxNumFOp = LowerAIE4FloatMinMaxOp<arith::MaxNumFOp>;
+
+struct LowerAIE4CmpFOp : OpConversionPattern<arith::CmpFOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::CmpFOp srcOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto lhsType = dyn_cast<VectorType>(srcOp.getLhs().getType());
+    if (!lhsType || !isAIE4VFCmpShape(lhsType))
+      return failure();
+    Location loc = srcOp.getLoc();
+    AIE4FloatOrder order(rewriter, loc, adaptor.getLhs(), adaptor.getRhs());
+    Value result;
+    switch (srcOp.getPredicate()) {
+    case arith::CmpFPredicate::OLT:
+      result = order.less();
+      break;
+    case arith::CmpFPredicate::OGT:
+      result = order.less(true);
+      break;
+    case arith::CmpFPredicate::OLE:
+      result = order.bitAnd(order.bitNot(order.less(true)), order.ordered());
+      break;
+    case arith::CmpFPredicate::OGE:
+      result = order.bitAnd(order.bitNot(order.less()), order.ordered());
+      break;
+    case arith::CmpFPredicate::OEQ:
+      result = order.bitAnd(
+          order.bitNot(order.bitOr(order.less(), order.less(true))),
+          order.ordered());
+      break;
+    case arith::CmpFPredicate::ONE:
+      result = order.bitOr(order.less(), order.less(true));
+      break;
+    case arith::CmpFPredicate::ORD:
+      result = order.ordered();
+      break;
+    case arith::CmpFPredicate::UNO:
+      result = order.bitNot(order.ordered());
+      break;
+    case arith::CmpFPredicate::ULT:
+      result = order.bitOr(order.less(), order.bitNot(order.ordered()));
+      break;
+    case arith::CmpFPredicate::UGE:
+      result = order.bitNot(order.less());
+      break;
+    case arith::CmpFPredicate::UGT:
+      result = order.bitOr(order.less(true), order.bitNot(order.ordered()));
+      break;
+    case arith::CmpFPredicate::ULE:
+      result = order.bitNot(order.less(true));
+      break;
+    case arith::CmpFPredicate::UEQ:
+      result = order.bitNot(order.bitOr(order.less(), order.less(true)));
+      break;
+    case arith::CmpFPredicate::UNE:
+      result = order.bitOr(order.bitOr(order.less(), order.less(true)),
+                           order.bitNot(order.ordered()));
+      break;
+    case arith::CmpFPredicate::AlwaysFalse:
+      result = order.constant(0);
+      break;
+    case arith::CmpFPredicate::AlwaysTrue:
+      result = order.constant(-1);
+      break;
+    }
+    auto resultType = cast<VectorType>(srcOp.getResult().getType());
+    rewriter.replaceOp(srcOp,
+                       unpackAIE4Mask(loc, result, resultType, rewriter));
+    return success();
+  }
+};
+
 static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
                                                bool flushSubnormals) {
   patterns.add<
@@ -6106,7 +6527,11 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
                                             flushSubnormals);
   patterns.add<ConvertIntMulToAIE4MacPattern, ConvertIntMacToAIE4MacPattern,
                ConvertExtSIToAIE4UPSPattern, ConvertExtUIToAIE4UPSPattern,
-               ConvertExtFToAIE4ConvPattern>(patterns.getContext());
+               ConvertExtFToAIE4ConvPattern, LowerAIE4MinSIOp, LowerAIE4MaxSIOp,
+               LowerAIE4MinUIOp, LowerAIE4MaxUIOp, LowerAIE4CmpIOp,
+               LowerAIE4SelectOp, LowerAIE4MinimumFOp, LowerAIE4MaximumFOp,
+               LowerAIE4MinNumFOp, LowerAIE4MaxNumFOp, LowerAIE4CmpFOp>(
+      patterns.getContext());
 }
 
 static void configureAIEVecV4Legalizations(ConversionTarget &target,
@@ -6152,6 +6577,39 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
   // depend on; they could only be used by a lowering that establishes the
   // modes it needs and restores the caller's.
   target.addLegalOp<arith::ShRSIOp, arith::TruncIOp, arith::TruncFOp>();
+
+  // Mask packing and unpacking and the float-lane bitcasts use generic vector
+  // ops; LLVM type conversion erases the signedness of the mask carriers.
+  target.addLegalOp<UnrealizedConversionCastOp, vector::BitCastOp,
+                    vector::BroadcastOp, vector::ExtractOp>();
+
+  target.addDynamicallyLegalOp<arith::MinSIOp, arith::MaxSIOp, arith::MinUIOp,
+                               arith::MaxUIOp>([](Operation *op) {
+    auto vecTy = dyn_cast<VectorType>(op->getResultTypes()[0]);
+    return !vecTy || !isAIE4VAddShape(vecTy);
+  });
+  target.addDynamicallyLegalOp<arith::CmpIOp>([](arith::CmpIOp cmpOp) {
+    auto vecTy = dyn_cast<VectorType>(cmpOp.getLhs().getType());
+    if (!vecTy || !isAIE4VAddShape(vecTy))
+      return true;
+    return cmpOp.getPredicate() == arith::CmpIPredicate::eq ||
+           cmpOp.getPredicate() == arith::CmpIPredicate::ne;
+  });
+  target.addDynamicallyLegalOp<arith::SelectOp>([](arith::SelectOp selOp) {
+    auto vecTy = dyn_cast<VectorType>(selOp.getType());
+    return !vecTy || (!isAIE4VAddShape(vecTy) && !isAIE4VFCmpShape(vecTy));
+  });
+
+  target.addDynamicallyLegalOp<arith::MinimumFOp, arith::MaximumFOp,
+                               arith::MinNumFOp, arith::MaxNumFOp>(
+      [](Operation *op) {
+        auto vecTy = dyn_cast<VectorType>(op->getResultTypes()[0]);
+        return !vecTy || !isAIE4VFCmpShape(vecTy);
+      });
+  target.addDynamicallyLegalOp<arith::CmpFOp>([](arith::CmpFOp cmpOp) {
+    auto vecTy = dyn_cast<VectorType>(cmpOp.getLhs().getType());
+    return !vecTy || !isAIE4VFCmpShape(vecTy);
+  });
 }
 
 // The lane counts at which the AIE2P lowering of `op` takes one op, smallest
@@ -6255,12 +6713,10 @@ static std::optional<int64_t> getAIE2PPartLanes(Operation *op) {
   if (!type || type.isScalable())
     return std::nullopt;
   int64_t lanes = type.getNumElements();
-  if (lanes < 2 || llvm::any_of(
-                       op->getOperandTypes(),
-                       [&](Type t) {
-                         auto vt = dyn_cast<VectorType>(t);
-                         return !vt || vt.getShape() != type.getShape();
-                       }))
+  if (lanes < 2 || llvm::any_of(op->getOperandTypes(), [&](Type t) {
+        auto vt = dyn_cast<VectorType>(t);
+        return !vt || vt.getShape() != type.getShape();
+      }))
     return std::nullopt;
 
   SmallVector<int64_t, 5> native = getAIE2PNativeLanes(op);

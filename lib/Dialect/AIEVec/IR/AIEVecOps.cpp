@@ -1918,6 +1918,64 @@ ParseResult Exp2Op::parse(OpAsmParser &parser, OperationState &result) {
 void Exp2Op::print(OpAsmPrinter &p) { printAccFloatUnaryOp(p, *this); }
 LogicalResult Exp2Op::verify() { return verifyAccFloatUnaryOp(*this); }
 
+//===----------------------------------------------------------------------===//
+// AIE4 min/max/compare/select
+//===----------------------------------------------------------------------===//
+
+// Mask carrier width for supported shapes, or zero for unsupported types.
+// Integer and float shapes share carriers; 16-lane shapes use only 16 bits.
+static unsigned getAIE4MaskCarrierBits(VectorType vecTy) {
+  Type elemTy = vecTy.getElementType();
+  if (vecTy.isScalable() || vecTy.getRank() != 1 ||
+      !(elemTy.isSignlessInteger() || elemTy.isBF16() || elemTy.isF16() ||
+        elemTy.isF32()))
+    return 0;
+  unsigned elWidth = vecTy.getElementType().getIntOrFloatBitWidth();
+  int64_t lanes = vecTy.getShape()[0];
+  if (elWidth == 8 && lanes == 64)
+    return 64; // i8@512
+  if (elWidth == 16 && lanes == 32)
+    return 32; // i16@512, bf16@512, fp16@512
+  if (elWidth == 16 && lanes == 64)
+    return 64; // i16@1024, bf16@1024, fp16@1024
+  if (elWidth == 32 && lanes == 16)
+    return 32; // i32@512, fp32@512
+  if (elWidth == 32 && lanes == 32)
+    return 32; // i32@1024, fp32@1024
+  return 0;
+}
+
+// Checks that `mask` is the packed mask carrier of `vecTy`.
+static LogicalResult verifyAIE4MaskCarrier(Operation *op, Type vecTy, Type mask,
+                                           StringRef maskName) {
+  auto vectorType = cast<VectorType>(vecTy);
+  unsigned maskBits = getAIE4MaskCarrierBits(vectorType);
+  if (maskBits == 0)
+    return op->emitOpError("unsupported AIE4 vector shape for lhs/rhs: ")
+           << vectorType;
+  unsigned bits = mask.getIntOrFloatBitWidth();
+  if (bits != maskBits)
+    return op->emitOpError() << maskName << " mask width (" << bits
+                             << " bits) does not match the AIE4 mask carrier ("
+                             << maskBits << " bits) for " << vectorType;
+  return success();
+}
+
+LogicalResult AIE4CmpOp::verify() {
+  return verifyAIE4MaskCarrier(*this, getLhs().getType(), getResult().getType(),
+                               "result");
+}
+
+LogicalResult AIE4SelOp::verify() {
+  return verifyAIE4MaskCarrier(*this, getLhs().getType(), getSel().getType(),
+                               "sel");
+}
+
+LogicalResult AIE4FCmpOp::verify() {
+  return verifyAIE4MaskCarrier(*this, getLhs().getType(), getResult().getType(),
+                               "result");
+}
+
 #define GET_ATTRDEF_CLASSES
 #include "aie/Dialect/AIEVec/IR/AIEVecAttributes.cpp.inc"
 

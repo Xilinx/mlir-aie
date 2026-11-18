@@ -12,6 +12,7 @@
 #include "aie/Dialect/XLLVM/XLLVMDialect.h"
 
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 
 using namespace mlir;
 
@@ -222,6 +223,312 @@ struct AIE4ConvF32I32OpConversion
   }
 };
 
+// The vadd family computes min/max and compares in one instruction, returning
+// a vector and a lane mask. min_ge/max_lt produce both; lt/ge produce only the
+// mask, and their vector result is undefined. Masks of up to 32 lanes are an
+// i32, 64-lane masks a vector<2xi32> register pair.
+
+enum class AIE4VAddFamily { I8x64, I16x32, I16x64, I32x16, I32x32 };
+
+std::optional<AIE4VAddFamily> classifyAIE4VAddShape(VectorType vecTy) {
+  if (vecTy.getRank() != 1)
+    return std::nullopt;
+  unsigned elWidth = vecTy.getElementType().getIntOrFloatBitWidth();
+  int64_t lanes = vecTy.getShape()[0];
+  if (elWidth == 8 && lanes == 64)
+    return AIE4VAddFamily::I8x64;
+  if (elWidth == 16 && lanes == 32)
+    return AIE4VAddFamily::I16x32;
+  if (elWidth == 16 && lanes == 64)
+    return AIE4VAddFamily::I16x64;
+  if (elWidth == 32 && lanes == 16)
+    return AIE4VAddFamily::I32x16;
+  if (elWidth == 32 && lanes == 32)
+    return AIE4VAddFamily::I32x32;
+  return std::nullopt;
+}
+
+Type getAIE4IntrinsicMaskType(MLIRContext *ctx, int64_t lanes) {
+  Type i32Ty = IntegerType::get(ctx, 32);
+  return lanes == 64 ? Type(VectorType::get({2}, i32Ty)) : i32Ty;
+}
+
+// Bridges the scalar i32/i64 masks of the AIEVec ops (after type conversion)
+// and the intrinsic mask types.
+Value bitcastIfNeeded(ConversionPatternRewriter &rewriter, Location loc,
+                      Value v, Type destTy) {
+  if (v.getType() == destTy)
+    return v;
+  return LLVM::BitcastOp::create(rewriter, loc, destTy, v);
+}
+
+template <typename IntrOpTy, typename... Args>
+std::pair<Value, Value> createAIE4VCmp(ConversionPatternRewriter &rewriter,
+                                       Location loc, Value lhs, Value rhs,
+                                       Args... selectors) {
+  auto lanes = cast<VectorType>(lhs.getType()).getShape()[0];
+  auto structTy = LLVM::LLVMStructType::getLiteral(
+      rewriter.getContext(),
+      {lhs.getType(), getAIE4IntrinsicMaskType(rewriter.getContext(), lanes)});
+  Value res = IntrOpTy::create(rewriter, loc, structTy, lhs, rhs, selectors...);
+  Value vec =
+      LLVM::ExtractValueOp::create(rewriter, loc, res, ArrayRef<int64_t>{0});
+  Value mask =
+      LLVM::ExtractValueOp::create(rewriter, loc, res, ArrayRef<int64_t>{1});
+  return {vec, mask};
+}
+
+std::pair<Value, Value> buildAIE4VCmp(ConversionPatternRewriter &rewriter,
+                                      Location loc, AIE4VAddFamily family,
+                                      Value lhs, Value rhs,
+                                      xllvm::AIE4OperandSign sign,
+                                      xllvm::AIE4VCmpOpSel opsel) {
+  switch (family) {
+  case AIE4VAddFamily::I8x64:
+    return createAIE4VCmp<xllvm::VAdd8I512CmpAIE4IntrOp>(rewriter, loc, lhs,
+                                                         rhs, sign, opsel);
+  case AIE4VAddFamily::I16x32:
+    return createAIE4VCmp<xllvm::VAdd16I512CmpAIE4IntrOp>(rewriter, loc, lhs,
+                                                          rhs, sign, opsel);
+  case AIE4VAddFamily::I16x64:
+    return createAIE4VCmp<xllvm::VAdd16I1024CmpAIE4IntrOp>(rewriter, loc, lhs,
+                                                           rhs, sign, opsel);
+  case AIE4VAddFamily::I32x16:
+    return createAIE4VCmp<xllvm::VAdd32I512CmpAIE4IntrOp>(rewriter, loc, lhs,
+                                                          rhs, sign, opsel);
+  case AIE4VAddFamily::I32x32:
+    return createAIE4VCmp<xllvm::VAdd32I1024CmpAIE4IntrOp>(rewriter, loc, lhs,
+                                                           rhs, sign, opsel);
+  }
+  llvm_unreachable("unhandled AIE4VAddFamily");
+}
+
+// `sel` must already have the intrinsic mask type.
+Value buildAIE4VSel(ConversionPatternRewriter &rewriter, Location loc,
+                    AIE4VAddFamily family, Value lhs, Value rhs, Value sel) {
+  Type ty = lhs.getType();
+  switch (family) {
+  case AIE4VAddFamily::I8x64:
+    return xllvm::VAdd8I512SelAIE4IntrOp::create(rewriter, loc, ty, lhs, rhs,
+                                                 sel);
+  case AIE4VAddFamily::I16x32:
+    return xllvm::VAdd16I512SelAIE4IntrOp::create(rewriter, loc, ty, lhs, rhs,
+                                                  sel);
+  case AIE4VAddFamily::I16x64:
+    return xllvm::VAdd16I1024SelAIE4IntrOp::create(rewriter, loc, ty, lhs, rhs,
+                                                   sel);
+  case AIE4VAddFamily::I32x16:
+    return xllvm::VAdd32I512SelAIE4IntrOp::create(rewriter, loc, ty, lhs, rhs,
+                                                  sel);
+  case AIE4VAddFamily::I32x32:
+    return xllvm::VAdd32I1024SelAIE4IntrOp::create(rewriter, loc, ty, lhs, rhs,
+                                                   sel);
+  }
+  llvm_unreachable("unhandled AIE4VAddFamily");
+}
+
+xllvm::AIE4OperandSign getAIE4OperandSign(bool isSigned) {
+  return isSigned ? xllvm::AIE4OperandSign::Signed
+                  : xllvm::AIE4OperandSign::Unsigned;
+}
+
+struct AIE4MinMaxOpConversion : ConvertOpToLLVMPattern<aievec::AIE4MinMaxOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4MinMaxOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto family =
+        classifyAIE4VAddShape(cast<VectorType>(op.getLhs().getType()));
+    if (!family)
+      return rewriter.notifyMatchFailure(op, "unsupported AIE4 vector shape");
+    auto opsel = op.getKind() == aievec::AIE4MinMaxKind::Min
+                     ? xllvm::AIE4VCmpOpSel::MinGe
+                     : xllvm::AIE4VCmpOpSel::MaxLt;
+    Value vec = buildAIE4VCmp(rewriter, op.getLoc(), *family, adaptor.getLhs(),
+                              adaptor.getRhs(),
+                              getAIE4OperandSign(op.getIsSigned()), opsel)
+                    .first;
+    rewriter.replaceOp(op, vec);
+    return success();
+  }
+};
+
+struct AIE4CmpOpConversion : ConvertOpToLLVMPattern<aievec::AIE4CmpOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4CmpOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto family =
+        classifyAIE4VAddShape(cast<VectorType>(op.getLhs().getType()));
+    if (!family)
+      return rewriter.notifyMatchFailure(op, "unsupported AIE4 vector shape");
+    auto opsel = op.getPredicate() == aievec::AIE4CmpPredicate::Lt
+                     ? xllvm::AIE4VCmpOpSel::Lt
+                     : xllvm::AIE4VCmpOpSel::Ge;
+    Value mask = buildAIE4VCmp(rewriter, op.getLoc(), *family, adaptor.getLhs(),
+                               adaptor.getRhs(),
+                               getAIE4OperandSign(op.getIsSigned()), opsel)
+                     .second;
+    Type destTy = getTypeConverter()->convertType(op.getResult().getType());
+    rewriter.replaceOp(op,
+                       bitcastIfNeeded(rewriter, op.getLoc(), mask, destTy));
+    return success();
+  }
+};
+
+struct AIE4SelOpConversion : ConvertOpToLLVMPattern<aievec::AIE4SelOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4SelOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto vecTy = cast<VectorType>(op.getLhs().getType());
+    auto family = classifyAIE4VAddShape(vecTy);
+    if (!family)
+      return rewriter.notifyMatchFailure(op, "unsupported AIE4 vector shape");
+    Type maskTy =
+        getAIE4IntrinsicMaskType(rewriter.getContext(), vecTy.getShape()[0]);
+    Value sel =
+        bitcastIfNeeded(rewriter, op.getLoc(), adaptor.getSel(), maskTy);
+    rewriter.replaceOp(op,
+                       buildAIE4VSel(rewriter, op.getLoc(), *family,
+                                     adaptor.getLhs(), adaptor.getRhs(), sel));
+    return success();
+  }
+};
+
+// The float vadd family dispatches by element type and lane count, and its
+// selectors depend on the element type.
+enum class AIE4VFCmpFamily {
+  Bf16x32,
+  Bf16x64,
+  Fp16x32,
+  Fp16x64,
+  Fp32x16,
+  Fp32x32
+};
+
+std::optional<AIE4VFCmpFamily> classifyAIE4VFCmpShape(VectorType vecTy) {
+  if (vecTy.getRank() != 1)
+    return std::nullopt;
+  Type elTy = vecTy.getElementType();
+  int64_t lanes = vecTy.getShape()[0];
+  if (elTy.isBF16() && lanes == 32)
+    return AIE4VFCmpFamily::Bf16x32;
+  if (elTy.isBF16() && lanes == 64)
+    return AIE4VFCmpFamily::Bf16x64;
+  if (elTy.isF16() && lanes == 32)
+    return AIE4VFCmpFamily::Fp16x32;
+  if (elTy.isF16() && lanes == 64)
+    return AIE4VFCmpFamily::Fp16x64;
+  if (elTy.isF32() && lanes == 16)
+    return AIE4VFCmpFamily::Fp32x16;
+  if (elTy.isF32() && lanes == 32)
+    return AIE4VFCmpFamily::Fp32x32;
+  return std::nullopt;
+}
+
+enum class AIE4VFCmpOp { MinGe, MaxLt, Lt, Ge };
+
+xllvm::AIE4VFCmpOpSel getAIE4VFCmpOpSel(AIE4VFCmpFamily family,
+                                        AIE4VFCmpOp op) {
+  using Sel = xllvm::AIE4VFCmpOpSel;
+  switch (family) {
+  case AIE4VFCmpFamily::Bf16x32:
+  case AIE4VFCmpFamily::Bf16x64: {
+    constexpr Sel sels[] = {Sel::Bf16MinGe, Sel::Bf16MaxLt, Sel::Bf16Lt,
+                            Sel::Bf16Ge};
+    return sels[static_cast<int>(op)];
+  }
+  case AIE4VFCmpFamily::Fp16x32:
+  case AIE4VFCmpFamily::Fp16x64: {
+    constexpr Sel sels[] = {Sel::Fp16MinGe, Sel::Fp16MaxLt, Sel::Fp16Lt,
+                            Sel::Fp16Ge};
+    return sels[static_cast<int>(op)];
+  }
+  case AIE4VFCmpFamily::Fp32x16:
+  case AIE4VFCmpFamily::Fp32x32: {
+    constexpr Sel sels[] = {Sel::Fp32MinGe, Sel::Fp32MaxLt, Sel::Fp32Lt,
+                            Sel::Fp32Ge};
+    return sels[static_cast<int>(op)];
+  }
+  }
+  llvm_unreachable("unhandled AIE4VFCmpFamily");
+}
+
+std::pair<Value, Value> buildAIE4VFCmp(ConversionPatternRewriter &rewriter,
+                                       Location loc, AIE4VFCmpFamily family,
+                                       Value lhs, Value rhs, AIE4VFCmpOp op) {
+  xllvm::AIE4VFCmpOpSel opsel = getAIE4VFCmpOpSel(family, op);
+  switch (family) {
+  case AIE4VFCmpFamily::Bf16x32:
+    return createAIE4VCmp<xllvm::VAddBf16I512CmpAIE4IntrOp>(rewriter, loc, lhs,
+                                                            rhs, opsel);
+  case AIE4VFCmpFamily::Bf16x64:
+    return createAIE4VCmp<xllvm::VAddBf16I1024CmpAIE4IntrOp>(rewriter, loc, lhs,
+                                                             rhs, opsel);
+  case AIE4VFCmpFamily::Fp16x32:
+    return createAIE4VCmp<xllvm::VAddFp16I512CmpAIE4IntrOp>(rewriter, loc, lhs,
+                                                            rhs, opsel);
+  case AIE4VFCmpFamily::Fp16x64:
+    return createAIE4VCmp<xllvm::VAddFp16I1024CmpAIE4IntrOp>(rewriter, loc, lhs,
+                                                             rhs, opsel);
+  case AIE4VFCmpFamily::Fp32x16:
+    return createAIE4VCmp<xllvm::VAddFp32I512CmpAIE4IntrOp>(rewriter, loc, lhs,
+                                                            rhs, opsel);
+  case AIE4VFCmpFamily::Fp32x32:
+    return createAIE4VCmp<xllvm::VAddFp32I1024CmpAIE4IntrOp>(rewriter, loc, lhs,
+                                                             rhs, opsel);
+  }
+  llvm_unreachable("unhandled AIE4VFCmpFamily");
+}
+
+struct AIE4FMinMaxOpConversion : ConvertOpToLLVMPattern<aievec::AIE4FMinMaxOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4FMinMaxOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto family =
+        classifyAIE4VFCmpShape(cast<VectorType>(op.getLhs().getType()));
+    if (!family)
+      return rewriter.notifyMatchFailure(op, "unsupported AIE4 vector shape");
+    auto vfOp = op.getKind() == aievec::AIE4MinMaxKind::Min
+                    ? AIE4VFCmpOp::MinGe
+                    : AIE4VFCmpOp::MaxLt;
+    Value vec = buildAIE4VFCmp(rewriter, op.getLoc(), *family, adaptor.getLhs(),
+                               adaptor.getRhs(), vfOp)
+                    .first;
+    rewriter.replaceOp(op, vec);
+    return success();
+  }
+};
+
+struct AIE4FCmpOpConversion : ConvertOpToLLVMPattern<aievec::AIE4FCmpOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4FCmpOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto family =
+        classifyAIE4VFCmpShape(cast<VectorType>(op.getLhs().getType()));
+    if (!family)
+      return rewriter.notifyMatchFailure(op, "unsupported AIE4 vector shape");
+    auto vfOp = op.getPredicate() == aievec::AIE4CmpPredicate::Lt
+                    ? AIE4VFCmpOp::Lt
+                    : AIE4VFCmpOp::Ge;
+    Value mask = buildAIE4VFCmp(rewriter, op.getLoc(), *family,
+                                adaptor.getLhs(), adaptor.getRhs(), vfOp)
+                     .second;
+    Type destTy = getTypeConverter()->convertType(op.getResult().getType());
+    rewriter.replaceOp(op,
+                       bitcastIfNeeded(rewriter, op.getLoc(), mask, destTy));
+    return success();
+  }
+};
+
 } // namespace
 
 void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
@@ -231,8 +538,9 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
                AIE4MulEwiseBf16F32OpConversion, AIE4MacEwiseBf16F32OpConversion,
                AIE4MscEwiseBf16F32OpConversion, AIE4SRSI32I16OpConversion,
                AIE4UPSI16I32OpConversion, AIE4ConvBF16F32OpConversion,
-               AIE4ConvF32BF16OpConversion, AIE4ConvF32I32OpConversion>(
-      converter);
+               AIE4ConvF32BF16OpConversion, AIE4ConvF32I32OpConversion,
+               AIE4MinMaxOpConversion, AIE4CmpOpConversion, AIE4SelOpConversion,
+               AIE4FMinMaxOpConversion, AIE4FCmpOpConversion>(converter);
 }
 
 } // namespace xilinx::aievec
