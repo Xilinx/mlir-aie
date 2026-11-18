@@ -79,10 +79,11 @@ def test_npu3_trace_events():
     assert events.CoreEvent is CoreEventAIE4
     assert events.MemTileEvent is MemTileEventAIE4
     assert events.ShimTileEvent is ShimTileEventAIE4
-    # No memory module: compute-tile DMA and lock events are core events.
+    # No memory module: compute-tile DMA and lock events are core events,
+    # reported by the memory-side trace unit (Trace1).
     assert events.MemEvent is None
     assert events.CoreEvent.TRUE == 1
-    assert lookup_event_name_by_type(PacketType.MEM, 1, events) == "Unknown"
+    assert lookup_event_name_by_type(PacketType.MEM, 1, events) == "TRUE"
     assert lookup_event_name_by_type(PacketType.CORE, 1, events) == "TRUE"
 
 
