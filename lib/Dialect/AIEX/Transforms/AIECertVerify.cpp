@@ -12,7 +12,9 @@
 #include "mlir/Pass/Pass.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <algorithm>
@@ -336,10 +338,145 @@ static LogicalResult checkUcDmaWaitHandles(AIE::DeviceOp device) {
   return result;
 }
 
+// On AIE4, restoring a preempted command brings memtile data memory back from
+// DDR and then replays the section the uC loaded last with cert.load_pdi. The
+// preemption rules below follow from that and are checked only there.
+static bool restoreReplaysLastLoad(const AIE::AIETargetModel &tm) {
+  return tm.getTargetArch() == AIE::AIEArch::AIE4;
+}
+
+// The replay needs a load to replay: a cert.preempt with no earlier
+// cert.load_pdi on its uC would replay an unset or stale page. A configure job
+// is not a load. Program order per uC: device-level control code is uC 0, each
+// cert.attach_to_group(k) is uC k; section bodies run where they are loaded and
+// are not part of it.
+static LogicalResult checkPreemptAfterLoad(AIE::DeviceOp device) {
+  std::set<int> loaded;
+  LogicalResult result = success();
+  device->walk<WalkOrder::PreOrder>([&](Operation *op) -> WalkResult {
+    if (isa<AIEX::CertSectionOp>(op))
+      return WalkResult::skip();
+    if (isa<AIEX::CertLoadPdiOp>(op))
+      loaded.insert(getUcGroupId(op));
+    if (auto preempt = dyn_cast<AIEX::CertPreemptOp>(op)) {
+      int uc = getUcGroupId(op);
+      if (!loaded.count(uc)) {
+        preempt.emitError()
+            << "cert.preempt needs an earlier cert.load_pdi on uC " << uc
+            << ": restore replays the section the uC loaded last, which is "
+               "unset or stale without one";
+        result = failure();
+      }
+    }
+    return WalkResult::advance();
+  });
+  return result;
+}
+
+// The replay runs after memtile data is restored, so a loaded section that
+// writes memtile data memory (a buffer initializer, say) would overwrite the
+// restored data. In a device with a cert.preempt, check every section a
+// cert.load_pdi names: its cert.write32, cert.maskwrite32 and cert.write32_d
+// ops, and the BDs of the uC-DMA chains it pushes. A cert.write32_d whose
+// address is a register is rejected too, since that address is only known at
+// run time.
+static LogicalResult checkNoMemtileDataInLoadedSections(AIE::DeviceOp device) {
+  if (!device.walk([](AIEX::CertPreemptOp) { return WalkResult::interrupt(); })
+           .wasInterrupted())
+    return success();
+  const AIE::AIETargetModel &tm = device.getTargetModel();
+  // Whether [addr, addr + bytes) overlaps the data memory of a memtile.
+  auto writesMemtileData = [&](uint64_t addr, uint64_t bytes) {
+    if (addr > UINT32_MAX)
+      return false;
+    uint32_t address = static_cast<uint32_t>(addr);
+    int col = static_cast<int>(tm.getColumnFromAddress(address));
+    int row = static_cast<int>(tm.getRowFromAddress(address));
+    if (!tm.isValidTile({col, row}) || !tm.isMemTile(col, row))
+      return false;
+    uint64_t dataBegin = tm.getDataMemoryOffset(col, row);
+    uint64_t dataEnd = dataBegin + tm.getMemTileSize();
+    uint64_t offset = addr - tm.getTileAddress(col, row);
+    return offset + bytes > dataBegin && offset < dataEnd;
+  };
+
+  llvm::SmallPtrSet<Operation *, 4> loadedSections;
+  device.walk([&](AIEX::CertLoadPdiOp load) {
+    if (Operation *section =
+            SymbolTable::lookupSymbolIn(device, load.getSymbolAttr()))
+      loadedSections.insert(section);
+  });
+
+  LogicalResult result = success();
+  auto report = [&](AIEX::CertSectionOp section, Operation *op, uint64_t addr) {
+    op->emitError() << "section @" << section.getSymName()
+                    << " writes memtile data memory at 0x"
+                    << llvm::utohexstr(addr)
+                    << "; a design with cert.preempt restores memtile data "
+                       "before replaying this section, which would overwrite "
+                       "it";
+    result = failure();
+  };
+  for (Operation *sectionOp : loadedSections) {
+    auto section = dyn_cast<AIEX::CertSectionOp>(sectionOp);
+    if (!section)
+      continue;
+    section.walk([&](Operation *op) {
+      std::optional<uint64_t> addr;
+      if (auto write = dyn_cast<AIEX::CertWrite32Op>(op)) {
+        addr = write.getAddress();
+      } else if (auto mask = dyn_cast<AIEX::CertMaskWrite32Op>(op)) {
+        addr = mask.getAddress();
+      } else if (auto writeD = dyn_cast<AIEX::CertWrite32DOp>(op)) {
+        if (writeD.getAddressIsReg()) {
+          writeD.emitError()
+              << "section @" << section.getSymName()
+              << " has a cert.write32_d whose address is in register $r"
+              << writeD.getAddress()
+              << ", which may be in memtile data memory; a design with "
+                 "cert.preempt restores memtile data before replaying this "
+                 "section, which would overwrite it";
+          result = failure();
+          return;
+        }
+        addr = writeD.getAddress();
+      }
+      if (addr && writesMemtileData(*addr, 4)) {
+        report(section, op, *addr);
+        return;
+      }
+      FlatSymbolRefAttr chainRef;
+      if (auto des = dyn_cast<AIEX::CertUcDmaWriteDesOp>(op))
+        chainRef = des.getSymbolAttr();
+      else if (auto sync = dyn_cast<AIEX::CertUcDmaWriteDesSyncOp>(op))
+        chainRef = sync.getSymbolAttr();
+      if (!chainRef)
+        return;
+      auto chain = dyn_cast_or_null<AIEX::CertUcDmaChainOp>(
+          SymbolTable::lookupSymbolIn(device, chainRef));
+      if (!chain)
+        return;
+      chain.walk([&](AIEX::CertUcDmaBdOp bd) {
+        uint64_t local = static_cast<uint32_t>(bd.getLocalAddress());
+        uint64_t bytes = 4 * static_cast<uint64_t>(bd.getLength());
+        if (writesMemtileData(local, bytes))
+          report(section, op, local);
+      });
+    });
+  }
+  return result;
+}
+
 struct AIECertVerifyPass
     : xilinx::AIEX::impl::AIECertVerifyBase<AIECertVerifyPass> {
   void runOnOperation() override {
     AIE::DeviceOp device = getOperation();
+    if (restoreReplaysLastLoad(device.getTargetModel())) {
+      if (failed(checkPreemptAfterLoad(device)))
+        signalPassFailure();
+      if (failed(checkNoMemtileDataInLoadedSections(device)))
+        signalPassFailure();
+    }
     if (failed(checkJobSlots(device)))
       signalPassFailure();
     if (failed(checkGroupIds(device)))
