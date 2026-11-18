@@ -10,6 +10,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "AIE2PShufflePlanner.h"
+#include "AIE4MaskLowering.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIEVec/AIE1/IR/AIEVecAIE1Ops.h"
@@ -8670,10 +8671,9 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
       return signalPassFailure();
 
     if (targetInfo->isAIE4()) {
-      // AIE4 converts only the ops its own patterns claim. The common rules
-      // assume AIE1/AIE2 vector shapes and produce AIEVec ops that have no
-      // AIE4 lowering, so AIE4 does not use them. Every op that no AIE4
-      // pattern claims is left for the generic LLVM lowering.
+      // The common rules assume AIE1/AIE2 shapes and produce AIEVec ops with
+      // no AIE4 lowering. Unclaimed ops are left for generic LLVM lowering.
+      lowerAIE4Masks(op);
       populateAIEVecV4ConversionPatterns(patterns, aie4FlushSubnormals);
       configureAIEVecV4Legalizations(target, aie4FlushSubnormals);
     } else {

@@ -185,6 +185,11 @@ std::unique_ptr<::mlir::Pass> createSplitVectorLoadUpsChainsPass();
 /// multiplies and transcendentals take inputs rounded to bf16, sums stay f32.
 std::unique_ptr<::mlir::Pass> createBF16EmulationPass();
 
+/// Create a pass that lowers masked vector operations for AIE4 targets
+/// (`aieTarget`); other targets are left untouched.
+std::unique_ptr<::mlir::Pass>
+createAIE4LowerVectorMasksPass(llvm::StringRef aieTarget);
+
 } // namespace aievec
 } // namespace xilinx
 
