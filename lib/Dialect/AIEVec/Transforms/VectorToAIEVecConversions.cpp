@@ -6595,6 +6595,75 @@ struct LowerAIE4CmpFOp : OpConversionPattern<arith::CmpFOp> {
   }
 };
 
+//===----------------------------------------------------------------------===//
+// AIE4 vector reductions
+//===----------------------------------------------------------------------===//
+
+// Only exact native forms are claimed: native i32 add saturates where MLIR
+// wraps, and native f32 add rounds once, so it needs reassoc. bf16
+// minimum/maximum reduce in f32; the result is one of the inputs, so
+// narrowing it back is exact.
+static std::optional<aievec::AIE4ReduceKind>
+matchAIE4Reduction(vector::ReductionOp op) {
+  auto vecTy = dyn_cast<VectorType>(op.getVector().getType());
+  if (!vecTy || vecTy.isScalable() || vecTy.getRank() != 1 ||
+      vecTy.getShape()[0] != 32)
+    return std::nullopt;
+  Type elemTy = vecTy.getElementType();
+  bool isI32 = elemTy.isSignlessInteger(32);
+  bool isFloat = elemTy.isF32() || elemTy.isBF16();
+  switch (op.getKind()) {
+  case vector::CombiningKind::ADD:
+    if (elemTy.isF32() && arith::bitEnumContainsAll(
+                              op.getFastmath(), arith::FastMathFlags::reassoc))
+      return aievec::AIE4ReduceKind::Add;
+    return std::nullopt;
+  case vector::CombiningKind::MINSI:
+    return isI32 ? std::optional(aievec::AIE4ReduceKind::Min) : std::nullopt;
+  case vector::CombiningKind::MAXSI:
+    return isI32 ? std::optional(aievec::AIE4ReduceKind::Max) : std::nullopt;
+  case vector::CombiningKind::MINIMUMF:
+    return isFloat ? std::optional(aievec::AIE4ReduceKind::Min) : std::nullopt;
+  case vector::CombiningKind::MAXIMUMF:
+    return isFloat ? std::optional(aievec::AIE4ReduceKind::Max) : std::nullopt;
+  default:
+    return std::nullopt;
+  }
+}
+
+struct LowerAIE4VectorReductionOp : OpConversionPattern<vector::ReductionOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(vector::ReductionOp srcOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    std::optional<aievec::AIE4ReduceKind> kind = matchAIE4Reduction(srcOp);
+    if (!kind)
+      return failure();
+
+    Type elemTy = srcOp.getVector().getType().getElementType();
+    if (!elemTy.isBF16()) {
+      rewriter.replaceOpWithNewOp<aievec::AIE4ReduceOp>(
+          srcOp, elemTy, adaptor.getVector(), adaptor.getAcc(), *kind);
+      return success();
+    }
+
+    Location loc = srcOp.getLoc();
+    Type f32Ty = rewriter.getF32Type();
+    Value src =
+        arith::ExtFOp::create(rewriter, loc, VectorType::get({32}, f32Ty),
+                              adaptor.getVector(), /*fastmath=*/nullptr);
+    Value acc = adaptor.getAcc();
+    if (acc)
+      acc = arith::ExtFOp::create(rewriter, loc, f32Ty, acc,
+                                  /*fastmath=*/nullptr);
+    Value reduced =
+        aievec::AIE4ReduceOp::create(rewriter, loc, f32Ty, src, acc, *kind);
+    rewriter.replaceOpWithNewOp<arith::TruncFOp>(srcOp, elemTy, reduced);
+    return success();
+  }
+};
+
 static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
                                                bool flushSubnormals) {
   patterns.add<
@@ -6609,7 +6678,8 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
                LowerAIE4MinUIOp, LowerAIE4MaxUIOp, LowerAIE4CmpIOp,
                LowerAIE4SelectOp, LowerAIE4MinimumFOp, LowerAIE4MaximumFOp,
                LowerAIE4MinNumFOp, LowerAIE4MaxNumFOp, LowerAIE4CmpFOp,
-               LowerAIE4MaskExtractOp>(patterns.getContext());
+               LowerAIE4MaskExtractOp, LowerAIE4VectorReductionOp>(
+      patterns.getContext());
 }
 
 static void configureAIEVecV4Legalizations(ConversionTarget &target,
@@ -6691,6 +6761,9 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
 
   target.addDynamicallyLegalOp<vector::ExtractOp>(
       [](vector::ExtractOp op) { return !isAIE4MaskExtract(op); });
+
+  target.addDynamicallyLegalOp<vector::ReductionOp>(
+      [](vector::ReductionOp op) { return !matchAIE4Reduction(op); });
 }
 
 // The lane counts at which the AIE2P lowering of `op` takes one op, smallest

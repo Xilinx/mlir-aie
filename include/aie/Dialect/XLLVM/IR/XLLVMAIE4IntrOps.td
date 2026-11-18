@@ -661,23 +661,19 @@ def VAddFp32I1024CmpAIE4IntrOp
 // 1024-bit vector reductions (min/max/add, i32 and f32)
 //===----------------------------------------------------------------------===//
 //
-// Only 1024-bit reductions are available. The intrinsics are `Pure` because
-// their instructions neither access memory nor read control registers.
-// Integer forms always take a seed; a literal zero folds to the unseeded
-// instruction. Float forms use separate seeded (`.scl`) intrinsics.
+// Only 1024-bit forms exist. Pure: no memory or control-register access.
 
-// llvm.aie4.min.reduce.I1024 / llvm.aie4.max.reduce.I1024 /
-// llvm.aie4.add.reduce.I1024
-//     i32 (<32 x i32> src, i32 seed)
-//
 class AIE4IntReduceIntrOp<string mnemonic>
     : AIEVec4_IntrOp<mnemonic, [Pure, TypeIs<"res", I32>]>,
       Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [I32]>:$src,
           I32:$seed)> {
   let summary = "AIE4 i32 1024-bit vector reduction (vminr/vmaxr/vaddr)";
   let description = [{
-    A literal zero seed selects the unseeded hardware form through
-    `PatAbsMinMaxAddReduceZero`; other seeds select the scalar form.
+    The seed takes part in the reduction. Peano selects the unseeded
+    instruction when the seed is a constant zero. That is right for `add`,
+    where zero is the identity, but drops the seed of `min` and `max`: a zero
+    seed then gives the reduction of `src` alone. Lower a seeded min/max as
+    an unseeded reduction followed by a scalar min/max.
   }];
 }
 

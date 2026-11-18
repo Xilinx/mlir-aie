@@ -529,6 +529,65 @@ struct AIE4FCmpOpConversion : ConvertOpToLLVMPattern<aievec::AIE4FCmpOp> {
   }
 };
 
+// Integer intrinsics always take a seed; zero selects the unseeded form.
+// Peano also drops a seed that folds to zero from signed min/max, so integer
+// min/max reduce unseeded and apply the seed with scalar smin/smax.
+struct AIE4ReduceOpConversion : ConvertOpToLLVMPattern<aievec::AIE4ReduceOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  template <typename IntOpTy, typename FpOpTy, typename FpSclOpTy,
+            typename SeedOpTy = void>
+  static void replace(aievec::AIE4ReduceOp op, Value src, Value seed,
+                      ConversionPatternRewriter &rewriter) {
+    Location loc = op.getLoc();
+    Type resTy = op.getResult().getType();
+    if (!resTy.isInteger(32)) {
+      if (seed)
+        rewriter.replaceOpWithNewOp<FpSclOpTy>(op, resTy, src, seed);
+      else
+        rewriter.replaceOpWithNewOp<FpOpTy>(op, resTy, src);
+      return;
+    }
+    auto zero = [&]() -> Value {
+      return LLVM::ConstantOp::create(rewriter, loc, resTy,
+                                      rewriter.getI32IntegerAttr(0));
+    };
+    if constexpr (std::is_void_v<SeedOpTy>) {
+      rewriter.replaceOpWithNewOp<IntOpTy>(op, resTy, src,
+                                           seed ? seed : zero());
+    } else {
+      Value reduced = IntOpTy::create(rewriter, loc, resTy, src, zero());
+      if (seed)
+        reduced = SeedOpTy::create(rewriter, loc, reduced, seed);
+      rewriter.replaceOp(op, reduced);
+    }
+  }
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4ReduceOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Value src = adaptor.getSource();
+    Value seed = adaptor.getSeed();
+    switch (op.getKind()) {
+    case aievec::AIE4ReduceKind::Add:
+      replace<xllvm::AddReduceI1024AIE4IntrOp, xllvm::AddReduceFP1024AIE4IntrOp,
+              xllvm::AddReduceFP1024SclAIE4IntrOp>(op, src, seed, rewriter);
+      break;
+    case aievec::AIE4ReduceKind::Min:
+      replace<xllvm::MinReduceI1024AIE4IntrOp, xllvm::MinReduceFP1024AIE4IntrOp,
+              xllvm::MinReduceFP1024SclAIE4IntrOp, LLVM::SMinOp>(op, src, seed,
+                                                                 rewriter);
+      break;
+    case aievec::AIE4ReduceKind::Max:
+      replace<xllvm::MaxReduceI1024AIE4IntrOp, xllvm::MaxReduceFP1024AIE4IntrOp,
+              xllvm::MaxReduceFP1024SclAIE4IntrOp, LLVM::SMaxOp>(op, src, seed,
+                                                                 rewriter);
+      break;
+    }
+    return success();
+  }
+};
+
 } // namespace
 
 void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
@@ -540,7 +599,8 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
                AIE4UPSI16I32OpConversion, AIE4ConvBF16F32OpConversion,
                AIE4ConvF32BF16OpConversion, AIE4ConvF32I32OpConversion,
                AIE4MinMaxOpConversion, AIE4CmpOpConversion, AIE4SelOpConversion,
-               AIE4FMinMaxOpConversion, AIE4FCmpOpConversion>(converter);
+               AIE4FMinMaxOpConversion, AIE4FCmpOpConversion,
+               AIE4ReduceOpConversion>(converter);
 }
 
 } // namespace xilinx::aievec
