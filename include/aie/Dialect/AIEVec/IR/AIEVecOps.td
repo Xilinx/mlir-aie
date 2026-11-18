@@ -587,6 +587,62 @@ def AIEVec_AIE4ShuffleOp
   let hasVerifier = 1;
 }
 
+//===----------------------------------------------------------------------===//
+// AIE4 approximate transcendentals
+//===----------------------------------------------------------------------===//
+//
+// Vector-to-AIEVec creates these ops only from source ops carrying
+// fastmath<afn>. VEXP2 and VTANH raise no floating-point exception flags and
+// read no control register, so their ops are Pure.
+
+def AIEVec_AIE4BiasedExp2Op
+    : AIEVec_Op<"aie4.biased_exp2", [Pure]>,
+      Arguments<(
+          ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$source)>,
+      Results<(outs AnyTypeOf<
+          [FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>,
+           FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>]>:$result)> {
+  let summary = "AIE4 approximate biased base-2 exponential (vexp2)";
+  let description = [{
+    Approximates `2^t` per lane, where `t = floor((x - 895) * 2^11) / 2^11`:
+    the instruction subtracts 895 and keeps 11 fractional bits. To compute
+    `2^x`, add a bias first. 895 + 2^-12 turns the floor into rounding to the
+    nearest grid point. Vector-to-AIEVec uses it for an f32 result, and an
+    empirical 895 + 2^-10 for a bf16 result.
+
+    The bias add is an f32 vector add, which rounds as `crVecRnd` selects;
+    the bias assumes round-to-nearest-even (`crVecRnd` = 12).
+
+    The result type selects the instruction form:
+    - `vector<32xbf16>`: VEXP2.bf16 (`llvm.aie4.exp2`), error below 1 bf16
+      ULP.
+    - `vector<32xf32>`: VEXP2.fp32 (`llvm.aie4.exp2.bf20`), an f32 with the
+      11 least significant bits cleared, error at most 1 fp16 ULP.
+
+    A NaN input produces a fixed NaN. `t >= 128` produces +Inf;
+    `t <= -134` (bf16) or `t < -138` (f32) produces 0.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4TanhOp
+    : AIEVec_Op<"aie4.tanh", [Pure]>,
+      Arguments<(
+          ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$source)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$result)> {
+  let summary = "AIE4 approximate hyperbolic tangent (vtanh)";
+  let description = [{
+    Truncates each f32 lane to bf16, then approximates `tanh` with relative
+    error below 8.3%, measured after the truncation. +/-Inf map to +/-1. A
+    NaN maps to 0x7F81 for a positive-sign input and 0xFF81 for a
+    negative-sign input. Lowers to `llvm.aie4.tanh`.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
 def AIEVec_SubElemOp
     : AIEVec_Op<"sub_elem", [Pure, AllTypesMatch<["lhs", "rhs", "result"]>]>,
       Arguments<(ins AnyVectorOfNonZeroRank:$lhs, AnyVectorOfNonZeroRank:$rhs)>,

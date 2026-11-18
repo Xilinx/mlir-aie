@@ -6775,6 +6775,113 @@ struct LowerVectorShuffleOpToAIE4ShuffleOpPattern
   }
 };
 
+//===----------------------------------------------------------------------===//
+// AIE4 approximate exp, exp2 and tanh
+//===----------------------------------------------------------------------===//
+
+// VEXP2 and VTANH are approximations, so only afn ops use them. VTANH has up
+// to ~8% relative error; exp/exp2 ~2^-10 relative with an f32 result, about
+// one ULP with bf16. The biases assume the log2(e) multiply and bias add
+// round to nearest even (crVecRnd = 12, set at core entry).
+
+static constexpr int64_t kAIE4NlfLanes = 32;
+// VEXP2 subtracts 895 and floors to a 2^-11 grid. For an f32 result, the
+// extra 2^-12 turns that floor into rounding to the nearest grid point.
+static constexpr float kAIE4Exp2BiasF32 = 895.000244140625f; // 895 + 2^-12
+// For a bf16 result: an empirical constant from existing AIE4 kernels. Its
+// modelled error is slightly worse than 895 + 2^-12; kept until measured.
+static constexpr float kAIE4Exp2BiasBF16 = 895.0009765625f; // 895 + 2^-10
+
+template <typename MathOpTy>
+struct LowerAIE4ApproxMathOp : OpConversionPattern<MathOpTy> {
+  using OpConversionPattern<MathOpTy>::OpConversionPattern;
+  using OpAdaptor = typename MathOpTy::Adaptor;
+  static constexpr bool isTanh = std::is_same_v<MathOpTy, math::TanhOp>;
+  // exp has no instruction of its own: exp(x) = exp2(x * log2(e)), with the
+  // product formed in f32 so that a bf16 input does not also round log2(e).
+  static constexpr bool isExp = std::is_same_v<MathOpTy, math::ExpOp>;
+
+  static bool matches(MathOpTy op) {
+    if (!arith::bitEnumContainsAll(op.getFastmath(), arith::FastMathFlags::afn))
+      return false;
+    auto vecTy = dyn_cast<VectorType>(op.getType());
+    if (!vecTy || vecTy.isScalable() || vecTy.getRank() != 1)
+      return false;
+    Type elemTy = vecTy.getElementType();
+    return (elemTy.isF32() || elemTy.isBF16()) &&
+           vecTy.getShape()[0] % kAIE4NlfLanes == 0;
+  }
+
+  LogicalResult
+  matchAndRewrite(MathOpTy op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(op))
+      return failure();
+
+    Location loc = op.getLoc();
+    auto vecTy = cast<VectorType>(op.getType());
+    Type elemTy = vecTy.getElementType();
+    int64_t lanes = vecTy.getShape()[0];
+    auto f32ChunkTy = VectorType::get({kAIE4NlfLanes}, rewriter.getF32Type());
+    auto bf16ChunkTy = VectorType::get({kAIE4NlfLanes}, rewriter.getBF16Type());
+    auto chunkTy = VectorType::get({kAIE4NlfLanes}, elemTy);
+    auto f32Splat = [&](float value) -> Value {
+      return arith::ConstantOp::create(
+          rewriter, loc, f32ChunkTy,
+          DenseElementsAttr::get(f32ChunkTy, rewriter.getF32FloatAttr(value)));
+    };
+
+    Value bias;
+    if constexpr (!isTanh)
+      bias = f32Splat(elemTy.isF32() ? kAIE4Exp2BiasF32 : kAIE4Exp2BiasBF16);
+
+    auto lowerChunk = [&](Value chunk) -> Value {
+      Value x = chunk;
+      if (elemTy.isBF16())
+        x = arith::ExtFOp::create(rewriter, loc, f32ChunkTy, x,
+                                  /*fastmath=*/nullptr);
+      if constexpr (isTanh) {
+        Value r = aievec::AIE4TanhOp::create(rewriter, loc, bf16ChunkTy, x);
+        if (elemTy.isF32())
+          r = arith::ExtFOp::create(rewriter, loc, f32ChunkTy, r,
+                                    /*fastmath=*/nullptr);
+        return r;
+      } else {
+        // The native multiply flushes subnormals, which `afn` covers: for a
+        // subnormal x, exp(x) and exp(0) both approximate to 1.
+        if constexpr (isExp)
+          x = aievec::AIE4MulEwiseF32Op::create(
+              rewriter, loc, f32ChunkTy, x, f32Splat(llvm::numbers::log2ef));
+        // No fastmath flags, so that the bias add is not reassociated.
+        Value biased = arith::AddFOp::create(rewriter, loc, x, bias);
+        return aievec::AIE4BiasedExp2Op::create(rewriter, loc, chunkTy, biased);
+      }
+    };
+
+    Value src = adaptor.getOperand();
+    if (lanes == kAIE4NlfLanes) {
+      rewriter.replaceOp(op, lowerChunk(src));
+      return success();
+    }
+
+    Value result = ub::PoisonOp::create(rewriter, loc, vecTy);
+    for (int64_t off = 0; off < lanes; off += kAIE4NlfLanes) {
+      Value chunk = vector::ExtractStridedSliceOp::create(
+          rewriter, loc, src, ArrayRef<int64_t>{off},
+          ArrayRef<int64_t>{kAIE4NlfLanes}, ArrayRef<int64_t>{1});
+      result = vector::InsertStridedSliceOp::create(
+          rewriter, loc, lowerChunk(chunk), result, ArrayRef<int64_t>{off},
+          ArrayRef<int64_t>{1});
+    }
+    rewriter.replaceOp(op, result);
+    return success();
+  }
+};
+
+using LowerAIE4ExpOp = LowerAIE4ApproxMathOp<math::ExpOp>;
+using LowerAIE4Exp2Op = LowerAIE4ApproxMathOp<math::Exp2Op>;
+using LowerAIE4TanhOp = LowerAIE4ApproxMathOp<math::TanhOp>;
+
 static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
                                                bool flushSubnormals) {
   patterns.add<
@@ -6791,8 +6898,8 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
                LowerAIE4MinNumFOp, LowerAIE4MaxNumFOp, LowerAIE4CmpFOp,
                LowerAIE4MaskExtractOp, LowerAIE4VectorReductionOp,
                LowerVectorTransposeOpToAIE4ShuffleOpPattern,
-               LowerVectorShuffleOpToAIE4ShuffleOpPattern>(
-      patterns.getContext());
+               LowerVectorShuffleOpToAIE4ShuffleOpPattern, LowerAIE4ExpOp,
+               LowerAIE4Exp2Op, LowerAIE4TanhOp>(patterns.getContext());
 }
 
 static void configureAIEVecV4Legalizations(ConversionTarget &target,
@@ -6885,6 +6992,15 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
   target.addDynamicallyLegalOp<vector::ShuffleOp>([](vector::ShuffleOp op) {
     return !LowerVectorShuffleOpToAIE4ShuffleOpPattern::matchMode(op);
   });
+
+  target.addDynamicallyLegalOp<math::ExpOp>(
+      [](math::ExpOp op) { return !LowerAIE4ExpOp::matches(op); });
+  target.addDynamicallyLegalOp<math::Exp2Op>(
+      [](math::Exp2Op op) { return !LowerAIE4Exp2Op::matches(op); });
+  target.addDynamicallyLegalOp<math::TanhOp>(
+      [](math::TanhOp op) { return !LowerAIE4TanhOp::matches(op); });
+  target.addLegalOp<vector::ExtractStridedSliceOp, vector::InsertStridedSliceOp,
+                    ub::PoisonOp>();
 }
 
 // The lane counts at which the AIE2P lowering of `op` takes one op, smallest

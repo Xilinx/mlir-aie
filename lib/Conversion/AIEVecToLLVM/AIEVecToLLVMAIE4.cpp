@@ -626,6 +626,42 @@ struct AIE4ShuffleOpConversion : ConvertOpToLLVMPattern<aievec::AIE4ShuffleOp> {
   }
 };
 
+//===----------------------------------------------------------------------===//
+// Approximate transcendentals
+//===----------------------------------------------------------------------===//
+
+// The result type selects the VEXP2 form: bf16 -> llvm.aie4.exp2,
+// f32 -> llvm.aie4.exp2.bf20. The source already carries the input bias.
+struct AIE4BiasedExp2OpConversion
+    : ConvertOpToLLVMPattern<aievec::AIE4BiasedExp2Op> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4BiasedExp2Op op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto resTy = cast<VectorType>(op.getResult().getType());
+    if (resTy.getElementType().isF32())
+      rewriter.replaceOpWithNewOp<xllvm::Exp2Bf20AIE4IntrOp>(
+          op, resTy, adaptor.getSource());
+    else
+      rewriter.replaceOpWithNewOp<xllvm::Exp2AIE4IntrOp>(op, resTy,
+                                                         adaptor.getSource());
+    return success();
+  }
+};
+
+struct AIE4TanhOpConversion : ConvertOpToLLVMPattern<aievec::AIE4TanhOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4TanhOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<xllvm::TanhAIE4IntrOp>(
+        op, op.getResult().getType(), adaptor.getSource());
+    return success();
+  }
+};
+
 } // namespace
 
 void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
@@ -638,7 +674,8 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
                AIE4ConvF32BF16OpConversion, AIE4ConvF32I32OpConversion,
                AIE4MinMaxOpConversion, AIE4CmpOpConversion, AIE4SelOpConversion,
                AIE4FMinMaxOpConversion, AIE4FCmpOpConversion,
-               AIE4ReduceOpConversion, AIE4ShuffleOpConversion>(converter);
+               AIE4ReduceOpConversion, AIE4ShuffleOpConversion,
+               AIE4BiasedExp2OpConversion, AIE4TanhOpConversion>(converter);
 }
 
 } // namespace xilinx::aievec
