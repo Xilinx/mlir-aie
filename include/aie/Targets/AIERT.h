@@ -48,8 +48,8 @@ struct AIERTControl {
   AIERTControl(const xilinx::AIE::AIETargetModel &tm);
   ~AIERTControl();
 
-  /// Diagnose, on `op`, a target this aie-rt lowering cannot configure.
-  /// Constructing an AIERTControl for such a target is a fatal error.
+  /// Diagnose, on `op` or the op inside it that it cannot configure, what this
+  /// aie-codegen lowering does not support on the target yet.
   static mlir::LogicalResult isSupported(mlir::Operation *op,
                                          const AIETargetModel &tm);
 
@@ -60,7 +60,10 @@ struct AIERTControl {
                          int repeatCount, uint32_t padValue = 0,
                          bool outOfOrder = false, bool configureChannel = true,
                          bool pushTask = true);
+  /// Write the BD of `block`, run by `channel` in direction `dir`, with its
+  /// locks. The channel names the BD's pool where BD ids are channel-local.
   mlir::LogicalResult configureLocksAndBd(mlir::Block &block, int col, int row,
+                                          int channel, DMAChannelDir dir,
                                           bool outOfOrder = false);
   mlir::LogicalResult initLocks(DeviceOp &targetOp);
   mlir::LogicalResult initBuffers(DeviceOp &targetOp);

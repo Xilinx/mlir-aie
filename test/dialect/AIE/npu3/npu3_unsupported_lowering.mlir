@@ -8,10 +8,10 @@
 // Lowerings that would produce AIE2-shaped output for AIE4 refuse it.
 
 // RUN: not aie-opt --convert-aie-to-transaction %s 2>&1 | FileCheck %s --check-prefix=TXN
-// TXN: error: 'aie.device' op aie-codegen configuration is not yet supported for the AIE4 architecture
+// TXN: error: 'aie.core' op cannot be configured through aie-codegen on the AIE4 architecture yet: loading and enabling AIE4 cores is not supported
 
 // RUN: not aie-translate --aie-generate-cdo %s 2>&1 | FileCheck %s --check-prefix=CDO
-// CDO: error: 'aie.device' op aie-codegen configuration is not yet supported for the AIE4 architecture
+// CDO: error: 'aie.core' op cannot be configured through aie-codegen on the AIE4 architecture yet: loading and enabling AIE4 cores is not supported
 
 // RUN: not aie-translate --aie-generate-xaie %s 2>&1 | FileCheck %s --check-prefix=XAIE
 // XAIE: error: 'aie.device' op --aie-generate-xaie is not supported for the AIE4 architecture

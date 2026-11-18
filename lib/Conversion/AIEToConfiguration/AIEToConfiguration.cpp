@@ -1104,6 +1104,9 @@ LogicalResult xilinx::AIE::generateAndInsertTeardownOps(
       (const AIETargetModel &)device.getTargetModel();
   if (!targetModel.hasProperty(AIETargetModel::IsNPU))
     return failure();
+  if (isa<AIE4TargetModel>(targetModel))
+    return device.emitOpError(
+        "cannot be torn down through aie-codegen on the AIE4 architecture yet");
   if (failed(AIERTControl::isSupported(device, targetModel)))
     return failure();
 
