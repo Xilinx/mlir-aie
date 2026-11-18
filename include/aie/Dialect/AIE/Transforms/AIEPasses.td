@@ -1049,6 +1049,12 @@ def AIEInsertTraceFlows : Pass<"aie-insert-trace-flows", "DeviceOp"> {
     With `lateral-routing`, trace destinations are redirected from columns
     with active cores to spare shim NOC columns, reducing data path
     perturbation. Use `lateral-target-col` to force a specific target.
+
+    Where the shims have a dedicated trace DMA (TraceS2MM, AIE4), the trace
+    streams drain through it instead of a data S2MM channel. `shim-channel`
+    and `default-bd-id` then name a TraceS2MM channel and a BD of its private
+    pool; they default to channel 0 and the pool's last BD (3).
+    `distribute-channels` has no second channel to use there.
   }];
 
   let constructor = "xilinx::AIE::createAIEInsertTraceFlowsPass()";
@@ -1060,9 +1066,11 @@ def AIEInsertTraceFlows : Pass<"aie-insert-trace-flows", "DeviceOp"> {
 
   let options =
       [Option<"clShimChannel", "shim-channel", "int", "1",
-              "S2MM DMA channel to use for trace (default: 1)">,
+              "S2MM DMA channel to use for trace (default: 1; TraceS2MM "
+              "channel 0 where the shims have one)">,
        Option<"clDefaultBdId", "default-bd-id", "int", "15",
-              "Buffer descriptor ID for trace (default: 15)">,
+              "Buffer descriptor ID for trace (default: 15; the last BD of "
+              "the TraceS2MM pool where the shims have one)">,
        Option<"clPacketIdStart", "packet-id-start", "int", "1",
               "Starting packet ID for trace flows (default: 1)">,
        Option<"clTraceBurstLength", "burst-length", "int", "64",
