@@ -6776,6 +6776,123 @@ struct LowerVectorShuffleOpToAIE4ShuffleOpPattern
 };
 
 //===----------------------------------------------------------------------===//
+// AIE4 bf16 add, subtract and fma through f32
+//===----------------------------------------------------------------------===//
+
+static bool isAIE4BF16x32(VectorType vecTy) {
+  return vecTy && !vecTy.isScalable() && vecTy.getRank() == 1 &&
+         vecTy.getShape()[0] == 32 && vecTy.getElementType().isBF16();
+}
+
+// No bf16 vector add/sub: widen (exact), operate in f32, narrow. f32 has more
+// than twice bf16's precision, so with round-to-nearest-even f32 ops
+// (crVecRnd = 12, set at core entry) the result is correctly rounded.
+template <typename SrcOpTy>
+struct ConvertBF16ArithToAIE4F32Pattern : OpConversionPattern<SrcOpTy> {
+  using OpConversionPattern<SrcOpTy>::OpConversionPattern;
+  using OpAdaptor = typename SrcOpTy::Adaptor;
+
+  // See allowsNativeFloat for the rounding-mode rule; the narrowing follows
+  // it too.
+  static bool matches(SrcOpTy op) {
+    arith::RoundingModeAttr rm = op.getRoundingmodeAttr();
+    return isAIE4BF16x32(dyn_cast<VectorType>(op.getType())) &&
+           (!rm || rm.getValue() == arith::RoundingMode::to_nearest_even);
+  }
+
+  LogicalResult
+  matchAndRewrite(SrcOpTy op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(op))
+      return failure();
+    Location loc = op.getLoc();
+    auto f32Ty = VectorType::get({32}, rewriter.getF32Type());
+    Value lhs = arith::ExtFOp::create(rewriter, loc, f32Ty, adaptor.getLhs(),
+                                      /*fastmath=*/nullptr);
+    Value rhs = arith::ExtFOp::create(rewriter, loc, f32Ty, adaptor.getRhs(),
+                                      /*fastmath=*/nullptr);
+    Value wide = SrcOpTy::create(rewriter, loc, lhs, rhs, op.getFastmathAttr());
+    rewriter.replaceOpWithNewOp<arith::TruncFOp>(op, op.getType(), wide);
+    return success();
+  }
+};
+
+using ConvertBF16AddFToAIE4F32Pattern =
+    ConvertBF16ArithToAIE4F32Pattern<arith::AddFOp>;
+using ConvertBF16SubFToAIE4F32Pattern =
+    ConvertBF16ArithToAIE4F32Pattern<arith::SubFOp>;
+
+// A bf16 fma rounds once; a * b + c in f32 then narrowed would round twice.
+// So the f32 sum is rounded to odd, which narrows to nearest even correctly
+// since f32 has at least two more bits than bf16. a * b is exact unless it
+// overflows (a product that c cancels back into range gives inf) or
+// underflows (VMAC flushes it to zero).
+// TwoSum needs round-to-nearest-even f32 adds (crVecRnd = 12). Subnormal
+// flushing can lose the error for |s| below ~2^-102, one bf16 ULP off, so
+// this needs aie4-flush-subnormals.
+struct ConvertBF16FMAToAIE4F32Pattern : AIE4FloatPattern<vector::FMAOp> {
+  using AIE4FloatPattern::AIE4FloatPattern;
+
+  static bool matches(vector::FMAOp op, bool flushSubnormals) {
+    return flushSubnormals && isAIE4BF16x32(op.getVectorType());
+  }
+
+  LogicalResult
+  matchAndRewrite(vector::FMAOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(op, flushSubnormals))
+      return failure();
+    Location loc = op.getLoc();
+    auto f32Ty = VectorType::get({32}, rewriter.getF32Type());
+    auto i32Ty = VectorType::get({32}, rewriter.getI32Type());
+    auto widen = [&](Value v) -> Value {
+      return arith::ExtFOp::create(rewriter, loc, f32Ty, v,
+                                   /*fastmath=*/nullptr);
+    };
+    auto i32Splat = [&](int32_t v) -> Value {
+      return arith::ConstantOp::create(
+          rewriter, loc, i32Ty,
+          DenseElementsAttr::get(i32Ty, rewriter.getI32IntegerAttr(v)));
+    };
+
+    Value p = arith::MulFOp::create(rewriter, loc, widen(adaptor.getLhs()),
+                                    widen(adaptor.getRhs()));
+    Value c = widen(adaptor.getAcc());
+    Value s = arith::AddFOp::create(rewriter, loc, p, c);
+    // TwoSum: e = (p + c) - s exactly.
+    Value bv = arith::SubFOp::create(rewriter, loc, s, p);
+    Value av = arith::SubFOp::create(rewriter, loc, s, bv);
+    Value br = arith::SubFOp::create(rewriter, loc, c, bv);
+    Value ar = arith::SubFOp::create(rewriter, loc, p, av);
+    Value e = arith::AddFOp::create(rewriter, loc, ar, br);
+
+    // The sum is inexact when e is finite and nonzero. When s overflows, e is
+    // NaN and s is kept. When s is further from zero than the exact result,
+    // step its magnitude down one f32 ulp before setting the last bit.
+    Value sBits = arith::BitcastOp::create(rewriter, loc, i32Ty, s);
+    Value eBits = arith::BitcastOp::create(rewriter, loc, i32Ty, e);
+    Value eMag =
+        arith::AndIOp::create(rewriter, loc, eBits, i32Splat(0x7fffffff));
+    Value inexact = arith::CmpIOp::create(
+        rewriter, loc, arith::CmpIPredicate::ult,
+        arith::SubIOp::create(rewriter, loc, eMag, i32Splat(1)),
+        i32Splat(0x7f7fffff));
+    Value signsDiffer = arith::CmpIOp::create(
+        rewriter, loc, arith::CmpIPredicate::slt,
+        arith::XOrIOp::create(rewriter, loc, sBits, eBits), i32Splat(0));
+    Value down = arith::SelectOp::create(rewriter, loc, signsDiffer,
+                                         i32Splat(1), i32Splat(0));
+    Value odd = arith::OrIOp::create(
+        rewriter, loc, arith::SubIOp::create(rewriter, loc, sBits, down),
+        i32Splat(1));
+    Value rBits = arith::SelectOp::create(rewriter, loc, inexact, odd, sBits);
+    Value r = arith::BitcastOp::create(rewriter, loc, f32Ty, rBits);
+    rewriter.replaceOpWithNewOp<arith::TruncFOp>(op, op.getType(), r);
+    return success();
+  }
+};
+
+//===----------------------------------------------------------------------===//
 // AIE4 approximate exp, exp2 and tanh
 //===----------------------------------------------------------------------===//
 
@@ -6920,17 +7037,19 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
       ConvertMulFToAIE4MulEwiseF32Pattern, ConvertMulFToAIE4MulEwiseBf16Pattern,
       ConvertMacFToAIE4MacEwiseF32Pattern, ConvertMacFToAIE4MacEwiseBf16Pattern,
       ConvertMscFToAIE4MscEwiseF32Pattern, ConvertMscFToAIE4MscEwiseBf16Pattern,
-      LowerAIE4ReciprocalOp>(patterns.getContext(), flushSubnormals);
-  patterns.add<ConvertIntMulToAIE4MacPattern, ConvertIntMacToAIE4MacPattern,
-               ConvertExtSIToAIE4UPSPattern, ConvertExtUIToAIE4UPSPattern,
-               ConvertExtFToAIE4ConvPattern, LowerAIE4MinSIOp, LowerAIE4MaxSIOp,
-               LowerAIE4MinUIOp, LowerAIE4MaxUIOp, LowerAIE4CmpIOp,
-               LowerAIE4SelectOp, LowerAIE4MinimumFOp, LowerAIE4MaximumFOp,
-               LowerAIE4MinNumFOp, LowerAIE4MaxNumFOp, LowerAIE4CmpFOp,
-               LowerAIE4MaskExtractOp, LowerAIE4VectorReductionOp,
-               LowerVectorTransposeOpToAIE4ShuffleOpPattern,
-               LowerVectorShuffleOpToAIE4ShuffleOpPattern, LowerAIE4ExpOp,
-               LowerAIE4Exp2Op, LowerAIE4TanhOp>(patterns.getContext());
+      LowerAIE4ReciprocalOp, ConvertBF16FMAToAIE4F32Pattern>(
+      patterns.getContext(), flushSubnormals);
+  patterns.add<
+      ConvertIntMulToAIE4MacPattern, ConvertIntMacToAIE4MacPattern,
+      ConvertExtSIToAIE4UPSPattern, ConvertExtUIToAIE4UPSPattern,
+      ConvertExtFToAIE4ConvPattern, LowerAIE4MinSIOp, LowerAIE4MaxSIOp,
+      LowerAIE4MinUIOp, LowerAIE4MaxUIOp, LowerAIE4CmpIOp, LowerAIE4SelectOp,
+      LowerAIE4MinimumFOp, LowerAIE4MaximumFOp, LowerAIE4MinNumFOp,
+      LowerAIE4MaxNumFOp, LowerAIE4CmpFOp, LowerAIE4MaskExtractOp,
+      LowerAIE4VectorReductionOp, LowerVectorTransposeOpToAIE4ShuffleOpPattern,
+      LowerVectorShuffleOpToAIE4ShuffleOpPattern, LowerAIE4ExpOp,
+      LowerAIE4Exp2Op, LowerAIE4TanhOp, ConvertBF16AddFToAIE4F32Pattern,
+      ConvertBF16SubFToAIE4F32Pattern>(patterns.getContext());
 }
 
 static void configureAIEVecV4Legalizations(ConversionTarget &target,
@@ -6955,10 +7074,15 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
   target.addDynamicallyLegalOp<arith::AddIOp>(
       [](arith::AddIOp addOp) { return !matchIntMacChain(addOp); });
   target.addDynamicallyLegalOp<arith::AddFOp>([=](arith::AddFOp op) {
-    return !matchFloatMacChain(op, flushSubnormals);
+    return !matchFloatMacChain(op, flushSubnormals) &&
+           !ConvertBF16AddFToAIE4F32Pattern::matches(op);
   });
   target.addDynamicallyLegalOp<arith::SubFOp>([=](arith::SubFOp op) {
-    return !matchFloatMscChain(op, flushSubnormals);
+    return !matchFloatMscChain(op, flushSubnormals) &&
+           !ConvertBF16SubFToAIE4F32Pattern::matches(op);
+  });
+  target.addDynamicallyLegalOp<vector::FMAOp>([=](vector::FMAOp op) {
+    return !ConvertBF16FMAToAIE4F32Pattern::matches(op, flushSubnormals);
   });
 
   target.addDynamicallyLegalOp<arith::ExtSIOp>([](arith::ExtSIOp op) {
