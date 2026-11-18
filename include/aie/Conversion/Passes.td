@@ -38,8 +38,9 @@ def ConvertAIEVecToLLVM : Pass<"convert-aievec-to-llvm", "mlir::ModuleOp"> {
               /*default=*/"\"aie2\"",
               "Select AIE version: \\\"aie\\\", \\\"aie2\\\", \\\"aie2p\\\", "
               "\\\"aie2ps\\\", or \\\"aie4\\\". This will determine which "
-              "XLLVM intrinsics to use. \\\"aie2ps\\\" and \\\"aie4\\\" have "
-              "no AIEVec lowering yet: the pass rejects any AIEVec op.">,
+              "XLLVM intrinsics to use. \\\"aie2ps\\\" has no AIEVec "
+              "lowering yet, and \\\"aie4\\\" lowers only some AIEVec ops: "
+              "the pass rejects any other AIEVec op.">,
        Option<"aie2Fp32Emulation", "aie2-fp32-emulation-strategy",
               "xilinx::aievec::Aie2Fp32Emulation",
               /*default=*/"xilinx::aievec::Aie2Fp32Emulation::AccuracySafe",

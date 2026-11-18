@@ -294,8 +294,8 @@ struct AIEVecTransformationPass
   Option<std::string> aieTarget{
       *this, "aie-target",
       llvm::cl::desc(
-          "Select AIE version: \"aie\", \"aie2\", or \"aie2p\". This will "
-          "determine the vector size and available operations."),
+          "Select AIE version: \"aie\", \"aie2\", \"aie2p\", or \"aie4\". This "
+          "will determine the vector size and available operations."),
       llvm::cl::init("aie")};
 
   void runOnOperation() override {
@@ -310,13 +310,18 @@ struct AIEVecTransformationPass
       return;
     }
 
-    // AIE2P uses the AIE2 transformations.
+    // AIE2P uses the AIE2 transformations. AIE4 has no AIEVec
+    // transformations: its ops are already in their final form.
+    if (targetInfo->isAIE4())
+      return;
     if (targetInfo->isAIE1()) {
       populateAIEVecV1TransformationPatterns(patterns);
       configureAIEVecV1TransformationLegalizations(target);
-    } else {
+    } else if (targetInfo->isAIE2() || targetInfo->isAIE2P()) {
       populateAIEVecV2TransformationPatterns(patterns);
       configureAIEVecV2TransformationLegalizations(target);
+    } else {
+      llvm_unreachable("AIE version is misconfigured");
     }
     if (targetInfo->isAIE2P()) {
       patterns.add<ExpandBFP16MatMulPattern>(context);
@@ -396,8 +401,8 @@ struct AIEVecConvOpTransformationPass
   Option<std::string> aieTarget{
       *this, "aie-target",
       llvm::cl::desc(
-          "Select AIE version: \"aie\", \"aie2\", or \"aie2p\". This will "
-          "determine the vector size and available operations."),
+          "Select AIE version: \"aie\", \"aie2\", \"aie2p\", or \"aie4\". This "
+          "will determine the vector size and available operations."),
       llvm::cl::init("aie")};
 
   Option<unsigned> shiftParam{
@@ -446,7 +451,8 @@ void xilinx::aievec::buildOptimizeAIEVec(OpPassManager &pm,
   pm.addPass(createCSEPass());
   pm.addPass(createCanonicalizerPass());
 
-  // Add generating aievec convolution ops pass
+  // Add generating aievec convolution ops pass. AIE1 and AIE4 have no
+  // convolution ops.
   std::optional<AIEVecTargetInfo> targetInfo =
       parseAIEVecTarget(options.aieTarget);
   if (targetInfo && (targetInfo->isAIE2() || targetInfo->isAIE2P())) {

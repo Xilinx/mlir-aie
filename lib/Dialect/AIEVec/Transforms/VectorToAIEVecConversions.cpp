@@ -5678,6 +5678,16 @@ struct FlattenElementwiseVectorToRank1Pattern : OpConversionPattern<OpTy> {
   }
 };
 
+//===----------------------------------------------------------------------===//
+// AIE4
+//===----------------------------------------------------------------------===//
+
+static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns) {}
+
+static void configureAIEVecV4Legalizations(ConversionTarget &target) {
+  target.addLegalDialect<aievec::AIEVecDialect, arith::ArithDialect>();
+}
+
 // The lane counts at which the AIE2P lowering of `op` takes one op, smallest
 // first, or none if it has no such lowering. For a compare they are those of
 // its operands.
@@ -7091,8 +7101,8 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
   Option<std::string> aieTarget{
       *this, "aie-target",
       llvm::cl::desc(
-          "Select AIE version: \"aie\", \"aie2\", or \"aie2p\". This will "
-          "determine the vector size and available operations."),
+          "Select AIE version: \"aie\", \"aie2\", \"aie2p\", or \"aie4\". This "
+          "will determine the vector size and available operations."),
       llvm::cl::init("aie")};
 
   void runOnOperation() override {
@@ -7114,23 +7124,32 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
     if (!targetInfo)
       return signalPassFailure();
 
-    populateAIEVecCommonConversionPatterns(patterns);
-    configureAIEVecCommonLegalizations(target);
-    if (targetInfo->isAIE1()) {
-      populateAIEVecV1ConversionPatterns(patterns);
-      configureAIEVecV1Legalizations(target);
-    } else if (targetInfo->isAIE2()) {
-      populateAIEVecV2ConversionPatterns(patterns);
-      configureAIEVecV2Legalizations(target);
-    } else if (targetInfo->isAIE2P()) {
-      auto planner = std::make_shared<AIE2PShufflePlanner>();
-      populateAIEVecV2PConversionPatterns(patterns, planner);
-      configureAIEVecV2Legalizations(target);
-      configureAIEVecV2PLegalizations(target, planner);
-      // Last, as it overrides the predicates above for the ops it rewrites.
-      AIE2PElementwise::markIllegal(target, &getContext());
+    if (targetInfo->isAIE4()) {
+      // AIE4 converts only the ops its own patterns claim. The common rules
+      // assume AIE1/AIE2 vector shapes and produce AIEVec ops that have no
+      // AIE4 lowering, so AIE4 does not use them. Every op that no AIE4
+      // pattern claims is left for the generic LLVM lowering.
+      populateAIEVecV4ConversionPatterns(patterns);
+      configureAIEVecV4Legalizations(target);
     } else {
-      llvm_unreachable("AIE version is misconfigured");
+      populateAIEVecCommonConversionPatterns(patterns);
+      configureAIEVecCommonLegalizations(target);
+      if (targetInfo->isAIE1()) {
+        populateAIEVecV1ConversionPatterns(patterns);
+        configureAIEVecV1Legalizations(target);
+      } else if (targetInfo->isAIE2()) {
+        populateAIEVecV2ConversionPatterns(patterns);
+        configureAIEVecV2Legalizations(target);
+      } else if (targetInfo->isAIE2P()) {
+        auto planner = std::make_shared<AIE2PShufflePlanner>();
+        populateAIEVecV2PConversionPatterns(patterns, planner);
+        configureAIEVecV2Legalizations(target);
+        configureAIEVecV2PLegalizations(target, planner);
+        // Last, as it overrides the predicates above for the ops it rewrites.
+        AIE2PElementwise::markIllegal(target, &getContext());
+      } else {
+        llvm_unreachable("AIE version is misconfigured");
+      }
     }
 
     if (failed(applyPartialConversion(op, target, std::move(patterns))))

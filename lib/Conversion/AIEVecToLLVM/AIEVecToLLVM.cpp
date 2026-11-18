@@ -5639,7 +5639,11 @@ void populateAIEVecToLLVMAIE2pConversionPatterns(
 void populateAIEVecToLLVMConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns,
     Aie2Fp32Emulation aie2Fp32EmulationOption, AIEVecTargetInfo aieTarget) {
-  assert(aieTarget.hasAIEVecLowering() && "no AIEVec lowering for target");
+  assert(aieTarget.hasAIEVecToLLVMLowering() &&
+         "no AIEVec lowering for target");
+  // AIE4 shares no intrinsics with AIE1/AIE2/AIE2P.
+  if (aieTarget.isAIE4())
+    return;
   populateAIEVecToLLVMCommonConversionPatterns(converter, patterns);
   // AIE1 and AIE2 both use the AIE2 patterns. The common patterns cover the
   // aievec_aie1 ops.
@@ -5651,7 +5655,13 @@ void populateAIEVecToLLVMConversionPatterns(
 }
 
 // Configure legalization rules shared by AIE2 and AIE2p
-static void configureAIEVecToLLVMLegalizations(LLVMConversionTarget &target) {
+static void configureAIEVecToLLVMLegalizations(LLVMConversionTarget &target,
+                                               AIEVecTargetInfo aieTarget) {
+  // AIE4 has no vector divf or one-lane vector patterns yet, so those ops
+  // stay legal for the generic lowering.
+  if (aieTarget.isAIE4())
+    return;
+
   // Vector f32 divf is illegal (needs unrolling to scalar divf)
   // Scalar f32 divf is legal (handled by downstream passes)
   target.addDynamicallyLegalOp<arith::DivFOp>([](arith::DivFOp divOp) {
@@ -5686,19 +5696,26 @@ struct ConvertAIEVecToLLVMPass
     if (!targetInfo)
       return signalPassFailure();
 
-    // Without an AIEVec lowering for the target, the pass leaves the module
-    // unchanged, and fails if the module has an AIEVec op to lower.
-    if (!targetInfo->hasAIEVecLowering()) {
+    // Report the first AIEVec op for which `hasLowering` is false.
+    auto reportUnloweredOp =
+        [&](function_ref<bool(Operation *)> hasLowering) -> LogicalResult {
       WalkResult result = module.walk([&](Operation *op) {
         if (isa_and_present<AIEVecDialect, aie1::AIEVecAIE1Dialect>(
-                op->getDialect())) {
+                op->getDialect()) &&
+            !hasLowering(op)) {
           op->emitOpError() << "has no LLVM lowering for target '"
                             << getAIEVecTargetName(*targetInfo) << "'";
           return WalkResult::interrupt();
         }
         return WalkResult::advance();
       });
-      if (result.wasInterrupted())
+      return failure(result.wasInterrupted());
+    };
+
+    // Without an AIEVec lowering for the target, the pass leaves the module
+    // unchanged, and fails if the module has an AIEVec op to lower.
+    if (!targetInfo->hasAIEVecToLLVMLowering()) {
+      if (failed(reportUnloweredOp([](Operation *) { return false; })))
         signalPassFailure();
       return;
     }
@@ -5719,6 +5736,20 @@ struct ConvertAIEVecToLLVMPass
     populateAIEVecToLLVMConversionPatterns(converter, patterns,
                                            aie2Fp32Emulation, *targetInfo);
 
+    // AIE4 lowers only some AIEVec ops. Report any other one before
+    // converting, rather than as a legalization failure.
+    if (targetInfo->isAIE4()) {
+      llvm::SmallDenseSet<OperationName> loweredOps;
+      for (const std::unique_ptr<RewritePattern> &pattern :
+           patterns.getNativePatterns())
+        if (std::optional<OperationName> root = pattern->getRootKind())
+          loweredOps.insert(*root);
+      if (failed(reportUnloweredOp([&](Operation *op) {
+            return loweredOps.contains(op->getName());
+          })))
+        return signalPassFailure();
+    }
+
     LLVMConversionTarget target(getContext());
     target.addIllegalDialect<xilinx::aievec::AIEVecDialect,
                              xilinx::aievec::aie1::AIEVecAIE1Dialect>();
@@ -5727,7 +5758,7 @@ struct ConvertAIEVecToLLVMPass
                            ub::UBDialect>();
 
     // Configure legalizations for AIE2/AIE2p
-    configureAIEVecToLLVMLegalizations(target);
+    configureAIEVecToLLVMLegalizations(target, *targetInfo);
 
     if (failed(applyPartialConversion(getOperation(), target,
                                       std::move(patterns))))

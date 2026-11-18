@@ -5,8 +5,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-// AIE4 (and its alias "aie4b") has no AIEVec-to-LLVM lowering: AIEVec ops are
-// diagnosed, and a module without them is left unchanged.
+// convert-aievec-to-llvm lowers only the AIE4 AIEVec ops. It diagnoses any
+// other AIEVec op, and leaves the rest of the module unchanged. "aie4b", the
+// AIE4 core that Peano selects, is an alias of "aie4".
 
 // RUN: aie-opt %s --split-input-file --verify-diagnostics --convert-aievec-to-llvm="aie-target=aie4" | FileCheck %s
 // RUN: aie-opt %s --split-input-file --verify-diagnostics --convert-aievec-to-llvm="aie-target=aie4b" | FileCheck %s
