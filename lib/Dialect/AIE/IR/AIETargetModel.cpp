@@ -1794,6 +1794,32 @@ uint32_t AIETargetModel::getNumDMAChannels(int col, int row,
               : getNumDestSwitchboxConnections(col, row, bundle);
 }
 
+std::optional<uint32_t>
+AIETargetModel::getDmaTctActorId(int col, int row, AIE::DMAChannelDir dir,
+                                 uint32_t channel) const {
+  static constexpr uint32_t shimS2MM[] = {0, 2, 3, 4};
+  static constexpr uint32_t shimMM2S[] = {6, 7, 8, 9, 10, 11, 12, 13};
+  static constexpr uint32_t memS2MM[] = {1, 2, 3, 4, 5, 6, 7};
+  static constexpr uint32_t memMM2S[] = {16, 17, 18, 19, 20,
+                                         22, 23, 24, 25, 26};
+  static constexpr uint32_t coreS2MM[] = {0, 1};
+  static constexpr uint32_t coreMM2S[] = {6};
+
+  if (dir != AIE::DMAChannelDir::MM2S && dir != AIE::DMAChannelDir::S2MM)
+    return std::nullopt;
+  bool s2mm = dir == AIE::DMAChannelDir::S2MM;
+  ArrayRef<uint32_t> actors;
+  if (isCoreTile(col, row))
+    actors = s2mm ? ArrayRef<uint32_t>(coreS2MM) : ArrayRef<uint32_t>(coreMM2S);
+  else if (isMemTile(col, row))
+    actors = s2mm ? ArrayRef<uint32_t>(memS2MM) : ArrayRef<uint32_t>(memMM2S);
+  else
+    actors = s2mm ? ArrayRef<uint32_t>(shimS2MM) : ArrayRef<uint32_t>(shimMM2S);
+  if (channel >= actors.size())
+    return std::nullopt;
+  return actors[channel];
+}
+
 bool AIETargetModel::isSupportedBlockFormat(std::string const &format) const {
   return false;
 }
@@ -1913,6 +1939,30 @@ uint32_t AIE4TargetModel::getRowFromAddress(uint32_t address) const {
 
 uint32_t AIE4TargetModel::getDataMemoryOffset(int col, int row) const {
   return isMemTile(col, row) ? 0x00100000 : 0;
+}
+
+std::optional<uint32_t>
+AIE4TargetModel::getDmaTctActorId(int col, int row, AIE::DMAChannelDir dir,
+                                  uint32_t channel) const {
+  static constexpr uint32_t shimControlMM2S[] = {16, 17};
+  static constexpr uint32_t shimTraceS2MM[] = {1};
+  static constexpr uint32_t numMemS2MMActors = 8;
+
+  if (dir == AIE::DMAChannelDir::ControlMM2S ||
+      dir == AIE::DMAChannelDir::TraceS2MM) {
+    if (!isShimNOCTile(col, row))
+      return std::nullopt;
+    ArrayRef<uint32_t> actors = dir == AIE::DMAChannelDir::ControlMM2S
+                                    ? ArrayRef<uint32_t>(shimControlMM2S)
+                                    : ArrayRef<uint32_t>(shimTraceS2MM);
+    if (channel >= actors.size())
+      return std::nullopt;
+    return actors[channel];
+  }
+  if (dir == AIE::DMAChannelDir::S2MM && isMemTile(col, row))
+    return channel < numMemS2MMActors ? std::optional<uint32_t>(channel)
+                                      : std::nullopt;
+  return AIETargetModel::getDmaTctActorId(col, row, dir, channel);
 }
 
 std::optional<TileID> AIE4TargetModel::getMemEast(TileID src) const {

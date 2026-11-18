@@ -699,6 +699,15 @@ public:
     return getDmaControlAddress(col, row, channel, direction) + 0x4;
   }
 
+  /// Return the actor id that DMA channel `channel` in direction `dir` of the
+  /// tile at (`col`, `row`) carries in the task-completion tokens (TCTs) it
+  /// sends to a controller, which a cert.wait_tcts names. Return nullopt if
+  /// the channel sends no TCTs a controller can wait on, or this target does
+  /// not number it.
+  virtual std::optional<uint32_t> getDmaTctActorId(int col, int row,
+                                                   AIE::DMAChannelDir dir,
+                                                   uint32_t channel) const;
+
   /// Return the DMA task-queue register address relative to its tile.
   uint32_t getLocalDmaControlAddress(int col, int row, int channel,
                                      AIE::DMAChannelDir direction) const {
@@ -1634,6 +1643,12 @@ public:
   uint32_t getDmaBdAddressOffset(int col, int row) const override;
   uint32_t getDmaControlAddress(int col, int row, int channel,
                                 AIE::DMAChannelDir direction) const override;
+  /// Memtile S2MM channels 0-7 are actors 0-7. The shim ControlMM2S channels
+  /// 0 and 1 are actors 16 and 17, and its TraceS2MM channel is actor 1.
+  /// Other channels number as on earlier targets.
+  std::optional<uint32_t> getDmaTctActorId(int col, int row,
+                                           AIE::DMAChannelDir dir,
+                                           uint32_t channel) const override;
 
   uint32_t getMemTileSize() const override { return 0x00300000; }
   uint32_t getNumBanks(int col, int row) const override {

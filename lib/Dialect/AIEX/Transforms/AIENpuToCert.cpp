@@ -366,36 +366,22 @@ struct NpuSyncToCertWaitTCTS : OpConversionPattern<AIEX::NpuSyncOp> {
     uint32_t channel = *channelOpt;
     uint32_t direction = *directionOpt;
 
-    const std::vector<int> chan2actor_shim_s2mm = {0, 2, 3, 4};
-    const std::vector<int> chan2actor_shim_mm2s = {6, 7, 8, 9, 10, 11, 12, 13};
-    const std::vector<int> chan2actor_mem_s2mm = {1, 2, 3, 4, 5, 6, 7};
-    const std::vector<int> chan2actor_mem_mm2s = {16, 17, 18, 19, 20,
-                                                  22, 23, 24, 25, 26};
-    const std::vector<int> chan2actor_tile_s2mm = {0, 1};
-    const std::vector<int> chan2actor_tile_mm2s = {6};
-
-    const auto &tm = AIE::getTargetModel(op);
-    const bool isS2MM =
-        direction == static_cast<std::underlying_type_t<AIE::DMAChannelDir>>(
-                         AIE::DMAChannelDir::S2MM);
-
-    const std::vector<int> *chan2actor = nullptr;
-    if (tm.isCoreTile(col, row))
-      chan2actor = isS2MM ? &chan2actor_tile_s2mm : &chan2actor_tile_mm2s;
-    else if (tm.isMemTile(col, row))
-      chan2actor = isS2MM ? &chan2actor_mem_s2mm : &chan2actor_mem_mm2s;
-    else
-      chan2actor = isS2MM ? &chan2actor_shim_s2mm : &chan2actor_shim_mm2s;
-
-    size_t chanIdx = static_cast<size_t>(channel);
-    if (chanIdx >= chan2actor->size()) {
+    // The TCT actor of the channel comes from the target model.
+    std::optional<AIE::DMAChannelDir> dir =
+        AIE::symbolizeDMAChannelDir(direction);
+    if (!dir)
+      return op.emitOpError("invalid DMA channel direction ")
+             << direction << " in NpuSyncToCertWaitTCTS conversion";
+    std::optional<uint32_t> actor =
+        AIE::getTargetModel(op).getDmaTctActorId(col, row, *dir, channel);
+    if (!actor) {
       op.emitError("invalid DMA channel ")
-          << channel << " for " << (isS2MM ? "S2MM" : "MM2S")
+          << channel << " for " << AIE::stringifyDMAChannelDir(*dir)
           << " direction in NpuSyncToCertWaitTCTS conversion";
       return failure();
     }
 
-    uint8_t actor_id = static_cast<uint8_t>((*chan2actor)[chanIdx]);
+    uint8_t actor_id = static_cast<uint8_t>(*actor);
     uint8_t num_tcts = 1;
     rewriter.replaceOpWithNewOp<AIEX::CertWaitTCTSOp>(op, tile_id, actor_id,
                                                       num_tcts);
