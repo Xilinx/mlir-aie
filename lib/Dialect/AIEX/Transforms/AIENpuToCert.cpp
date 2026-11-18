@@ -1022,6 +1022,69 @@ struct SplitNpuBlockWriteOpPattern : OpRewritePattern<AIEX::NpuBlockWriteOp> {
   SymbolTableCollection &symbolTables;
 };
 
+// Whether `entry`'s program loads a device other than itself: with
+// aiex.configure, aiex.npu.load_pdi or a hand-written cert.load_pdi.
+static bool loadsOtherDevice(AIE::DeviceOp entry) {
+  StringRef self = entry.getSymName();
+  return entry
+      .walk([&](Operation *op) {
+        std::optional<StringRef> loaded;
+        if (auto configure = dyn_cast<AIEX::ConfigureOp>(op))
+          loaded = configure.getSymbol();
+        else if (auto load = dyn_cast<AIEX::NpuLoadPdiOp>(op))
+          loaded = load.getDeviceRef();
+        else if (auto load = dyn_cast<AIEX::CertLoadPdiOp>(op))
+          loaded = load.getSymbol();
+        return loaded && *loaded != self ? WalkResult::interrupt()
+                                         : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// Whether `entry`'s program writes another device's configuration in line
+// (aiex.npu.write_config, as aie-expand-load-pdi writes it).
+static bool writesOtherDeviceInLine(AIE::DeviceOp entry) {
+  return entry
+      .walk([&](AIEX::NpuWriteConfigOp write) {
+        return write.getDeviceRef() != entry.getSymName()
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// Whether `entry` has configuration of its own once aie-npu-to-cert has added
+// the partition reset: a configuration sequence (the generated one, or else
+// the one named `configure`) with ops, or a generated one, which gets the
+// reset unless `entry` is a pure dispatcher (see prependPartitionReset).
+static bool hasOwnConfiguration(AIE::DeviceOp entry) {
+  AIE::RuntimeSequenceOp configure = findGeneratedConfigure(entry);
+  if (configure)
+    return !AIE::isPureDispatcher(entry) ||
+           (!configure.getBody().empty() &&
+            !configure.getBody().front().empty());
+  for (auto seq : entry.getBody()->getOps<AIE::RuntimeSequenceOp>())
+    if (seq.getSymName() == "configure")
+      return llvm::any_of(seq.getBody().getOps(),
+                          [](Operation &op) { return !isa<AIE::EndOp>(op); });
+  return false;
+}
+
+// Whether `entry`'s program runs on a microcontroller other than uC 0.
+static bool usesOtherUcs(AIE::DeviceOp entry) {
+  return entry
+      .walk([](Operation *op) {
+        if (auto group = dyn_cast<AIEX::CertAttachToGroupOp>(op))
+          if (group.getGroupId() != 0)
+            return WalkResult::interrupt();
+        if (auto page = dyn_cast<AIEX::CertPageOp>(op))
+          if (page.getPlacement().value_or(0) != 0)
+            return WalkResult::interrupt();
+        return WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 // Rewrite each tile- or buffer-relative write32, maskwrite32, maskpoll and
 // blockwrite to the absolute address it targets, so that splitting,
 // address_patch matching and lowering all use the raw address. This runs before
@@ -1089,6 +1152,33 @@ struct AIENpuToCertPass
     : xilinx::AIEX::impl::AIENpuToCertBase<AIENpuToCertPass> {
   void runOnOperation() override {
     auto moduleOp = getOperation();
+    // On AIE4 every configuration, loaded or written in line, starts with a
+    // reset of the partition. Whether the entry's program configures other
+    // devices, by loading them or writing their configuration in line, is
+    // known before inlineWriteConfigs turns the latter into plain writes.
+    auto entry = moduleOp.lookupSymbol<AIE::DeviceOp>(deviceName);
+    if (entry && isa<AIE::AIE4TargetModel>(entry.getTargetModel())) {
+      bool writesInLine = writesOtherDeviceInLine(entry);
+      // uC 0 would write the reset while the other uCs run, and nothing
+      // orders them, unlike at a load site.
+      if (writesInLine && usesOtherUcs(entry)) {
+        entry.emitError("configuration written in line is not supported in a "
+                        "program on more than one microcontroller: uC 0 "
+                        "would reset and configure columns the other uCs may "
+                        "be using");
+        return signalPassFailure();
+      }
+      // The other devices' reset would undo the entry's own configuration.
+      if ((writesInLine || loadsOtherDevice(entry)) &&
+          hasOwnConfiguration(entry)) {
+        entry.emitError(
+            "the entry device configures resources of its own and also "
+            "configures other devices, whose configuration starts with a "
+            "reset of the partition that would undo the entry's; move the "
+            "entry's resources into a device it configures");
+        return signalPassFailure();
+      }
+    }
     // Before inlineWriteConfigs, which hides whether a device is a pure
     // dispatcher, and before the name fallback tags hand-written configuration
     // too.
@@ -1133,6 +1223,9 @@ struct AIENpuToCertPass
       return;
     }
 
+    if (failed(loadEntryConfiguration(mainDevice)))
+      return signalPassFailure();
+
     migrateGlobalsIntoMainDevice(mainDevice, devices);
     processDevice(mainDevice);
 
@@ -1155,6 +1248,88 @@ struct AIENpuToCertPass
     for (auto dev : devicesToRemove) {
       dev.erase();
     }
+  }
+
+  // On AIE4, deliver the entry device's configuration the way every other
+  // device's is delivered: as a cert.section that a LOAD_PDI names. Its
+  // generated configuration sequence, which would otherwise become job 1 and
+  // run on every dispatch, becomes that section, and the sequence keeps only
+  // the load: job 1 is then just the LOAD_PDI, which the microcontroller skips
+  // when the entry is still loaded. An explicit load of the entry at the head
+  // of the program is that same load and is dropped.
+  //
+  // A pure dispatcher, whose program only configures other devices, has no
+  // configuration of its own (see isPureDispatcher): it gets no section, and
+  // its first load is the program head. An entry that does configure something
+  // of its own may not also configure other devices (see runOnOperation):
+  // their configuration starts with a reset of the partition, which would undo
+  // the entry's. A program on more than one microcontroller keeps its
+  // configuration as job 1: a LOAD_PDI on uC 0 alone would leave the others
+  // out of step at the barrier that follows a load.
+  //
+  // On other targets the configuration stays job 1.
+  LogicalResult loadEntryConfiguration(AIE::DeviceOp entry) {
+    if (!isa<AIE::AIE4TargetModel>(entry.getTargetModel()))
+      return success();
+    AIE::RuntimeSequenceOp configure = findGeneratedConfigure(entry);
+    if (!configure || configure.getBody().empty())
+      return success();
+    Block &config = configure.getBody().front();
+    if (llvm::all_of(config, [](Operation &op) { return isa<AIE::EndOp>(op); }))
+      return success();
+    if (usesOtherUcs(entry))
+      return success();
+    StringRef self = entry.getSymName();
+    if (entry.lookupSymbol(self))
+      return entry.emitError("a symbol inside the device is named @")
+             << self << ", the name of its configuration section";
+
+    // The section, from the configuration (see processDevice).
+    OpBuilder builder(entry.getContext());
+    Location loc = configure.getLoc();
+    builder.setInsertionPoint(entry.getBody()->getTerminator());
+    auto section =
+        AIEX::CertSectionOp::create(builder, loc, builder.getStringAttr(self));
+    section.getBody().push_back(new Block);
+    builder.setInsertionPointToStart(&section.getBody().front());
+    auto page = AIEX::CertPageOp::create(builder, loc);
+    page.getBody().push_back(new Block);
+    builder.setInsertionPointToStart(&page.getBody().front());
+    uint32_t maxJobId = 0;
+    entry.walk([&](AIEX::CertJobOp job) {
+      maxJobId = std::max(maxJobId, job.getJobId());
+    });
+    auto job = AIEX::CertJobOp::create(builder, loc, maxJobId + 1);
+    IRMapping mapper;
+    configure.getRegion().cloneInto(&job.getBody(), mapper);
+    AIEX::CertJobOp::ensureTerminator(job.getBody(), builder, loc);
+    AIEX::CertPageOp::ensureTerminator(page.getBody(), builder, loc);
+    AIEX::CertSectionOp::ensureTerminator(section.getBody(), builder, loc);
+
+    // An explicit load of the entry heading the program is the same load.
+    for (auto seq : entry.getOps<AIE::RuntimeSequenceOp>()) {
+      if (seq == configure || seq.getBody().empty())
+        continue;
+      Block &body = seq.getBody().front();
+      if (!body.empty())
+        if (auto load = dyn_cast<AIEX::NpuLoadPdiOp>(body.front()))
+          if (load.getDeviceRef() == self)
+            load.erase();
+      break;
+    }
+
+    // The configuration job now only loads the section. Erase users before
+    // the values they use.
+    for (Operation &op :
+         llvm::make_early_inc_range(llvm::reverse(config.getOperations())))
+      if (!isa<AIE::EndOp>(op))
+        op.erase();
+    builder.setInsertionPointToStart(&config);
+    AIEX::NpuLoadPdiOp::create(
+        builder, loc, FlatSymbolRefAttr::get(builder.getContext(), self),
+        /*id=*/nullptr, /*size=*/nullptr, /*address=*/nullptr,
+        /*expand_mode=*/nullptr);
+    return success();
   }
 
   // Move globals into the surviving device and rename payload references before

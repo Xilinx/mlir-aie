@@ -221,6 +221,23 @@ def AIENpuToCert : Pass<"aie-npu-to-cert", "mlir::ModuleOp"> {
 
     Referenced devices are absorbed into cert.section operations and removed
     from the output, keeping only the main device.
+
+    On AIE4, where loading a PDI does not reset the array, the configuration
+    that `convert-aie-to-transaction` generated for a device (its tagged
+    `configure` sequence) starts with the reset of the partition (see
+    `aiex.npu.write_reset`); hand-written configuration is left as written.
+    The main device's own configuration is delivered like any other device's:
+    as a cert.section of the device's name, loaded by a LOAD_PDI in the
+    configuration job (job 1, `{cert.configure}`), which the microcontroller
+    skips while the device is still loaded. An `aiex.npu.load_pdi` of the main
+    device heading its first runtime sequence is that load and is not
+    repeated. A program on more than one microcontroller keeps the
+    configuration itself as job 1. A main device that configures resources of
+    its own and also configures other devices is an error, since their
+    configuration starts with a reset that would undo the main device's; a
+    pure dispatcher, which configures only other devices, has no
+    configuration and so no section. On other targets the configuration stays
+    job 1.
   }];
 
   let options = [Option<"deviceName", "device-name", "std::string",
