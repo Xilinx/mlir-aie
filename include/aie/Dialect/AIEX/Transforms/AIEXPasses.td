@@ -282,6 +282,77 @@ def AIECertPages : Pass<"cert-legalize-pages", "AIE::DeviceOp"> {
   ];
 }
 
+def AIECertPerSiteSections
+    : Pass<"aie-cert-per-site-sections", "AIE::DeviceOp"> {
+  let summary = "Give every cert.load_pdi site a copy of its section";
+  let description = [{
+    aiebu rejects two `LOAD_PDI`s of one label in a column, and two section
+    files of one name. This pass gives each `cert.load_pdi` site (in program
+    order; section bodies are not entered) its own copy of the section it
+    loads, labelled `<lower-case name>__site<n>` (aiebu folds labels to lower
+    case), and retargets the load. All copies of a section are cloned from
+    one template, after `cert-legalize-pages`, so they are byte-identical and
+    `aie-cert-assign-pdi-ids` gives them one id: a repeated load is still
+    skipped. The template's job ids are first renumbered 1..n per page, so its
+    content (and so its id) does not depend on the rest of the program. The
+    template is erased unless something else (a `cert.preempt`) still
+    names it.
+
+    Run it after `cert-legalize-pages` and before `aie-cert-assign-pdi-ids`.
+    A section that loads another section, and a program on more than one uC
+    (unless `multi-uc`), are errors. The multi-uC check looks for
+    `cert.attach_to_group` ops with a non-zero id, so it relies on
+    `cert-legalize-pages` having lowered `cert.page` placements to groups.
+  }];
+  let constructor = "xilinx::AIEX::createAIECertPerSiteSectionsPass()";
+  let dependentDialects = ["xilinx::AIE::AIEDialect",
+                           "xilinx::AIEX::AIEXDialect",
+  ];
+  let options = [Option<"multiUc", "multi-uc", "bool", /*default=*/"false",
+                        "Experiment only: allow programs on more than one "
+                        "microcontroller.",
+                        "::llvm::cl::Hidden">];
+}
+
+def AIECertAssignPdiIds : Pass<"aie-cert-assign-pdi-ids", "AIE::DeviceOp"> {
+  let summary = "Derive cert.load_pdi ids from the content of their sections";
+  let description = [{
+    Replaces the `pdi_id` of every `cert.load_pdi` (including ones nested in
+    sections) with a 32-bit id hashed from the content of the section it
+    loads. A microcontroller skips a `LOAD_PDI` whose id equals the one it
+    loaded last, across every ELF run on a hardware context, so ids must
+    identify the configuration, not its position in a module.
+
+    The hash (xxh3-128, domain "mlir-aie.cert.pdi.v3") walks the section body
+    in IR order: op names, regions, blocks and attributes, job ids included.
+    Labels and helper symbol names are not hashed: references are resolved to
+    their definitions (uC-DMA chains, `memref.global` data, nested sections),
+    and nested loads' `pdi_id`s are skipped. Sections with equal content thus
+    share an id, which is correct since they configure the array identically.
+
+    The digest is folded to 32 bits, rehashing the reserved 0 and 0xFFFFFFFF.
+    Two different sections loaded on the same uC that fold to one id are an
+    error; the uC of a load is that of its `cert.attach_to_group` (or
+    `cert.page` placement), and a nested load inherits its section's uCs.
+    Section labels must be unique. Collisions across compilations cannot be
+    checked here (about 2^-32 per pair).
+
+    Run after `cert-legalize-pages`, once section contents are final.
+  }];
+
+  let options = [Option<"testIdBits", "test-id-bits", "unsigned",
+                        /*default=*/"32",
+                        "Testing only: truncate ids to this many bits (>= 2) "
+                        "to force collisions",
+                        "::llvm::cl::Hidden">];
+
+  let constructor = "xilinx::AIEX::createAIECertAssignPdiIdsPass()";
+  let dependentDialects = ["mlir::memref::MemRefDialect",
+                           "xilinx::AIE::AIEDialect",
+                           "xilinx::AIEX::AIEXDialect",
+  ];
+}
+
 def AIECertVerify : Pass<"aie-cert-verify", "AIE::DeviceOp"> {
   let summary = "Verify CERT ordering/placement legality invariants";
   let description = [{

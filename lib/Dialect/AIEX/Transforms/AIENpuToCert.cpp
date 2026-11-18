@@ -113,6 +113,11 @@ static LogicalResult prependPartitionReset(AIE::DeviceOp device) {
 // within `parentDevice`. If a load_pdi for that symbol already exists, its id
 // is reused so repeated loads of the same PDI share an id; otherwise a fresh id
 // (1-based, one past the current maximum) is assigned.
+//
+// These ids are provisional and only unique within this module. A
+// microcontroller skips a load of the id it loaded last across ELFs, so
+// aie-cert-assign-pdi-ids replaces them with ids derived from each section's
+// content once page legalization has fixed the contents.
 static uint32_t getOrAssignPdiId(AIE::DeviceOp parentDevice,
                                  StringRef deviceSymName) {
   uint32_t pdiId = 1;

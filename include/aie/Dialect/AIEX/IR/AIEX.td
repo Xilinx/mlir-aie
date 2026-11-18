@@ -1496,6 +1496,19 @@ def AIE_NpuLoadPdiOp
     runtime by the driver or host program.
 
     If a symbol reference is provided, the compiler driver (aiecc) will match it to a device symbol name and assign the PDI ID field based on it.
+    This applies to the NPU instruction stream flow only. On AIE4, `id` is not used:
+    `aie-npu-to-cert` lowers the load to a `cert.load_pdi` whose id
+    `aie-cert-assign-pdi-ids` derives from the content of the loaded configuration section.
+    The content includes the section's job ids, so the same device compiled into a
+    different program can get a different id.
+
+    On AIE4 the entry device's own configuration is delivered the same way:
+    `aie-npu-to-cert` makes job 1 a `LOAD_PDI` of a section holding it, and
+    every generated configuration section begins with a reset of the
+    partition's cores, DMA channels and stream switches. A repeated dispatch
+    skips the load, so each dispatch must leave the array in its
+    post-configuration state; `--aie-expand-load-pdi` configures on every
+    dispatch instead. See `docs/AIE4ConfigurationDelivery.md`.
 
     ### Watch Out!
 
