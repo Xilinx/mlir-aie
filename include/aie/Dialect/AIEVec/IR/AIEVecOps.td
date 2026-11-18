@@ -275,6 +275,27 @@ def AIEVec_AIE4UPSI16I32Op
   let hasVerifier = 0;
 }
 
+def AIEVec_AIE4UnpackI8I16Op
+    : AIEVec_Op<"aie4.unpack_i8_i16", [Pure]>,
+      Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [I8]>:$source,
+          DefaultValuedAttr<BoolAttr, "true">:$isSigned)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [I16]>:$result)> {
+  let summary = "AIE4 widen i8 vector -> i16 vector, exact";
+  let description = [{
+    Sign-extends `vector<32xi8>` to `vector<32xi16>` when `isSigned` is true
+    (the default), and zero-extends otherwise. The result is exact.
+
+    The instruction reads the selected `unpackSign0`/`unpackSign1` field of
+    `crUnpackSign`, which the compiler assumes holds its ABI values
+    (0 = unsigned, 1 = signed), and `crUnpackSize`, which the backend sets
+    to 16-bit lanes itself. The op neither reads nor writes any other mode
+    state. Lowers to `vunpack.2x` or the load-fused `vldb.unpack.2x`.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
 def AIEVec_AIE4ConvBF16F32Op
     : AIEVec_Op<"aie4.conv_bf16_f32", [Pure]>,
       Arguments<(

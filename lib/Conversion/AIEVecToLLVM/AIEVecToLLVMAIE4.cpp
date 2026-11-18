@@ -181,6 +181,21 @@ struct AIE4UPSI16I32OpConversion
   }
 };
 
+struct AIE4UnpackI8I16OpConversion
+    : ConvertOpToLLVMPattern<aievec::AIE4UnpackI8I16Op> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4UnpackI8I16Op op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<xllvm::UnpackI512I16I8AIE4IntrOp>(
+        op, op.getResult().getType(), adaptor.getSource(),
+        op.getIsSigned() ? xllvm::AIE4UPSSign::Signed
+                         : xllvm::AIE4UPSSign::Unsigned);
+    return success();
+  }
+};
+
 struct AIE4ConvBF16F32OpConversion
     : ConvertOpToLLVMPattern<aievec::AIE4ConvBF16F32Op> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -740,6 +755,7 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
                AIE4ReduceOpConversion, AIE4ShuffleOpConversion,
                AIE4BiasedExp2OpConversion, AIE4TanhOpConversion,
                AIE4InvOpConversion, AIE4RsqrtOpConversion>(converter);
+  patterns.add<AIE4UnpackI8I16OpConversion>(converter);
 }
 
 } // namespace xilinx::aievec
