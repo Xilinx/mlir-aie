@@ -426,6 +426,15 @@ static void testControlPackets() {
     // Every address in a tile's window fits the address field.
     check((5u << 20) / l.addressGranuleBytes <= l.address.mask() + 1,
           name + " memtile window fits the address field");
+    // ControlMM2S and TraceS2MM BD ids are channel-local on the shim; data
+    // BD ids are only on the memtile.
+    check(tm.usesChannelLocalBdIds(0, 0, DMAChannelDir::ControlMM2S) &&
+              tm.usesChannelLocalBdIds(0, 0, DMAChannelDir::TraceS2MM) &&
+              !tm.usesChannelLocalBdIds(0, 0, DMAChannelDir::MM2S) &&
+              !tm.usesChannelLocalBdIds(0, 0, DMAChannelDir::S2MM) &&
+              tm.usesChannelLocalBdIds(0, 1, DMAChannelDir::MM2S) &&
+              !tm.usesChannelLocalBdIds(0, 2, DMAChannelDir::S2MM),
+          name + " channel-local BD ids");
   }
   for (AIEDevice device :
        {AIEDevice::xcvc1902, AIEDevice::xcve2302, AIEDevice::xcve2802,
@@ -440,6 +449,8 @@ static void testControlPackets() {
               l.oddParity,
           name + " control word");
     check(tm.getCtrlPktMaxPayloadWords() == 4, name + " max payload");
+    check(!tm.usesChannelLocalBdIds(0, 0, DMAChannelDir::MM2S),
+          name + " shim data BD ids are tile-wide");
   }
 }
 

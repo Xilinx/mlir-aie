@@ -362,11 +362,17 @@ Value getBdRegisterBase(OpBuilder &builder, Location loc,
 LogicalResult verifyRuntimeBdTarget(Operation *op,
                                     const AIE::AIETargetModel &targetModel,
                                     int tileCol, int tileRow,
-                                    AIE::DMAChannelDir direction) {
-  if (AIE::getDMAChannelBundle(direction) != AIE::WireBundle::DMA)
+                                    AIE::DMAChannelDir direction,
+                                    bool runtimeValued) {
+  if (direction == AIE::DMAChannelDir::TraceS2MM)
     return op->emitOpError("cannot write a buffer descriptor for a ")
            << AIE::stringifyDMAChannelDir(direction)
            << " channel from the runtime sequence yet";
+  if (runtimeValued &&
+      AIE::getDMAChannelBundle(direction) != AIE::WireBundle::DMA)
+    return op->emitOpError("runtime-valued buffer descriptor fields are not "
+                           "supported on a ")
+           << AIE::stringifyDMAChannelDir(direction) << " channel";
   return success();
 }
 

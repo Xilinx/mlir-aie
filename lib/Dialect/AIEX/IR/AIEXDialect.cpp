@@ -1045,6 +1045,64 @@ LogicalResult AIEX::NpuWriteBdOp::verify() {
     return emitOpError("needs a channel and direction: a BD id on this tile "
                        "names a slot of its channel's BD pool");
   }
+  // A ControlMM2S or TraceS2MM BD has a layout of its own, without the
+  // fields of the tile's data BDs that it lacks: every field the op sets must
+  // exist there and fit.
+  if (direction &&
+      AIE::getDMAChannelBundle(*direction) != AIE::WireBundle::DMA) {
+    const AIE::DmaBdLayout *layout =
+        targetModel.getDmaBdLayout(getColumn(), getRow(), *direction);
+    if (!layout)
+      return emitOpError() << "this tile has no buffer descriptor layout for "
+                           << stringifyDMAChannelDir(*direction) << " channels";
+    struct {
+      StringRef name;
+      const AIE::DmaBdField &field;
+      int64_t value;
+    } fields[] = {
+        {"buffer_length", layout->bufferLength, getBufferLength()},
+        {"enable_packet", layout->enablePacket, getEnablePacket()},
+        {"packet_id", layout->packetId, getPacketId()},
+        {"packet_type", layout->packetType, getPacketType()},
+        {"out_of_order_id", layout->outOfOrderId, getOutOfOrderId()},
+        {"d0_size", layout->d0Size, getD0Size()},
+        {"d0_stride", layout->d0Stride, getD0Stride()},
+        {"d1_size", layout->d1Size, getD1Size()},
+        {"d1_stride", layout->d1Stride, getD1Stride()},
+        {"d2_size", layout->d2Size, getD2Size()},
+        {"d2_stride", layout->d2Stride, getD2Stride()},
+        {"d3_stride", layout->d3Stride, getD3Stride().value_or(0)},
+        {"iteration_current", layout->iterationCurrent, getIterationCurrent()},
+        {"iteration_size", layout->iterationSize, getIterationSize()},
+        {"iteration_stride", layout->iterationStride, getIterationStride()},
+        {"next_bd", layout->nextBd, getNextBd()},
+        {"use_next_bd", layout->useNextBd, getUseNextBd()},
+        {"lock_rel_val", layout->lockRelValue, getLockRelVal()},
+        {"lock_rel_id", layout->lockRelId, getLockRelId()},
+        {"lock_acq_enable", layout->lockAcqEnable, getLockAcqEnable()},
+        {"lock_acq_val", layout->lockAcqValue, getLockAcqVal()},
+        {"lock_acq_id", layout->lockAcqId, getLockAcqId()},
+        {"d0_zero_before", layout->d0ZeroBefore, getD0ZeroBefore()},
+        {"d1_zero_before", layout->d1ZeroBefore, getD1ZeroBefore()},
+        {"d2_zero_before", layout->d2ZeroBefore, getD2ZeroBefore()},
+        {"d0_zero_after", layout->d0ZeroAfter, getD0ZeroAfter()},
+        {"d1_zero_after", layout->d1ZeroAfter, getD1ZeroAfter()},
+        {"d2_zero_after", layout->d2ZeroAfter, getD2ZeroAfter()},
+    };
+    for (const auto &f : fields) {
+      if (f.value == 0)
+        continue;
+      if (!f.field.exists())
+        return emitOpError()
+               << stringifyDMAChannelDir(*direction)
+               << " buffer descriptors have no " << f.name << " field";
+      if (f.value < 0 || static_cast<uint64_t>(f.value) > f.field.mask())
+        return emitOpError()
+               << f.name << " exceeds the [0:" << f.field.mask()
+               << "] range of " << stringifyDMAChannelDir(*direction)
+               << " buffer descriptors";
+    }
+  }
   if (getPacketId() > 31)
     return emitOpError("Packet ID exceeds the maximum supported by 5 bits.");
   if (getPacketType() > 7)

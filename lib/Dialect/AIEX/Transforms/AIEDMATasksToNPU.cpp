@@ -875,6 +875,9 @@ struct AIEDMATasksToNPUPass
               bd_op, sizesRev, stridesRev, elemWidth,
               target_model.getAddressGenGranularity())))
         return failure();
+      if (failed(verifyRuntimeBdTarget(bd_op, target_model, col, row,
+                                       channelDir, /*runtimeValued=*/true)))
+        return failure();
       return rewriteSingleBDDynamic(builder, block, bd_op, tile, channel,
                                     channelDir, packet, runtimeBdId,
                                     outOfOrder);

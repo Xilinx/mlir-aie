@@ -294,12 +294,14 @@ mlir::Value getBdRegisterBase(
     mlir::OpFoldResult bdId, int channel = -1,
     xilinx::AIE::DMAChannelDir direction = xilinx::AIE::DMAChannelDir::MM2S);
 
-// Fails with a diagnostic for BDs runtime lowerings cannot write yet
-// (tiles without a DmaBdLayout, ControlMM2S/TraceS2MM channels).
+// Fails with a diagnostic for BDs runtime lowerings cannot write yet: tiles
+// without a DmaBdLayout, TraceS2MM channels, and with `runtimeValued`
+// (buildBdWords packs data BDs only) ControlMM2S channels.
 mlir::LogicalResult verifyRuntimeBdTarget(
     mlir::Operation *op, const xilinx::AIE::AIETargetModel &targetModel,
     int tileCol, int tileRow,
-    xilinx::AIE::DMAChannelDir direction = xilinx::AIE::DMAChannelDir::MM2S);
+    xilinx::AIE::DMAChannelDir direction = xilinx::AIE::DMAChannelDir::MM2S,
+    bool runtimeValued = false);
 
 // Whether the packet type is a channel setting rather than a BD field (an
 // AIE4 memtile or shim).

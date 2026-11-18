@@ -458,6 +458,27 @@ public:
     }
     buffer_length = IntegerAttr::get(i32ty, buffer_length_val);
 
+    // A ControlMM2S BD has a layout of its own: a linear transfer with a
+    // narrower buffer length.
+    if (AIE::getDMAChannelBundle(channelDir) != AIE::WireBundle::DMA) {
+      const AIE::DmaBdLayout *layout =
+          targetModel.getDmaBdLayout(tileCol, tileRow, channelDir);
+      if (!layout)
+        return op->emitOpError("the tile has no buffer descriptor layout for ")
+               << AIE::stringifyDMAChannelDir(channelDir) << " channels";
+      if (!isLinear && !layout->d0Size.exists())
+        return op->emitOpError()
+               << AIE::stringifyDMAChannelDir(channelDir)
+               << " buffer descriptors have no addressing dimensions: the "
+                  "transfer must be contiguous";
+      if (buffer_length_val > layout->bufferLength.mask())
+        return op->emitOpError()
+               << "buffer length " << buffer_length_val
+               << " exceeds the [0:" << layout->bufferLength.mask()
+               << "] range of " << AIE::stringifyDMAChannelDir(channelDir)
+               << " buffer descriptors";
+    }
+
     // buffer_offset - zero because the complete address is set by the patch op
     buffer_offset = IntegerAttr::get(i32ty, 0);
 
@@ -729,7 +750,7 @@ public:
     int tileCol = shimTile.getCol();
     int tileRow = shimTile.getRow();
     if (failed(verifyRuntimeBdTarget(op, targetModel, tileCol, tileRow,
-                                     channelDir)))
+                                     channelDir, /*runtimeValued=*/true)))
       return failure();
 
     // Packet / token setup (identical to the static path).
@@ -856,10 +877,17 @@ public:
 
     std::optional<AIE::DMAChannelDir> dir = op.getDirection();
     AIE::DMAChannelDir direction = dir.value_or(AIE::DMAChannelDir::MM2S);
-    // A trace DMA BD is written whole here, in its own layout.
-    if (direction != AIE::DMAChannelDir::TraceS2MM &&
-        failed(verifyRuntimeBdTarget(op, tm, col, row, direction)))
+    // A ControlMM2S or TraceS2MM BD has a layout of its own, without most data
+    // BD fields, and is written whole here in that layout. A writebd this pass
+    // creates from a dma_memcpy_nd is never verified on its own
+    // (DmaToNpuPattern checks the layout's limits instead), so check a given
+    // one here rather than drop the fields the layout lacks.
+    if (AIE::getDMAChannelBundle(direction) != AIE::WireBundle::DMA) {
+      if (failed(op.verify()))
+        return failure();
+    } else if (failed(verifyRuntimeBdTarget(op, tm, col, row, direction))) {
       return failure();
+    }
     const AIE::DmaBdLayout *layout = tm.getDmaBdLayout(col, row, direction);
     if (!layout)
       return op->emitOpError("has no buffer descriptor layout on this tile");
