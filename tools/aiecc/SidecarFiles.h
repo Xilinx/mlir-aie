@@ -356,6 +356,43 @@ makeFullElfConfigJson(const Node<OpInModule<xilinx::AIE::DeviceOp>> &devices,
   return O{{"xrt-kernels", std::move(xrtKernels)}};
 }
 
+// Full-ELF config.json for aiebu's aie4_config assembler (in-process, or
+// `aiebu-asm -t aie4_config`). An AIE4 full ELF holds one CERT program, the
+// control code of `entry` (see getAie4CertPipeline): the runtime sequences
+// `keep` keeps run in it in order, and every device they load is one of its
+// sections, so there are no PDIs. The config has one xrt-kernel, named after
+// `entry`, with an instance per kept sequence, each running `certAsmPath`, so
+// each instance runs every kept sequence: aiecc keeps one. As in
+// makeFullElfConfigJson, the argument count is max(3, max runtime-sequence
+// arity); aie4_config names the arguments by number.
+inline llvm::json::Value makeAie4ConfigJson(
+    xilinx::AIE::DeviceOp entry,
+    llvm::function_ref<bool(xilinx::AIE::RuntimeSequenceOp)> keep,
+    llvm::StringRef certAsmPath) {
+  using O = llvm::json::Object;
+  int argCount = 3;
+  llvm::json::Array instances;
+  for (auto seq : entry.getOps<xilinx::AIE::RuntimeSequenceOp>()) {
+    if (!keep(seq))
+      continue;
+    if (!seq.getBody().empty())
+      argCount = std::max<int>(
+          argCount, xilinx::AIEX::getHostBufferCount(seq.getBody().front()));
+    instances.push_back(O{{"id", seq.getSymName().str()},
+                          {"ctrl_code_file", certAsmPath.str()}});
+  }
+  llvm::json::Array arguments;
+  for (int i = 0; i < argCount; ++i)
+    arguments.push_back(
+        O{{"name", i},
+          {"type", "char *"},
+          {"offset", llvm::formatv("0x{0}", llvm::utohexstr(i * 8)).str()}});
+  return O{{"xrt-kernels",
+            llvm::json::Array{O{{"name", entry.getSymName().str()},
+                                {"arguments", std::move(arguments)},
+                                {"instance", std::move(instances)}}}}};
+}
+
 // external_buffers.json patch fed to `aiebu-asm -t aie2txn -j` (or the
 // in-memory `aiebu_assembler_get_elf` patch argument) when assembling a
 // combined control-packet ELF. Describes the runtime control-packet buffer:

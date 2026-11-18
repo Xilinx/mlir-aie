@@ -117,6 +117,16 @@ inline std::string detectAIETarget(mlir::ModuleOp m,
   return "aie2";
 }
 
+// True if a device of `m` targets AIE4. An AIE4 full ELF is a CERT program
+// (see getAie4CertPipeline) assembled from an aie4_config JSON, not the
+// PDIs and transaction binaries of the aie2_config JSON.
+inline bool moduleHasAie4Device(mlir::ModuleOp m) {
+  return llvm::any_of(
+      m.getOps<xilinx::AIE::DeviceOp>(), [](xilinx::AIE::DeviceOp d) {
+        return llvm::isa<xilinx::AIE::AIE4TargetModel>(d.getTargetModel());
+      });
+}
+
 // Per-core key `"<devName>_core_<col>_<row>"` — shared across compiled-elfs /
 // pre-baked-elfs / ldscripts nodes for bundle-by-key zips.
 inline std::string coreKey(xilinx::AIE::CoreOp coreOp) {
@@ -2272,6 +2282,36 @@ getTransactionPipeline(mlir::MLIRContext *ctx, llvm::StringRef elfDir,
   if (mlir::failed(mlir::parsePassPipeline(pipelineStr, dpm))) {
     return nullptr;
   }
+  return pm;
+}
+
+// The AIE4 full-ELF program: every device's configuration as transaction ops
+// (`convert-aie-to-transaction`, which reads each core's `elf_file`), then
+// `aie-npu-to-cert`, which turns `entryDevice`'s runtime sequences into the
+// jobs of one CERT program and every device they load into one of its
+// sections. On that device:
+//   * `cert-legalize-pages{fill-pages=true}` splits the jobs into pages, each
+//     as full as fits, since a configuration is a long run of writes;
+//   * `aie-cert-per-site-sections` gives each load its own copy of the
+//     section, as aiebu takes one load of a label per column;
+//   * `aie-cert-assign-pdi-ids` gives each section an id hashed from its
+//     content, since a microcontroller skips a load of the id it loaded last;
+//   * `aie-cert-verify` checks the program's ordering and placement.
+// The pipeline runs once over the whole module. Returns nullptr on a parse
+// failure.
+inline std::unique_ptr<mlir::PassManager>
+getAie4CertPipeline(mlir::MLIRContext *ctx, llvm::StringRef entryDevice) {
+  auto pm = std::make_unique<mlir::PassManager>(ctx);
+  std::string pipeline =
+      ("aie.device(convert-aie-to-transaction), "
+       "aie-npu-to-cert{device-name=" +
+       entryDevice +
+       "}, aie.device(cert-legalize-pages{fill-pages=true}, "
+       "aie-cert-per-site-sections, aie-cert-assign-pdi-ids, "
+       "aie-cert-verify)")
+          .str();
+  if (mlir::failed(mlir::parsePassPipeline(pipeline, *pm)))
+    return nullptr;
   return pm;
 }
 

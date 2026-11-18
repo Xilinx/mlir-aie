@@ -113,24 +113,27 @@ inline mlir::LogicalResult assembleElf(llvm::ArrayRef<char> buffer1,
 #endif // AIECC_HAS_AIEBU_LIBRARY
 
 #ifdef AIECC_HAS_AIEBU_CONFIG_ELF
-// Assemble the full ELF in-memory from its aie2_config JSON via aiebu's
-// file_artifact API, avoiding the `aiebu-asm -t aie2_config` subprocess.
-// `files` supplies in-memory contents for files the config names, keyed by the
-// name used there; aiebu reads any other from disk. The ELF bytes are written
-// to `out.filePath`. Only compiled when the linked aiebu has that API;
-// otherwise a declarative `aiebu-asm` ShellCommand edge is used (see the
-// `fullElf` edge).
+// Assemble the full ELF in-memory from its aie2_config JSON, or with `aie4`
+// its aie4_config JSON, via aiebu's file_artifact API, avoiding the
+// `aiebu-asm -t aie2_config` subprocess. `files` supplies in-memory contents
+// for files the config names, keyed by the name used there; aiebu reads any
+// other from disk. The ELF bytes are written to `out.filePath`. Only compiled
+// when the linked aiebu has that API; otherwise a declarative `aiebu-asm`
+// ShellCommand edge is used (see the `fullElf` edge).
 inline mlir::LogicalResult
 assembleFullElf(const std::string &configJson,
                 std::vector<std::pair<std::string, std::vector<char>>> &&files,
-                Item<File> &out, bool verbose) {
+                Item<File> &out, bool verbose, bool aie4 = false) {
   std::vector<char> elf;
   std::string error;
   std::string captured;
   {
     // Same chatter capture as assembleElf.
     CaptureStdio cap(!verbose, captured);
-    error = assembleAie2ConfigElf(configJson, std::move(files), elf);
+    if (aie4)
+      error = assembleAie4ConfigElf(configJson, std::move(files), elf);
+    else
+      error = assembleAie2ConfigElf(configJson, std::move(files), elf);
   }
   if (error.empty() && elf.empty())
     error = "empty ELF";
