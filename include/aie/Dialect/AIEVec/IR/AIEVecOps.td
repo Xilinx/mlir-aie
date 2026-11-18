@@ -588,12 +588,11 @@ def AIEVec_AIE4ShuffleOp
 }
 
 //===----------------------------------------------------------------------===//
-// AIE4 approximate transcendentals
+// AIE4 approximate transcendentals and reciprocal
 //===----------------------------------------------------------------------===//
 //
 // Vector-to-AIEVec creates these ops only from source ops carrying
-// fastmath<afn>. VEXP2 and VTANH raise no floating-point exception flags and
-// read no control register, so their ops are Pure.
+// fastmath<afn>.
 
 def AIEVec_AIE4BiasedExp2Op
     : AIEVec_Op<"aie4.biased_exp2", [Pure]>,
@@ -640,6 +639,21 @@ def AIEVec_AIE4TanhOp
     negative-sign input. Lowers to `llvm.aie4.tanh`.
   }];
   let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4InvOp : AIEVec_Op<"aie4.inv", []>,
+                       Arguments<(ins F32:$source)>,
+                       Results<(outs F32:$result)> {
+  let summary = "AIE4 approximate scalar f32 reciprocal (inv)";
+  let description = [{
+    Approximates `1.0 / x` with the scalar INV instruction. For normal inputs
+    and results, the error is at most 1 ULP. Denormal inputs are read as zero
+    and denormal results are flushed to zero. The instruction writes the
+    srFPNlf status flags, so the op has unknown side effects. Lowers to
+    `llvm.aie4.inv`.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($result)";
   let hasVerifier = 0;
 }
 

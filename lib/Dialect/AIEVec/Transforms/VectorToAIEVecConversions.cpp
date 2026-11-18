@@ -6882,14 +6882,45 @@ using LowerAIE4ExpOp = LowerAIE4ApproxMathOp<math::ExpOp>;
 using LowerAIE4Exp2Op = LowerAIE4ApproxMathOp<math::Exp2Op>;
 using LowerAIE4TanhOp = LowerAIE4ApproxMathOp<math::TanhOp>;
 
+//===----------------------------------------------------------------------===//
+// AIE4 approximate scalar reciprocal
+//===----------------------------------------------------------------------===//
+
+// INV approximates 1/x within 1 ULP for normal inputs and results, which
+// `afn` allows, and flushes subnormals, which aie4-flush-subnormals allows
+// (see allowsNativeFloat). Only a scalar f32 1.0 / x with both uses it. Every
+// other division stays generic; Peano compiles a scalar one to a __divsf3
+// call.
+struct LowerAIE4ReciprocalOp : AIE4FloatPattern<arith::DivFOp> {
+  using AIE4FloatPattern::AIE4FloatPattern;
+
+  static bool matches(arith::DivFOp op, bool flushSubnormals) {
+    if (!allowsNativeFloat(op, flushSubnormals) || !op.getType().isF32() ||
+        !arith::bitEnumContainsAll(op.getFastmath(), arith::FastMathFlags::afn))
+      return false;
+    FloatAttr one;
+    return matchPattern(op.getLhs(), m_Constant(&one)) &&
+           one.getValue().isExactlyValue(1.0);
+  }
+
+  LogicalResult
+  matchAndRewrite(arith::DivFOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(op, flushSubnormals))
+      return failure();
+    rewriter.replaceOpWithNewOp<aievec::AIE4InvOp>(op, op.getType(),
+                                                   adaptor.getRhs());
+    return success();
+  }
+};
+
 static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
                                                bool flushSubnormals) {
   patterns.add<
       ConvertMulFToAIE4MulEwiseF32Pattern, ConvertMulFToAIE4MulEwiseBf16Pattern,
       ConvertMacFToAIE4MacEwiseF32Pattern, ConvertMacFToAIE4MacEwiseBf16Pattern,
-      ConvertMscFToAIE4MscEwiseF32Pattern,
-      ConvertMscFToAIE4MscEwiseBf16Pattern>(patterns.getContext(),
-                                            flushSubnormals);
+      ConvertMscFToAIE4MscEwiseF32Pattern, ConvertMscFToAIE4MscEwiseBf16Pattern,
+      LowerAIE4ReciprocalOp>(patterns.getContext(), flushSubnormals);
   patterns.add<ConvertIntMulToAIE4MacPattern, ConvertIntMacToAIE4MacPattern,
                ConvertExtSIToAIE4UPSPattern, ConvertExtUIToAIE4UPSPattern,
                ConvertExtFToAIE4ConvPattern, LowerAIE4MinSIOp, LowerAIE4MaxSIOp,
@@ -7001,6 +7032,10 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
       [](math::TanhOp op) { return !LowerAIE4TanhOp::matches(op); });
   target.addLegalOp<vector::ExtractStridedSliceOp, vector::InsertStridedSliceOp,
                     ub::PoisonOp>();
+
+  target.addDynamicallyLegalOp<arith::DivFOp>([=](arith::DivFOp op) {
+    return !LowerAIE4ReciprocalOp::matches(op, flushSubnormals);
+  });
 }
 
 // The lane counts at which the AIE2P lowering of `op` takes one op, smallest

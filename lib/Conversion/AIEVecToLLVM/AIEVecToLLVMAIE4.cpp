@@ -13,6 +13,8 @@
 
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
 
 using namespace mlir;
 
@@ -626,10 +628,6 @@ struct AIE4ShuffleOpConversion : ConvertOpToLLVMPattern<aievec::AIE4ShuffleOp> {
   }
 };
 
-//===----------------------------------------------------------------------===//
-// Approximate transcendentals
-//===----------------------------------------------------------------------===//
-
 // The result type selects the VEXP2 form: bf16 -> llvm.aie4.exp2,
 // f32 -> llvm.aie4.exp2.bf20. The source already carries the input bias.
 struct AIE4BiasedExp2OpConversion
@@ -662,6 +660,71 @@ struct AIE4TanhOpConversion : ConvertOpToLLVMPattern<aievec::AIE4TanhOp> {
   }
 };
 
+struct AIE4InvOpConversion : ConvertOpToLLVMPattern<aievec::AIE4InvOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4InvOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<xllvm::InvAIE4IntrOp>(
+        op, op.getResult().getType(), adaptor.getSource());
+    return success();
+  }
+};
+
+// f32 math.rsqrt with fastmath<afn>: INVSQRT is approximate (1 ULP) and
+// flushes subnormal inputs. There is no vector INVSQRT, so vectors unroll.
+struct AIE4RsqrtOpConversion : ConvertOpToLLVMPattern<math::RsqrtOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(math::RsqrtOp rsqrtOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!arith::bitEnumContainsAll(rsqrtOp.getFastmath(),
+                                   arith::FastMathFlags::afn))
+      return failure();
+    Location loc = rsqrtOp.getLoc();
+    Type f32Ty = rewriter.getF32Type();
+    Type operandType = adaptor.getOperand().getType();
+
+    if (operandType.isF32()) {
+      rewriter.replaceOpWithNewOp<xllvm::InvsqrtAIE4IntrOp>(
+          rsqrtOp, f32Ty, adaptor.getOperand());
+      return success();
+    }
+
+    auto vecTy = dyn_cast<VectorType>(operandType);
+    if (!vecTy || !vecTy.getElementType().isF32() || vecTy.isScalable())
+      return failure();
+
+    // The type converter keeps multidimensional vector types, but the LLVM
+    // operations below take only flat ones, so reshape around the unrolling.
+    VectorType flatTy =
+        vecTy.getRank() == 1
+            ? vecTy
+            : VectorType::get({vecTy.getNumElements()}, vecTy.getElementType());
+    Value source = adaptor.getOperand();
+    if (flatTy != vecTy)
+      source = vector::ShapeCastOp::create(rewriter, loc, flatTy, source);
+
+    Value result = LLVM::PoisonOp::create(rewriter, loc, flatTy);
+    for (int64_t i = 0, n = flatTy.getNumElements(); i < n; ++i) {
+      Value index = LLVM::ConstantOp::create(
+          rewriter, loc, rewriter.getI64Type(), rewriter.getI64IntegerAttr(i));
+      Value elem = LLVM::ExtractElementOp::create(rewriter, loc, source, index);
+      Value inv = xllvm::InvsqrtAIE4IntrOp::create(rewriter, loc, f32Ty, elem);
+      result = LLVM::InsertElementOp::create(rewriter, loc, flatTy, result, inv,
+                                             index);
+    }
+
+    if (flatTy != vecTy)
+      result = vector::ShapeCastOp::create(rewriter, loc, vecTy, result);
+
+    rewriter.replaceOp(rsqrtOp, result);
+    return success();
+  }
+};
+
 } // namespace
 
 void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
@@ -675,7 +738,8 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
                AIE4MinMaxOpConversion, AIE4CmpOpConversion, AIE4SelOpConversion,
                AIE4FMinMaxOpConversion, AIE4FCmpOpConversion,
                AIE4ReduceOpConversion, AIE4ShuffleOpConversion,
-               AIE4BiasedExp2OpConversion, AIE4TanhOpConversion>(converter);
+               AIE4BiasedExp2OpConversion, AIE4TanhOpConversion,
+               AIE4InvOpConversion, AIE4RsqrtOpConversion>(converter);
 }
 
 } // namespace xilinx::aievec

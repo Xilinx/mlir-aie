@@ -3,7 +3,8 @@
 
 // RUN: aie-opt %s -split-input-file -verify-diagnostics
 
-// VEXP2/VTANH and their XLLVM wrappers take exactly vector<32xf32>.
+// VEXP2/VTANH and their XLLVM wrappers take exactly vector<32xf32>, INV a
+// scalar f32.
 
 func.func @biased_exp2_bf16_source(%x: vector<32xbf16>) -> vector<32xbf16> {
   // expected-error @+1 {{operand #0 must be fixed-length vector of 32-bit float values of length 32}}
@@ -65,4 +66,20 @@ func.func @xllvm_tanh_bf16_source(%x: vector<32xbf16>) -> vector<32xbf16> {
   // expected-error @+1 {{operand #0 must be}}
   %0 = "xllvm.intr.aie4.tanh"(%x) : (vector<32xbf16>) -> vector<32xbf16>
   return %0 : vector<32xbf16>
+}
+
+// -----
+
+func.func @inv_vector(%x: vector<32xf32>) -> vector<32xf32> {
+  // expected-error @+1 {{operand #0 must be 32-bit float}}
+  %0 = "aievec.aie4.inv"(%x) : (vector<32xf32>) -> vector<32xf32>
+  return %0 : vector<32xf32>
+}
+
+// -----
+
+func.func @xllvm_inv_bf16(%x: bf16) -> bf16 {
+  // expected-error @+1 {{operand #0 must be 32-bit float}}
+  %0 = "xllvm.intr.aie4.inv"(%x) : (bf16) -> bf16
+  return %0 : bf16
 }
