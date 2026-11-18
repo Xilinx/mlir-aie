@@ -5686,6 +5686,12 @@ LogicalResult xilinx::AIE::verifyBdLockPair(Block &block, bool outOfOrder,
     return success();
   if (release && (acquire || outOfOrder))
     return success();
+  // A BD that acquires on the first BD of a transfer and releases on the
+  // last, or a zero-length BD that only synchronizes, uses one lock alone.
+  if (Operation *parent = block.getParentOp())
+    if (getTargetModel(parent).hasProperty(
+            AIETargetModel::SupportsOneSidedBdLocks))
+      return success();
   return reject(acquire ? acquire : release);
 }
 

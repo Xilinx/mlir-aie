@@ -155,6 +155,10 @@ public:
     SupportsOutOfOrderDMA = 1U << 5,
     // Device tiles can be configured by control packets.
     SupportsControlPackets = 1U << 6,
+    // A buffer descriptor enables its lock acquire with a bit of its own and
+    // releases nothing at a release value of 0, so it may acquire a lock
+    // without releasing one, or release one without acquiring one.
+    SupportsOneSidedBdLocks = 1U << 7,
   };
 
 private:
@@ -1506,6 +1510,7 @@ public:
     addModelProperty(AIETargetModel::UsesBDIteration);
     addModelProperty(AIETargetModel::SupportsOutOfOrderDMA);
     addModelProperty(AIETargetModel::SupportsControlPackets);
+    addModelProperty(AIETargetModel::SupportsOneSidedBdLocks);
   }
 
   AIEArch getTargetArch() const override;

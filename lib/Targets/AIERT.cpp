@@ -435,11 +435,16 @@ configureLocksInBdBlock(const AIE::AIETargetModel &targetModel,
 
   // no RelEn in the arch spec even though the API requires you to set it?
   bool relEn = false;
-  if (outOfOrder && !acqLockId) {
-    // Release-only out-of-order BD: point the disabled acquire lock at the
-    // release lock so XAie_LockInit gets a valid id.
+  if (!acqLockId) {
+    // Release-only BD (out-of-order, or one-sided): point the disabled
+    // acquire lock at the release lock so XAie_LockInit gets a valid id.
     acqLockId = relLockId;
     acqValue = 0;
+  }
+  if (!relLockId) {
+    // Acquire-only BD: a release value of 0 releases nothing.
+    relLockId = acqLockId;
+    relValue = 0;
   }
   assert(acqLockId && acqValue && relLockId && relValue &&
          "lock values must be resolved before init");

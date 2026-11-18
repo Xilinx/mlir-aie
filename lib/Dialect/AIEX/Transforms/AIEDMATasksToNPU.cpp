@@ -592,24 +592,23 @@ struct AIEDMATasksToNPUPass
       }
       return id + static_cast<int32_t>(*offset);
     };
+    // verifyBdLockPair allows a BD to acquire alone or release alone where the
+    // BD's fields allow it (an out-of-order BD, or SupportsOneSidedBdLocks).
+    if (acquire_op) {
+      AIE::LockOp acq_lock = acquire_op.getLockOp();
+      if (std::optional<int32_t> acqLockId = acq_lock.getLockID()) {
+        FailureOr<int32_t> id = lockIdFor(acq_lock, *acqLockId);
+        if (failed(id))
+          return failure();
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        f.lock_acq_id = *id;
+        if (failed(lockValue(acquire_op, f.lock_acq_val, f.lock_acq_val_val)))
+          return failure();
+        f.lock_acq_enable = 1;
+      }
+    }
     if (release_op) {
       AIE::LockOp rel_lock = release_op.getLockOp();
-
-      // Acquire is optional under out-of-order (release-only completion).
-      if (acquire_op) {
-        AIE::LockOp acq_lock = acquire_op.getLockOp();
-        if (std::optional<int32_t> acqLockId = acq_lock.getLockID()) {
-          FailureOr<int32_t> id = lockIdFor(acq_lock, *acqLockId);
-          if (failed(id))
-            return failure();
-          // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-          f.lock_acq_id = *id;
-          if (failed(lockValue(acquire_op, f.lock_acq_val, f.lock_acq_val_val)))
-            return failure();
-          f.lock_acq_enable = 1;
-        }
-      }
-
       if (std::optional<int32_t> relLockId = rel_lock.getLockID()) {
         FailureOr<int32_t> id = lockIdFor(rel_lock, *relLockId);
         if (failed(id))
