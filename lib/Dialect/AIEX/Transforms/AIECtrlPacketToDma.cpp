@@ -156,8 +156,7 @@ struct AIECtrlPacketToDmaPass
                   multicastRoutes.try_emplace(destination, *id);
               disjointMulticastRoutes &= inserted || found->second == *id;
               uint32_t address =
-                  (destination.col << targetModel.getColumnShift()) |
-                  (destination.row << targetModel.getRowShift()) |
+                  targetModel.getTileAddress(destination.col, destination.row) |
                   packet.getLocalAddress();
               unsigned words = packet.getData() ? packet.getData()->size()
                                                 : *packet.getLength();
@@ -184,7 +183,9 @@ struct AIECtrlPacketToDmaPass
 
           // Read requests must end their DMA transfer. A batch is one stream
           // packet, routed by its first header, so its packets share their
-          // destination.
+          // destination. Only AIE2P applies every packet of a transfer that
+          // holds several, each behind its own stream header; AIE4 applies the
+          // first one only, so there each packet gets a transfer of its own.
           bool batchable = ctrlPktOp.getOpcode() == 0;
           std::optional<int32_t> multicast;
           if (auto id = ctrlPktOp.getMulticastId())
