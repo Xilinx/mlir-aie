@@ -5,8 +5,12 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #
 
+import datetime
+import email.utils
 import os
+import re
 import shutil
+import subprocess
 import sys
 
 # Add shared AIE lit utilities to path
@@ -281,6 +285,27 @@ if _aiebu_asm is not None:
             f"env LD_LIBRARY_PATH={_aiebu_libdir}:$LD_LIBRARY_PATH {_aiebu_asm}",
         )
     )
+    # AIE4 full-ELF tests need an aiebu from 2026-05-08 or later (`.target`,
+    # multi-uC control packets, repeated job numbers in one file).
+    try:
+        _env = dict(os.environ)
+        _env["LD_LIBRARY_PATH"] = os.pathsep.join(
+            [_aiebu_libdir, _env.get("LD_LIBRARY_PATH", "")]
+        )
+        _out = subprocess.run(
+            [_aiebu_asm, "--version"],
+            capture_output=True,
+            text=True,
+            env=_env,
+            timeout=30,
+        ).stdout
+        _date = re.search(r"Build Version Hash Date:\s*(.+)", _out)
+        if _date and email.utils.parsedate_to_datetime(
+            _date.group(1).strip()
+        ) >= datetime.datetime(2026, 5, 8, tzinfo=datetime.timezone.utc):
+            config.available_features.add("aiebu_aie4")
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pass
 
 # HRX Python runtime: gate the HRX-only Python tests (test/python/npu-hrx) on
 # libhrx being locatable, so they only run where the HRX backend can load. This

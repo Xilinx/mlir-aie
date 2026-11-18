@@ -39,6 +39,24 @@ using namespace xilinx::AIEX;
 
 namespace {
 
+// The architecture named by the assembler's `.target` directive, or an empty
+// string to emit none. The assembler checks the directive against its -t
+// target. For AIE4 it also selects the control-code ELF layout, so the
+// directive is required there. Architectures that assemble correctly without
+// it emit none, which keeps their output unchanged.
+StringRef certTargetName(const AIETargetModel &tm) {
+  switch (tm.getTargetArch()) {
+  case AIEArch::AIE4:
+    return "aie4";
+  case AIEArch::AIE1:
+  case AIEArch::AIE2:
+  case AIEArch::AIE2p:
+  case AIEArch::AIE2ps:
+    return "";
+  }
+  return "";
+}
+
 // NOP
 void emitNop(CertNopOp op, std::string &text) { text += "  NOP\n"; }
 
@@ -525,6 +543,9 @@ LogicalResult xilinx::AIE::AIETranslateToUcDma(ModuleOp module,
   chains.emplace_back("\n;\n; Data (chains)\n;\n\n");
 
   auto &tm = deviceOp.getTargetModel();
+  StringRef target = certTargetName(tm);
+  if (!target.empty())
+    text[0] += ".target " + target.str() + "\n";
   text[0] += ".partition " + std::to_string(tm.columns()) + "column\n";
 
   // Process sections first
