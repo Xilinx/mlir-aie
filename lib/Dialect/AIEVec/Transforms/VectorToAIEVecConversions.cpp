@@ -6159,6 +6159,84 @@ static Value packAIE4Mask(Location loc, Value condition, Type carrierType,
       .getResult(0);
 }
 
+static bool isAIE4MaskExtract(vector::ExtractOp op) {
+  VectorType sourceType = op.getSourceVectorType();
+  if (sourceType.isScalable() || sourceType.getRank() != 1 ||
+      !sourceType.getElementType().isInteger(1) || !op.getType().isInteger(1))
+    return false;
+  int64_t lanes = sourceType.getNumElements();
+  return lanes == 16 || lanes == 32 || lanes == 64;
+}
+
+// Read mask bits through a scalar carrier regardless of their producer.
+// Peano cannot extract lanes from, or apply bitwise logic to, the
+// vector<2xi32> carrier of 64-lane masks.
+struct LowerAIE4MaskExtractOp : OpConversionPattern<vector::ExtractOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  // Recursive extraction moves toward the Boolean expression leaves.
+  void initialize() { setHasBoundedRewriteRecursion(); }
+
+  LogicalResult
+  matchAndRewrite(vector::ExtractOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!isAIE4MaskExtract(op))
+      return failure();
+
+    Location loc = op.getLoc();
+    Operation *logic = adaptor.getSource().getDefiningOp();
+    if (isa_and_nonnull<arith::AndIOp, arith::OrIOp, arith::XOrIOp>(logic)) {
+      Value lhs = vector::ExtractOp::create(rewriter, loc, logic->getOperand(0),
+                                            adaptor.getDynamicPosition(),
+                                            op.getStaticPosition());
+      Value rhs = vector::ExtractOp::create(rewriter, loc, logic->getOperand(1),
+                                            adaptor.getDynamicPosition(),
+                                            op.getStaticPosition());
+      if (isa<arith::AndIOp>(logic))
+        rewriter.replaceOpWithNewOp<arith::AndIOp>(op, lhs, rhs);
+      else if (isa<arith::OrIOp>(logic))
+        rewriter.replaceOpWithNewOp<arith::OrIOp>(op, lhs, rhs);
+      else
+        rewriter.replaceOpWithNewOp<arith::XOrIOp>(op, lhs, rhs);
+      return success();
+    }
+
+    int64_t lanes = op.getSourceVectorType().getNumElements();
+    auto scalarType = rewriter.getI32Type();
+    Value index;
+    if (adaptor.getDynamicPosition().empty())
+      index = arith::ConstantIntOp::create(rewriter, loc, scalarType,
+                                           op.getStaticPosition()[0]);
+    else
+      index = arith::IndexCastUIOp::create(rewriter, loc, scalarType,
+                                           adaptor.getDynamicPosition()[0]);
+
+    Value mask;
+    if (lanes == 64) {
+      // Pick a scalar word so no logic recombines on the two-word carrier.
+      Value words = vector::BitCastOp::create(
+          rewriter, loc, VectorType::get({2}, scalarType), adaptor.getSource());
+      Value low =
+          vector::ExtractOp::create(rewriter, loc, words, ArrayRef<int64_t>{0});
+      Value high =
+          vector::ExtractOp::create(rewriter, loc, words, ArrayRef<int64_t>{1});
+      Value wordBits = arith::ConstantIntOp::create(rewriter, loc, 32, 32);
+      Value useHigh = arith::CmpIOp::create(
+          rewriter, loc, arith::CmpIPredicate::uge, index, wordBits);
+      mask = arith::SelectOp::create(rewriter, loc, useHigh, high, low);
+      Value bitMask = arith::ConstantIntOp::create(rewriter, loc, 31, 32);
+      index = arith::AndIOp::create(rewriter, loc, index, bitMask);
+    } else {
+      mask =
+          packAIE4Mask(loc, adaptor.getSource(), scalarType, lanes, rewriter);
+    }
+    Value shifted = arith::ShRUIOp::create(rewriter, loc, mask, index);
+    rewriter.replaceOpWithNewOp<arith::TruncIOp>(op, rewriter.getI1Type(),
+                                                 shifted);
+    return success();
+  }
+};
+
 // Float vectors lowered through an integer bitcast.
 static bool isAIE4VFCmpShape(VectorType vecTy) {
   if (vecTy.isScalable() || vecTy.getRank() != 1)
@@ -6530,8 +6608,8 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
                ConvertExtFToAIE4ConvPattern, LowerAIE4MinSIOp, LowerAIE4MaxSIOp,
                LowerAIE4MinUIOp, LowerAIE4MaxUIOp, LowerAIE4CmpIOp,
                LowerAIE4SelectOp, LowerAIE4MinimumFOp, LowerAIE4MaximumFOp,
-               LowerAIE4MinNumFOp, LowerAIE4MaxNumFOp, LowerAIE4CmpFOp>(
-      patterns.getContext());
+               LowerAIE4MinNumFOp, LowerAIE4MaxNumFOp, LowerAIE4CmpFOp,
+               LowerAIE4MaskExtractOp>(patterns.getContext());
 }
 
 static void configureAIEVecV4Legalizations(ConversionTarget &target,
@@ -6581,7 +6659,7 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
   // Mask packing and unpacking and the float-lane bitcasts use generic vector
   // ops; LLVM type conversion erases the signedness of the mask carriers.
   target.addLegalOp<UnrealizedConversionCastOp, vector::BitCastOp,
-                    vector::BroadcastOp, vector::ExtractOp>();
+                    vector::BroadcastOp>();
 
   target.addDynamicallyLegalOp<arith::MinSIOp, arith::MaxSIOp, arith::MinUIOp,
                                arith::MaxUIOp>([](Operation *op) {
@@ -6610,6 +6688,9 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
     auto vecTy = dyn_cast<VectorType>(cmpOp.getLhs().getType());
     return !vecTy || !isAIE4VFCmpShape(vecTy);
   });
+
+  target.addDynamicallyLegalOp<vector::ExtractOp>(
+      [](vector::ExtractOp op) { return !isAIE4MaskExtract(op); });
 }
 
 // The lane counts at which the AIE2P lowering of `op` takes one op, smallest
@@ -6713,10 +6794,12 @@ static std::optional<int64_t> getAIE2PPartLanes(Operation *op) {
   if (!type || type.isScalable())
     return std::nullopt;
   int64_t lanes = type.getNumElements();
-  if (lanes < 2 || llvm::any_of(op->getOperandTypes(), [&](Type t) {
-        auto vt = dyn_cast<VectorType>(t);
-        return !vt || vt.getShape() != type.getShape();
-      }))
+  if (lanes < 2 || llvm::any_of(
+                       op->getOperandTypes(),
+                       [&](Type t) {
+                         auto vt = dyn_cast<VectorType>(t);
+                         return !vt || vt.getShape() != type.getShape();
+                       }))
     return std::nullopt;
 
   SmallVector<int64_t, 5> native = getAIE2PNativeLanes(op);
