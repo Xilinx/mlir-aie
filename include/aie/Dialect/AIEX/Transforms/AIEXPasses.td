@@ -909,6 +909,10 @@ def AIECoalesceControlPackets
 def AIELegalizeControlPacket
     : Pass<"aie-legalize-ctrl-packet", "AIE::DeviceOp"> {
   let summary = "Legalize control packet operations for target";
+  let description = [{
+    Splits each write payload into packets that each stay within one aligned
+    line of as many words as one packet carries: 4 words, or 16 on AIE4.
+  }];
 
   let constructor = "xilinx::AIEX::createAIELegalizeControlPacketPass()";
   let dependentDialects = ["xilinx::AIE::AIEDialect",

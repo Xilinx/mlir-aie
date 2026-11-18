@@ -1283,8 +1283,13 @@ def AIE_NpuControlPacketOp : AIEX_Op<"control_packet", []> {
 
     `opcode` is 0 (write), 1 (read), or 2 (write with response); 3 is
     reserved. A write carries its payload in `data`. A read carries no `data`;
-    `length` gives the number of words to read, at most 4. A write payload may
-    be longer than 4 words: `aie-legalize-control-packet` splits it.
+    `length` gives the number of words to read, at most the most one packet
+    carries: 4 words, or 16 on AIE4. A write payload may be longer:
+    `aie-legalize-control-packet` splits it.
+
+    `address` is an absolute array address; the packet goes to the tile whose
+    window holds it. Where the control word addresses 32-bit words (AIE4), it
+    must be 4-byte aligned.
 
     Ordinary storage writes have final-value semantics within each consecutive
     run. Each 32-bit word retains the value from its last write in IR order
@@ -1342,11 +1347,11 @@ def AIE_NpuControlPacketOp : AIEX_Op<"control_packet", []> {
     uint32_t getLocalAddress();
 
     /// Most words -- data payload, or read length when there is no data --
-    /// one packet can carry on the wire (the header's beat count field is 2
-    /// bits). The verifier bounds read lengths; write payloads are bounded
+    /// one packet can carry on the wire, as the target's beat count field
+    /// allows. The verifier bounds read lengths; write payloads are bounded
     /// where the header is packed (AIETranslateControlPacketsToUI32Vec), since
     /// `aie-legalize-control-packet` splits them first.
-    static constexpr unsigned getMaxDataWords() { return 4; }
+    unsigned getMaxDataWords();
   }];
 }
 

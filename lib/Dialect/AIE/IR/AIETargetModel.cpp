@@ -166,6 +166,19 @@ AIETargetModel::getFieldMask(const BitFieldInfo &field) const {
   return static_cast<uint32_t>(mask);
 }
 
+// Bits 19-0 the byte address (the low bits of the absolute address), 21-20
+// the beat count, 23-22 the operation, 28-24 the response stream ID, 31 odd
+// parity.
+ControlPacketLayout AIETargetModel::getControlPacketLayout() const {
+  ControlPacketLayout l;
+  l.address = {0, 0, 20};
+  l.beats = {0, 20, 2};
+  l.opcode = {0, 22, 2};
+  l.streamId = {0, 24, 5};
+  l.oddParity = true;
+  return l;
+}
+
 DenseMap<TileID, int>
 AIETargetModel::getTileToControllerIdMap(bool columnWiseUniqueIDs) const {
   if (rows() <= 6) {
@@ -1960,6 +1973,21 @@ uint32_t AIE4TargetModel::getRowFromAddress(uint32_t address) const {
   if (addressRow <= 5 * memTileRows)
     return 1 + (addressRow - 1) / 5;
   return addressRow - 4 * memTileRows;
+}
+
+// Bits 20-0 the 32-bit word address, 24-21 the beat count, 26-25 the
+// operation, 31-27 the response stream ID. Control packet parity is
+// defeatured.
+ControlPacketLayout AIE4TargetModel::getControlPacketLayout() const {
+  ControlPacketLayout l;
+  l.address = {0, 0, 21};
+  l.addressGranuleBytes = 4;
+  l.tileRelativeAddress = true;
+  l.beats = {0, 21, 4};
+  l.opcode = {0, 25, 2};
+  l.streamId = {0, 27, 5};
+  l.oddParity = false;
+  return l;
 }
 
 uint32_t AIE4TargetModel::getDataMemoryOffset(int col, int row) const {

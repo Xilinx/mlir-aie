@@ -23,6 +23,7 @@
 #include "mlir/Transforms/InliningUtils.h"
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -2316,11 +2317,8 @@ bool AIEX::NpuControlPacketOp::isOrdinaryWrite(
   auto data = getData();
   if (getOpcode() != 0 || !data)
     return false;
-  AIE::TileID tile{
-      static_cast<int>(getAddress() >> target.getColumnShift()),
-      static_cast<int>(
-          (getAddress() >> target.getRowShift()) &
-          ((1u << (target.getColumnShift() - target.getRowShift())) - 1))};
+  AIE::TileID tile{static_cast<int>(target.getColumnFromAddress(getAddress())),
+                   static_cast<int>(target.getRowFromAddress(getAddress()))};
   uint32_t offset = getAddress() & ((1u << target.getRowShift()) - 1);
   for (size_t index = 0; index < data->size(); ++index)
     if (!target.isOrdinaryWriteAddress(tile, offset + 4 * index))
@@ -2328,10 +2326,11 @@ bool AIEX::NpuControlPacketOp::isOrdinaryWrite(
   return true;
 }
 
+unsigned AIEX::NpuControlPacketOp::getMaxDataWords() {
+  return AIE::getTargetModel(*this).getCtrlPktMaxPayloadWords();
+}
+
 LogicalResult AIEX::NpuControlPacketOp::verify() {
-  // AIE4 control packets have a different header and payload size.
-  if (isa<AIE::AIE4TargetModel>(AIE::getTargetModel(*this)))
-    return emitOpError("control packets are not yet supported on AIE4");
   // The 2-bit operation field: 0 write, 1 read, 2 write with response, 3
   // reserved. A wider value would also spill into the stream ID.
   uint32_t opcode = getOpcode();
@@ -2365,6 +2364,14 @@ LogicalResult AIEX::NpuControlPacketOp::verify() {
     return emitOpError("read control packet length ")
            << *words << " exceeds the maximum of " << getMaxDataWords()
            << " 32-bit words";
+
+  // A control word that addresses 32-bit words cannot name a byte within one.
+  uint32_t granule =
+      AIE::getTargetModel(*this).getControlPacketLayout().addressGranuleBytes;
+  if (getAddress() % granule)
+    return emitOpError("address 0x")
+           << llvm::utohexstr(getAddress()) << " is not aligned to the "
+           << granule << "-byte unit the target's control word addresses";
 
   return success();
 }

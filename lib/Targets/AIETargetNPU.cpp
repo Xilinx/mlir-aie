@@ -29,6 +29,7 @@
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/ADT/bit.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
@@ -697,6 +698,7 @@ LogicalResult xilinx::AIE::AIETranslateControlPacketsToUI32Vec(
   }
 
   const AIETargetModel &tm = deviceOp.getTargetModel();
+  const ControlPacketLayout layout = tm.getControlPacketLayout();
   llvm::DenseMap<TileID, AIE::PacketInfoAttr> controllerIds =
       AIEX::controllerIdsOf(deviceOp);
   SmallVector<AIEX::ControlPacketMulticast> multicasts;
@@ -738,24 +740,23 @@ LogicalResult xilinx::AIE::AIETranslateControlPacketsToUI32Vec(
     if (!data && length)
       size = *length;
 
-    auto parity = [](uint32_t n) {
-      uint32_t p = 0;
-      while (n) {
-        p += n & 1;
-        n >>= 1;
-      }
-      return (p % 2) == 0;
+    // Bit 31 makes the word's parity odd, where the target has a parity bit.
+    auto withParity = [&](uint32_t word) {
+      if (layout.oddParity && llvm::popcount(word) % 2 == 0)
+        word |= 1u << 31;
+      return word;
     };
 
-    // `beats` gets two bits, directly above the address, so an oversized
-    // payload corrupts the address instead of truncating. The verifier
-    // rejects empty payloads and long reads; a long write is legal until
-    // --aie-legalize-control-packet splits it, so it is caught here.
-    if (size > AIEX::NpuControlPacketOp::getMaxDataWords())
+    // The beat count field holds (words - 1), directly above the address, so
+    // an oversized payload would corrupt the address instead of truncating.
+    // The verifier rejects empty payloads and long reads; a long write is
+    // legal until --aie-legalize-control-packet splits it, so it is caught
+    // here.
+    if (size > layout.getMaxPayloadWords())
       return packetOp.emitOpError()
              << "payload is " << size
              << " words; a control packet carries at most "
-             << AIEX::NpuControlPacketOp::getMaxDataWords()
+             << layout.getMaxPayloadWords()
              << " on the wire. Run --aie-legalize-control-packet before "
                 "translating.";
 
@@ -775,14 +776,24 @@ LogicalResult xilinx::AIE::AIETranslateControlPacketsToUI32Vec(
                << "), which has no controller_id to route it by";
       hdr = (info.getPktType() & 0x7) << 12 | (info.assignedId() & 0xff);
     }
-    words[0] = hdr | (0x1 & parity(hdr)) << 31;
+    words[0] = withParity(hdr);
 
-    uint32_t addr = packetOp.getAddress() & 0xFFFFF;
-    uint32_t beats = size - 1;
+    // The address in the control word's units (the verifier has checked the
+    // alignment): within the tile's window where the layout says so, which
+    // the field always fits, else the low bits of the absolute address.
+    uint32_t address = packetOp.getAddress();
+    if (layout.tileRelativeAddress) {
+      TileID tile = packetOp.getTileFromAddr();
+      address -= tm.getTileAddress(tile.col, tile.row);
+    }
     uint32_t opc = packetOp.getOpcode();
     uint32_t id = packetOp.getStreamId();
-    hdr = id << 24 | opc << 22 | beats << 20 | addr;
-    words[1] = hdr | (0x1 & parity(hdr)) << 31;
+    // The stream ID is shifted unmasked: where it is the top field (AIE4) the
+    // excess bits fall off; elsewhere a wider value keeps its old encoding.
+    hdr = layout.address.place(address / layout.addressGranuleBytes) |
+          layout.beats.place(size - 1) | layout.opcode.place(opc) |
+          id << layout.streamId.shift;
+    words[1] = withParity(hdr);
 
     // configuration data
     if (data && (opc == 0x0 || opc == 0x2)) {

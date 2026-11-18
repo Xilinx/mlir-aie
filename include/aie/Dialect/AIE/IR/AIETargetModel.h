@@ -105,6 +105,30 @@ struct DmaBdLayout {
   }
 };
 
+/// The fields of a control packet's control word, the word after the packet's
+/// stream header. The control word is a single word, so every field's `word`
+/// is 0.
+struct ControlPacketLayout {
+  /// The target address, in units of addressGranuleBytes: the address within
+  /// the tile's window where tileRelativeAddress is set, else the low bits of
+  /// the absolute address.
+  DmaBdField address;
+  uint32_t addressGranuleBytes = 1;
+  bool tileRelativeAddress = false;
+  /// The payload length in 32-bit words, less one.
+  DmaBdField beats;
+  DmaBdField opcode;
+  /// The stream ID of the response packet. It is the top field of the word
+  /// on AIE4; on AIE2 a wider value is not masked to it, but spills into the
+  /// bits above, as it always has.
+  DmaBdField streamId;
+  /// Bit 31 of the stream header and of the control word is an odd parity bit
+  /// over the other 31.
+  bool oddParity = false;
+
+  uint32_t getMaxPayloadWords() const { return beats.mask() + 1; }
+};
+
 class AIETargetModel {
 
 public:
@@ -867,6 +891,17 @@ public:
   // transfers when a `dma_bd`/`npu.writebd`'s `axcache` attribute is unset.
   // Tuned to 2 to enable upsizing in the NoC; a target may override it.
   virtual uint32_t getDefaultAxCache() const { return 2; }
+
+  /// Return the layout of a control packet's control word. By default it is
+  /// the AIE2 one: a 20-bit byte address, a 2-bit beat count (at most 4 words
+  /// of payload), and odd parity.
+  virtual ControlPacketLayout getControlPacketLayout() const;
+
+  /// Return the most 32-bit words one control packet can carry, as payload or
+  /// as a read length.
+  uint32_t getCtrlPktMaxPayloadWords() const {
+    return getControlPacketLayout().getMaxPayloadWords();
+  }
 
   // Returns true if the target model supports the given block format.
   virtual bool isSupportedBlockFormat(std::string const &format) const;
@@ -1705,6 +1740,10 @@ public:
   getShimBurstEncodingsAndLengths() const override;
   /// AxCACHE 0 is the hardware-proven value on AIE4.
   uint32_t getDefaultAxCache() const override { return 0; }
+
+  /// The AIE4 control word addresses a 32-bit word of the tile's window in 21
+  /// bits, carries up to 16 words, and has no parity.
+  ControlPacketLayout getControlPacketLayout() const override;
 
   /// A memtile spans five address rows (registers, then 4 MiB of data), so
   /// memtile row m starts at address row 5m-4 and core row r at r + 4 * the

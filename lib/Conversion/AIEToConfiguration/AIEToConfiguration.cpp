@@ -558,12 +558,13 @@ registersWrittenSinceLoad(OpBuilder &builder) {
 // Translate vector of TransactionBinaryOperation to a sequence of control
 // packet ops. Each emitted op gets the per-op `sourceLoc` from AIERT's
 // instruction-range bracketing if available; otherwise it falls back to
-// `fallbackLoc`.
-static LogicalResult emitControlPacketOps(
-    OpBuilder &builder, Location fallbackLoc,
-    std::vector<TransactionBinaryOperation> &operations,
-    std::vector<memref::GlobalOp> &global_data,
-    const llvm::DenseMap<uint32_t, uint32_t> &initialRegisters) {
+// `fallbackLoc`. A block write becomes packets of at most `maxWords` words.
+static LogicalResult
+emitControlPacketOps(OpBuilder &builder, Location fallbackLoc,
+                     std::vector<TransactionBinaryOperation> &operations,
+                     std::vector<memref::GlobalOp> &global_data,
+                     const llvm::DenseMap<uint32_t, uint32_t> &initialRegisters,
+                     size_t maxWords) {
 
   auto *ctx = builder.getContext();
 
@@ -596,10 +597,10 @@ static LogicalResult emitControlPacketOps(
         break;
       }
       auto blockWriteDataValues = blockWriteData.getValues<int32_t>();
-      // Split block write data into beats of 4 or less, in int32_t.
+      // Split block write data into packets of at most maxWords words.
       int currAddr = op.cmd.RegOff;
-      for (size_t i = 0; i < blockWriteDataValues.size(); i += 4) {
-        auto last = std::min(blockWriteDataValues.size(), i + 4);
+      for (size_t i = 0; i < blockWriteDataValues.size(); i += maxWords) {
+        auto last = std::min(blockWriteDataValues.size(), i + maxWords);
         SmallVector<int32_t> splitData =
             SmallVector<int32_t>(blockWriteDataValues.begin() + i,
                                  blockWriteDataValues.begin() + last);
@@ -666,8 +667,9 @@ static LogicalResult convertTransactionOpsToMLIR(
     if (failed(emitTransactionOps(builder, loc, operations, global_data)))
       return failure();
   } else if (outputType == AIE::AIEToConfigurationOutputType::ControlPacket) {
-    if (failed(emitControlPacketOps(builder, loc, operations, global_data,
-                                    initialRegisters)))
+    if (failed(emitControlPacketOps(
+            builder, loc, operations, global_data, initialRegisters,
+            device.getTargetModel().getCtrlPktMaxPayloadWords())))
       return failure();
   } else {
     llvm_unreachable("bad output type");
