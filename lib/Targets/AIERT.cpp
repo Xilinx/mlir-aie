@@ -285,17 +285,11 @@ LogicalResult xilinx::AIE::AIERTControl::isSupported(Operation *op,
   if (!isa<AIE4TargetModel>(tm))
     return success();
   // On AIE4 this lowering configures locks, buffer initial values, stream
-  // switches and the DMA buffer descriptors and channels. Refuse what it
-  // cannot configure yet rather than drop it.
+  // switches, the DMA buffer descriptors and channels, and the cores'
+  // programs. Refuse what it cannot configure yet rather than drop it.
   WalkResult result = op->walk<WalkOrder::PreOrder>([&](Operation *inner) {
     if (isa<RuntimeSequenceOp>(inner))
       return WalkResult::skip();
-    if (isa<CoreOp>(inner)) {
-      inner->emitOpError("cannot be configured through aie-codegen on the "
-                         "AIE4 architecture yet: loading and enabling AIE4 "
-                         "cores is not supported");
-      return WalkResult::interrupt();
-    }
     if (auto buffer = dyn_cast<BufferOp>(inner)) {
       // aie-codegen writes data memory at its offset from the tile base,
       // without the data memory's own offset within the tile window.
@@ -1276,6 +1270,11 @@ LogicalResult xilinx::AIE::AIERTControl::addCoreEnable(DeviceOp &targetOp) {
     auto tileLoc = XAie_TileLoc(tileOp.colIndex(), tileOp.rowIndex());
     if (!tileOp.isShimTile() && tileOp.getCoreOp()) {
       CoreOp coreOp = tileOp.getCoreOp();
+      // An AIE4 configuration starts with a partition reset, which leaves the
+      // program memory as it was: a core whose program is not loaded here
+      // would run what an earlier design left.
+      if (isa<AIE4TargetModel>(targetModel) && !coreOp.getElfFile())
+        continue;
       TxnLocBracket bracket(*this, coreOp.getLoc());
       // A core reaching its own tile's registers goes through the processor
       // bus, which starts disabled: an access made before this stalls the
