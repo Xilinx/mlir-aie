@@ -5682,10 +5682,358 @@ struct FlattenElementwiseVectorToRank1Pattern : OpConversionPattern<OpTy> {
 // AIE4
 //===----------------------------------------------------------------------===//
 
-static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns) {}
+// Generic LLVM lowering cannot legalize fmul on <32 x float>, so surviving
+// f32 products need the native lowering.
+static bool isVecF32x32(Type ty) {
+  auto vecTy = dyn_cast<VectorType>(ty);
+  return vecTy && !vecTy.isScalable() && vecTy.getRank() == 1 &&
+         vecTy.getShape()[0] == 32 && vecTy.getElementType().isF32();
+}
+static bool isVecBf16x32(Type ty) {
+  auto vecTy = dyn_cast<VectorType>(ty);
+  return vecTy && !vecTy.isScalable() && vecTy.getRank() == 1 &&
+         vecTy.getShape()[0] == 32 && vecTy.getElementType().isBF16();
+}
+
+static bool hasContract(arith::FastMathFlagsAttr fmf) {
+  return fmf && arith::bitEnumContainsAll(fmf.getValue(),
+                                          arith::FastMathFlags::contract);
+}
+
+static Value matchExtFFromBf16(Value v) {
+  auto extOp = v.getDefiningOp<arith::ExtFOp>();
+  if (!extOp || !isVecF32x32(extOp.getType()) ||
+      !isVecBf16x32(extOp.getIn().getType()))
+    return nullptr;
+  return extOp.getIn();
+}
+
+/// Widening is exact and the native multiply keeps f32 product rounding, so
+/// this needs no contraction permission.
+static bool matchBf16Product(arith::MulFOp mulOp, Value &a, Value &b) {
+  if (!isVecF32x32(mulOp.getType()))
+    return false;
+  a = matchExtFFromBf16(mulOp.getLhs());
+  b = matchExtFFromBf16(mulOp.getRhs());
+  return a && b;
+}
+
+struct FloatMacMatch {
+  arith::MulFOp product;
+  Value acc;
+  Value lhs;
+  Value rhs;
+  bool isBf16;
+};
+
+/// Both the multiply and add must permit contraction, since fusion removes
+/// the product's rounding. When both operands are products, the RHS is used.
+static std::optional<FloatMacMatch> matchFloatMacChain(arith::AddFOp addOp) {
+  if (!isVecF32x32(addOp.getType()) || !hasContract(addOp.getFastmathAttr()))
+    return std::nullopt;
+  auto tryOperand = [&](Value mulSide,
+                        Value accSide) -> std::optional<FloatMacMatch> {
+    auto mulOp = mulSide.getDefiningOp<arith::MulFOp>();
+    if (!mulOp || !isVecF32x32(mulOp.getType()) ||
+        !hasContract(mulOp.getFastmathAttr()))
+      return std::nullopt;
+    Value a, b;
+    if (matchBf16Product(mulOp, a, b))
+      return FloatMacMatch{mulOp, accSide, a, b, true};
+    return FloatMacMatch{mulOp, accSide, mulOp.getLhs(), mulOp.getRhs(), false};
+  };
+  if (auto match = tryOperand(addOp.getRhs(), addOp.getLhs()))
+    return match;
+  return tryOperand(addOp.getLhs(), addOp.getRhs());
+}
+
+/// Only the RHS can be the product: `%acc - %a * %b` is a multiply-subtract,
+/// `%a * %b - %acc` is not.
+static std::optional<FloatMacMatch> matchFloatMscChain(arith::SubFOp subOp) {
+  if (!isVecF32x32(subOp.getType()) || !hasContract(subOp.getFastmathAttr()))
+    return std::nullopt;
+  auto mulOp = subOp.getRhs().getDefiningOp<arith::MulFOp>();
+  if (!mulOp || !isVecF32x32(mulOp.getType()) ||
+      !hasContract(mulOp.getFastmathAttr()))
+    return std::nullopt;
+  Value a, b;
+  if (matchBf16Product(mulOp, a, b))
+    return FloatMacMatch{mulOp, subOp.getLhs(), a, b, true};
+  return FloatMacMatch{mulOp, subOp.getLhs(), mulOp.getLhs(), mulOp.getRhs(),
+                       false};
+}
+
+/// Defer a multiply only if every use disappears through MAC fusion. Native
+/// multiplies are not Pure, so lowering a fused-away product would leave a
+/// dead instruction; a surviving product must be lowered now, as dialect
+/// conversion does not revisit ops it has accepted as legal.
+static bool feedsFusableFloatMacChain(arith::MulFOp mulOp) {
+  if (mulOp.getResult().use_empty())
+    return false;
+  return llvm::all_of(mulOp.getResult().getUsers(), [&](Operation *user) {
+    std::optional<FloatMacMatch> match;
+    if (auto addOp = dyn_cast<arith::AddFOp>(user))
+      match = matchFloatMacChain(addOp);
+    else if (auto subOp = dyn_cast<arith::SubFOp>(user))
+      match = matchFloatMscChain(subOp);
+    else
+      return false;
+    // For addf %m, %m, fusion still needs %m as its accumulator.
+    return match && match->product == mulOp && match->acc != mulOp.getResult();
+  });
+}
+
+// vector<32xf32> multiply, MAC and MSC. A product of widened bf16 operands
+// takes the bf16 form (matchBf16Product); MAC and MSC need contraction on
+// both ops (matchFloatMacChain, matchFloatMscChain).
+struct ConvertMulFToAIE4MulEwiseF32Pattern
+    : OpConversionPattern<arith::MulFOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::MulFOp mulOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!isVecF32x32(mulOp.getType()))
+      return failure();
+
+    // Let the bf16 pattern use the operands before widening.
+    Value a, b;
+    if (matchBf16Product(mulOp, a, b))
+      return failure();
+
+    rewriter.replaceOpWithNewOp<aievec::AIE4MulEwiseF32Op>(
+        mulOp, mulOp.getType(), adaptor.getLhs(), adaptor.getRhs());
+    return success();
+  }
+};
+
+struct ConvertMulFToAIE4MulEwiseBf16Pattern
+    : OpConversionPattern<arith::MulFOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::MulFOp mulOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Value a, b;
+    if (!matchBf16Product(mulOp, a, b))
+      return failure();
+
+    rewriter.replaceOpWithNewOp<aievec::AIE4MulEwiseBf16F32Op>(
+        mulOp, mulOp.getType(), a, b);
+    return success();
+  }
+};
+
+struct ConvertMacFToAIE4MacEwiseF32Pattern
+    : OpConversionPattern<arith::AddFOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::AddFOp addOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto match = matchFloatMacChain(addOp);
+    if (!match || match->isBf16)
+      return failure();
+
+    rewriter.replaceOpWithNewOp<aievec::AIE4MacEwiseF32Op>(
+        addOp, addOp.getType(), match->lhs, match->rhs, match->acc);
+    return success();
+  }
+};
+
+struct ConvertMacFToAIE4MacEwiseBf16Pattern
+    : OpConversionPattern<arith::AddFOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::AddFOp addOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto match = matchFloatMacChain(addOp);
+    if (!match || !match->isBf16)
+      return failure();
+
+    rewriter.replaceOpWithNewOp<aievec::AIE4MacEwiseBf16F32Op>(
+        addOp, addOp.getType(), match->lhs, match->rhs, match->acc);
+    return success();
+  }
+};
+
+struct ConvertMscFToAIE4MscEwiseF32Pattern
+    : OpConversionPattern<arith::SubFOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::SubFOp subOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto match = matchFloatMscChain(subOp);
+    if (!match || match->isBf16)
+      return failure();
+
+    rewriter.replaceOpWithNewOp<aievec::AIE4MscEwiseF32Op>(
+        subOp, subOp.getType(), match->lhs, match->rhs, match->acc);
+    return success();
+  }
+};
+
+struct ConvertMscFToAIE4MscEwiseBf16Pattern
+    : OpConversionPattern<arith::SubFOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::SubFOp subOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto match = matchFloatMscChain(subOp);
+    if (!match || !match->isBf16)
+      return failure();
+
+    rewriter.replaceOpWithNewOp<aievec::AIE4MscEwiseBf16F32Op>(
+        subOp, subOp.getType(), match->lhs, match->rhs, match->acc);
+    return success();
+  }
+};
+
+//===----------------------------------------------------------------------===//
+// AIE4 integer MAC
+//===----------------------------------------------------------------------===//
+
+static bool isVecOfIntN(Type ty, int64_t n, unsigned bits) {
+  auto vecTy = dyn_cast<VectorType>(ty);
+  return vecTy && !vecTy.isScalable() && vecTy.getRank() == 1 &&
+         vecTy.getShape()[0] == n && vecTy.getElementType().isInteger(bits);
+}
+
+/// Return the vector<32xi16> source of an `arith.extsi` to vector<32xi32>, the
+/// operand form the signed i16 VMAC takes, or nullptr. Unsigned i16 does not
+/// fit in signed i16.
+static Value matchMacOperandSource(Value v) {
+  auto extOp = v.getDefiningOp<arith::ExtSIOp>();
+  if (!extOp || !isVecOfIntN(v.getType(), 32, 32) ||
+      !isVecOfIntN(extOp.getIn().getType(), 32, 16))
+    return nullptr;
+  return extOp.getIn();
+}
+
+/// Match a vector<32xi32> product of sign-extended vector<32xi16> values,
+/// binding `a` and `b` to the i16 sources.
+static bool matchWidenedI16Product(Value v, Value &a, Value &b) {
+  auto mulOp = v.getDefiningOp<arith::MulIOp>();
+  if (!mulOp || !isVecOfIntN(mulOp.getType(), 32, 32))
+    return false;
+  a = matchMacOperandSource(mulOp.getLhs());
+  b = matchMacOperandSource(mulOp.getRhs());
+  return a && b;
+}
+
+struct IntMacMatch {
+  arith::MulIOp product;
+  Value acc;
+  Value lhs;
+  Value rhs;
+};
+
+/// When both operands are products, the RHS is fused, as in
+/// matchFloatMacChain.
+static std::optional<IntMacMatch> matchIntMacChain(arith::AddIOp addOp) {
+  if (!isVecOfIntN(addOp.getType(), 32, 32))
+    return std::nullopt;
+  auto tryOperand = [&](Value product,
+                        Value acc) -> std::optional<IntMacMatch> {
+    Value a, b;
+    if (!matchWidenedI16Product(product, a, b))
+      return std::nullopt;
+    return IntMacMatch{product.getDefiningOp<arith::MulIOp>(), acc, a, b};
+  };
+  if (auto match = tryOperand(addOp.getRhs(), addOp.getLhs()))
+    return match;
+  return tryOperand(addOp.getLhs(), addOp.getRhs());
+}
+
+/// See feedsFusableFloatMacChain.
+static bool feedsFusableIntMacChain(arith::MulIOp mulOp) {
+  if (mulOp.getResult().use_empty())
+    return false;
+  return llvm::all_of(mulOp.getResult().getUsers(), [&](Operation *user) {
+    auto addOp = dyn_cast<arith::AddIOp>(user);
+    if (!addOp)
+      return false;
+    auto match = matchIntMacChain(addOp);
+    return match && match->product == mulOp && match->acc != mulOp.getResult();
+  });
+}
+
+// A surviving widened product becomes a zero-accumulator VMAC. A signed i16
+// product fits in i32, so saturation cannot change the result.
+struct ConvertIntMulToAIE4MacPattern : OpConversionPattern<arith::MulIOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::MulIOp mulOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Value a, b;
+    if (!matchWidenedI16Product(mulOp.getResult(), a, b))
+      return failure();
+    Value zero =
+        arith::ConstantOp::create(rewriter, mulOp.getLoc(), mulOp.getType(),
+                                  rewriter.getZeroAttr(mulOp.getType()));
+    rewriter.replaceOpWithNewOp<aievec::AIE4MacEwiseI16I32Op>(
+        mulOp, mulOp.getType(), a, b, zero);
+    return success();
+  }
+};
+
+// arith.addi(acc, arith.muli(arith.extsi a, arith.extsi b))
+//     -> aievec.aie4.mac_ewise_i16_i32 a, b, acc
+//
+// The accumulation wraps like arith.addi only while crVecSat is 0 (no
+// saturation), its reset value; nothing in this lowering writes it.
+struct ConvertIntMacToAIE4MacPattern : OpConversionPattern<arith::AddIOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::AddIOp addOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto match = matchIntMacChain(addOp);
+    if (!match)
+      return failure();
+
+    rewriter.replaceOpWithNewOp<aievec::AIE4MacEwiseI16I32Op>(
+        addOp, addOp.getType(), match->lhs, match->rhs, match->acc);
+    return success();
+  }
+};
+
+static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns) {
+  patterns.add<
+      ConvertMulFToAIE4MulEwiseF32Pattern, ConvertMulFToAIE4MulEwiseBf16Pattern,
+      ConvertMacFToAIE4MacEwiseF32Pattern, ConvertMacFToAIE4MacEwiseBf16Pattern,
+      ConvertMscFToAIE4MscEwiseF32Pattern, ConvertMscFToAIE4MscEwiseBf16Pattern,
+      ConvertIntMulToAIE4MacPattern, ConvertIntMacToAIE4MacPattern>(
+      patterns.getContext());
+}
 
 static void configureAIEVecV4Legalizations(ConversionTarget &target) {
+  // Arith ops are legal unless a rule below claims them. Each rule uses its
+  // pattern's matcher, so every illegal op has a rewrite.
   target.addLegalDialect<aievec::AIEVecDialect, arith::ArithDialect>();
+
+  target.addDynamicallyLegalOp<arith::MulFOp>([](arith::MulFOp mulOp) {
+    if (!isVecF32x32(mulOp.getType()))
+      return true;
+    return feedsFusableFloatMacChain(mulOp);
+  });
+
+  target.addDynamicallyLegalOp<arith::MulIOp>([](arith::MulIOp mulOp) {
+    Value a, b;
+    return !matchWidenedI16Product(mulOp.getResult(), a, b) ||
+           feedsFusableIntMacChain(mulOp);
+  });
+
+  target.addDynamicallyLegalOp<arith::AddIOp>(
+      [](arith::AddIOp addOp) { return !matchIntMacChain(addOp); });
+  target.addDynamicallyLegalOp<arith::AddFOp>(
+      [](arith::AddFOp op) { return !matchFloatMacChain(op); });
+  target.addDynamicallyLegalOp<arith::SubFOp>(
+      [](arith::SubFOp op) { return !matchFloatMscChain(op); });
 }
 
 // The lane counts at which the AIE2P lowering of `op` takes one op, smallest

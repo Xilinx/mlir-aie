@@ -5642,8 +5642,10 @@ void populateAIEVecToLLVMConversionPatterns(
   assert(aieTarget.hasAIEVecToLLVMLowering() &&
          "no AIEVec lowering for target");
   // AIE4 shares no intrinsics with AIE1/AIE2/AIE2P.
-  if (aieTarget.isAIE4())
+  if (aieTarget.isAIE4()) {
+    populateAIEVecToLLVMAIE4ConversionPatterns(converter, patterns);
     return;
+  }
   populateAIEVecToLLVMCommonConversionPatterns(converter, patterns);
   // AIE1 and AIE2 both use the AIE2 patterns. The common patterns cover the
   // aievec_aie1 ops.
