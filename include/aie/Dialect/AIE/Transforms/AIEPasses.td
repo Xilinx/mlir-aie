@@ -315,6 +315,11 @@ def AIECoreToStandard : Pass<"aie-standard-lowering", "mlir::ModuleOp"> {
 
     Optionally, tileCol and tileRow can specify a single core to export
 
+    On AIE4, each core function writes the rounding, saturation and float
+    mode registers at entry and after each external call, using any crRnd or
+    crSat that an op in the core states (e.g. aievec.aie4.srs). Called
+    functions must leave these registers as they found them.
+
   }];
   let options =
       [Option<"deviceName", "device", "std::string", /*default=*/"\"\"",
