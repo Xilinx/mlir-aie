@@ -7,6 +7,8 @@
 // RUN: aie-opt %s | aie-opt | FileCheck %s
 // RUN: aie-opt %s -mlir-print-op-generic | aie-opt | FileCheck %s
 // RUN: aie-opt %s -cse -canonicalize | FileCheck %s --check-prefix=EFFECTS
+// RUN: aie-opt %s -mlir-print-op-generic | FileCheck %s --check-prefix=GENERIC
+// RUN: aie-opt %s -loop-invariant-code-motion | FileCheck %s --check-prefix=LICM
 
 // CHECK-LABEL: func.func @flat
 // CHECK: aievec.aie4.stage bf16 %{{.*}}, %{{.*}} : vector<64xbf16>, i32
@@ -49,4 +51,75 @@ func.func @no_cse_no_dce(%i8: vector<128xi8>, %a8: vector<64xi8>) -> (vector<64x
   %1 = aievec.aie4.mmac_active int8 %a8 {lhs_signed = true, rhs_signed = true} : vector<64xi8> -> vector<64xi32>
   %unused = aievec.aie4.mmac_active int8 %a8 {lhs_signed = true, rhs_signed = true} : vector<64xi8> -> vector<64xi32>
   return %0, %1 : vector<64xi32>, vector<64xi32>
+}
+
+// stage_stream in every format.
+// CHECK-LABEL: func.func @stage_stream
+// CHECK: aievec.aie4.stage_stream bf16 %{{.*}}, %{{.*}} : i32, i32
+// CHECK: aievec.aie4.stage_stream int8 %{{.*}}, %{{.*}} {rhs_signed = true} : i32, i32
+// CHECK: aievec.aie4.stage_stream int4 %{{.*}}, %{{.*}} {rhs_signed = false} : i32, i32
+// CHECK: aievec.aie4.stage_stream fp8 %{{.*}}, %{{.*}} : i32, i32
+// GENERIC-LABEL: sym_name = "stage_stream"
+// GENERIC: "aievec.aie4.stage_stream"(%{{.*}}, %{{.*}}) <{format = #aievec<aie4_matrix_format bf16>}> : (i32, i32) -> ()
+// GENERIC: "aievec.aie4.stage_stream"(%{{.*}}, %{{.*}}) <{format = #aievec<aie4_matrix_format int8>, rhs_signed = true}> : (i32, i32) -> ()
+func.func @stage_stream(%port: i32, %slot: i32) {
+  aievec.aie4.stage_stream bf16 %port, %slot : i32, i32
+  aievec.aie4.stage_stream int8 %port, %slot {rhs_signed = true} : i32, i32
+  aievec.aie4.stage_stream int4 %port, %slot {rhs_signed = false} : i32, i32
+  aievec.aie4.stage_stream fp8 %port, %slot : i32, i32
+  return
+}
+
+// mmac_active with zero_if. The zero_if operand type is implied (i1) and not
+// printed; the generic form carries the operand segment sizes.
+// CHECK-LABEL: func.func @mmac_active_zero_if
+// CHECK: aievec.aie4.mmac_active int8 %{{.*}}, %{{.*}} zero_if %{{.*}} {lhs_signed = true, rhs_signed = true} : vector<64xi8>, vector<64xi32> -> vector<64xi32>
+// CHECK: aievec.aie4.mmac_active int4 %{{.*}}, %{{.*}} zero_if %{{.*}} {lhs_signed = false, rhs_signed = true} : vector<128xi4>, vector<64xi32> -> vector<64xi32>
+// CHECK: aievec.aie4.mmac_active int8 %{{.*}} {lhs_signed = true, rhs_signed = true} : vector<64xi8> -> vector<64xi32>
+// GENERIC-LABEL: sym_name = "mmac_active_zero_if"
+// GENERIC: "aievec.aie4.mmac_active"(%{{.*}}, %{{.*}}, %{{.*}}) <{format = #aievec<aie4_matrix_format int8>, lhs_signed = true, operandSegmentSizes = array<i32: 1, 1, 1>, rhs_signed = true}> : (vector<64xi8>, vector<64xi32>, i1) -> vector<64xi32>
+// GENERIC: operandSegmentSizes = array<i32: 1, 1, 1>
+// GENERIC: "aievec.aie4.mmac_active"(%{{.*}}) <{format = #aievec<aie4_matrix_format int8>, lhs_signed = true, operandSegmentSizes = array<i32: 1, 0, 0>, rhs_signed = true}>
+func.func @mmac_active_zero_if(%a8: vector<64xi8>, %a4: vector<128xi4>, %ci: vector<64xi32>, %z: i1) -> (vector<64xi32>, vector<64xi32>, vector<64xi32>) {
+  %0 = aievec.aie4.mmac_active int8 %a8, %ci zero_if %z {lhs_signed = true, rhs_signed = true} : vector<64xi8>, vector<64xi32> -> vector<64xi32>
+  %1 = aievec.aie4.mmac_active int4 %a4, %ci zero_if %z {lhs_signed = false, rhs_signed = true} : vector<128xi4>, vector<64xi32> -> vector<64xi32>
+  %2 = aievec.aie4.mmac_active int8 %a8 {lhs_signed = true, rhs_signed = true} : vector<64xi8> -> vector<64xi32>
+  return %0, %1, %2 : vector<64xi32>, vector<64xi32>, vector<64xi32>
+}
+
+// Repeated identical stream pops are kept, and a constant zero_if does not
+// make an unused MMAC dead.
+// EFFECTS-LABEL: func.func @stream_no_cse_no_dce
+// EFFECTS-COUNT-2: aievec.aie4.stage_stream bf16
+// EFFECTS: aievec.aie4.mmac_active int8 {{.*}} zero_if
+// EFFECTS-NEXT: return
+func.func @stream_no_cse_no_dce(%p: i32, %i: i32, %a: vector<64xi8>, %c: vector<64xi32>) {
+  %f = arith.constant false
+  aievec.aie4.stage_stream bf16 %p, %i : i32, i32
+  aievec.aie4.stage_stream bf16 %p, %i : i32, i32
+  %y = aievec.aie4.mmac_active int8 %a, %c zero_if %f {lhs_signed = true, rhs_signed = true} : vector<64xi8>, vector<64xi32> -> vector<64xi32>
+  return
+}
+
+// Loop-invariant flat ops stay in the loop.
+// LICM-LABEL: func.func @licm_flat
+// LICM: scf.for
+// LICM-NEXT: aievec.aie4.stage bf16
+// LICM-NEXT: aievec.aie4.stage_stream bf16
+// LICM-NEXT: aievec.aie4.commit bf16
+// LICM-NEXT: aievec.aie4.mmac_active bf16
+// LICM: scf.yield
+func.func @licm_flat(%chunk: vector<64xbf16>, %p: i32, %i: i32, %a: vector<32xbf16>, %c: vector<64xf32>) -> vector<64xf32> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %r = scf.for %k = %c0 to %c4 step %c1 iter_args(%acc = %c) -> (vector<64xf32>) {
+    aievec.aie4.stage bf16 %chunk, %i : vector<64xbf16>, i32
+    aievec.aie4.stage_stream bf16 %p, %i : i32, i32
+    aievec.aie4.commit bf16
+    %y = aievec.aie4.mmac_active bf16 %a, %c : vector<32xbf16>, vector<64xf32> -> vector<64xf32>
+    %s = arith.addf %acc, %y : vector<64xf32>
+    scf.yield %s : vector<64xf32>
+  }
+  return %r : vector<64xf32>
 }

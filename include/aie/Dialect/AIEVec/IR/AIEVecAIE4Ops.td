@@ -264,6 +264,38 @@ def AIEVec_AIE4StageOp
   let hasVerifier = 1;
 }
 
+def AIEVec_AIE4StageStreamOp
+    : AIEVec_Op<"aie4.stage_stream", [AIEVec_AIE4StagingWriterTrait]>,
+      Arguments<(ins I32:$port, I32:$slot, AIEVec_AIE4MatrixFormatAttr:$format,
+          OptionalAttr<BoolAttr>:$rhs_signed)> {
+  let summary =
+      "AIE4 pop 1024 bits from input stream `port` into staging slot `slot`";
+  let description = [{
+    Performs a blocking 1024-bit read from core input stream `port` (0 or 1)
+    and writes the data to staging slot `slot`, with the slot layout,
+    `format` and `rhs_signed` rules of `aievec.aie4.stage`. The stream data
+    is the slot's byte image: for int4 and fp8 the bytes of
+    `vector<128xi8>`, for bf16 the bits of `vector<64xbf16>`.
+
+    Reads of the same stream stay in program order. A transfer that ends
+    with TLAST before 1024 bits are read is padded with zeros. Do not
+    interleave these reads with FIFO-mode reads of the same stream within
+    one packet. A runtime port other than 0 or 1, or a runtime slot outside
+    [0, 32), has undefined behavior.
+
+    Example:
+
+    ```mlir
+    aievec.aie4.stage_stream int8 %port, %slot {rhs_signed = true}
+        : i32, i32
+    ```
+  }];
+  let assemblyFormat = [{
+    $format $port `,` $slot attr-dict `:` type($port) `,` type($slot)
+  }];
+  let hasVerifier = 1;
+}
+
 def AIEVec_AIE4CommitOp
     : AIEVec_Op<"aie4.commit", [AIEVec_AIE4MatrixCommitTrait]>,
       Arguments<(ins AIEVec_AIE4MatrixFormatAttr:$format,
@@ -288,9 +320,10 @@ def AIEVec_AIE4CommitOp
 }
 
 def AIEVec_AIE4MmacActiveOp
-    : AIEVec_Op<"aie4.mmac_active", [AIEVec_AIE4MatrixReaderTrait]>,
+    : AIEVec_Op<"aie4.mmac_active", [AttrSizedOperandSegments,
+                                     AIEVec_AIE4MatrixReaderTrait]>,
       Arguments<(ins AnyVectorOfNonZeroRank:$lhs,
-          Optional<AnyVectorOfNonZeroRank>:$acc,
+          Optional<AnyVectorOfNonZeroRank>:$acc, Optional<I1>:$zero_if,
           AIEVec_AIE4MatrixFormatAttr:$format,
           OptionalAttr<BoolAttr>:$lhs_signed,
           OptionalAttr<BoolAttr>:$rhs_signed)>,
@@ -305,7 +338,9 @@ def AIEVec_AIE4MmacActiveOp
     replaces that matrix.
 
     Without `acc`, the hardware replaces the accumulator by zeros
-    (`zero_acc`).
+    (`zero_acc`). With `zero_if %z`, the accumulator is replaced by zeros
+    when `%z` is true at run time, e.g. on the first K tile of a loop. This
+    applies only to the integer formats and requires `acc`.
 
     If the committed matrix does not have this op's format and, for int4,
     B signedness, the results are unspecified but fixed values, not poison.
@@ -316,14 +351,14 @@ def AIEVec_AIE4MmacActiveOp
     Example:
 
     ```mlir
-    %r = aievec.aie4.mmac_active int8 %x, %acc
+    %r = aievec.aie4.mmac_active int8 %x, %acc zero_if %first
         {lhs_signed = true, rhs_signed = true}
         : vector<64xi8>, vector<64xi32> -> vector<64xi32>
     ```
   }];
   let assemblyFormat = [{
-    $format $lhs (`,` $acc^)? attr-dict `:` type($lhs) (`,` type($acc)^)?
-    `->` type($result)
+    $format $lhs (`,` $acc^)? (`zero_if` $zero_if^)? attr-dict `:` type($lhs)
+    (`,` type($acc)^)? `->` type($result)
   }];
   let hasVerifier = 1;
 }
