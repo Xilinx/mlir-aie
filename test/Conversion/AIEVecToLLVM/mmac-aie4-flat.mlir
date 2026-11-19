@@ -165,3 +165,34 @@ func.func @mmac_active_zero_if_loop(%as: vector<4x64xi8>, %a4: vector<128xi4>, %
   }
   return %r : vector<64xi32>
 }
+
+// -----
+
+// A matrix_region next to flat ops expands in place: a committed tile is
+// used before it, and the region's own tile, left committed, after it.
+// CHECK-LABEL: func.func @region_next_to_flat
+// CHECK: "xllvm.intr.aie4.staging.to.matrix.I32768"()
+// CHECK: "xllvm.intr.aie4.I512.ACC2048.mmac"
+// CHECK-COUNT-32: "xllvm.intr.aie4.insert.staging.int.I1024"
+// CHECK: "xllvm.intr.aie4.staging.to.matrix.I32768"()
+// CHECK: "xllvm.intr.aie4.I512.ACC2048.mmac"
+// CHECK-NOT: xllvm.intr.aie4.insert.staging
+// CHECK: "xllvm.intr.aie4.I512.ACC2048.mmac"
+// CHECK: return
+func.func @region_next_to_flat(%chunk: vector<128xi8>, %x: vector<64xi8>, %bt: vector<64x64xi8>) -> (vector<64xi32>, vector<64xi32>, vector<64xi32>) {
+  %c0 = arith.constant 0 : i32
+  %c1 = arith.constant 1 : i32
+  %c32 = arith.constant 32 : i32
+  scf.for %slot = %c0 to %c32 step %c1 : i32 {
+    aievec.aie4.stage int8 %chunk, %slot {rhs_signed = true} : vector<128xi8>, i32
+  }
+  aievec.aie4.commit int8 {rhs_signed = true}
+  %y0 = aievec.aie4.mmac_active int8 %x {lhs_signed = true, rhs_signed = true} : vector<64xi8> -> vector<64xi32>
+  %b = vector.transpose %bt, [1, 0] : vector<64x64xi8> to vector<64x64xi8>
+  %r = aievec.aie4.matrix_region int8 %b : vector<64x64xi8> -> vector<64xi32> attributes {rhs_signed = true} {
+    %m = aievec.aie4.mmac int8 %x {lhs_signed = true, rhs_signed = true} : vector<64xi8> -> vector<64xi32>
+    aievec.aie4.matrix_yield %m : vector<64xi32>
+  }
+  %y1 = aievec.aie4.mmac_active int8 %x {lhs_signed = true, rhs_signed = true} : vector<64xi8> -> vector<64xi32>
+  return %y0, %r, %y1 : vector<64xi32>, vector<64xi32>, vector<64xi32>
+}
