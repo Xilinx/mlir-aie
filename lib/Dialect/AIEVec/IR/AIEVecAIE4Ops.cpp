@@ -4,9 +4,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
-// Verifiers for AIE4 matrix operations.
+// Verifiers for AIE4 matrix operations, and the scopes of flat matrix state.
 //===----------------------------------------------------------------------===//
 
+#include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecOps.h"
 #include "aie/Dialect/XLLVM/AIE4MatrixState.h"
 
@@ -14,6 +15,9 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/CallInterfaces.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
+
+#include <functional>
 
 using namespace mlir;
 using namespace xilinx;
@@ -404,4 +408,61 @@ LogicalResult AIE4MmacActiveOp::verify() {
                          "accumulator is always zero");
   }
   return success();
+}
+
+//===----------------------------------------------------------------------===//
+// Flat matrix-state scopes
+//===----------------------------------------------------------------------===//
+
+bool aievec::isAIE4FlatMatrixStateOp(Operation *op) {
+  return xllvm::isAIE4MatrixStateWriter(op) ||
+         op->hasTrait<xllvm::AIE4MatrixReader>();
+}
+
+Operation *aievec::getAIE4ExecutionScope(Operation *op) {
+  for (Operation *parent = op->getParentOp(); parent;
+       parent = parent->getParentOp()) {
+    if (isa<AIE::DeviceOp, ModuleOp>(parent))
+      continue;
+    if (isa<AIE::CoreOp, FunctionOpInterface>(parent) ||
+        parent->hasTrait<OpTrait::IsIsolatedFromAbove>())
+      return parent;
+  }
+  return nullptr;
+}
+
+Operation *aievec::findAIE4FlatMatrixStateCall(Operation *scope) {
+  SymbolTableCollection symbolTables;
+  // Callee -> holds flat matrix state, directly or through its own calls.
+  // A callee still being visited (recursion) counts as false meanwhile.
+  DenseMap<Operation *, bool> visited;
+  std::function<bool(Operation *)> calleeHasState = [&](Operation *callee) {
+    auto [it, inserted] = visited.try_emplace(callee, false);
+    if (!inserted)
+      return it->second;
+    bool result =
+        callee
+            ->walk([&](Operation *op) {
+              if (isAIE4FlatMatrixStateOp(op))
+                return WalkResult::interrupt();
+              auto call = dyn_cast<CallOpInterface>(op);
+              if (!call)
+                return WalkResult::advance();
+              Operation *next = call.resolveCallableInTable(&symbolTables);
+              return next && calleeHasState(next) ? WalkResult::interrupt()
+                                                  : WalkResult::advance();
+            })
+            .wasInterrupted();
+    visited[callee] = result;
+    return result;
+  };
+  Operation *found = nullptr;
+  scope->walk([&](CallOpInterface call) {
+    Operation *callee = call.resolveCallableInTable(&symbolTables);
+    if (!callee || !calleeHasState(callee))
+      return WalkResult::advance();
+    found = call;
+    return WalkResult::interrupt();
+  });
+  return found;
 }

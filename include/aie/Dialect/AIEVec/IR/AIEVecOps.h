@@ -40,6 +40,19 @@ AIE4MatrixRegionOp buildAIE4MatMulRegion(mlir::OpBuilder &b, mlir::Location loc,
                                          mlir::BoolAttr lhsSigned,
                                          mlir::BoolAttr rhsSigned);
 
+/// True for the flat AIEVec matrix ops and the XLLVM staging, commit and MMAC
+/// intrinsics, which use matrix state that persists between operations.
+bool isAIE4FlatMatrixStateOp(mlir::Operation *op);
+
+/// The scope in which the matrix state of `op` is tracked: the first proper
+/// ancestor that is an aie.core, a FunctionOpInterface or IsIsolatedFromAbove,
+/// skipping aie.device and builtin.module. nullptr if there is none.
+mlir::Operation *getAIE4ExecutionScope(mlir::Operation *op);
+
+/// The first call under `scope` that transitively reaches a flat matrix-state
+/// op, or nullptr. Only callees that resolve to a body are followed.
+mlir::Operation *findAIE4FlatMatrixStateCall(mlir::Operation *scope);
+
 /// True if the nearest isolated-from-above ancestor of `op` (its execution
 /// scope) holds an operation that reads or writes the AIE4 staging or active
 /// matrix outside a matrix_region: aievec.aie4.stage, commit, mmac_active or
