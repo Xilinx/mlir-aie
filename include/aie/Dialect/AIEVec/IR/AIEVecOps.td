@@ -240,15 +240,66 @@ def AIEVec_AIE4SRSI32I16Op
     by `crRnd`, then saturated or truncated by `crSat` into the signed
     (`$isSigned`, the default) or unsigned output range.
 
-    The op reads the rounding and saturation modes and writes the SRS
-    overflow status; it does not establish or restore the modes. Callers must
-    arrange the modes their computation needs. For that reason no pattern
-    fuses `arith.shrsi` and `arith.trunci` into this op.
+    The op writes the SRS overflow status but does not establish the modes,
+    so no pattern fuses `arith.shrsi` and `arith.trunci` into it;
+    `aievec.aie4.srs` can state the modes it needs instead.
 
     Lowers to `llvm.aie4.I512.v32.acc32.srs`.
   }];
   let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
   let hasVerifier = 0;
+}
+
+def AIEVec_AIE4SRSOp
+    : AIEVec_Op<
+          "aie4.srs", [MemoryEffects<[MemRead<AIEVec_AIE4CRRndRes>,
+                                      MemRead<AIEVec_AIE4CRSatRes>,
+                                      MemWrite<AIEVec_AIE4SRSStatusRes>]>]>,
+      Arguments<(
+          ins AnyTypeOf<
+              [FixedVectorOfRankAndLengthAndType<[1], [64], [I32]>,
+               FixedVectorOfRankAndLengthAndType<[1], [32], [I32]>]>:$source,
+          ConfinedAttr<I32Attr, [IntMinValue<0>, IntMaxValue<59>]>:$shift,
+          BoolAttr:$isSigned,
+          OptionalAttr<AIEVec_AIE4RoundingModeAttr>:$rounding,
+          OptionalAttr<AIEVec_AIE4SaturationModeAttr>:$saturation)>,
+      Results<(outs AnyTypeOf<
+          [FixedVectorOfRankAndLengthAndType<[1], [64], [I8]>,
+           FixedVectorOfRankAndLengthAndType<[1], [32], [I16]>]>:$result)> {
+  let summary = "AIE4 shift-round-saturate with stated rounding and saturation";
+  let description = [{
+    Narrows an i32 accumulator, `vector<64xi32>` to `vector<64xi8>` or
+    `vector<32xi32>` to `vector<32xi16>`. Each lane is shifted right by
+    `shift` (0..59), rounded by `crRnd`, then saturated or truncated by
+    `crSat` into the signed (`isSigned`) or unsigned output range. The
+    accumulator lanes are read as signed.
+
+    `rounding` and `saturation` state the `crRnd` and `crSat` values the op
+    needs. An omitted attribute reads that register's current mode, as
+    `aie4.srs_i32_i16` does. The modes are not written next to the op:
+    `aie-standard-lowering` writes them once at core entry, and rejects a
+    core whose ops need different values of one register, or that holds a
+    call or inline assembly that may change them. `convert-aievec-to-llvm`
+    checks each stated mode against the `aie4.entry_modes` attribute that
+    core lowering puts on the enclosing function, or, for a function not
+    reached from a core, against its `aie4-assume-modes` option.
+
+    Functions, including hand-written kernels, must leave the mode
+    registers as they found them.
+
+    Lowers to `llvm.aie4.I512.v64.acc32.srs` or
+    `llvm.aie4.I512.v32.acc32.srs`.
+
+    Example:
+    ```mlir
+    %y = aievec.aie4.srs %acc {shift = 12 : i32, isSigned = true,
+           rounding = #aievec.aie4_rnd<pos_inf>,
+           saturation = #aievec.aie4_sat<saturate>}
+         : vector<64xi32> -> vector<64xi8>
+    ```
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `->` type($result)";
+  let hasVerifier = 1;
 }
 
 def AIEVec_AIE4UPSI16I32Op
@@ -336,7 +387,8 @@ def AIEVec_AIE4ConvF32I32Op
     : AIEVec_Op<"aie4.conv_f32_i32", []>,
       Arguments<(
           ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$source,
-          DefaultValuedAttr<BoolAttr, "true">:$isSigned)>,
+          DefaultValuedAttr<BoolAttr, "true">:$isSigned,
+          OptionalAttr<AIEVec_AIE4RoundingModeAttr>:$rounding)>,
       Results<(
           outs FixedVectorOfRankAndLengthAndType<[1], [32], [I32]>:$result)> {
   let summary = "AIE4 convert an f32 vector to an i32 vector";
@@ -344,11 +396,16 @@ def AIEVec_AIE4ConvF32I32Op
     Converts `vector<32xf32>` to `vector<32xi32>`. `$isSigned` selects the
     signed or unsigned form of the instruction.
 
-    The discarded fraction is rounded by the ambient `crRnd`, as for
-    `aie4.conv_f32_bf16`; the op does not establish that mode. It matches
-    `arith.fptosi` and `arith.fptoui` only when `crRnd` rounds toward zero.
+    The discarded fraction is rounded by `crRnd`. Without `rounding`, the op
+    reads the current mode, as `aie4.conv_f32_bf16` does. With `rounding`,
+    the op needs that `crRnd` value, which is guaranteed as for
+    `aie4.srs`: core lowering writes it at core entry and
+    `convert-aievec-to-llvm` checks it. `arith.fptosi` and `arith.fptoui`
+    become this op with `rounding = sym_floor` (toward zero).
+
     The instruction always saturates, and reads `crSat` bit 1 to choose the
-    symmetric bound, which clips the in-range -2^31.
+    symmetric bound, which would clip the in-range -2^31. Core lowering
+    rejects a core that holds this op and needs symmetric saturation.
 
     Lowers to `llvm.aie4.v32float.to.v32int32`, one instruction for 32 lanes.
   }];
