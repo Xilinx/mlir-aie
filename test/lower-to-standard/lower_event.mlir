@@ -56,6 +56,8 @@ module @test_aie2p {
 // -----
 
 // CHECK-LABEL: test_aie4
+// Mode writes at core entry.
+// CHECK-COUNT-6: call @llvm.aie4.set.ctrl.reg
 // CHECK: %[[C0:.*]] = arith.constant 0 : i32
 // CHECK: call @llvm.aie4.event(%[[C0]]) : (i32) -> ()
 // CHECK: %[[C1:.*]] = arith.constant 1 : i32
