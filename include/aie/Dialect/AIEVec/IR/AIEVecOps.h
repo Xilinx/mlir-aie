@@ -52,11 +52,7 @@ mlir::Operation *getAIE4ExecutionScope(mlir::Operation *op);
 /// op, or nullptr. Only callees that resolve to a body are followed.
 mlir::Operation *findAIE4FlatMatrixStateCall(mlir::Operation *scope);
 
-/// True if the nearest isolated-from-above ancestor of `op` (its execution
-/// scope) holds an operation that reads or writes the AIE4 staging or active
-/// matrix outside a matrix_region: aievec.aie4.stage, commit, mmac_active or
-/// the XLLVM staging, commit and MMAC intrinsics. A matmul or matrix_region
-/// there would stage its own tile and replace the matrix those ops rely on.
+/// True if the execution scope of `op` holds or calls a flat matrix-state op.
 bool hasAIE4FlatMatrixState(mlir::Operation *op);
 } // namespace xilinx::aievec
 
