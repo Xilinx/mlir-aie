@@ -4,7 +4,7 @@
 """Checked builders for AIE4 matrix regions, MMACs, staging and commits.
 
 Formats are INT8, UINT8, INT4, BF16 and FP8. UINT8 means INT8 with
-rhs_signed=False. Plain integer slots become i32 constants.
+rhs_signed=False. Plain integer slots and ports become i32 constants.
 """
 
 from ...dialects.aievec import (  # pyright: ignore[reportMissingImports]
@@ -15,6 +15,7 @@ from ...dialects.aievec import (  # pyright: ignore[reportMissingImports]
     aie4_mmac,  # pyright: ignore[reportAttributeAccessIssue]
     aie4_mmac_active,  # pyright: ignore[reportAttributeAccessIssue]
     aie4_stage,  # pyright: ignore[reportAttributeAccessIssue]
+    aie4_stage_stream,  # pyright: ignore[reportAttributeAccessIssue]
 )
 from ...dialects.arith import (  # pyright: ignore[reportMissingImports]
     constant as _arith_constant,
@@ -73,6 +74,7 @@ def _signedness(fmt, name, value, op):
 
 
 _SLOTS = range(32)
+_PORTS = (0, 1)
 
 
 def _i32(v, name, op, valid, *, loc=None, ip=None):
@@ -116,6 +118,23 @@ def stage(fmt, chunk, slot, *, rhs_signed=None, loc=None, ip=None):
     )
 
 
+def stage_stream(fmt, port, slot, *, rhs_signed=None, loc=None, ip=None):
+    """aievec.aie4.stage_stream: pop 1024 bits from a stream into a slot.
+
+    The bits come from input stream `port` and go to staging slot `slot`.
+    """
+    fmt, rhs_signed = _format(fmt, rhs_signed, "stage_stream")
+    _signedness(fmt, "rhs_signed", rhs_signed, "stage_stream")
+    return aie4_stage_stream(
+        _i32(port, "port", "stage_stream", _PORTS, loc=loc, ip=ip),
+        _i32(slot, "slot", "stage_stream", _SLOTS, loc=loc, ip=ip),
+        fmt,
+        rhs_signed=rhs_signed,
+        loc=loc,
+        ip=ip,
+    )
+
+
 def commit(fmt, *, rhs_signed=None, loc=None, ip=None):
     """aievec.aie4.commit: copy the staging image to the active matrix."""
     fmt, rhs_signed = _format(fmt, rhs_signed, "commit")
@@ -144,18 +163,49 @@ def mmac(fmt, x, acc=None, *, lhs_signed=None, rhs_signed=None, loc=None, ip=Non
 
 
 def mmac_active(
-    fmt, x, acc=None, *, lhs_signed=None, rhs_signed=None, loc=None, ip=None
+    fmt,
+    x,
+    acc=None,
+    *,
+    zero_if=None,
+    lhs_signed=None,
+    rhs_signed=None,
+    loc=None,
+    ip=None,
 ):
-    """aievec.aie4.mmac_active: one row times the committed matrix. Without
-    `acc` the accumulator is zero."""
+    """aievec.aie4.mmac_active: one row times the committed matrix.
+
+    Without `acc` the accumulator is zero. `zero_if` (integer formats only,
+    with `acc`) is an i1 Value or a bool; when true the accumulator is
+    replaced by zeros at run time.
+    """
     fmt, rhs_signed = _format(fmt, rhs_signed, "mmac_active")
     _signedness(fmt, "lhs_signed", lhs_signed, "mmac_active")
     _signedness(fmt, "rhs_signed", rhs_signed, "mmac_active")
+    if zero_if is not None:
+        if fmt not in _INTEGER_FORMATS:
+            raise ValueError(
+                "mmac_active: zero_if is integer-only; peel the first K tile"
+            )
+        if acc is None:
+            raise ValueError(
+                "mmac_active: zero_if requires acc; without acc the "
+                "accumulator is always zero"
+            )
+        if isinstance(zero_if, bool):
+            zero_if = _arith_constant(
+                IntegerType.get_signless(1), int(zero_if), loc=loc, ip=ip
+            )
+        elif not isinstance(zero_if, Value):
+            raise TypeError(
+                f"mmac_active: zero_if must be a bool or an i1 Value, got {zero_if!r}"
+            )
     return aie4_mmac_active(
         _acc_type(fmt),
         x,
         fmt,
         acc=acc,
+        zero_if=zero_if,
         lhs_signed=lhs_signed,
         rhs_signed=rhs_signed,
         loc=loc,

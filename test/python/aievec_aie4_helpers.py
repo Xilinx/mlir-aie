@@ -4,7 +4,8 @@
 # RUN: %python %s | FileCheck %s
 
 # aie.helpers.dialects.aievec_aie4 builds the region and flat matrix-state
-# ops with plain-int slots, inferred result types, and checked signedness.
+# ops with plain-int slots and ports, inferred result types, and checked
+# signedness.
 
 from aie.extras import types as T
 from aie.helpers.dialects.aievec_aie4 import (
@@ -18,6 +19,7 @@ from aie.helpers.dialects.aievec_aie4 import (
     mmac,
     mmac_active,
     stage,
+    stage_stream,
 )
 from aie.helpers.dialects.func import func
 from aie.dialects import vector
@@ -39,6 +41,11 @@ def expect_error(exc, f):
 # CHECK: %[[C3:.*]] = arith.constant 3 : i32
 # CHECK: aievec.aie4.stage int8 %{{.*}}, %[[C3]] {rhs_signed = true} : vector<128xi8>, i32
 # CHECK: aievec.aie4.stage int8 %{{.*}}, %[[S:.*]] {rhs_signed = false} : vector<128xi8>, i32
+# CHECK: %[[P1:.*]] = arith.constant 1 : i32
+# CHECK: %[[C7:.*]] = arith.constant 7 : i32
+# CHECK: aievec.aie4.stage_stream int8 %[[P1]], %[[C7]] {rhs_signed = true} : i32, i32
+# CHECK: aievec.aie4.stage_stream bf16 %{{.*}}, %{{.*}} : i32, i32
+# CHECK: aievec.aie4.stage_stream int4 %{{.*}}, %{{.*}} {rhs_signed = false} : i32, i32
 
 # CHECK: aievec.aie4.commit int8 {rhs_signed = true}
 # CHECK: aievec.aie4.commit fp8
@@ -46,6 +53,9 @@ def expect_error(exc, f):
 
 # CHECK: aievec.aie4.mmac_active int8 %{{.*}}, %{{.*}} {lhs_signed = true, rhs_signed = true} : vector<64xi8>, vector<64xi32> -> vector<64xi32>
 # CHECK: aievec.aie4.mmac_active int8 %{{.*}} {lhs_signed = false, rhs_signed = false} : vector<64xi8> -> vector<64xi32>
+# CHECK: aievec.aie4.mmac_active int8 %{{.*}}, %{{.*}} zero_if %{{.*}} {lhs_signed = true, rhs_signed = true} : vector<64xi8>, vector<64xi32> -> vector<64xi32>
+# CHECK: %[[T:.*]] = arith.constant true
+# CHECK: aievec.aie4.mmac_active int8 %{{.*}}, %{{.*}} zero_if %[[T]]
 # CHECK: aievec.aie4.mmac_active bf16 %{{.*}} : vector<32xbf16> -> vector<64xf32>
 @construct_and_print_module
 def test_flat(module):
@@ -57,14 +67,20 @@ def test_flat(module):
         s: i32,
         a: T.vector(64, i8),
         c: T.vector(64, i32),
+        first: T.bool(),
         abf: T.vector(32, T.bf16()),
     ):
         stage(INT8, chunk, 3, rhs_signed=True)
         stage(UINT8, chunk, s)
+        stage_stream(INT8, 1, 7, rhs_signed=True)
+        stage_stream(BF16, 0, s)
+        stage_stream(INT4, 1, s, rhs_signed=False)
         commit(INT8, rhs_signed=True)
         commit(FP8)
         r = mmac_active(INT8, a, c, lhs_signed=True, rhs_signed=True)
         mmac_active(UINT8, a, lhs_signed=False)
+        mmac_active(INT8, a, r, zero_if=first, lhs_signed=True, rhs_signed=True)
+        mmac_active(INT8, a, r, zero_if=True, lhs_signed=True, rhs_signed=True)
         mmac_active(BF16, abf)
 
     return module
@@ -119,6 +135,8 @@ def test_region(module):
 
 
 # CHECK-LABEL: TEST: test_errors
+# CHECK: ValueError: mmac_active: zero_if is integer-only; peel the first K tile
+# CHECK: ValueError: mmac_active: zero_if requires acc
 # CHECK: ValueError: stage: UINT8 implies rhs_signed=False
 # CHECK: ValueError: commit: int8 requires rhs_signed=True or False
 # CHECK: ValueError: mmac_active: lhs_signed applies only to integer formats
@@ -126,6 +144,9 @@ def test_region(module):
 
 
 # CHECK: ValueError: stage: slot must be in [0, 32), got 32
+# CHECK: ValueError: stage_stream: slot must be in [0, 32), got -1
+# CHECK: ValueError: stage_stream: port must be one of 0, 1, got 2
+# CHECK: TypeError: mmac_active: zero_if must be a bool or an i1 Value, got 1
 # CHECK: ValueError: stage: slot must be in [0, 32), got -1
 # CHECK: TypeError: mmac: fmt must be INT8, UINT8, INT4, BF16 or FP8, got 'int8'
 @construct_and_print_module
@@ -138,11 +159,26 @@ def test_errors(module):
         a: T.vector(32, T.bf16()),
         c: T.vector(64, T.f32()),
     ):
+        expect_error(ValueError, lambda: mmac_active(BF16, a, c, zero_if=True))
+        expect_error(
+            ValueError,
+            lambda: mmac_active(
+                INT8, chunk, zero_if=True, lhs_signed=True, rhs_signed=True
+            ),
+        )
         expect_error(ValueError, lambda: stage(UINT8, chunk, 0, rhs_signed=True))
         expect_error(ValueError, lambda: commit(INT8))
         expect_error(ValueError, lambda: mmac_active(BF16, a, lhs_signed=True))
         expect_error(TypeError, lambda: stage(INT8, chunk, 1.5, rhs_signed=True))
         expect_error(ValueError, lambda: stage(INT8, chunk, 32, rhs_signed=True))
+        expect_error(ValueError, lambda: stage_stream(INT8, 0, -1, rhs_signed=True))
+        expect_error(ValueError, lambda: stage_stream(INT8, 2, 0, rhs_signed=True))
+        expect_error(
+            TypeError,
+            lambda: mmac_active(
+                INT8, chunk, chunk, zero_if=1, lhs_signed=True, rhs_signed=True
+            ),
+        )
         expect_error(ValueError, lambda: stage(INT8, chunk, -1, rhs_signed=True))
         expect_error(TypeError, lambda: mmac("int8", chunk))
 
