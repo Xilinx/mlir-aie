@@ -5,6 +5,7 @@ add_mlir_conversion_library(MLIRAIEVecToLLVM
   AIEVecToLLVM.cpp
   AIEVecToLLVMAIE4.cpp
   AIEVecToLLVMAIE4Mmac.cpp
+  AIEVecAIE4CheckStaging.cpp
 
   ADDITIONAL_HEADER_DIRS
   $(CMAKE_CURRENT_SRC_DIR)/../../../../include/aie/Conversion/AIEVecToLLVM
@@ -21,6 +22,7 @@ add_mlir_conversion_library(MLIRAIEVecToLLVM
   MLIRLLVMCommonConversion
   MLIRLLVMDialect
   MLIRMemRefDialect
+  MLIRSCFDialect
   MLIRTransforms
   MLIRXLLVMDialect
   )

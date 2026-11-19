@@ -62,6 +62,15 @@ mlir::LogicalResult expandAIE4MatrixRegionOps(mlir::Operation *root);
 
 std::unique_ptr<mlir::Pass> createAIEVecAIE4ExpandMatrixRegionPass();
 
+/// Check the staging provenance of the flat AIE4 matrix-state ops in
+/// `scope`, an execution scope (see aievec-aie4-check-staging). Findings
+/// are errors, or warnings if `strict` is false; returns failure if there
+/// was an error.
+mlir::LogicalResult checkAIE4FlatStaging(mlir::Operation *scope,
+                                         bool strict = true);
+
+std::unique_ptr<mlir::Pass> createAIEVecAIE4CheckStagingPass();
+
 std::unique_ptr<mlir::OperationPass<mlir::ModuleOp>>
 createConvertAIEVecToLLVMPass();
 } // namespace aievec
