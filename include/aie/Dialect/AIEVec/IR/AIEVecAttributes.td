@@ -225,4 +225,50 @@ def AIEVec_AIE4MatrixFormatAttr
   let assemblyFormat = "$value";
 }
 
+//===----------------------------------------------------------------------===//
+// AIE4 rounding and saturation modes (crRnd / crSat encodings)
+//===----------------------------------------------------------------------===//
+//
+// Floor, Ceil and SymFloor discard the fraction (toward -inf, +inf and zero);
+// the others round to nearest with different tie-breaking. Stochastic
+// rounding (16, AIE4b only) needs a seed and is not exposed.
+def AIE4_Rnd_Floor : I32EnumAttrCase<"Floor", 0, "floor">;
+def AIE4_Rnd_Ceil : I32EnumAttrCase<"Ceil", 1, "ceil">;
+def AIE4_Rnd_SymFloor : I32EnumAttrCase<"SymFloor", 2, "sym_floor">;
+def AIE4_Rnd_SymCeil : I32EnumAttrCase<"SymCeil", 3, "sym_ceil">;
+def AIE4_Rnd_NegInf : I32EnumAttrCase<"NegInf", 8, "neg_inf">;
+def AIE4_Rnd_PosInf : I32EnumAttrCase<"PosInf", 9, "pos_inf">;
+def AIE4_Rnd_SymZero : I32EnumAttrCase<"SymZero", 10, "sym_zero">;
+def AIE4_Rnd_SymInf : I32EnumAttrCase<"SymInf", 11, "sym_inf">;
+def AIE4_Rnd_ConvEven : I32EnumAttrCase<"ConvEven", 12, "conv_even">;
+def AIE4_Rnd_ConvOdd : I32EnumAttrCase<"ConvOdd", 13, "conv_odd">;
+def AIE4RoundingMode
+    : I32EnumAttr<"AIE4RoundingMode",
+                  "AIE4 SRS/conversion rounding mode (crRnd encoding)",
+                  [AIE4_Rnd_Floor, AIE4_Rnd_Ceil, AIE4_Rnd_SymFloor,
+                   AIE4_Rnd_SymCeil, AIE4_Rnd_NegInf, AIE4_Rnd_PosInf,
+                   AIE4_Rnd_SymZero, AIE4_Rnd_SymInf, AIE4_Rnd_ConvEven,
+                   AIE4_Rnd_ConvOdd]> {
+  let cppNamespace = "::xilinx::aievec";
+  let genSpecializedAttr = 0;
+}
+
+def AIEVec_AIE4RoundingModeAttr
+    : EnumAttr<AIEVec_Dialect, AIE4RoundingMode, "aie4_rnd">;
+
+// 0 truncates the most significant bits; 2 is not a valid encoding.
+def AIE4_Sat_Truncate : I32EnumAttrCase<"Truncate", 0, "truncate">;
+def AIE4_Sat_Saturate : I32EnumAttrCase<"Saturate", 1, "saturate">;
+def AIE4_Sat_Symmetric : I32EnumAttrCase<"Symmetric", 3, "symmetric">;
+def AIE4SaturationMode
+    : I32EnumAttr<"AIE4SaturationMode",
+                  "AIE4 SRS saturation mode (crSat encoding)",
+                  [AIE4_Sat_Truncate, AIE4_Sat_Saturate, AIE4_Sat_Symmetric]> {
+  let cppNamespace = "::xilinx::aievec";
+  let genSpecializedAttr = 0;
+}
+
+def AIEVec_AIE4SaturationModeAttr
+    : EnumAttr<AIEVec_Dialect, AIE4SaturationMode, "aie4_sat">;
+
 #endif // AIE_DIALECT_AIEVEC_IR_AIEVECATTRIBUTES_TD

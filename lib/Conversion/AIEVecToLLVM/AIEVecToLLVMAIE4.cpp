@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "aie/Conversion/AIEVecToLLVM/AIEVecToLLVM.h"
+#include "aie/Dialect/AIEVec/IR/AIE4EntryModes.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecOps.h"
 #include "aie/Dialect/XLLVM/XLLVMDialect.h"
 
@@ -166,6 +167,26 @@ struct AIE4SRSI32I16OpConversion
   }
 };
 
+// The stated modes are not operands; core entry establishes them.
+struct AIE4SRSOpConversion : ConvertOpToLLVMPattern<aievec::AIE4SRSOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4SRSOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto sign = op.getIsSigned() ? xllvm::AIE4SRSSign::Signed
+                                 : xllvm::AIE4SRSSign::Unsigned;
+    Type resTy = op.getResult().getType();
+    if (cast<VectorType>(resTy).getNumElements() == 64)
+      rewriter.replaceOpWithNewOp<xllvm::I512V64Acc32SrsAIE4IntrOp>(
+          op, resTy, adaptor.getSource(), op.getShift(), sign);
+    else
+      rewriter.replaceOpWithNewOp<xllvm::I512V32Acc32SrsAIE4IntrOp>(
+          op, resTy, adaptor.getSource(), op.getShift(), sign);
+    return success();
+  }
+};
+
 struct AIE4UPSI16I32OpConversion
     : ConvertOpToLLVMPattern<aievec::AIE4UPSI16I32Op> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -222,9 +243,9 @@ struct AIE4ConvF32BF16OpConversion
   }
 };
 
-// aievec.aie4.conv_f32_i32 -> llvm.aie4.v32float.to.v32int32, with no scaling.
-// The rounding mode is not set here: Peano fuses a conversion that feeds a
-// store into vst.conv and drops adjacent control-register writes.
+// The stated rounding mode is established at core entry, not here: Peano can
+// fuse the conversion into a store past a nearby mode write (see
+// AIECoreToStandard.cpp).
 struct AIE4ConvF32I32OpConversion
     : ConvertOpToLLVMPattern<aievec::AIE4ConvF32I32Op> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -766,6 +787,195 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
                AIE4InvOpConversion>(converter);
   patterns.add<AIE4RsqrtOpConversion>(converter, flushSubnormals);
   patterns.add<AIE4UnpackI8I16OpConversion>(converter);
+  patterns.add<AIE4SRSOpConversion>(converter);
+}
+
+FailureOr<AIE4AssumedModes> parseAIE4AssumeModes(StringRef spec,
+                                                 ModuleOp module) {
+  AIE4AssumedModes modes;
+  if (spec.empty())
+    return modes;
+  SmallVector<StringRef> items;
+  spec.split(items, ',');
+  for (StringRef item : items) {
+    auto [key, value] = item.trim().split(':');
+    key = key.trim();
+    value = value.trim();
+    int32_t n;
+    if ((key != "rnd" && key != "sat") || value.empty() ||
+        value.getAsInteger(10, n)) {
+      module.emitError() << "invalid aie4-assume-modes '" << spec
+                         << "': expected rnd:<mode> and/or sat:<mode>, "
+                            "comma-separated";
+      return failure();
+    }
+    std::optional<int32_t> &slot = key == "rnd" ? modes.rnd : modes.sat;
+    if (slot) {
+      module.emitError() << "invalid aie4-assume-modes: '" << key
+                         << "' given twice";
+      return failure();
+    }
+    if (key == "rnd" && !symbolizeAIE4RoundingMode(n)) {
+      module.emitError() << "invalid aie4-assume-modes: crRnd mode " << n
+                         << " is not a valid encoding (0-3, 8-13)";
+      return failure();
+    }
+    if (key == "sat" && !symbolizeAIE4SaturationMode(n)) {
+      module.emitError() << "invalid aie4-assume-modes: crSat mode " << n
+                         << " is not a valid encoding (0, 1, 3)";
+      return failure();
+    }
+    slot = n;
+  }
+  return modes;
+}
+
+LogicalResult verifyAIE4StatedModes(ModuleOp module,
+                                    const AIE4AssumedModes &assumed) {
+  bool ok = true;
+  bool haveAssumed = assumed.rnd || assumed.sat;
+
+  // An assumption covers a function without aie4.entry_modes. Any function
+  // that reaches it, and everything they call, must leave the modes alone.
+  // Record the first possible mode write seen by each stated-mode op.
+  llvm::DenseMap<Operation *, Operation *> assumedClobbers;
+  if (haveAssumed) {
+    module.walk([&](FunctionOpInterface root) {
+      if (root->getAttrOfType<DictionaryAttr>(kAIE4EntryModesAttr) ||
+          root.isExternal())
+        return;
+      SmallVector<Operation *> holders;
+      Operation *clobber = nullptr;
+      walkAIE4ModesAndCallees(root, [&](Operation *nested) {
+        if (!clobber && mayWriteAIE4Modes(nested))
+          clobber = nested;
+        if (statesAIE4Modes(nested)) {
+          auto holder = nested->getParentOfType<FunctionOpInterface>();
+          if (holder &&
+              !holder->getAttrOfType<DictionaryAttr>(kAIE4EntryModesAttr))
+            holders.push_back(nested);
+        }
+        return WalkResult::advance();
+      });
+      if (clobber)
+        for (Operation *holder : holders)
+          assumedClobbers.try_emplace(holder, clobber);
+    });
+  }
+
+  module.walk([&](Operation *op) {
+    std::optional<int32_t> needRnd = getAIE4StatedRnd(op);
+    std::optional<int32_t> needSat = getAIE4StatedSat(op);
+    if (!needRnd && !needSat)
+      return;
+
+    auto func = op->getParentOfType<FunctionOpInterface>();
+    DictionaryAttr entry =
+        func ? func->getAttrOfType<DictionaryAttr>(kAIE4EntryModesAttr)
+             : DictionaryAttr();
+    if (!entry && !func) {
+      op->emitOpError("states a mode, but is not in a function; lower AIE "
+                      "cores with aie-standard-lowering first");
+      ok = false;
+      return;
+    }
+    if (!entry && !haveAssumed) {
+      auto diag = op->emitOpError("needs ");
+      if (needRnd)
+        diag << describeAIE4Rnd(*needRnd);
+      if (needRnd && needSat)
+        diag << " and ";
+      if (needSat)
+        diag << describeAIE4Sat(*needSat);
+      diag << " at entry to '@" << SymbolTable::getSymbolName(func).getValue()
+           << "', which is not reached from an AIE4 core (no "
+           << kAIE4EntryModesAttr << "); pass aie4-assume-modes=";
+      if (needRnd)
+        diag << "rnd:" << *needRnd;
+      if (needRnd && needSat)
+        diag << ",";
+      if (needSat)
+        diag << "sat:" << *needSat;
+      diag << " to convert-aievec-to-llvm to state the caller's modes";
+      ok = false;
+      return;
+    }
+
+    // The attribute, where present, takes precedence over the option.
+    auto check = [&](StringRef key, StringRef reg, int32_t need,
+                     std::optional<int32_t> optionValue,
+                     std::string (*describe)(int32_t)) {
+      std::optional<int32_t> have;
+      if (entry) {
+        if (auto v = entry.getAs<IntegerAttr>(key))
+          have = v.getInt();
+      } else {
+        have = optionValue;
+      }
+      if (have && *have == need)
+        return;
+      auto diag = op->emitOpError("needs ") << describe(need) << ", but ";
+      if (entry) {
+        diag << "the entry modes of '@"
+             << SymbolTable::getSymbolName(func).getValue() << "' ";
+        if (have)
+          diag << "give " << describe(*have);
+        else
+          diag << "do not fix " << reg;
+      } else {
+        diag << "aie4-assume-modes ";
+        if (have)
+          diag << "gives " << describe(*have);
+        else
+          diag << "does not set " << reg;
+      }
+      ok = false;
+    };
+    if (needRnd)
+      check("rnd", "crRnd", *needRnd, assumed.rnd, describeAIE4Rnd);
+    if (needSat)
+      check("sat", "crSat", *needSat, assumed.sat, describeAIE4Sat);
+
+    if (Operation *clobber = assumedClobbers.lookup(op)) {
+      auto diag = op->emitOpError(
+          "relies on aie4-assume-modes at function entry, but a function "
+          "that reaches it may change crRnd or crSat first");
+      diag.attachNote(clobber->getLoc()) << "may write crRnd or crSat";
+      ok = false;
+    }
+  });
+
+  // A function entered with crRnd != 12 must not reach an op that needs
+  // round to nearest even.
+  module.walk([&](FunctionOpInterface root) {
+    if (root.isExternal())
+      return;
+    auto entry = root->getAttrOfType<DictionaryAttr>(kAIE4EntryModesAttr);
+    std::optional<int32_t> rnd = assumed.rnd;
+    if (entry) {
+      rnd.reset();
+      if (auto v = entry.getAs<IntegerAttr>("rnd"))
+        rnd = v.getInt();
+    }
+    if (!rnd || *rnd == kAIE4DefaultRnd)
+      return;
+    Operation *reader = nullptr;
+    walkAIE4ModesAndCallees(root, [&](Operation *op) {
+      if (!isGenericAIE4RndReader(op))
+        return WalkResult::advance();
+      reader = op;
+      return WalkResult::interrupt();
+    });
+    if (!reader)
+      return;
+    auto diag = root->emitOpError("is entered with ")
+                << describeAIE4Rnd(*rnd)
+                << (entry ? " (its aie4.entry_modes)" : " (aie4-assume-modes)")
+                << ", but holds an op that rounds to nearest even (crRnd = 12)";
+    diag.attachNote(reader->getLoc()) << "needs crRnd = 12";
+    ok = false;
+  });
+  return success(ok);
 }
 
 } // namespace xilinx::aievec
