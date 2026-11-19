@@ -122,9 +122,13 @@ def ShuffleMode
   let genSpecializedAttr = 0;
 }
 
+// The Python enum bindings (python/dialects/AIEVecEnumBinding.td) cannot
+// generate a builder for this assembly format, so they skip the attribute.
+#ifndef AIEVEC_PYTHON_ENUM_BINDINGS
 def AIEVec_ShuffleModeAttr : EnumAttr<AIEVec_Dialect, ShuffleMode, "mode"> {
   let assemblyFormat = "`[` $value `]`";
 }
+#endif
 
 //===----------------------------------------------------------------------===//
 // AIE4 min/max/compare/select
