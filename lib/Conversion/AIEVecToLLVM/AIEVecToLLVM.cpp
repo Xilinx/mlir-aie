@@ -5791,8 +5791,10 @@ static void configureAIEVecToLLVMLegalizations(LLVMConversionTarget &target,
 
   // AIE4 has no one-lane vector patterns yet, so those ops stay legal for the
   // generic lowering.
-  if (aieTarget.isAIE4())
+  if (aieTarget.isAIE4()) {
+    configureAIEVecToLLVMAIE4Legalizations(target);
     return;
+  }
 
   // One-element vectors built from a scalar are illegal (lowered to bitcast)
   target.addDynamicallyLegalOp<vector::BroadcastOp>(
