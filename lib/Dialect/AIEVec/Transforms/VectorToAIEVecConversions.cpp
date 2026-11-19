@@ -7222,15 +7222,10 @@ peelAIE4MatMulWidening(Value wide) {
 }
 
 /// Match an unmasked MxK * Kx64 contraction over directly widened native
-/// operands, with B read row-major, (k, n), or column-major, (n, k). Other
-/// maps and larger shapes stay generic; producers tile larger problems.
-///
-/// Floating formats require the contraction's `afn` flag for hardware
-/// rounding and subnormal behavior. Integer widening supplies signedness,
-/// and exact products with i32 wraparound match contraction semantics.
-/// Contractions inside a matrix_region, or in a scope with flat staging,
-/// commit or committed-matrix MMAC ops, stay generic: a matmul stages and
-/// commits its own B tile and would replace the active matrix they use.
+/// operands, with B row-major (k, n) or column-major (n, k). Float formats
+/// need `afn` for hardware rounding and subnormal flushing. Contractions in a
+/// matrix_region or a scope with flat matrix state stay generic: a matmul
+/// stages its own B tile and would replace their active matrix.
 static std::optional<AIE4MatMulContractMatch>
 matchAIE4MatMulContract(vector::ContractionOp op, bool flushSubnormals) {
   if (op->getParentOfType<aievec::AIE4MatrixRegionOp>() ||

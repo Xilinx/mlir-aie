@@ -206,11 +206,11 @@ def AIEVec_AIE4MmacOp : AIEVec_Op<"aie4.mmac", []>,
 // XLLVM. Unknown memory effects keep staging (za) and active matrix (zb)
 // accesses in program order.
 //
-// aievec.aie4.matmul and aievec.aie4.matrix_region stage and commit their own
-// tile, and a call may do the same, so each replaces the staging and active
-// matrix these ops use. vector-to-aievec therefore leaves contractions
-// generic in a scope (the nearest isolated-from-above op) that holds these
-// ops, and the matmul and region expansions reject a matmul or region there.
+// A matmul, a matrix_region or a call replaces the staged and committed
+// matrix. In an execution scope (aie.core, function or other isolated op)
+// holding these ops, vector-to-aievec leaves contractions generic, matmul
+// expansion fails, and a region expands only if aievec-aie4-check-staging
+// accepts the scope.
 
 def AIEVec_AIE4StagingWriterTrait : NativeOpTrait<"AIE4StagingWriter"> {
   let cppNamespace = "::xilinx::xllvm";

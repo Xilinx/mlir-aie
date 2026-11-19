@@ -22,6 +22,8 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 
+#include "llvm/ADT/SmallPtrSet.h"
+
 #include <numeric>
 
 namespace xilinx {
@@ -171,16 +173,20 @@ static void expandMatMul(RewriterBase &rewriter, AIE4MatMulOp op) {
   rewriter.replaceOp(op, region.getResults());
 }
 
-/// Reject `op` (a matmul or matrix_region) when its scope already holds flat
-/// matrix-state code: its staging and commit would replace the active matrix
-/// that code relies on.
-static LogicalResult checkNoFlatMatrixState(Operation *op) {
+/// A pure matmul may have moved between flat staging and its MMACs, so it
+/// must not share a scope with flat matrix-state code.
+static LogicalResult checkNoFlatMatrixState(AIE4MatMulOp op) {
   if (!hasAIE4FlatMatrixState(op))
     return success();
-  return op->emitOpError(
+  InFlightDiagnostic d = op->emitOpError(
       "stages and commits its own B tile, which would replace the active "
-      "matrix used by aievec.aie4.stage, commit or mmac_active operations in "
-      "the same scope");
+      "matrix used by flat staging, commit or mmac_active operations in the "
+      "same scope; use aievec.aie4.matrix_region there");
+  if (Operation *scope = getAIE4ExecutionScope(op))
+    if (Operation *call = findAIE4FlatMatrixStateCall(scope))
+      d.attachNote(call->getLoc())
+          << "call to a function that uses flat matrix state";
+  return d;
 }
 
 LogicalResult expandAIE4MatMulOps(Operation *root) {
@@ -306,12 +312,50 @@ static void expandMatrixRegion(RewriterBase &rewriter,
   rewriter.replaceOp(region, results);
 }
 
+/// Apply the aievec-aie4-check-staging rules to the scopes of `regions`.
+static LogicalResult checkRegionScopes(ArrayRef<AIE4MatrixRegionOp> regions) {
+  llvm::SmallPtrSet<Operation *, 4> checked;
+  for (AIE4MatrixRegionOp region : regions) {
+    if (!hasAIE4FlatMatrixState(region))
+      continue;
+    Operation *scope = getAIE4ExecutionScope(region);
+    if (scope && !checked.insert(scope).second)
+      continue;
+    Operation *raw = nullptr;
+    if (scope)
+      scope->walk([&](Operation *op) {
+        if (!isAIE4FlatMatrixStateOp(op) ||
+            isa<AIEVecDialect>(op->getDialect()))
+          return WalkResult::advance();
+        raw = op;
+        return WalkResult::interrupt();
+      });
+    if (!scope || raw) {
+      InFlightDiagnostic d = region.emitOpError(
+          "stages and commits its own B tile next to XLLVM staging, commit or "
+          "MMAC operations, whose matrix state is not checked");
+      if (raw)
+        d.attachNote(raw->getLoc()) << "XLLVM matrix-state operation here";
+      return failure();
+    }
+    if (Operation *call = findAIE4FlatMatrixStateCall(scope)) {
+      InFlightDiagnostic d = region.emitOpError(
+          "stages and commits its own B tile next to a call to a function "
+          "that uses flat matrix state, which is not checked across calls");
+      d.attachNote(call->getLoc()) << "call here";
+      return failure();
+    }
+    if (failed(checkAIE4FlatStaging(scope)))
+      return failure();
+  }
+  return success();
+}
+
 LogicalResult expandAIE4MatrixRegionOps(Operation *root) {
   SmallVector<AIE4MatrixRegionOp> regions;
   root->walk([&](AIE4MatrixRegionOp region) { regions.push_back(region); });
-  for (AIE4MatrixRegionOp region : regions)
-    if (failed(checkNoFlatMatrixState(region)))
-      return failure();
+  if (failed(checkRegionScopes(regions)))
+    return failure();
   IRRewriter rewriter(root->getContext());
   for (AIE4MatrixRegionOp region : regions)
     expandMatrixRegion(rewriter, region);

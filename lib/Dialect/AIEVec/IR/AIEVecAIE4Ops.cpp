@@ -180,19 +180,19 @@ LogicalResult AIE4MatMulOp::verify() {
 // Static row indices avoid routing n-D vector accesses through memory.
 
 bool aievec::hasAIE4FlatMatrixState(Operation *op) {
-  Operation *scope = op->getParentWithTrait<OpTrait::IsIsolatedFromAbove>();
+  Operation *scope = getAIE4ExecutionScope(op);
+  if (!scope)
+    scope = op->getParentWithTrait<OpTrait::IsIsolatedFromAbove>();
   if (!scope)
     return false;
-  // Region bodies cannot hold these ops (see the region verifier), so any
-  // match is flat matrix-state code in this scope.
-  return scope
-      ->walk([](Operation *nested) {
-        return xllvm::isAIE4MatrixStateWriter(nested) ||
-                       nested->hasTrait<xllvm::AIE4MatrixReader>()
-                   ? WalkResult::interrupt()
-                   : WalkResult::advance();
-      })
-      .wasInterrupted();
+  bool local = scope
+                   ->walk([](Operation *nested) {
+                     return isAIE4FlatMatrixStateOp(nested)
+                                ? WalkResult::interrupt()
+                                : WalkResult::advance();
+                   })
+                   .wasInterrupted();
+  return local || findAIE4FlatMatrixStateCall(scope);
 }
 
 AIE4MatrixRegionOp aievec::buildAIE4MatMulRegion(OpBuilder &b, Location loc,

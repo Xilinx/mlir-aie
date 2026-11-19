@@ -133,6 +133,9 @@ def AIEVecAIE4CheckStaging
     - Only `scf.for`, `scf.if` and `aievec.aie4.matrix_region` may surround
       matrix-state ops (calls count as such).
     Formats are checked, not tile identity.
+
+    `convert-aievec-to-llvm` and the AIE4 expansion passes apply the same
+    rules before expanding a matmul or a matrix region.
   }];
   let options = [Option<"strict", "strict", "bool", /*default=*/"true",
                         "Report findings as errors and fail the pass; false "
