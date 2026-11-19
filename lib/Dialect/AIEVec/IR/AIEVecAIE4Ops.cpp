@@ -276,8 +276,8 @@ LogicalResult AIE4MatrixRegionOp::verifyRegions() {
       return reject("calls", "call here");
     if (name == "llvm.inline_asm")
       return reject("inline assembly", "inline assembly here");
-    // XLLVM inserts and commits and aievec stage and commit share the
-    // matrix-state traits.
+    // XLLVM inserts and commits and aievec stage, stage_stream and commit
+    // share the matrix-state traits.
     if (xllvm::isAIE4MatrixStateWriter(op))
       return reject("matrix staging or commit operations",
                     "matrix-state write here");
@@ -331,7 +331,7 @@ LogicalResult AIE4MmacOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
-// Flat layer: AIE4StageOp, AIE4CommitOp, AIE4MmacActiveOp
+// Flat layer: AIE4StageOp, AIE4StageStreamOp, AIE4CommitOp, AIE4MmacActiveOp
 //===----------------------------------------------------------------------===//
 
 LogicalResult AIE4StageOp::verify() {
@@ -364,6 +364,24 @@ LogicalResult AIE4StageOp::verify() {
   return verifyConstantSlot(*this, getSlot());
 }
 
+LogicalResult AIE4StageStreamOp::verify() {
+  AIE4MatrixFormatInfo info = getFormatInfo(getContext(), getFormat());
+  if (failed(verifySignedness(*this, info.isInteger, "rhs_signed",
+                              getRhsSignedAttr())) ||
+      failed(verifyConstantSlot(*this, getSlot())))
+    return failure();
+
+  // The core has input streams 0 and 1.
+  APInt port;
+  if (matchPattern(getPort(), m_ConstantInt(&port))) {
+    int64_t v = port.getSExtValue();
+    if (v != 0 && v != 1)
+      return emitOpError("port ")
+             << v << " is not an AIE4 core input stream (0 or 1)";
+  }
+  return success();
+}
+
 LogicalResult AIE4CommitOp::verify() {
   AIE4MatrixFormatInfo info = getFormatInfo(getContext(), getFormat());
   return verifySignedness(*this, info.isInteger, "rhs_signed",
@@ -372,6 +390,18 @@ LogicalResult AIE4CommitOp::verify() {
 
 LogicalResult AIE4MmacActiveOp::verify() {
   AIE4MatrixFormat format = getFormat();
-  return verifyRowMmac(*this, format, getLhs(), getAcc(), getResult(),
-                       getLhsSignedAttr(), getRhsSignedAttr());
+  if (failed(verifyRowMmac(*this, format, getLhs(), getAcc(), getResult(),
+                           getLhsSignedAttr(), getRhsSignedAttr())))
+    return failure();
+
+  if (getZeroIf()) {
+    // Only the integer MMAC has an XLLVM form with a run-time conf word.
+    if (!getFormatInfo(getContext(), format).isInteger)
+      return emitOpError("'zero_if' applies only to integer formats (int8, "
+                         "int4); float formats peel the first K tile");
+    if (!getAcc())
+      return emitOpError("'zero_if' requires 'acc'; without 'acc' the "
+                         "accumulator is always zero");
+  }
+  return success();
 }
