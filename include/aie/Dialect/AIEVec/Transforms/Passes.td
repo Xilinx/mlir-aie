@@ -63,4 +63,29 @@ def AIE4LowerVectorMasks : Pass<"aievec-aie4-lower-vector-masks"> {
                            "mlir::vector::VectorDialect"];
 }
 
+def AIEVecGrantContractAfn : Pass<"aievec-grant-contract-afn"> {
+  let summary =
+      "Add `afn` to the fastmath flags of floating-point vector.contract ops";
+  let description = [{
+    Adds `afn` to the fastmath flags of every `vector.contract` whose lhs
+    and rhs are both `arith.extf` from bf16 or f8E4M3FN (the floating-point
+    MMAC formats), keeping the flags it already has. Other contractions,
+    integer ones included, are left alone.
+
+    The AIE4 conversion treats `afn` on a floating-point contraction as an
+    opt-in to the MMAC hardware reduction order and rounding (see
+    `aievec.aie4.matmul`); the MMAC also needs the `aie4-flush-subnormals`
+    conversion option for its subnormal handling. This is an AIE4
+    lowering convention; `afn` does not generally permit reassociation.
+    This pass records that opt-in in the IR for sources that cannot
+    annotate their contractions directly.
+
+    Off by default. For AIE4 targets, the `contract-afn` option of the
+    `canonicalize-vector-for-aievec` and `convert-vector-to-aievec`
+    pipelines runs it first.
+  }];
+  let dependentDialects = ["mlir::arith::ArithDialect",
+                           "mlir::vector::VectorDialect"];
+}
+
 #endif // AIE_DIALECT_AIEVEC_TRANSFORMS_PASSES
