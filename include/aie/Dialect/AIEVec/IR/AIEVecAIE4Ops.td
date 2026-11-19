@@ -43,9 +43,11 @@ def AIEVec_AIE4MatMulOp
 
     A floating-point `vector.contract` converts to this op only if it
     carries `afn` (`fast` includes it), which the AIE4 conversion treats as
-    an opt-in to the MMAC numerics below (an AIE4 convention; `afn` does not
-    generally permit reassociation). `reassoc`, `contract`, and `nsz`
-    alone do not enable it. Integer contractions need no flag.
+    an opt-in to the MMAC reduction order and rounding below (an AIE4
+    convention; `afn` does not generally permit reassociation), and only
+    with the `aie4-flush-subnormals` conversion option, which accepts its
+    subnormal flushing. `reassoc`, `contract`, and `nsz` alone do not enable
+    it. Integer contractions need no flag.
 
     Numerical behavior:
 
