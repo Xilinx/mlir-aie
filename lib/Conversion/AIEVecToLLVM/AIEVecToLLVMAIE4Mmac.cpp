@@ -19,6 +19,7 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 
 #include <numeric>
@@ -291,8 +292,8 @@ static void expandMatrixRegion(RewriterBase &rewriter,
     rewriter.setInsertionPoint(mmac);
     auto active = AIE4MmacActiveOp::create(
         rewriter, mmac.getLoc(), mmac.getResult().getType(), mmac.getLhs(),
-        mmac.getAcc(), mmac.getFormat(), mmac.getLhsSignedAttr(),
-        mmac.getRhsSignedAttr());
+        mmac.getAcc(), /*zero_if=*/Value(), mmac.getFormat(),
+        mmac.getLhsSignedAttr(), mmac.getRhsSignedAttr());
     rewriter.replaceOp(mmac, active.getResult());
   }
 
@@ -317,13 +318,6 @@ LogicalResult expandAIE4MatrixRegionOps(Operation *root) {
   return success();
 }
 
-//===----------------------------------------------------------------------===//
-// Flat layer: stage, commit, mmac_active -> xllvm
-//===----------------------------------------------------------------------===//
-//
-// Each flat op lowers in place to its XLLVM counterpart. Program order and
-// the ops' unknown effects carry the matrix-state dependencies.
-
 struct AIE4StageOpConversion : ConvertOpToLLVMPattern<AIE4StageOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
@@ -333,6 +327,29 @@ struct AIE4StageOpConversion : ConvertOpToLLVMPattern<AIE4StageOp> {
     // A byte-image chunk (vector<128xi8>) is already the register image.
     Value image = toRegisterImage(rewriter, op.getLoc(), adaptor.getChunk());
     emitInsertStaging(rewriter, op.getLoc(), op.getFormat(),
+                      getOptionalBool(op.getRhsSignedAttr()), image,
+                      adaptor.getSlot());
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+// A 1024-bit stream read (get.ss), bitcast to the insert's operand type.
+struct AIE4StageStreamOpConversion : ConvertOpToLLVMPattern<AIE4StageStreamOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(AIE4StageStreamOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    auto rawType = VectorType::get({32}, rewriter.getI32Type());
+    Value raw = xllvm::GetSsAIE4IntrOp::create(rewriter, loc, rawType,
+                                               adaptor.getPort());
+    Type imageType = op.getFormat() == AIE4MatrixFormat::Bf16
+                         ? VectorType::get({64}, rewriter.getBF16Type())
+                         : VectorType::get({128}, rewriter.getI8Type());
+    Value image = vector::BitCastOp::create(rewriter, loc, imageType, raw);
+    emitInsertStaging(rewriter, loc, op.getFormat(),
                       getOptionalBool(op.getRhsSignedAttr()), image,
                       adaptor.getSlot());
     rewriter.eraseOp(op);
@@ -359,22 +376,45 @@ struct AIE4MmacActiveOpConversion : ConvertOpToLLVMPattern<AIE4MmacActiveOp> {
   matchAndRewrite(AIE4MmacActiveOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
+    AIE4MatrixFormat format = op.getFormat();
+    Type resultType = op.getResult().getType();
+    std::optional<bool> lhsSigned = getOptionalBool(op.getLhsSignedAttr());
+    std::optional<bool> rhsSigned = getOptionalBool(op.getRhsSignedAttr());
     Value lhs = toRegisterImage(rewriter, loc, adaptor.getLhs());
     Value acc = adaptor.getAcc();
-    rewriter.replaceOp(op,
-                       emitStaticMmac(rewriter, loc, op.getFormat(),
-                                      op.getResult().getType(), lhs, acc,
-                                      /*zeroAcc=*/!acc,
-                                      getOptionalBool(op.getLhsSignedAttr()),
-                                      getOptionalBool(op.getRhsSignedAttr())));
+    Value zeroIf = adaptor.getZeroIf();
+
+    // Without zero_if, or with a constant one, the configuration is static:
+    // zero_if true is the form without acc, false the form with it.
+    if (!zeroIf || matchPattern(zeroIf, m_Zero()) ||
+        matchPattern(zeroIf, m_One())) {
+      bool zeroAcc = !acc || (zeroIf && matchPattern(zeroIf, m_One()));
+      rewriter.replaceOp(op,
+                         emitStaticMmac(rewriter, loc, format, resultType, lhs,
+                                        acc, zeroAcc, lhsSigned, rhsSigned));
+      return success();
+    }
+
+    // Run-time zero_acc (the verifier guarantees an integer format and an
+    // accumulator): conf bit 0 is the predicate.
+    uint32_t base = xllvm::encodeAIE4MmacIntConf(
+        /*zeroAcc=*/false, getIntPrecision(format), toSign(lhsSigned),
+        toSign(rhsSigned));
+    Value baseConf = arith::ConstantOp::create(
+        rewriter, loc, rewriter.getI32IntegerAttr(base));
+    Value zeroBit =
+        arith::ExtUIOp::create(rewriter, loc, rewriter.getI32Type(), zeroIf);
+    Value conf = arith::OrIOp::create(rewriter, loc, baseConf, zeroBit);
+    rewriter.replaceOpWithNewOp<xllvm::MmacI512Acc2048DynConfAIE4IntrOp>(
+        op, resultType, acc, lhs, conf);
     return success();
   }
 };
 
 void populateAIEVecToLLVMAIE4MmacPatterns(mlir::LLVMTypeConverter &converter,
                                           mlir::RewritePatternSet &patterns) {
-  patterns.add<AIE4StageOpConversion, AIE4CommitOpConversion,
-               AIE4MmacActiveOpConversion>(converter);
+  patterns.add<AIE4StageOpConversion, AIE4StageStreamOpConversion,
+               AIE4CommitOpConversion, AIE4MmacActiveOpConversion>(converter);
 }
 
 namespace {

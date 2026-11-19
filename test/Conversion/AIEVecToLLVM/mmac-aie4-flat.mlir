@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 // RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie4" | FileCheck %s
+// RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie4" -canonicalize | FileCheck %s --check-prefix=CANON
 
 // Flat matrix-state ops lower in place to their XLLVM counterparts.
 
@@ -52,8 +53,35 @@ func.func @commit() {
 
 // -----
 
-// mmac_active uses the static MMAC configuration; an absent acc selects
-// zero_acc with a poison accumulator operand.
+// stage_stream: a generic 1024-bit stream read is bitcast to the
+// format-specific insert's operand type.
+// CHECK-LABEL: func.func @stage_stream
+// CHECK-SAME: (%[[P:.*]]: i32, %[[S:.*]]: i32)
+// CHECK-NEXT: %[[R0:.*]] = "xllvm.intr.aie4.get.ss"(%[[P]]) : (i32) -> vector<32xi32>
+// CHECK-NEXT: %[[B0:.*]] = vector.bitcast %[[R0]] : vector<32xi32> to vector<64xbf16>
+// CHECK-NEXT: "xllvm.intr.aie4.insert.staging.bf16.I1024"(%[[B0]], %[[S]])
+// CHECK-NEXT: %[[R1:.*]] = "xllvm.intr.aie4.get.ss"(%[[P]]) : (i32) -> vector<32xi32>
+// CHECK-NEXT: %[[B1:.*]] = vector.bitcast %[[R1]] : vector<32xi32> to vector<128xi8>
+// CHECK-NEXT: "xllvm.intr.aie4.insert.staging.int.I1024"(%[[B1]], %[[S]]) <{mode = 3 : i32}>
+// CHECK-NEXT: %[[R2:.*]] = "xllvm.intr.aie4.get.ss"(%[[P]]) : (i32) -> vector<32xi32>
+// CHECK-NEXT: %[[B2:.*]] = vector.bitcast %[[R2]] : vector<32xi32> to vector<128xi8>
+// CHECK-NEXT: "xllvm.intr.aie4.insert.staging.int.I1024"(%[[B2]], %[[S]]) <{mode = 0 : i32}>
+// CHECK-NEXT: %[[R3:.*]] = "xllvm.intr.aie4.get.ss"(%[[P]]) : (i32) -> vector<32xi32>
+// CHECK-NEXT: %[[B3:.*]] = vector.bitcast %[[R3]] : vector<32xi32> to vector<128xi8>
+// CHECK-NEXT: "xllvm.intr.aie4.insert.staging.fp8.I1024"(%[[B3]], %[[S]])
+// CHECK-NEXT: return
+func.func @stage_stream(%port: i32, %slot: i32) {
+  aievec.aie4.stage_stream bf16 %port, %slot : i32, i32
+  aievec.aie4.stage_stream int8 %port, %slot {rhs_signed = true} : i32, i32
+  aievec.aie4.stage_stream int4 %port, %slot {rhs_signed = false} : i32, i32
+  aievec.aie4.stage_stream fp8 %port, %slot : i32, i32
+  return
+}
+
+// -----
+
+// Without zero_if, mmac_active uses the static MMAC configuration; an absent
+// acc selects zero_acc with a poison accumulator operand.
 // CHECK-LABEL: func.func @mmac_active_static
 // CHECK-SAME: (%[[ABF:.*]]: vector<32xbf16>, %[[CF:.*]]: vector<64xf32>, %[[A8:.*]]: vector<64xi8>, %[[A4:.*]]: vector<128xi4>, %[[AF8:.*]]: vector<64xf8E4M3FN>, %[[CI:.*]]: vector<64xi32>)
 // CHECK: "xllvm.intr.aie4.bf16.I512.ACC2048.mmac"(%[[CF]], %[[ABF]]) : (vector<64xf32>, vector<32xbf16>) -> vector<64xf32>
@@ -81,3 +109,59 @@ func.func @mmac_active_static(%abf: vector<32xbf16>, %cf: vector<64xf32>, %a8: v
   return %0, %1, %2, %3, %4, %5, %6 : vector<64xf32>, vector<64xf32>, vector<64xi32>, vector<64xi32>, vector<64xi32>, vector<64xf32>, vector<64xf32>
 }
 
+// -----
+
+// A constant zero_if selects the static form: true is the no-acc form
+// (zero_acc, poison accumulator), false the with-acc form.
+// CHECK-LABEL: func.func @mmac_active_zero_if_const
+// CHECK-SAME: (%[[A:.*]]: vector<64xi8>, %[[C:.*]]: vector<64xi32>)
+// CHECK: %[[P:.*]] = llvm.mlir.poison : vector<64xi32>
+// CHECK: "xllvm.intr.aie4.I512.ACC2048.mmac"(%[[P]], %[[A]]) <{bmode = 1 : i32, xSign = 1 : i32, zSign = 1 : i32, zeroAcc}>
+// CHECK: "xllvm.intr.aie4.I512.ACC2048.mmac"(%[[C]], %[[A]]) <{bmode = 1 : i32, xSign = 1 : i32, zSign = 1 : i32}>
+// CHECK-NOT: dyn_conf
+// CHECK-NOT: arith.ori
+func.func @mmac_active_zero_if_const(%a: vector<64xi8>, %c: vector<64xi32>) -> (vector<64xi32>, vector<64xi32>) {
+  %t = arith.constant true
+  %f = arith.constant false
+  %0 = aievec.aie4.mmac_active int8 %a, %c zero_if %t {lhs_signed = true, rhs_signed = true} : vector<64xi8>, vector<64xi32> -> vector<64xi32>
+  %1 = aievec.aie4.mmac_active int8 %a, %c zero_if %f {lhs_signed = true, rhs_signed = true} : vector<64xi8>, vector<64xi32> -> vector<64xi32>
+  return %0, %1 : vector<64xi32>, vector<64xi32>
+}
+
+// -----
+
+// A loop-derived predicate (first K tile) sets conf bit 0 at run time.
+// int8 signed x signed is 776 (int8x8 | zSign | xSign).
+// CHECK-LABEL: func.func @mmac_active_zero_if_loop
+// CHECK: scf.for %[[K:.*]] = {{.*}} iter_args(%[[ACC:.*]] = %{{.*}})
+// CHECK: %[[Z:.*]] = arith.cmpi eq, %[[K]], %{{.*}} : index
+// CHECK: %[[BASE:.*]] = arith.constant 776 : i32
+// CHECK: %[[ZB:.*]] = arith.extui %[[Z]] : i1 to i32
+// CHECK: %[[CONF:.*]] = arith.ori %[[BASE]], %[[ZB]] : i32
+// CHECK: "xllvm.intr.aie4.I512.ACC2048.mmac.dyn_conf"(%[[ACC]], %{{.*}}, %[[CONF]]) : (vector<64xi32>, vector<64xi8>, i32) -> vector<64xi32>
+// int4 unsigned x signed: int4x4 (bit 3 clear) | zSign = 256.
+// CHECK: %[[BASE4:.*]] = arith.constant 256 : i32
+// CHECK: arith.extui %[[Z]] : i1 to i32
+// CHECK: arith.ori %[[BASE4]], %{{.*}} : i32
+// CHECK: "xllvm.intr.aie4.I512.ACC2048.mmac.dyn_conf"
+// CHECK-NOT: aievec.
+// The or is not folded away.
+// CANON-LABEL: func.func @mmac_active_zero_if_loop
+// CANON-DAG: %[[BASE:.*]] = arith.constant 776 : i32
+// CANON: scf.for
+// CANON: %[[ZB:.*]] = arith.extui %{{.*}} : i1 to i32
+// CANON: %[[CONF:.*]] = arith.ori %[[ZB]], %[[BASE]] : i32
+// CANON: "xllvm.intr.aie4.I512.ACC2048.mmac.dyn_conf"(%{{.*}}, %{{.*}}, %[[CONF]])
+func.func @mmac_active_zero_if_loop(%as: vector<4x64xi8>, %a4: vector<128xi4>, %c: vector<64xi32>) -> vector<64xi32> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %r = scf.for %k = %c0 to %c4 step %c1 iter_args(%acc = %c) -> (vector<64xi32>) {
+    %z = arith.cmpi eq, %k, %c0 : index
+    %a = vector.extract %as[%k] : vector<64xi8> from vector<4x64xi8>
+    %n = aievec.aie4.mmac_active int8 %a, %acc zero_if %z {lhs_signed = true, rhs_signed = true} : vector<64xi8>, vector<64xi32> -> vector<64xi32>
+    %m = aievec.aie4.mmac_active int4 %a4, %n zero_if %z {lhs_signed = false, rhs_signed = true} : vector<128xi4>, vector<64xi32> -> vector<64xi32>
+    scf.yield %m : vector<64xi32>
+  }
+  return %r : vector<64xi32>
+}
