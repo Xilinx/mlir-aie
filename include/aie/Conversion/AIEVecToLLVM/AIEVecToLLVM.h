@@ -18,6 +18,7 @@
 namespace mlir {
 class LLVMTypeConverter;
 class RewritePatternSet;
+class ConversionTarget;
 class ModuleOp;
 } // namespace mlir
 
@@ -45,6 +46,9 @@ void populateAIEVecToLLVMAIE2pConversionPatterns(
 void populateAIEVecToLLVMAIE4ConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns,
     bool flushSubnormals);
+
+/// Make illegal the arith ops that the AIE4 patterns claim.
+void configureAIEVecToLLVMAIE4Legalizations(mlir::ConversionTarget &target);
 
 /// The crRnd / crSat values that `aie4-assume-modes` states for functions
 /// without `aie4.entry_modes`.

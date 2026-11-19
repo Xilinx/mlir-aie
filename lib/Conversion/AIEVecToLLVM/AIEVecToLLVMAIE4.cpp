@@ -13,6 +13,7 @@
 #include "aie/Dialect/XLLVM/XLLVMDialect.h"
 
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
@@ -257,6 +258,35 @@ struct AIE4ConvF32I32OpConversion
         op, op.getResult().getType(), adaptor.getSource(), /*scale=*/0,
         op.getIsSigned() ? xllvm::AIE4SRSSign::Signed
                          : xllvm::AIE4SRSSign::Unsigned);
+    return success();
+  }
+};
+
+// Peano cannot select the generic <32 x bfloat> fptrunc. The intrinsic rounds
+// by crRnd, which core entry sets to nearest even. Unlike IEEE, subnormal
+// inputs and results flush to signed zero and NaN payloads are
+// implementation-defined.
+struct AIE4TruncFBF16Conversion : ConvertOpToLLVMPattern<arith::TruncFOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  static bool matches(arith::TruncFOp op) {
+    auto srcTy = dyn_cast<VectorType>(op.getIn().getType());
+    auto dstTy = dyn_cast<VectorType>(op.getType());
+    if (!srcTy || !dstTy || srcTy.isScalable() || srcTy.getRank() != 1 ||
+        srcTy.getShape()[0] != 32 || !srcTy.getElementType().isF32() ||
+        !dstTy.getElementType().isBF16())
+      return false;
+    std::optional<arith::RoundingMode> mode = op.getRoundingmode();
+    return !mode || *mode == arith::RoundingMode::to_nearest_even;
+  }
+
+  LogicalResult
+  matchAndRewrite(arith::TruncFOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(op))
+      return failure();
+    rewriter.replaceOpWithNewOp<xllvm::V32AccFloatToV32Bfloat16AIE4IntrOp>(
+        op, op.getType(), adaptor.getIn());
     return success();
   }
 };
@@ -787,7 +817,13 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
                AIE4InvOpConversion>(converter);
   patterns.add<AIE4RsqrtOpConversion>(converter, flushSubnormals);
   patterns.add<AIE4UnpackI8I16OpConversion>(converter);
-  patterns.add<AIE4SRSOpConversion>(converter);
+  patterns.add<AIE4SRSOpConversion, AIE4TruncFBF16Conversion>(converter);
+}
+
+void configureAIEVecToLLVMAIE4Legalizations(ConversionTarget &target) {
+  target.addDynamicallyLegalOp<arith::TruncFOp>([](arith::TruncFOp op) {
+    return !AIE4TruncFBF16Conversion::matches(op);
+  });
 }
 
 FailureOr<AIE4AssumedModes> parseAIE4AssumeModes(StringRef spec,
