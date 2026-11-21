@@ -596,6 +596,28 @@ Operation *AIEX::getRuntimeDmaTile(Operation *op, SymbolTable &symbols) {
   return nullptr;
 }
 
+void AIEX::forEachTokenIssuingTile(AIE::DeviceOp device,
+                                   llvm::function_ref<void(AIE::TileID)> fn) {
+  for (AIE::TileOp tile : device.getOps<AIE::TileOp>())
+    if (tile.isShimNOCorPLTile())
+      fn(tile.getTileID());
+  SymbolTable symbols(device);
+  device.walk([&](Operation *op) {
+    bool issuesToken = false;
+    if (auto task = dyn_cast<AIEX::DMAConfigureTaskOp>(op))
+      issuesToken = bool(task.getIssueToken());
+    else if (auto task = dyn_cast<AIEX::DMAConfigureTaskForOp>(op))
+      issuesToken = bool(task.getIssueToken());
+    if (issuesToken)
+      if (auto tile =
+              dyn_cast_or_null<AIE::TileOp>(getRuntimeDmaTile(op, symbols)))
+        fn(tile.getTileID());
+    if (auto push = dyn_cast<AIEX::NpuPushQueueOp>(op);
+        push && push.getIssueToken())
+      fn({static_cast<int>(push.getColumn()), static_cast<int>(push.getRow())});
+  });
+}
+
 void AIEX::forEachRuntimePinnedBdId(
     AIE::DeviceOp device,
     llvm::function_ref<void(Operation *op, Operation *tile,

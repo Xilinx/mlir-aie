@@ -383,27 +383,9 @@ struct AIEGenerateColumnControlOverlayPass
   static llvm::SmallSet<AIE::TileID, 4>
   collectTokenIssuingTiles(ArrayRef<DeviceOp> devices) {
     llvm::SmallSet<AIE::TileID, 4> tiles;
-    for (DeviceOp device : devices) {
-      for (TileOp tile : device.getOps<TileOp>())
-        if (tile.isShimNOCorPLTile())
-          tiles.insert(tile.getTileID());
-      SymbolTable symbols(device);
-      device.walk([&](Operation *op) {
-        bool issuesToken = false;
-        if (auto task = dyn_cast<AIEX::DMAConfigureTaskOp>(op))
-          issuesToken = bool(task.getIssueToken());
-        else if (auto task = dyn_cast<AIEX::DMAConfigureTaskForOp>(op))
-          issuesToken = bool(task.getIssueToken());
-        if (issuesToken)
-          if (auto tile = dyn_cast_or_null<TileOp>(
-                  AIEX::getRuntimeDmaTile(op, symbols)))
-            tiles.insert(tile.getTileID());
-        if (auto push = dyn_cast<AIEX::NpuPushQueueOp>(op))
-          if (push.getIssueToken())
-            tiles.insert({static_cast<int>(push.getColumn()),
-                          static_cast<int>(push.getRow())});
-      });
-    }
+    for (DeviceOp device : devices)
+      AIEX::forEachTokenIssuingTile(
+          device, [&](AIE::TileID tile) { tiles.insert(tile); });
     return tiles;
   }
 

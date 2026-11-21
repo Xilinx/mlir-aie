@@ -911,6 +911,28 @@ def AIEAssignTileCtrlIDs : Pass<"aie-assign-tile-controller-ids", "DeviceOp"> {
   ];
 }
 
+def AIEAssignTaskCompleteTokenRoutes
+    : Pass<"aie-assign-task-complete-token-routes", "DeviceOp"> {
+  let summary = "Route AIE4 task-complete tokens to the controller";
+  let description = [{
+    On AIE4, the microcontroller of the shim tile in column 0 runs the runtime
+    sequence and waits on the task-complete tokens of its DMA tasks. A tile
+    sends a token from its Control32 ports, as a packet with the tile's
+    `controller_id` as its id.
+
+    For every shim tile, and every tile a runtime task or queue push asks for
+    a token, this pass adds a packet flow from each Control32 port of the tile
+    that the design does not already route to a Controller32 port, to
+    Controller32:0 of the shim tile in column 0. A tile without a
+    `controller_id` is given the one `aie-assign-tile-controller-ids` would
+    give it, or a free packet id if another flow uses that one. Devices of
+    other targets, and control-packet overlays, are left alone.
+  }];
+
+  let constructor = "xilinx::AIE::createAIEAssignTaskCompleteTokenRoutesPass()";
+  let dependentDialects = ["xilinx::AIE::AIEDialect"];
+}
+
 def AIEImportOverlay : Pass<"aie-import-overlay", "mlir::ModuleOp"> {
   let summary = "Import operations from a referenced overlay device";
   let description = [{
