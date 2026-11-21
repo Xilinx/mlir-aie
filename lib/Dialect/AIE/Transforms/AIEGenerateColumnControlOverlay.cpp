@@ -71,8 +71,8 @@ struct AIEGenerateColumnControlOverlayPass
     llvm::MapVector<AIEDevice, SmallVector<DeviceOp>> groups;
     for (DeviceOp device : getOperation().getOps<DeviceOp>())
       if (getsColumnControlOverlay(device, configuration)) {
-        // AIE4 overlays are fed by the shim ControlMM2S DMA and differ in
-        // packet headers and task-completion routes.
+        // AIE4 configuration overlays are fed by the shim ControlMM2S DMA and
+        // differ in packet headers.
         if (isa<AIE4TargetModel>(device.getTargetModel())) {
           device.emitOpError("the column control overlay is not yet "
                              "supported on AIE4");
@@ -487,6 +487,11 @@ ShimMM2SUses AIE::shimMM2SUses(DeviceOp device, bool packetSwitched) {
 }
 
 bool AIE::getsColumnControlOverlay(DeviceOp device, bool configuration) {
+  // Without configuration the overlay only carries task-completion-token
+  // flows. On AIE4 --aie-assign-task-complete-token-routes adds those to the
+  // device itself, so it needs none.
+  if (!configuration && isa<AIE4TargetModel>(device.getTargetModel()))
+    return false;
   return !AIEDialect::IsCtrlPktOverlayAttrHelper(device.getContext())
               .isAttrPresent(device) &&
          !device.getOverlayAttr() &&
