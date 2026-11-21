@@ -1319,8 +1319,13 @@ static constexpr uint32_t kResetPollTimeoutUs = 1000;
 // Every tile in the partition is reset, not only declared ones: a previous
 // design may have left cores running or channels armed on unused tiles. Each
 // phase completes over all tiles before the next starts.
-LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
-                                                           DeviceOp incoming) {
+// With `column`, only that column's tiles are visited and the phases are
+// ordered within that column only. That is safe: a column's switch clear (S)
+// comes before its own channel reset (Q1), nothing is configured until every
+// column is done (the caller joins them), and a port left disabled only
+// back-pressures.
+LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(
+    DeviceOp &targetOp, DeviceOp incoming, std::optional<int> column) {
   if (!isa<AIE4TargetModel>(targetModel))
     return targetOp.emitOpError(
         "the partition reset is only written as registers on AIE4; elsewhere "
@@ -1330,6 +1335,10 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
 
   int numCols = targetModel.columns();
   int numRows = targetModel.rows();
+  if (column && (*column < 0 || *column >= numCols))
+    return targetOp.emitOpError()
+           << "column " << *column << " is outside the partition's " << numCols
+           << " columns";
   // Register offsets are identical in every column; resolve them on column 0.
   auto firstRow = [&](auto isKind) -> std::optional<TileID> {
     for (int row = 0; row < numRows; row++)
@@ -1534,6 +1543,8 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
   SmallVector<DmaTile> dmaTiles;
   SmallVector<std::pair<XAie_LocType, ArrayRef<SwitchRun>>> switchTiles;
   for (int col = 0; col < numCols; col++) {
+    if (column && col != *column)
+      continue;
     for (int row = 0; row < numRows; row++) {
       XAie_LocType tile = XAie_TileLoc(col, row);
       if (targetModel.isCoreTile(col, row)) {

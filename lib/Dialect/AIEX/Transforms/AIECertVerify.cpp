@@ -338,6 +338,44 @@ static LogicalResult checkUcDmaWaitHandles(AIE::DeviceOp device) {
   return result;
 }
 
+// A cert.remote_barrier tells the other uCs that this uC's earlier writes are
+// done, and they may read the array right after it. A transfer started with
+// cert.uc_dma_write_des and not yet awaited may still be writing, so none may
+// be outstanding at a barrier of the same job. This may reject hand-written
+// code whose barrier does not publish that transfer's data.
+static LogicalResult checkUcDmaAwaitedAtBarriers(AIE::DeviceOp device) {
+  LogicalResult result = success();
+  device.walk([&](AIEX::CertJobOp job) {
+    // The transfers not awaited, and the one each register still names.
+    llvm::SmallPtrSet<Operation *, 4> pending;
+    llvm::SmallDenseMap<uint32_t, Operation *> handles;
+    for (Operation &o : job.getBody().front()) {
+      if (auto wait = dyn_cast<AIEX::CertWaitUcDmaOp>(o)) {
+        auto it = handles.find(wait.getWaitHandle());
+        if (it != handles.end()) {
+          pending.erase(it->second);
+          handles.erase(it);
+        }
+      } else if (auto barrier = dyn_cast<AIEX::CertRemoteBarrierOp>(o)) {
+        if (!pending.empty()) {
+          barrier.emitError()
+              << "uC-DMA transfer started with cert.uc_dma_write_des is not "
+                 "awaited before cert.remote_barrier: other uCs may not see "
+                 "its writes";
+          result = failure();
+        }
+      } else if (auto r = registerWrittenBy(o)) {
+        handles.erase(*r);
+        if (isa<AIEX::CertUcDmaWriteDesOp>(o)) {
+          handles[*r] = &o;
+          pending.insert(&o);
+        }
+      }
+    }
+  });
+  return result;
+}
+
 // On AIE4, restoring a preempted command restores memtile data memory and then
 // replays the section the uC loaded last.
 static bool restoreReplaysLastLoad(const AIE::AIETargetModel &tm) {
@@ -481,6 +519,8 @@ struct AIECertVerifyPass
     if (failed(checkRemoteBarrierParties(device)))
       signalPassFailure();
     if (failed(checkUcDmaWaitHandles(device)))
+      signalPassFailure();
+    if (failed(checkUcDmaAwaitedAtBarriers(device)))
       signalPassFailure();
   }
 };

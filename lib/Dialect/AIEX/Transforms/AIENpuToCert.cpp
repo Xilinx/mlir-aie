@@ -1140,6 +1140,194 @@ static LogicalResult resolveRelativeAddresses(AIE::DeviceOp device) {
   return result;
 }
 
+// The reason the aiex.npu.write_reset ops of `entry`'s `programs` runtime
+// sequences (those besides its `configure`) cannot be split by column, or an
+// empty string if they can. An entry with a configuration of its own delivers
+// it as a section.
+static std::string resetSplitBlocker(AIE::DeviceOp entry, unsigned programs) {
+  if (usesOtherUcs(entry))
+    return "the program runs on more than one microcontroller";
+  if (programs != 1)
+    return "the entry device has more than one runtime sequence";
+  if (hasOwnConfiguration(entry))
+    return "the entry device keeps its own configuration as a section";
+  bool loads = entry
+                   .walk([](Operation *op) {
+                     return isa<AIEX::ConfigureOp, AIEX::NpuLoadPdiOp,
+                                AIEX::CertLoadPdiOp>(op)
+                                ? WalkResult::interrupt()
+                                : WalkResult::advance();
+                   })
+                   .wasInterrupted();
+  if (loads)
+    return "the program loads devices";
+  auto isCert = [](Operation *op) {
+    return isa<AIEX::CertJobOp, AIEX::CertPageOp, AIEX::CertAttachToGroupOp,
+               AIEX::CertSectionOp>(op) ||
+           (op->getParentOfType<AIE::RuntimeSequenceOp>() &&
+            op->getName().getStringRef().starts_with("aiex.cert."));
+  };
+  bool cert =
+      entry
+          .walk([&](Operation *op) {
+            return isCert(op) ? WalkResult::interrupt() : WalkResult::advance();
+          })
+          .wasInterrupted();
+  if (cert)
+    return "the entry device holds hand-written cert code";
+  return "";
+}
+
+// Writes each aiex.npu.write_reset of `entry`'s program one column per uC, in
+// parallel: column c's reset runs on uC 2c (one page per site for c >= 1),
+// between a start barrier S and a join barrier J on every uC. S orders the
+// reset after everything uC 0 did before it; J orders the configuration that
+// follows after every column's reset, so a trailing reset needs no J. Each
+// site takes its own ids from rb6 downward. All or nothing: if the split cannot
+// be made safe, the resets stay as they are, with a remark.
+static LogicalResult splitInlineResetsByColumn(AIE::DeviceOp entry,
+                                               bool &split) {
+  split = false;
+  auto *model = dyn_cast<AIE::AIE4TargetModel>(&entry.getTargetModel());
+  if (!model || model->columns() < 2)
+    return success();
+
+  AIE::RuntimeSequenceOp configure = findGeneratedConfigure(entry);
+  if (!configure)
+    for (auto seq : entry.getOps<AIE::RuntimeSequenceOp>())
+      if (seq.getSymName() == "configure")
+        configure = seq;
+  unsigned programs = 0;
+  for (auto seq : entry.getOps<AIE::RuntimeSequenceOp>())
+    if (seq != configure)
+      ++programs;
+  SmallVector<AIEX::NpuWriteResetOp> sites;
+  for (auto seq : entry.getOps<AIE::RuntimeSequenceOp>())
+    if (seq != configure)
+      for (auto reset : seq.getOps<AIEX::NpuWriteResetOp>())
+        sites.push_back(reset);
+  if (sites.empty())
+    return success();
+
+  auto decline = [&](const Twine &reason) {
+    entry.emitRemark("partition reset not split by column: ") << reason;
+    return success();
+  };
+  std::string blocker = resetSplitBlocker(entry, programs);
+  if (!blocker.empty())
+    return decline(blocker);
+
+  // A trailing reset, with nothing but constants and the terminator after it,
+  // has no join: the command completes only once every uC has finished, and the
+  // next split program's start barrier orders it before that dispatch.
+  bool trailing = llvm::all_of(
+      llvm::make_range(std::next(sites.back()->getIterator()),
+                       sites.back()->getBlock()->end()),
+      [](Operation &op) {
+        return isa<arith::ConstantOp, memref::GetGlobalOp, AIE::EndOp>(op);
+      });
+  unsigned needed = 2 * sites.size() - (trailing ? 1 : 0);
+
+  // Ids of the module's own barriers stay out of reach.
+  constexpr unsigned numIds = AIEX::getMaxEnumValForCertRemoteBarrierId() + 1;
+  std::bitset<numIds> used;
+  uint32_t maxJobId = 0;
+  entry->getParentOfType<ModuleOp>().walk([&](Operation *op) {
+    if (auto barrier = dyn_cast<AIEX::CertRemoteBarrierOp>(op))
+      used.set(static_cast<unsigned>(barrier.getRemoteBarrierId()));
+    else if (auto job = dyn_cast<AIEX::CertJobOp>(op))
+      maxJobId = std::max(maxJobId, job.getJobId());
+  });
+  SmallVector<AIEX::CertRemoteBarrierId> ids;
+  for (int id = numIds - 1; id >= 0 && ids.size() < needed; --id)
+    if (!used.test(id))
+      ids.push_back(static_cast<AIEX::CertRemoteBarrierId>(id));
+  if (ids.size() < needed)
+    return decline("not enough free remote_barrier ids (needs " +
+                   Twine(needed) + ", " + Twine(ids.size()) + " free)");
+
+  // Each column's part of the reset, generated once.
+  unsigned columns = model->columns();
+  unsigned ucsPerColumn = model->getNumControllersPerColumn();
+  uint32_t mask = 0;
+  for (unsigned col = 0; col < columns; ++col)
+    mask |= 1u << (col * ucsPerColumn);
+  AIEX::BlockwriteData payloads(entry, "reset_");
+  SmallVector<std::unique_ptr<Block>> resets;
+  for (unsigned col = 0; col < columns; ++col) {
+    auto block = std::make_unique<Block>();
+    OpBuilder builder(entry.getContext());
+    builder.setInsertionPointToEnd(block.get());
+    if (failed(AIE::generateAndInsertPartitionResetOps(
+            builder, entry, payloads,
+            AIE::AIEToConfigurationOutputType::Transaction,
+            /*incoming=*/nullptr, col)))
+      return entry.emitError("Failed to generate reset operations");
+    resets.push_back(std::move(block));
+  }
+  auto cloneReset = [](OpBuilder &builder, Block &reset) {
+    IRMapping mapping;
+    for (Operation &op : reset)
+      builder.clone(op, mapping);
+  };
+  // The sites' locations, for what replaces them.
+  SmallVector<Location> locs;
+  for (auto site : sites)
+    locs.push_back(site.getLoc());
+
+  // The barriers of site `i`: its start, and its join unless trailing.
+  auto startId = [&](unsigned i) { return ids[2 * i]; };
+  auto joinId = [&](unsigned i) -> std::optional<AIEX::CertRemoteBarrierId> {
+    if (trailing && i + 1 == locs.size())
+      return std::nullopt;
+    return ids[2 * i + 1];
+  };
+  auto barrier = [&](OpBuilder &builder, Location loc,
+                     AIEX::CertRemoteBarrierId id) {
+    AIEX::CertRemoteBarrierOp::create(builder, loc, id, mask);
+  };
+
+  // Column 0 stays in place.
+  for (auto [i, site] : llvm::enumerate(sites)) {
+    OpBuilder builder(site);
+    Location loc = locs[i];
+    barrier(builder, loc, startId(i));
+    cloneReset(builder, *resets[0]);
+    if (auto join = joinId(i))
+      barrier(builder, loc, *join);
+    site.erase();
+  }
+
+  // Column c >= 1 runs on the first uC of its column, one page per site.
+  OpBuilder builder(entry.getContext());
+  builder.setInsertionPoint(entry.getBody()->getTerminator());
+  Location loc = entry.getLoc();
+  for (unsigned col = 1; col < columns; ++col) {
+    auto group =
+        AIEX::CertAttachToGroupOp::create(builder, loc, col * ucsPerColumn);
+    group.getBody().push_back(new Block);
+    OpBuilder groupBuilder = OpBuilder::atBlockBegin(&group.getBody().front());
+    for (unsigned i = 0; i < locs.size(); ++i) {
+      Location siteLoc = locs[i];
+      auto page = AIEX::CertPageOp::create(groupBuilder, siteLoc);
+      page.getBody().push_back(new Block);
+      OpBuilder pageBuilder = OpBuilder::atBlockBegin(&page.getBody().front());
+      auto job = AIEX::CertJobOp::create(pageBuilder, siteLoc, ++maxJobId);
+      job.getBody().push_back(new Block);
+      OpBuilder jobBuilder = OpBuilder::atBlockBegin(&job.getBody().front());
+      barrier(jobBuilder, siteLoc, startId(i));
+      cloneReset(jobBuilder, *resets[col]);
+      if (auto join = joinId(i))
+        barrier(jobBuilder, siteLoc, *join);
+      AIEX::CertJobOp::ensureTerminator(job.getBody(), pageBuilder, siteLoc);
+      AIEX::CertPageOp::ensureTerminator(page.getBody(), groupBuilder, siteLoc);
+    }
+    AIEX::CertAttachToGroupOp::ensureTerminator(group.getBody(), builder, loc);
+  }
+  split = true;
+  return success();
+}
+
 struct AIENpuToCertPass
     : xilinx::AIEX::impl::AIENpuToCertBase<AIENpuToCertPass> {
   void runOnOperation() override {
@@ -1147,6 +1335,8 @@ struct AIENpuToCertPass
     // Checked before inlineWriteConfigs turns in-line configuration into
     // plain writes.
     auto entry = moduleOp.lookupSymbol<AIE::DeviceOp>(deviceName);
+    // Whether the entry's resets were split by column.
+    bool splitResets = false;
     if (entry && isa<AIE::AIE4TargetModel>(entry.getTargetModel())) {
       bool writesInLine = writesOtherDeviceInLine(entry);
       // Unlike at a load site, nothing orders uC 0's reset against other uCs.
@@ -1166,6 +1356,10 @@ struct AIENpuToCertPass
             "entry's resources into a device it configures");
         return signalPassFailure();
       }
+      // Split before the resets become configuration ops.
+      if (splitResetByColumn &&
+          failed(splitInlineResetsByColumn(entry, splitResets)))
+        return signalPassFailure();
     }
     // Before inlineWriteConfigs, which hides whether a device is a pure
     // dispatcher, and before the name fallback tags hand-written configuration.
@@ -1212,6 +1406,20 @@ struct AIENpuToCertPass
 
     if (failed(loadEntryConfiguration(mainDevice)))
       return signalPassFailure();
+
+    // The split is for entries that deliver no configuration section.
+    if (splitResets &&
+        mainDevice
+            .walk([](Operation *op) {
+              return isa<AIEX::CertSectionOp, AIEX::NpuLoadPdiOp>(op)
+                         ? WalkResult::interrupt()
+                         : WalkResult::advance();
+            })
+            .wasInterrupted()) {
+      mainDevice.emitError("internal error: the entry's resets were split by "
+                           "column but its configuration became a section");
+      return signalPassFailure();
+    }
 
     migrateGlobalsIntoMainDevice(mainDevice, devices);
     processDevice(mainDevice);

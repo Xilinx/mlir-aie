@@ -228,6 +228,10 @@ inline cl::opt<bool> loadPdiToCtrlPkt(
              "overlay; implies --generate-ctrl-pkt-overlay; mutually exclusive "
              "with --expand-load-pdis); the --ctrlpkt-* options adjust it and "
              "require it"));
+inline cl::opt<bool> noSplitResetByColumn(
+    "no-split-reset-by-column",
+    cl::desc("On AIE4, write the partition reset of --expand-load-pdis on uC 0 "
+             "alone, not one column per microcontroller"));
 inline cl::opt<bool> reconfigTeardown(
     "reconfig-teardown",
     cl::desc("Undo each configuration once it is done, in place of the reset "

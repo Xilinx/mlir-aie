@@ -77,3 +77,49 @@ aie.device(xcve3858) {
     }
   }
 }
+
+// -----
+
+// Positive: the shape the column split of an expanded partition reset
+// generates, on uCs 0, 2 and 4. Each of two sites has a start and a join
+// barrier of its own, and one page per site on uCs 2 and 4. The last site has
+// no join.
+aie.device(xcve3858) {
+  aiex.cert.job(0) {
+    aiex.cert.remote_barrier(rb6, 0x15)
+    aiex.cert.write32(0x1000, 1)
+    aiex.cert.remote_barrier(rb5, 0x15)
+    aiex.cert.remote_barrier(rb4, 0x15)
+    aiex.cert.write32(0x1004, 2)
+  }
+  aiex.cert.attach_to_group(2) {
+    aiex.cert.page {
+      aiex.cert.job(1) {
+        aiex.cert.remote_barrier(rb6, 0x15)
+        aiex.cert.write32(0x2001000, 1)
+        aiex.cert.remote_barrier(rb5, 0x15)
+      }
+    }
+    aiex.cert.page {
+      aiex.cert.job(2) {
+        aiex.cert.remote_barrier(rb4, 0x15)
+        aiex.cert.write32(0x2001004, 2)
+      }
+    }
+  }
+  aiex.cert.attach_to_group(4) {
+    aiex.cert.page {
+      aiex.cert.job(3) {
+        aiex.cert.remote_barrier(rb6, 0x15)
+        aiex.cert.write32(0x4001000, 1)
+        aiex.cert.remote_barrier(rb5, 0x15)
+      }
+    }
+    aiex.cert.page {
+      aiex.cert.job(4) {
+        aiex.cert.remote_barrier(rb4, 0x15)
+        aiex.cert.write32(0x4001004, 2)
+      }
+    }
+  }
+}

@@ -114,6 +114,10 @@ requires a full ELF:
   that may have reset the array. IRON's host runtime does so itself; a host
   that shares the NPU with another process runs it before each entry.
 
+On a multi-column AIE4 partition, `--expand-load-pdis` writes each partition
+reset one column per microcontroller; `--no-split-reset-by-column` writes it on
+uC 0 alone.
+
 For the two configurations of `test/npu-xrt/reconfigure_loadpdi/aie.mlir`:
 
 | Options              | Entries                               |

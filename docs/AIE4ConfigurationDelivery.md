@@ -181,6 +181,17 @@ loaded last, not configuration written in line), nor with a program on more
 than one microcontroller (uC 0 would reset columns the other microcontrollers
 may be using, with nothing ordering them).
 
+On a multi-column partition each in-line reset is written one column per
+microcontroller: column 0 on uC 0 in place, column c on uC 2c, the columns in
+parallel. A remote barrier starts the reset, so it follows everything uC 0
+did before it, and another joins it, so the configuration that follows
+follows every column's reset; a reset after the last run has no join. Every
+site takes its own barrier ids, from rb6 downward and clear of the program's
+own. The split is all or nothing: with too few free ids, a program that loads
+devices, holds hand-written cert code or keeps a configuration section of its
+own, a remark names the reason and the reset stays on uC 0, as it does with
+`--no-split-reset-by-column` and on a one-column partition.
+
 ## Preemption
 
 On restore the microcontroller brings memtile data back from DDR, then
@@ -200,7 +211,7 @@ not checked.
 
 - Multi-microcontroller programs keep their configuration as job 1 (no
   matching per-microcontroller loads yet), and `aie-cert-per-site-sections`
-  refuses them.
+  refuses them. The reset there is not split by column.
 - The contract above is not checked: cores that finish, unbalanced DMA chains
   and undrained streams go undiagnosed.
 - 32-bit PDI ids: a hash collision between two ELFs on one hardware context

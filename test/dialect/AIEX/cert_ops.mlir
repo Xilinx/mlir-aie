@@ -61,6 +61,13 @@ module {
 
     }
 
+    // A remote barrier may also sit in a runtime sequence.
+    // CHECK: aie.runtime_sequence @barrier_in_sequence
+    aie.runtime_sequence @barrier_in_sequence() {
+      // CHECK: aiex.cert.remote_barrier(rb2, 5)
+      aiex.cert.remote_barrier(rb2, 0x5)
+    }
+
     // Attach jobs to a group
     // CHECK: aiex.cert.attach_to_group(5)
     aiex.cert.attach_to_group(5) {

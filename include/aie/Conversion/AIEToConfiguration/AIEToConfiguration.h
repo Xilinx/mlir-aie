@@ -11,6 +11,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
 #include <memory>
+#include <optional>
 
 namespace xilinx::AIEX {
 class BlockwriteData;
@@ -84,13 +85,15 @@ bool isPureDispatcher(xilinx::AIE::DeviceOp device);
 
 // Insert the AIE4 reset of `device`'s partition (see aiex.npu.write_reset).
 // `incoming`, if known, is the device configured next (see
-// AIERTControl::addPartitionReset).
+// AIERTControl::addPartitionReset). With `column`, only that column's part of
+// the reset is inserted.
 mlir::LogicalResult generateAndInsertPartitionResetOps(
     mlir::OpBuilder &builder, xilinx::AIE::DeviceOp device,
     xilinx::AIEX::BlockwriteData &blockwriteData,
     AIEToConfigurationOutputType outputType =
         AIEToConfigurationOutputType::Transaction,
-    mlir::Operation *incoming = nullptr);
+    mlir::Operation *incoming = nullptr,
+    std::optional<int> column = std::nullopt);
 
 // --------------------------------------------------------------------------
 // Device reset

@@ -1156,7 +1156,8 @@ LogicalResult xilinx::AIE::generateAndInsertTeardownOps(
 LogicalResult xilinx::AIE::generateAndInsertPartitionResetOps(
     OpBuilder &builder, xilinx::AIE::DeviceOp device,
     AIEX::BlockwriteData &blockwriteData,
-    AIE::AIEToConfigurationOutputType outputType, Operation *incoming) {
+    AIE::AIEToConfigurationOutputType outputType, Operation *incoming,
+    std::optional<int> column) {
   const AIETargetModel &targetModel =
       (const AIETargetModel &)device.getTargetModel();
   // Checked first: an AIERTControl cannot be made for every target.
@@ -1170,8 +1171,8 @@ LogicalResult xilinx::AIE::generateAndInsertPartitionResetOps(
   if (failed(ctl.setIOBackend(/*aieSim=*/false, /*xaieDebug=*/false)))
     return failure();
   ctl.startTransaction();
-  if (failed(
-          ctl.addPartitionReset(device, dyn_cast_or_null<DeviceOp>(incoming))))
+  if (failed(ctl.addPartitionReset(device, dyn_cast_or_null<DeviceOp>(incoming),
+                                   column)))
     return failure();
   // Every reset write is a plain write of a known value, so all of them can go
   // as block writes (and through uC DMA).

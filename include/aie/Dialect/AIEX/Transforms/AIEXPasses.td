@@ -231,12 +231,25 @@ def AIENpuToCert : Pass<"aie-npu-to-cert", "mlir::ModuleOp"> {
     programs, and other targets, keep the configuration itself as job 1. A
     main device that both configures its own resources and configures other
     devices is an error, since their reset would undo its configuration.
+
+    On a multi-column AIE4 partition, each `aiex.npu.write_reset` that
+    `--aie-expand-load-pdi` leaves in the entry program is written one column per
+    microcontroller instead: column 0 in place on uC 0, column c on uC 2c,
+    started and joined by remote barriers. The split is skipped, with a remark,
+    when the program runs on more than one microcontroller, has more than one
+    runtime sequence, loads devices, holds hand-written cert code, needs more
+    barrier ids than are free, or keeps a configuration section of its own.
   }];
 
   let options = [Option<"deviceName", "device-name", "std::string",
                         /*default=*/"\"main\"",
                         "Name of the main device to emit (other devices are "
-                        "removed after absorption)">];
+                        "removed after absorption)">,
+                 Option<"splitResetByColumn", "split-reset-by-column", "bool",
+                        /*default=*/"true",
+                        "On AIE4, write each partition reset that a program "
+                        "writes in line (--expand-load-pdis) one column per "
+                        "microcontroller, the columns in parallel">];
 
   let constructor = "xilinx::AIEX::createAIENpuToCertPass()";
   let dependentDialects = ["mlir::arith::ArithDialect",
