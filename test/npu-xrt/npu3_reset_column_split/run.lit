@@ -1,0 +1,31 @@
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+// REQUIRES: ryzen_ai_npu3, peano_aie4, aiebu_aie4
+//
+// A, B, A written in line (--expand-load-pdis), each configuration after a
+// partition reset, built with the reset split by column and without it; every
+// output of 8 back-to-back dispatches must be exact.
+//
+// RUN: rm -rf npu3_reset_column_split_prj && mkdir -p npu3_reset_column_split_prj
+// RUN: cd npu3_reset_column_split_prj
+// RUN: %python %S/npu3_reset_column_split_placed.py > design.mlir
+// RUN: %aiecc --tmpdir=split --expand-load-pdis --get-full-elf --full-elf-name=split.elf design.mlir
+// RUN: %aiecc --tmpdir=nosplit --expand-load-pdis --no-split-reset-by-column --get-full-elf --full-elf-name=nosplit.elf design.mlir
+// RUN: %host_clang %S/test.cpp -o test.exe -std=c++17 -Wall %xrt_flags %host_link_flags
+//
+// The split build runs each column's share of every partition reset on its own
+// uC (groups 2 and 4 hold columns 1 and 2) between remote barriers; the
+// no-split build keeps every reset on uC 0.
+// RUN: FileCheck %s --check-prefix=ASM --input-file=split/full_elf_cert.asm
+// RUN: FileCheck %s --check-prefix=NOSPLIT --input-file=nosplit/full_elf_cert.asm
+// RUN: %run_on_npu3% ./test.exe --elf split.elf --n 8 | FileCheck %s
+// RUN: %run_on_npu3% ./test.exe --elf nosplit.elf --n 8 | FileCheck %s
+//
+// ASM-DAG: .attach_to_group 2
+// ASM-DAG: .attach_to_group 4
+// ASM-DAG: REMOTE_BARRIER
+// NOSPLIT-NOT: REMOTE_BARRIER
+// NOSPLIT-NOT: .attach_to_group 2
+// CHECK: 8/8 runs exact
+// CHECK: PASS
