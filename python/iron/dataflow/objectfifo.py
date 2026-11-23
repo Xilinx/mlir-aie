@@ -341,7 +341,7 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         exists, a new reference to this handle will be returned.
 
         Args:
-            depth (int | None, optional): The depth of the buffers at the endpoint corresponding to the producer handle. Defaults to None.
+            depth (int | None, optional): The depth of the buffers at the endpoint corresponding to the producer handle. Given, it is that end's pool exactly; otherwise the end takes the ObjectFifo's depth, which the lowering spreads by what each end's core acquires. Defaults to None.
             port (Port | None, optional): What drives the producer end:
                 ``Port.dma(1)`` pins DMA channel 1, and ``Port.stream(0)`` wires it to
                 the core's stream port 0. Defaults to None (a DMA channel allocation picks).
@@ -391,7 +391,7 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         consumer handle every time it is called.
 
         Args:
-            depth (int | None, optional): The depth of the buffers at the endpoint corresponding to this consumer handle. Defaults to None.
+            depth (int | None, optional): The depth of the buffers at the endpoint corresponding to this consumer handle. Given, it is that end's pool exactly; otherwise the end takes the ObjectFifo's depth, which the lowering spreads by what each end's core acquires. Defaults to None.
             from_stream (TensorAccessPattern | None, optional): How this consumer's DMA writes
                 the stream into its object (see ``from_stream_per_cons``). Defaults to None.
             port (Port | None, optional): What drives this consumer end:
@@ -407,11 +407,8 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         Returns:
             ObjectFifoHandle: A consumer handle to this ObjectFifo.
         """
-        if depth is None:
-            if self._depth is None:
-                raise ValueError("If depth is None, then depth must be specified.")
-            else:
-                depth = self._depth
+        if depth is None and self._depth is None:
+            raise ValueError("If depth is None, then depth must be specified.")
 
         self._cons.append(
             ObjectFifoHandle(
@@ -464,8 +461,10 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
             raise ValueError(
                 "Cannot return depths since no cons ObjectFifoHandles are created."
             )
-        depths = [self._prod.depth] + [con.depth for con in self._cons]
-        if len(set(depths)) == 1:
+        handles = [self._prod, *self._cons]
+        depths = [handle.depth for handle in handles]
+        # A depth a handle is given is its end's pool; one depth is spread by the lowering.
+        if len(set(depths)) == 1 and not any(h._depth_given for h in handles):
             return depths[0]
         return depths
 
@@ -642,6 +641,7 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
         Raises:
             ValueError: Arguments are validated.
         """
+        self._depth_given = depth is not None
         if depth is None:
             if of.depth:
                 depth = of.depth
@@ -1071,8 +1071,7 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
             )
 
         subfifo_cons = [
-            s.cons(depth=depths[i], from_stream=from_stream[i])
-            for i, s in enumerate(subfifos)
+            s.cons(from_stream=from_stream[i]) for i, s in enumerate(subfifos)
         ]
         _ = ObjectFifoLink(subfifo_cons, self, tile, offsets, [])
         return subfifos
