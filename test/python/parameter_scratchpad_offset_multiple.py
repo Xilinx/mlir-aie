@@ -52,8 +52,8 @@ def main():
         PassManager.parse(
             "builtin.module(aie-lower-scratchpad-parameters"
             f"{{output-params-file={args.params}}},"
-            "aie.device(aie-assign-runtime-sequence-bd-ids,"
-            "aie-dma-tasks-to-npu,aie-dma-to-npu))"
+            "aie-assign-runtime-sequence-bd-ids,"
+            "aie.device(aie-dma-tasks-to-npu,aie-dma-to-npu))"
         ).run(module.operation)
 
     # CHECK: row 0 i32 addr 0 960
