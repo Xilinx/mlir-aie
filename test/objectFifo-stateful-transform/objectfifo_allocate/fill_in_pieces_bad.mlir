@@ -21,9 +21,9 @@ module @two_pieces_at_once {
     aie.objectfifo.core_endpoint @f__prod(%p) fills @f__pool {parts = 4 : i64}
     aie.objectfifo.core_endpoint @f__cons(%c) drains @f__pool
     aie.core(%p) {
-      // expected-error@+1 {{acquires 2 objects of a fifo whose producer fills its consumer's objects in pieces, one at a time}}
+      // expected-error@+1 {{acquires 2 objects of a fifo it fills in pieces, one at a time}}
       %0:2 = aie.objectfifo.acquire @f__prod (2) : memref<2xi32>, memref<2xi32>
-      // expected-error@+1 {{releases 2 objects of a fifo whose producer fills its consumer's objects in pieces, one at a time}}
+      // expected-error@+1 {{releases 2 objects of a fifo it fills in pieces, one at a time}}
       aie.objectfifo.release @f__prod (2)
       aie.end
     }
@@ -37,16 +37,16 @@ module @two_pieces_at_once {
 
 // -----
 
-// Only a filler fills in pieces.
+// A filler in pieces pushes no descriptors.
 
-module @a_drainer_in_pieces {
+module @pushed_pieces {
   aie.device(npu2_1col) {
     %t = aie.tile(0, 2)
     aie.objectfifo.pool @p(%t) {depth = 2 : i32} : memref<8xi32> {
       aie.objectfifo.segment @s {offset = 0 : i32, size = 8 : i32}
     }
-    // expected-error@+1 {{takes `parts` only as a filler with no core_push}}
-    aie.objectfifo.core_endpoint @r(%t) drains @p {parts = 4 : i64}
+    // expected-error@+1 {{takes `parts` only with no core_push}}
+    aie.objectfifo.core_endpoint @w(%t) fills @p {parts = 4 : i64, core_push = #aie.core_push<channel = 0, bd_tags = [0, 1]>}
   }
 }
 

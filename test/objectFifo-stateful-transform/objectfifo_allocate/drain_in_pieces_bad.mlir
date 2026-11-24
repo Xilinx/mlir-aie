@@ -1,0 +1,66 @@
+//===- drain_in_pieces_bad.mlir --------------------------------*- MLIR -*-===//
+//
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+// RUN: aie-opt --split-input-file --verify-diagnostics --aie-objectFifo-stateful-transform %s
+
+// An endpoint draining its pool's objects in pieces takes them one at a time.
+// (A fifo whose consumer core takes several at once keeps its DMAs, so only an
+// endpoint written by hand reaches the lowering this way.)
+
+module @two_pieces_at_once {
+  aie.device(npu2_1col) {
+    %p = aie.tile(0, 2)
+    %c = aie.tile(0, 3)
+    aie.objectfifo.pool @f__pool(%p) {depth = 2 : i32, fifoName = "f"} : memref<8xi32> {
+      aie.objectfifo.segment @s0 {offset = 0 : i32, size = 8 : i32}
+    }
+    aie.objectfifo.core_endpoint @f__prod(%p) fills @f__pool
+    aie.objectfifo.core_endpoint @f__cons(%c) drains @f__pool {parts = 4 : i64}
+    aie.core(%p) {
+      %0 = aie.objectfifo.acquire @f__prod (1) : memref<8xi32>
+      aie.objectfifo.release @f__prod (1)
+      aie.end
+    }
+    aie.core(%c) {
+      // expected-error@+1 {{acquires 2 objects of a fifo it drains in pieces, one at a time}}
+      %0:2 = aie.objectfifo.acquire @f__cons (2) : memref<2xi32>, memref<2xi32>
+      // expected-error@+1 {{releases 2 objects of a fifo it drains in pieces, one at a time}}
+      aie.objectfifo.release @f__cons (2)
+      aie.end
+    }
+  }
+}
+
+// -----
+
+// The pieces divide the run.
+
+module @pieces_that_do_not_divide {
+  aie.device(npu2_1col) {
+    %t = aie.tile(0, 2)
+    aie.objectfifo.pool @p(%t) {depth = 2 : i32} : memref<8xi32> {
+      aie.objectfifo.segment @s {offset = 0 : i32, size = 8 : i32}
+    }
+    // expected-error@+1 {{drains its run of 8 elements in 3 pieces}}
+    aie.objectfifo.core_endpoint @r(%t) drains @p {parts = 3 : i64}
+  }
+}
+
+// -----
+
+// Binary locks (AIE1) cannot wait out the pieces.
+
+module @pieces_under_binary_locks {
+  aie.device(xcvc1902) {
+    %t = aie.tile(1, 2)
+    aie.objectfifo.pool @p(%t) {depth = 2 : i32} : memref<8xi32> {
+      aie.objectfifo.segment @s {offset = 0 : i32, size = 8 : i32}
+    }
+    // expected-error@+1 {{drains in pieces, which only counting locks hold}}
+    aie.objectfifo.core_endpoint @r(%t) drains @p {parts = 4 : i64}
+  }
+}

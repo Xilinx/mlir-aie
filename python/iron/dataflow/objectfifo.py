@@ -192,7 +192,9 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 Either element count must be an integer multiple of the other.
                 Where the ends share memory and the consumer takes several of the
                 producer's objects, the producer fills each of the consumer's in
-                place, one piece per acquire and release. Defaults to None.
+                place, one piece per acquire and release; where it takes a piece
+                of one, it drains each of the producer's in place likewise.
+                Defaults to None.
             release_strategy (str | None, optional): What a release on the producer
                 handle starts. ``"cycle_buffers"``, the default, leaves the sending
                 DMA to walk the pool's buffers on its own. ``"push_queue"`` has the

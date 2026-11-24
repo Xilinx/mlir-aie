@@ -748,7 +748,7 @@ void AIEObjectFifoSplitPass::runOnOperation() {
                         ObjectFifoPort::Consume)) {
         auto name = (fifoName + "__cons").str();
         createCoreEndpoint(loc, name, fifo.getConsumerTiles()[0], ref,
-                           ObjectFifoRole::Drain);
+                           ObjectFifoRole::Drain, fifo.drainParts());
         retargetCoreAccesses(fifo, ObjectFifoPort::Consume,
                              fifo.getConsumerTiles()[0], name);
       }

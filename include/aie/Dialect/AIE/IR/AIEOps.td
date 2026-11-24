@@ -2952,9 +2952,9 @@ def AIE_ObjectFifoCreateOp
     /// keeps what its largest acquire needs plus one, and an out-of-order
     /// fifo's at least its depth, a depth given per end included.
     int dmaDepth(std::optional<unsigned> consumer);
-    /// Objects in the one pool of a fifo whose ends share a memory module; a
-    /// producer filling in pieces (`fillParts`) counts its own in the
-    /// consumer's.
+    /// Objects in the one pool of a fifo whose ends share a memory module; an
+    /// end taking pieces (`fillParts`, `drainParts`) counts its own in the
+    /// pool's whole objects.
     int sharedDepth();
     /// The producer's objects in each of the consumer's, where the consumer
     /// takes a whole number above one of them (`consumerElemType`), both
@@ -2964,6 +2964,10 @@ def AIE_ObjectFifoCreateOp
     /// consumer object in place, a run at a time
     /// (`aie.objectfifo.core_endpoint`'s `parts`). 1 otherwise.
     int64_t fillParts();
+    /// The consumer's objects in each of the producer's, the mirror of
+    /// `fillParts`: such a consumer may drain each producer object in place,
+    /// a run at a time. 1 otherwise.
+    int64_t drainParts();
     /// The DMA end the fifo gets on its producer's tile (`consumer` empty) or
     /// consumer `consumer`'s, unless that end takes no BD ids of the tile's:
     /// a shim's, a stream port's, or a merge's or dispatch's but the one end
@@ -3355,7 +3359,10 @@ def AIE_ObjectFifoCoreEndpointOp
     holds already takes nothing), and its release of the last piece releases
     its consume lock, so the locks count whole objects however many pieces
     fill one; the core reaches each piece through a `memref.view` at its byte
-    offset.
+    offset. A draining endpoint with `parts` is the mirror: the consumer of an
+    asymmetric fifo taking a `parts`th of the producer's objects at once reads
+    each object in pieces, its first piece's acquire taking the consume lock
+    and its last piece's release releasing the produce lock.
 
     Example:
     ```

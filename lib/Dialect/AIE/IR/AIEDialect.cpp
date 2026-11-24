@@ -1404,18 +1404,19 @@ LogicalResult ObjectFifoCoreEndpointOp::verify() {
   if (int64_t parts = getNumParts(); parts != 1) {
     auto [offset, size] = getExtent();
     MemRefType elemType = pool.getElemType();
-    if (parts < 1 || drains() || getCorePushAttr())
-      return emitOpError("takes `parts` only as a filler with no core_push, "
-                         "and at least one: parts = ")
+    if (parts < 1 || getCorePushAttr())
+      return emitOpError("takes `parts` only with no core_push, and at least "
+                         "one: parts = ")
              << parts;
     if (elemType.getRank() != 1 || !elemType.getLayout().isIdentity() ||
         elemType.getElementTypeBitWidth() % CHAR_BIT || size % parts)
-      return emitOpError("fills its run of ")
-             << size << " elements in " << parts
+      return emitOpError(drains() ? "drains" : "fills")
+             << " its run of " << size << " elements in " << parts
              << " pieces, which needs a rank-1 run of whole bytes that the "
                 "pieces divide";
     if (!getTargetModel(*this).hasProperty(AIETargetModel::UsesSemaphoreLocks))
-      return emitOpError("fills in pieces, which only counting locks hold");
+      return emitOpError(drains() ? "drains" : "fills")
+             << " in pieces, which only counting locks hold";
   }
 
   // The core sees one memref, so the segments it selects have to be a single
@@ -2510,14 +2511,17 @@ std::optional<StringRef> ObjectFifoCreateOp::dmaReason() {
     return "it repeats objects (`repeat_count`)";
   if (usesStream())
     return "an end is a Core stream port";
-  if (getConsumerElemType() && fillParts() == 1)
+  bool fillsInPieces = fillParts() > 1, drainsInPieces = drainParts() > 1;
+  if (getConsumerElemType() && !fillsInPieces && !drainsInPieces)
     return "its consumer takes a different element type";
-  // Locks count whole objects; a binary lock cannot wait out a filler's pieces.
-  if (fillParts() > 1 &&
+  // Locks count whole objects; a binary lock cannot wait out the pieces.
+  if ((fillsInPieces || drainsInPieces) &&
       !(*this)->getParentOfType<DeviceOp>().getTargetModel().hasProperty(
           AIETargetModel::UsesSemaphoreLocks))
-    return "its producer fills its consumer's objects in pieces, which only "
-           "counting locks hold";
+    return fillsInPieces ? "its producer fills its consumer's objects in "
+                           "pieces, which only counting locks hold"
+                         : "its consumer drains its producer's objects in "
+                           "pieces, which only counting locks hold";
   if (getConsumerTiles().size() > 1 && !getAllocate())
     return "it has more than one consumer";
   if (!getDimensionsToStream().empty())
@@ -2980,49 +2984,68 @@ int ObjectFifoCreateOp::sharedDepth() {
   if (!depths)
     return size();
   // The one pool holds what each end keeps, a spread end its acquires' share;
-  // a producer filling in pieces keeps its objects in the consumer's.
-  int64_t parts = fillParts();
-  int depth = (dmaDepth(std::nullopt) + parts - 1) / parts;
+  // an end taking pieces keeps its objects in the pool's, the whole ones.
+  int64_t fill = fillParts(), drain = drainParts();
+  int depth = (dmaDepth(std::nullopt) + fill - 1) / fill;
   for (unsigned consumer = 0, e = depths.size() - 1; consumer < e; ++consumer)
-    depth = std::max(depth, dmaDepth(consumer));
+    depth = std::max<int>(depth, (dmaDepth(consumer) + drain - 1) / drain);
   return depth;
 }
 
-int64_t ObjectFifoCreateOp::fillParts() {
-  std::optional<Type> consumer = getConsumerElemType();
-  if (!consumer || getRepeatCount() || getInitValues() || usesStream() ||
-      getConsumerTiles().size() != 1 || !getDimensionsToStream().empty())
+// How many of one end's objects make the other end's, where the larger is a
+// whole number of the smaller and the fifo may share it in place a piece at a
+// time: both plain rank-1 memrefs of one element type, one consumer, nothing
+// repeated, reshaped, initialized or streamed, and the core at the end taking
+// pieces taking one at a time. `consumerWhole` picks which end is the whole
+// one. 1 otherwise.
+static int64_t piecesPerObject(ObjectFifoCreateOp fifo, bool consumerWhole) {
+  std::optional<Type> consumer = fifo.getConsumerElemType();
+  if (!consumer || fifo.getRepeatCount() || fifo.getInitValues() ||
+      fifo.usesStream() || fifo.getConsumerTiles().size() != 1 ||
+      !fifo.getDimensionsToStream().empty())
     return 1;
-  for (BDDimLayoutArrayAttr dims : getDimensionsFromStreamPerConsumer())
+  for (BDDimLayoutArrayAttr dims : fifo.getDimensionsFromStreamPerConsumer())
     if (!dims.empty())
       return 1;
   auto produced = cast<MemRefType>(
-      cast<AIEObjectFifoType>(getElemType()).getElementType());
+      cast<AIEObjectFifoType>(fifo.getElemType()).getElementType());
   auto taken =
       cast<MemRefType>(cast<AIEObjectFifoType>(*consumer).getElementType());
   if (produced.getRank() != 1 || taken.getRank() != 1 ||
       !produced.getLayout().isIdentity() || !taken.getLayout().isIdentity() ||
       produced.getElementType() != taken.getElementType())
     return 1;
-  int64_t piece = produced.getNumElements(), whole = taken.getNumElements();
+  int64_t whole = (consumerWhole ? taken : produced).getNumElements();
+  int64_t piece = (consumerWhole ? produced : taken).getNumElements();
   if (whole <= piece || whole % piece)
     return 1;
-  // A piece is taken one at a time; a producer core taking several at once
-  // keeps the DMA, which the placers, the split and the lowering all ask here.
+  // A piece is taken one at a time; the core at the end taking pieces taking
+  // several at once keeps the DMA, which the placers, the split and the
+  // lowering all ask here.
+  ObjectFifoPort port =
+      consumerWhole ? ObjectFifoPort::Produce : ObjectFifoPort::Consume;
+  Value tile = consumerWhole ? Value(fifo.getProducerTile())
+                             : fifo.getConsumerTiles()[0];
   bool several = false;
-  for (Operation *user : getProducerTile().getUsers())
+  for (Operation *user : tile.getUsers())
     if (auto core = dyn_cast<CoreOp>(user))
       core.walk([&](Operation *op) {
         if (auto acquire = dyn_cast<ObjectFifoAcquireOp>(op))
-          several |= acquire.getObjectFifo() == *this &&
-                     acquire.getPort() == ObjectFifoPort::Produce &&
-                     acquire.acqNumber() > 1;
+          several |= acquire.getObjectFifo() == fifo &&
+                     acquire.getPort() == port && acquire.acqNumber() > 1;
         if (auto release = dyn_cast<ObjectFifoReleaseOp>(op))
-          several |= release.getObjectFifo() == *this &&
-                     release.getPort() == ObjectFifoPort::Produce &&
-                     release.relNumber() > 1;
+          several |= release.getObjectFifo() == fifo &&
+                     release.getPort() == port && release.relNumber() > 1;
       });
   return several ? 1 : whole / piece;
+}
+
+int64_t ObjectFifoCreateOp::fillParts() {
+  return piecesPerObject(*this, /*consumerWhole=*/true);
+}
+
+int64_t ObjectFifoCreateOp::drainParts() {
+  return piecesPerObject(*this, /*consumerWhole=*/false);
 }
 
 //===----------------------------------------------------------------------===//

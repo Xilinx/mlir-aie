@@ -410,7 +410,9 @@ memory module, an end reshapes the data, `repeat_count`, a link, and so on).
 A consumer taking a whole number of the producer's objects at once
 (`consumerElemType`) shares memory too: the pool holds the consumer's objects,
 which the producer's core endpoint fills in place a piece at a time (`parts`),
-the producer's depth counted in them.
+the producer's depth counted in them. The mirror, a consumer taking a piece of
+each of the producer's objects, drains them in place: the pool holds the
+producer's objects, and the consumer's core endpoint takes `parts`.
 
 Each end names what drives it, `prod_port` and one `cons_ports` entry per
 consumer. `#aie.end_port<DMA : 1>` pins that end's DMA endpoint to channel 1.
@@ -628,12 +630,13 @@ LLVM's SROA turns them into loop-carried buffer pointers. A pool with a single
 object hands that object out directly. AIE1 binary locks travel with their
 objects, so they are still selected by a rotating index.
 
-An endpoint filling objects in `parts` pieces counts the piece it is at. The
-acquire of an object's first piece takes the object's produce lock, unless the
-core holds that piece already, and the release of its last piece releases the
-consume lock and rotates the object, so locks count whole objects however
-many pieces fill one. The core reaches each piece through a `memref.view` of a
-byte alias of its object, at the piece's offset.
+An endpoint taking objects in `parts` pieces counts the piece it is at. The
+acquire of an object's first piece takes the lock a whole object's acquire
+does (a filler's produce lock, a drainer's consume lock), unless the core
+holds that piece already, and the release of its last piece releases the other
+and rotates the object, so locks count whole objects however many pieces make
+one. The core reaches each piece through a `memref.view` of a byte alias of its
+object, at the piece's offset.
 
 A release that generates DMA queue pushes can carry `assume_queue_space`:
 

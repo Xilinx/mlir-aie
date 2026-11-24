@@ -57,14 +57,14 @@ aie.device(xcve2302) {
 // -----
 
 // The fifo's consumer takes a different element type, which only the DMA can
-// convert.
+// convert (a rank-1 piece of the producer's object would be drained in place).
 // CHECK: cannot allocate a shared memory module to an objectfifo that moves by DMA: its consumer takes a different element type
 
 aie.device(xcve2302) {
    %tile12 = aie.tile(1, 2)
    %tile13 = aie.tile(1, 3)
 
-   aie.objectfifo @of_0 (%tile12, {%tile13}, 2 : i32) : !aie.objectfifo<memref<16xi32>> -> !aie.objectfifo<memref<8xi32>>
+   aie.objectfifo @of_0 (%tile12, {%tile13}, 2 : i32) : !aie.objectfifo<memref<16xi32>> -> !aie.objectfifo<memref<2x4xi32>>
    aie.objectfifo.allocate @of_0 (%tile13)
 }
 

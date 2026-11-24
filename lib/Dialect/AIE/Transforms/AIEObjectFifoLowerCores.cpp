@@ -138,6 +138,9 @@ struct LoweringContext {
   /// Per pool buffer and element offset, the buffer aliasing its run from
   /// there, which a core endpoint past the pool object's first element reads.
   DenseMap<std::pair<Operation *, int64_t>, Value> aliases{};
+  /// Per pool buffer, element offset and run, the byte buffer aliasing the run
+  /// an endpoint taking pieces reads.
+  DenseMap<std::tuple<Operation *, int64_t, int64_t>, Value> byteAliases{};
   /// Per-(core, endpoint) runtime bookkeeping: the rotating object index (which
   /// selects binary locks), the objects in rotation order, starting with the
   /// next one to acquire, and, where locks count, the number of objects
@@ -148,8 +151,8 @@ struct LoweringContext {
       objectSlots{};
   DenseMap<std::pair<Operation *, Operation *>, Value> soleObject{};
   DenseMap<std::pair<Operation *, Operation *>, memref::AllocaOp> heldCount{};
-  /// Where an endpoint fills each object in pieces (`parts`), the piece it
-  /// fills next, in [0, parts).
+  /// Where an endpoint takes each object in pieces (`parts`), the piece it
+  /// takes next, in [0, parts).
   DenseMap<std::pair<Operation *, Operation *>, memref::AllocaOp> partIndex{};
   /// The slot a core-pushed endpoint releases next, where the core pushes the
   /// descriptor of each object it releases.
@@ -262,7 +265,7 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
                             ValueRange{});
   }
 
-  /// Release the piece an endpoint filling objects in `parts` pieces holds:
+  /// Release the piece an endpoint taking objects in `parts` pieces holds:
   /// the last piece of an object releases the object, as a whole object's
   /// release does, and moves the rotation on.
   LogicalResult releasePiece(ObjectFifoReleaseOp releaseOp,
@@ -273,14 +276,15 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
     if (releaseOp.getSize() != 1) {
       releaseOp->emitOpError("releases ")
           << releaseOp.getSize()
-          << " objects of a fifo whose producer fills its consumer's objects "
-             "in pieces, one at a time";
+          << " objects of a fifo it "
+          << (endpoint.drains() ? "drains" : "fills")
+          << " in pieces, one at a time";
       ctx.sawError = true;
       return failure();
     }
     memref::AllocaOp part = ctx.partIndex.lookup(key);
     memref::AllocaOp held = ctx.heldCount.lookup(key);
-    assert(part && held && "piece and held counters exist for every filler "
+    assert(part && held && "piece and held counters exist for every endpoint "
                            "in pieces");
     Value at =
         memref::LoadOp::create(rewriter, loc, part.getResult(), ValueRange{});
@@ -485,7 +489,7 @@ struct LowerAcquire : OpRewritePattern<ObjectFifoAcquireOp> {
     return replaceWithObjects(acquireOp, key, rewriter);
   }
 
-  /// Acquire the next piece of an object an endpoint fills in pieces: the
+  /// Acquire the next piece of an object an endpoint takes in pieces: the
   /// first piece of each object waits for the object, as a whole object's
   /// acquire does, and a piece already held is not taken again. The core
   /// reaches the piece through a view of the object's bytes at its offset.
@@ -497,14 +501,15 @@ struct LowerAcquire : OpRewritePattern<ObjectFifoAcquireOp> {
     if (wanted != 1) {
       acquireOp->emitOpError("acquires ")
           << wanted
-          << " objects of a fifo whose producer fills its consumer's objects "
-             "in pieces, one at a time";
+          << " objects of a fifo it "
+          << (endpoint.drains() ? "drains" : "fills")
+          << " in pieces, one at a time";
       ctx.sawError = true;
       return failure();
     }
     memref::AllocaOp part = ctx.partIndex.lookup(key);
     memref::AllocaOp held = ctx.heldCount.lookup(key);
-    assert(part && held && "piece and held counters exist for every filler "
+    assert(part && held && "piece and held counters exist for every endpoint "
                            "in pieces");
     Value at =
         memref::LoadOp::create(rewriter, loc, part.getResult(), ValueRange{});
@@ -610,9 +615,9 @@ struct AIEObjectFifoLowerCoresPass
     MemRefType accessType = endpoint.getAccessType();
     auto [offset, size] = endpoint.getExtent();
     if (endpoint.getNumParts() > 1) {
-      // Filled in pieces at offsets known only as it runs: each object of
-      // the run is its bytes, a buffer aliasing it, which a view at a
-      // piece's byte offset reads (memref.view takes bytes).
+      // Taken in pieces at offsets known only as it runs: each object of the
+      // run is its bytes, a buffer aliasing it, which a view at a piece's
+      // byte offset reads (memref.view takes bytes).
       MemRefType elemType = pool.getElemType();
       int64_t width = elemType.getElementTypeBitWidth() / CHAR_BIT;
       auto bytesType = MemRefType::get(
@@ -622,20 +627,26 @@ struct AIEObjectFifoLowerCoresPass
       for (BufferLike like : pool.getBufferOps()) {
         auto base = dyn_cast<BufferOp>(like.getOperation());
         if (!base || !base.hasName()) {
-          endpoint.emitOpError("fills in pieces a pool buffer that is not a "
+          endpoint.emitOpError("takes in pieces a pool buffer that is not a "
                                "named aie.buffer, so no alias names its bytes");
           ctx.sawError = true;
           return;
         }
-        OpBuilder after(base);
-        after.setInsertionPointAfter(base);
-        auto made = BufferOp::create(
-            after, base.getLoc(), bytesType, base.getTile(),
-            after.getStringAttr(base.name().getValue() + "__bytes" +
-                                std::to_string(offset)));
-        made.setAliasOfAttr(FlatSymbolRefAttr::get(base.name()));
-        made.setAliasOffsetAttr(after.getI32IntegerAttr(offset * width));
-        buffers.push_back(made.getBuffer());
+        // A filler and a drainer of one pool may both take pieces of a run.
+        Value &alias = ctx.byteAliases[{base.getOperation(), offset, size}];
+        if (!alias) {
+          OpBuilder after(base);
+          after.setInsertionPointAfter(base);
+          auto made = BufferOp::create(
+              after, base.getLoc(), bytesType, base.getTile(),
+              after.getStringAttr(base.name().getValue() + "__bytes" +
+                                  std::to_string(offset) + "_" +
+                                  std::to_string(size)));
+          made.setAliasOfAttr(FlatSymbolRefAttr::get(base.name()));
+          made.setAliasOffsetAttr(after.getI32IntegerAttr(offset * width));
+          alias = made.getBuffer();
+        }
+        buffers.push_back(alias);
       }
     } else if (accessType != pool.getElemType() && offset != 0) {
       // A run past the first element is a buffer of its own, at the pool
