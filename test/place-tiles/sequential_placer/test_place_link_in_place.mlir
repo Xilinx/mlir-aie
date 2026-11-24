@@ -111,3 +111,61 @@ module @kept_elsewhere_takes_a_channel {
     aie.objectfifo.link [@mine, @theirs] -> [@joined]([0, 256] [])
   }
 }
+
+// -----
+
+// Kept on a neighbour the link's tile reaches, the objects still meet the link
+// in its pool there, as the split shares them: the joining core takes two
+// inputs and one output, as in @join_in_place.
+
+// CHECK-LABEL: module @kept_where_the_link_reaches
+// CHECK:         aie.objectfifo.link [@mine, @theirs] -> [@joined]
+// CHECK-NOT:     aie.logical_tile<CoreTile>
+module @kept_where_the_link_reaches {
+  aie.device(npu2) {
+    %shim0 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %shim1 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %shim2 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %joining = aie.logical_tile<CoreTile>(0, 2)
+    %other = aie.logical_tile<CoreTile>(0, 3)
+    aie.objectfifo @in0 (%shim0, {%joining}, 2 : i32) : !aie.objectfifo<memref<256xbf16>>
+    aie.objectfifo @in1 (%shim1, {%other}, 2 : i32) : !aie.objectfifo<memref<256xbf16>>
+    aie.objectfifo @out (%joining, {%shim2}, 2 : i32) : !aie.objectfifo<memref<512xbf16>>
+    aie.objectfifo @mine (%joining, {%joining}, 2 : i32) : !aie.objectfifo<memref<256xbf16>>
+    aie.objectfifo.allocate @mine(%other)
+    aie.objectfifo @theirs (%other, {%joining}, 2 : i32) : !aie.objectfifo<memref<256xbf16>>
+    aie.objectfifo @joined (%joining, {%joining}, 2 : i32) : !aie.objectfifo<memref<512xbf16>>
+    aie.objectfifo.allocate @joined(%joining)
+    aie.objectfifo.link [@mine, @theirs] -> [@joined]([0, 256] [])
+  }
+}
+
+// -----
+
+// The core and the link as two tile ops at one position, as IRON gives each
+// worker and each link its own: the core fills the distribute's input and
+// reads its first output in place, so its tile keeps both sending channels for
+// the far output and its own output to the shim.
+
+// CHECK-LABEL: module @two_tile_ops_at_one_position
+// CHECK:         aie.objectfifo.link [@src] -> [@near, @far]
+// CHECK-NOT:     aie.logical_tile<CoreTile>
+module @two_tile_ops_at_one_position {
+  aie.device(npu2_1col) {
+    %t = aie.logical_tile<CoreTile>(0, 2)
+    %link = aie.logical_tile<CoreTile>(0, 2)
+    %u = aie.logical_tile<CoreTile>(0, 4)
+    %s = aie.logical_tile<ShimNOCTile>(?, ?)
+    %s1 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %s2 = aie.logical_tile<ShimNOCTile>(?, ?)
+    aie.objectfifo @inputs(%s, {%t}, 2 : i32) : !aie.objectfifo<memref<32xi32>>
+    aie.objectfifo @outputs0(%t, {%s1}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @outputs1(%u, {%s2}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @src(%t, {%link}, 1 : i32) : !aie.objectfifo<memref<32xi32>>
+    aie.objectfifo.allocate @src(%link)
+    aie.objectfifo @near(%link, {%t}, 1 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo.allocate @near(%link)
+    aie.objectfifo @far(%link, {%u}, 1 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo.link [@src] -> [@near, @far]([] [0, 16])
+  }
+}

@@ -1191,9 +1191,22 @@ SequentialPlacer::buildChannelRequirements(
     // channel per dest ObjectFifo, except that a time link's turns share one,
     // and so do ends pinning one channel; their pins hold it there. A fifo
     // between the link and a core on the link's own tile, its objects kept
-    // there, meets it in the link's pool and takes none; kept elsewhere, it
-    // also takes the core's channel the other way, which the per-fifo loop
-    // leaves to a core peer.
+    // where the link's tile reaches, meets it in the link's pool and takes
+    // none; kept beyond, it also takes the core's channel the other way,
+    // which the per-fifo loop leaves to a core peer. The core's tile op may be
+    // another at the link's position (IRON gives each worker and link one).
+    auto positionOf = [](Operation *tile) -> std::optional<TileID> {
+      auto like = cast<TileLike>(tile);
+      std::optional<int> col = like.tryGetCol(), row = like.tryGetRow();
+      if (!col || !row)
+        return std::nullopt;
+      return TileID{*col, *row};
+    };
+    std::optional<TileID> linkAt = positionOf(linkTileOp);
+    auto atLink = [&](Value tile) {
+      return tile.getDefiningOp() == linkTileOp ||
+             (linkAt && positionOf(tile.getDefiningOp()) == linkAt);
+    };
     int numInputChannels = 0, numOutputChannels = 0;
     for (auto [sources, input] : {std::make_pair(linkOp.getFifoIns(), true),
                                   std::make_pair(linkOp.getFifoOuts(), false)})
@@ -1206,12 +1219,20 @@ SequentialPlacer::buildChannelRequirements(
           continue;
         }
         std::optional<ObjectFifoAllocateOp> alloc = fifo.getAllocate();
-        bool besideCore =
-            !fifo.dmaReason() && fifo.getConsumerTiles().size() == 1 &&
-            fifo.getProducerTile().getDefiningOp() == linkTileOp &&
-            fifo.getConsumerTiles()[0].getDefiningOp() == linkTileOp;
+        bool besideCore = !fifo.dmaReason() &&
+                          fifo.getConsumerTiles().size() == 1 &&
+                          atLink(fifo.getProducerTile()) &&
+                          atLink(fifo.getConsumerTiles()[0]);
+        // As the split shares it: where the delegate reaches the link's tile
+        // (ObjectFifoCreateOp::allocatedHome), the pool is the link's there.
+        std::optional<TileID> delegate =
+            alloc ? positionOf(alloc->getDelegateTile().getDefiningOp())
+                  : std::nullopt;
         if (besideCore && alloc &&
-            alloc->getDelegateTile().getDefiningOp() == linkTileOp)
+            (atLink(alloc->getDelegateTile()) ||
+             (delegate && linkAt &&
+              ObjectFifoCreateOp::allocatedHome(*targetModel, *linkAt, *linkAt,
+                                                *delegate, *linkAt))))
           continue;
         if (besideCore)
           ++(input ? numOutputChannels : numInputChannels);
