@@ -977,6 +977,22 @@ int64_t ObjectFifoPoolOp::getObjectSize() {
   return llvm::cast<MemRefType>(getElemType()).getNumElements();
 }
 
+// Whether two tile ops name one tile: the same op, or two placed at the same
+// coordinates (IRON gives each worker and link a tile op of its own).
+// Placement unifies logical tiles there into one aie.tile, but never merges
+// hand-written duplicate aie.tile ops, which these link lookups then still
+// match by position where checks keyed by the tile Value do not.
+static bool atOnePosition(Value a, Value b) {
+  if (a == b)
+    return true;
+  auto first = dyn_cast_or_null<TileLike>(a.getDefiningOp());
+  auto second = dyn_cast_or_null<TileLike>(b.getDefiningOp());
+  if (!first || !second)
+    return false;
+  std::optional<int> col = first.tryGetCol(), row = first.tryGetRow();
+  return col && row && col == second.tryGetCol() && row == second.tryGetRow();
+}
+
 bool ObjectFifoPoolOp::hasReaderSegments() {
   std::vector<ObjectFifoSegmentOp> segments = getSegmentOps();
   return segments.size() > 1 && segments.front().getOffset() == 0 &&
@@ -1301,9 +1317,12 @@ LogicalResult verifyEndpoint(Operation *op, ObjectFifoPoolOp pool,
              << name.getValue() << "' in pool '" << pool.getSymName() << "'";
     }
     // The endpoint's memref is one run of the object, and `dimensions` pairs
-    // with this list positionally.
-    if (static_cast<int64_t>(segment.getOffset()) <= previous &&
-        !pool.hasReaderSegments()) {
+    // with this list positionally. A reader's whole-object segment is any
+    // reader's; the pieces after them keep their order.
+    if (pool.hasReaderSegments() && segment.getOffset() == 0 &&
+        static_cast<int64_t>(segment.getSize()) == pool.getObjectSize())
+      continue;
+    if (static_cast<int64_t>(segment.getOffset()) <= previous) {
       return op->emitOpError("segments must be named in increasing offset "
                              "order");
     }
@@ -1397,11 +1416,15 @@ LogicalResult ObjectFifoCoreEndpointOp::verify() {
   }
 
   // The core sees one memref, so the segments it selects have to be a single
-  // run of the object, or, of readers' segments, each the whole object.
+  // run of the object: readers' whole-object segments each are, and the
+  // pieces after them must run on from one another.
   int64_t next = -1;
   bool readers = pool.hasReaderSegments();
   for (ObjectFifoSegmentOp segment : getSelectedSegments()) {
-    if (next >= 0 && segment.getOffset() != next && !readers) {
+    if (readers && segment.getOffset() == 0 &&
+        static_cast<int64_t>(segment.getSize()) == pool.getObjectSize())
+      continue;
+    if (next >= 0 && segment.getOffset() != next) {
       return emitOpError("a core endpoint's segments must be contiguous");
     }
     next = segment.getOffset() + segment.getSize();
@@ -2444,14 +2467,14 @@ bool ObjectFifoCreateOp::allocateFallsBackToDMA() {
 std::optional<unsigned> ObjectFifoCreateOp::linkedInPlace() {
   std::optional<ObjectFifoAllocateOp> alloc = getAllocate();
   if (getConsumerTiles().size() < 2 || !alloc ||
-      alloc->getDelegateTile() != getProducerTile() || dmaReason() ||
-      linkPoolMisfit() != LinkPoolMisfit::None)
+      !atOnePosition(alloc->getDelegateTile(), getProducerTile()) ||
+      dmaReason() || linkPoolMisfit() != LinkPoolMisfit::None)
     return std::nullopt;
   for (unsigned consumer = 0, e = getConsumerTiles().size(); consumer < e;
        ++consumer)
     if (ObjectFifoLinkOp link = getConsumerLink(consumer);
         link && link.isDistribute() && link.getPoolOwner() == *this &&
-        getConsumerTiles()[consumer] == getProducerTile() &&
+        atOnePosition(getConsumerTiles()[consumer], getProducerTile()) &&
         !link.getRepeatCount())
       return consumer;
   return std::nullopt;
@@ -2696,8 +2719,9 @@ ObjectFifoLinkOp ObjectFifoCreateOp::getProducerLink() {
   auto self = FlatSymbolRefAttr::get(getSymNameAttr());
   for (ObjectFifoLinkOp link :
        (*this)->getParentOfType<DeviceOp>().getOps<ObjectFifoLinkOp>())
-    if (llvm::is_contained(link.getFifoOuts(), self) &&
-        link.getOptionalSharedTile() == getProducerTile())
+    if (std::optional<Value> point = link.getOptionalSharedTile();
+        point && llvm::is_contained(link.getFifoOuts(), self) &&
+        atOnePosition(*point, getProducerTile()))
       return link;
   return {};
 }
@@ -2712,12 +2736,15 @@ std::optional<unsigned> ObjectFifoLinkOp::getInputEnd(ObjectFifoCreateOp in) {
 ObjectFifoLinkOp ObjectFifoCreateOp::getConsumerLink(unsigned consumer) {
   auto consumers = getConsumerTiles();
   Value tile = consumers[consumer];
-  size_t earlier = llvm::count(consumers.take_front(consumer), tile);
+  size_t earlier = llvm::count_if(consumers.take_front(consumer), [&](Value v) {
+    return atOnePosition(v, tile);
+  });
   auto self = FlatSymbolRefAttr::get(getSymNameAttr());
   for (ObjectFifoLinkOp link :
        (*this)->getParentOfType<DeviceOp>().getOps<ObjectFifoLinkOp>())
-    if (llvm::is_contained(link.getFifoIns(), self) &&
-        link.getOptionalSharedTile() == tile && earlier-- == 0)
+    if (std::optional<Value> point = link.getOptionalSharedTile();
+        point && llvm::is_contained(link.getFifoIns(), self) &&
+        atOnePosition(*point, tile) && earlier-- == 0)
       return link;
   return {};
 }
@@ -2747,8 +2774,11 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
     return walksWholeDepth(tileLike.isMemTile(), depth, maxLock);
   };
 
+  // Filled in place in its distribute's pool, the fifo's broadcast to its
+  // other consumers drains that pool.
   ObjectFifoLinkOp link =
-      drains ? getProducerLink() : getConsumerLink(*consumer);
+      drains ? (linkedAt ? getConsumerLink(*linkedAt) : getProducerLink())
+             : getConsumerLink(*consumer);
   DataLayout layout = DataLayout::closest(*this);
   auto objectBytes = [&](Type fifoType) -> int64_t {
     MemRefType type = cast<AIEObjectFifoType>(fifoType).getElementType();
@@ -2803,15 +2833,14 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
                            elements, element)
         .second;
   };
-  // Filled in place in its distribute's pool, the fifo broadcasts to its
-  // other consumers from a whole-object segment of that pool, one of several.
+  // The broadcast drains a whole-object segment of the distribute's pool,
+  // one of several.
   if (drains && linkedAt) {
-    ObjectFifoLinkOp distribute = getConsumerLink(*linkedAt);
-    int64_t depth = distribute.getPoolDepth(positions);
+    int64_t depth = link.getPoolDepth(positions);
     MemRefType object = cast<AIEObjectFifoType>(getElemType()).getElementType();
     return PlannedDmaEnd{
         depth * chain(object.getNumElements(), object.getElementType()),
-        distribute,
+        link,
         -1,
         depth,
         false,
@@ -3096,7 +3125,7 @@ LogicalResult ObjectFifoAllocateOp::verify() {
   // one only where its distribute reads it there (linkedInPlace).
   if (objFifo.getConsumerTiles().size() != 1 &&
       ((objFifo.getLink() && !objFifo.linkedInPlace()) ||
-       getDelegateTile() != objFifo.getProducerTile()))
+       !atOnePosition(getDelegateTile(), objFifo.getProducerTile())))
     return emitError("can only be used in 1-to-1 object FIFOs");
   // A linked fifo that shares memory keeps its objects in the link's one
   // pool, which a core fills or drains one pool object per acquire. Whether
@@ -3576,27 +3605,30 @@ std::optional<Value> ObjectFifoLinkOp::getOptionalSharedTile() {
 
   // An input read by several links meets each at its consumer end on that
   // link's tile, whichever of its ends that is.
+  auto readsAt = [](ObjectFifoCreateOp fifo, Value tile) {
+    return llvm::any_of(fifo.getConsumerTiles(), [&](Value consumer) {
+      return atOnePosition(consumer, tile);
+    });
+  };
+  Value tile = fifoOut[0].getProducerTile();
   if (isJoin()) {
-    Value tile = fifoOut[0].getProducerTile();
     for (auto in : fifoIn)
-      if (!llvm::is_contained(in.getConsumerTiles(), tile))
+      if (!readsAt(in, tile))
         return {};
     return {tile};
   }
 
   if (isDistribute()) {
-    Value tile = fifoOut[0].getProducerTile();
     for (auto out : fifoOut)
-      if (out.getProducerTile() != tile)
+      if (!atOnePosition(out.getProducerTile(), tile))
         return {};
-    if (!llvm::is_contained(fifoIn[0].getConsumerTiles(), tile))
+    if (!readsAt(fifoIn[0], tile))
       return {};
     return {tile};
   }
 
-  for (auto consumerIn : fifoIn[0].getConsumerTiles())
-    if (consumerIn == fifoOut[0].getProducerTile())
-      return {fifoOut[0].getProducerTile()};
+  if (readsAt(fifoIn[0], tile))
+    return {tile};
   return {};
 }
 
@@ -3667,17 +3699,24 @@ LinkPoolPlan ObjectFifoLinkOp::getPoolPlan() {
     std::optional<unsigned> index = getOwnerConsumerIndex();
     plan.depth = owner.dmaDepth(index);
   }
-  // Its other consumers drain segments of the pool the owner fills in place.
-  if (owner.linkedInPlace())
+  // Filled in place for its distribute (linkedInPlace), the owner's other
+  // consumers each drain a segment of the pool where they end up reaching it,
+  // and size it only then (depthAt); one reading through the broadcast keeps
+  // a pool of its own.
+  std::optional<unsigned> linkedAt = owner.linkedInPlace();
+  if (linkedAt && plan.linkTile)
     for (unsigned index = 0, e = owner.getConsumerTiles().size(); index < e;
          ++index)
-      plan.depth = std::max<int64_t>(plan.depth, owner.dmaDepth(index));
+      if (index != *linkedAt)
+        plan.sharers.push_back({owner.getProducerTile(),
+                                owner.getConsumerTiles()[index],
+                                owner.getAllocate()->getDelegateTile(),
+                                owner.dmaDepth(index)});
   // The owner's allocate puts both its ends in the pool; another
   // participant's puts there only its end off the link's tile, the one its
   // no-allocate twin keeps in a pool of its own (no core acquires on the
-  // link's tile).
-  // An end taking pieces counts its depth in them; the pool holds whole
-  // objects, as sharedDepth counts them.
+  // link's tile). An end taking pieces counts its depth in them; the pool
+  // holds whole objects, as sharedDepth counts them.
   std::vector<ObjectFifoCreateOp> ins = getInputObjectFifos();
   std::vector<ObjectFifoCreateOp> outs = getOutputObjectFifos();
   for (ObjectFifoCreateOp fifo : llvm::concat<ObjectFifoCreateOp>(ins, outs)) {
@@ -3686,7 +3725,8 @@ LinkPoolPlan ObjectFifoLinkOp::getPoolPlan() {
       continue;
     int64_t fill = fifo.fillParts(), drain = fifo.drainParts();
     int64_t produced = (fifo.dmaDepth(std::nullopt) + fill - 1) / fill;
-    int64_t consumed = (fifo.dmaDepth(0) + drain - 1) / drain;
+    unsigned end = fifo == owner && linkedAt ? *linkedAt : 0;
+    int64_t consumed = (fifo.dmaDepth(end) + drain - 1) / drain;
     if (fifo == owner)
       plan.depth = std::max<int64_t>({plan.depth, produced, consumed});
     else if (plan.linkTile && fifo.getConsumerTiles().size() == 1 &&

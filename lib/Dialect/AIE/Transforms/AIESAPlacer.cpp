@@ -2842,7 +2842,14 @@ void SAPlacer::buildFifoBufferInfo(DeviceOp device,
       if (llvm::any_of(link.getInputObjectFifos(), unsynchronized) ||
           llvm::any_of(link.getOutputObjectFifos(), unsynchronized))
         return 0;
-      return static_cast<int>(link.getPoolSegments().size());
+      // A pool its owner fills in place for a distribute (linkedInPlace)
+      // leads with a reader segment for each of the owner's other consumers
+      // at most: one each in place, one for the broadcast to the rest.
+      ObjectFifoCreateOp owner = link.getPoolOwner();
+      int readers = owner.linkedInPlace()
+                        ? static_cast<int>(owner.getConsumerTiles().size()) - 1
+                        : 0;
+      return static_cast<int>(link.getPoolSegments().size()) + readers;
     };
     for (const std::optional<PlannedDmaEnd> &plan : fb.consumerLinkPlans)
       fb.consumerLinkSegments.push_back(linkSegments(plan));
