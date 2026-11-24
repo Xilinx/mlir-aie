@@ -95,6 +95,28 @@ def test_a_mismatched_resident_is_refused():
         print(f"refused: {e}")
 
 
+# A configuration holds a Buffer no Worker or TileDma reaches, a resident's
+# placeholder keeping its bytes, at the tile it is placed on.
+# CHECK-LABEL: aie.device(npu2_1col) @holding
+# CHECK: %[[MEM:.*]] = aie.logical_tile<MemTile>(0, 1)
+# CHECK: aie.buffer(%[[MEM]]) {resident = @weights, sym_name = "kept"} : memref<64xi32>
+def test_a_configuration_holds_a_buffer_nothing_reaches():
+    weights = Resident(Weights, name="weights")
+    memtile = Tile(0, 1, tile_type=AIETileType.MemTile)
+    holding = Runtime(lambda: None, [], name="sequence")
+    held = DeviceConfiguration("holding", NPU2Col1(), runtimes=[holding])
+    held.add_buffer(Buffer(Weights, name="kept", tile=memtile, resident=weights))
+
+    def coordinator():
+        with held.configure():
+            holding.call()
+
+    entry = Runtime(coordinator, [])
+    main = DeviceConfiguration("main", NPU2Col1(), runtimes=[entry])
+    print(Program.compose([main, held], entry=entry).resolve_program())
+
+
 if __name__ == "__main__":
     test_resident_names_one_global()
     test_a_mismatched_resident_is_refused()
+    test_a_configuration_holds_a_buffer_nothing_reaches()

@@ -443,6 +443,8 @@ class Runtime(Declared, DeviceResources, Resolvable):
                 merged.add_flow(flow)
             for lock in runtime.locks:
                 merged.add_lock(lock)
+            for buffer in runtime.buffers:
+                merged.add_buffer(buffer)
             for tile_dma in runtime.tile_dmas:
                 merged.add_tile_dma(tile_dma)
             for parameter in runtime.scratchpad_parameters:
@@ -477,6 +479,8 @@ class Runtime(Declared, DeviceResources, Resolvable):
             configuration.add_flow(flow)
         for lock in self._locks:
             configuration.add_lock(lock)
+        for buffer in self._buffers:
+            configuration.add_buffer(buffer)
         for tile_dma in self._tile_dmas:
             configuration.add_tile_dma(tile_dma)
 
@@ -566,6 +570,17 @@ class Runtime(Declared, DeviceResources, Resolvable):
         super().add_lock(lock)
         if self._configuration is not None:
             self._configuration.add_lock(lock)
+
+    def add_buffer(self, buffer) -> None:
+        """Hold a placed [`Buffer`][aie.iron.Buffer] no Worker or TileDma reaches.
+
+        The configuration emits it at its tile whether or not anything reads
+        it, as a placeholder resident for data keeps its bytes from the
+        configuration's own allocation.
+        """
+        super().add_buffer(buffer)
+        if self._configuration is not None:
+            self._configuration.add_buffer(buffer)
 
     def add_tile_dma(self, tile_dma) -> None:
         """Register a TileDma; channels sharing a Tile are combined at resolution."""
