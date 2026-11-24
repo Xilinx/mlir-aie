@@ -442,6 +442,15 @@ struct LinkPoolPlan {
   int64_t depthAt(const AIETargetModel &target, TilePositions positions) const;
 };
 
+// One descriptor of the chain a DMA end moves a selected segment by
+// (ObjectFifoDmaEndpointOp::getSegmentChain): where in the segment it starts,
+// the elements it moves, and the dimensions it walks them by, if any.
+struct SegmentPiece {
+  int64_t offset;
+  int64_t size;
+  BDDimLayoutArrayAttr dimensions;
+};
+
 // The DMA end aie-objectfifo-split gives a fifo on one tile, known before
 // placement.
 struct PlannedDmaEnd {

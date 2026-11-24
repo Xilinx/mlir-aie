@@ -3512,14 +3512,15 @@ def AIE_ObjectFifoDmaEndpointOp
     /// through the objects, or one per turn of the unrolled chain of turns,
     /// each stepping over the others' objects.
     int64_t getNumDescriptors();
-    /// The elements each descriptor of selected segment `position`'s chain
-    /// moves, and how many it takes: one, unless the segment is past one
-    /// descriptor's length on this tile and `getUnchainedReason` gives none
-    /// (each piece then moves the next part of the object; the first takes
-    /// the object's lock and the last gives it back).
-    std::pair<int64_t, int64_t> getSegmentChain(size_t position);
+    /// The descriptors that move selected segment `position`, a chain where
+    /// one descriptor on this tile cannot and `getUnchainedReason` gives no
+    /// reason it must: a walk deeper than the tile's descriptor, one per
+    /// index of its outer dimensions; a linear segment past one descriptor's
+    /// length, in equal pieces. The first takes the object's lock and the
+    /// last gives it back.
+    llvm::SmallVector<SegmentPiece> getSegmentChain(size_t position);
     /// Why this end moves selected segment `position` in one descriptor
-    /// whatever its length, if it does.
+    /// whatever its length or walk, if it does.
     std::optional<llvm::StringRef> getUnchainedReason(size_t position);
     /// Whether this end drains a contiguous pool by a walk over its stream.
     bool walksStream();

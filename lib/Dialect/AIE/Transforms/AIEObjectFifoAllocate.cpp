@@ -1242,7 +1242,7 @@ struct AIEObjectFifoAllocatePass
                         ? chooseChannel(channels, endpoint, demand, adjacent)
                         : channels.getDMAChannelIndex(tile, dir, adjacent,
                                                       endpoint.getOperation());
-      if (channel >= 0 && dma && col && row && tile.isMemTile() &&
+      if (channel >= 0 && dma && col && row && !tile.isShimTile() &&
           bdRoom(tile, *col, *row, channel, demand) < dma.getNumBDs()) {
         channelFailure = endpoint;
         bdShortfall = true;

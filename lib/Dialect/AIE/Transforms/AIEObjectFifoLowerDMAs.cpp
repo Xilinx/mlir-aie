@@ -161,10 +161,6 @@ struct AIEObjectFifoLowerDMAsPass
     if (endpoint.getPoolOp().getContiguous())
       return contiguousDescriptors(endpoint, buffers.front(), drains);
     std::vector<ObjectFifoSegmentOp> segments = endpoint.getSelectedSegments();
-    SmallVector<BDDimLayoutArrayAttr> dimensions;
-    if (auto allDimensions = endpoint.getDimensions()) {
-      llvm::append_range(dimensions, *allDimensions);
-    }
     SmallVector<BDPadLayoutArrayAttr> padding;
     if (auto allPadding = endpoint.getPadDimensions()) {
       llvm::append_range(padding, *allPadding);
@@ -173,14 +169,13 @@ struct AIEObjectFifoLowerDMAsPass
     SmallVector<Descriptor> descriptors;
     for (auto [index, buffer] : llvm::enumerate(buffers)) {
       for (auto [position, segment] : llvm::enumerate(segments)) {
-        auto [piece, count] = endpoint.getSegmentChain(position);
-        for (int64_t k = 0; k < count; k++) {
+        SmallVector<SegmentPiece> pieces = endpoint.getSegmentChain(position);
+        for (auto [k, piece] : llvm::enumerate(pieces)) {
           Descriptor descriptor{
               buffer,
-              segment.getOffset() + k * piece,
-              std::min(piece, segment.getSize() - k * piece),
-              position < dimensions.size() ? dimensions[position]
-                                           : BDDimLayoutArrayAttr(),
+              segment.getOffset() + piece.offset,
+              piece.size,
+              piece.dimensions,
               position < padding.size() ? padding[position]
                                         : BDPadLayoutArrayAttr(),
               drains ? segment.getConsumeLockAttr()
@@ -189,7 +184,7 @@ struct AIEObjectFifoLowerDMAsPass
                      : segment.getConsumeLockAttr(),
               static_cast<int64_t>(index)};
           descriptor.acquires = k == 0;
-          descriptor.releases = k + 1 == count;
+          descriptor.releases = k + 1 == pieces.size();
           descriptors.push_back(descriptor);
         }
       }
