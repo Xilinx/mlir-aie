@@ -14,7 +14,10 @@
 #     each core's end keeping (max_acquire + 1).
 #   * A depth given on a handle (`prod(depth=)` / `cons(depth=)`) -> emit an
 #     ArrayAttr [prod_depth, *cons_depths], which the lowering takes as each
-#     end's pool exactly, equal ends included.
+#     end's pool exactly, equal ends included. An end given none emits 0,
+#     spread by its core's acquires as a single depth is; an end with no core
+#     (a runtime's or a link's), a depth of 1 and an out-of-order end keep
+#     the fifo's depth, which is what a single depth gives them.
 
 import numpy as np
 from aie.iron import ObjectFifo, Program, Runtime, Worker
@@ -66,9 +69,9 @@ def test_fifo_depth_stays_one_int():
 
 
 # CHECK-LABEL: // explicit cons
-# CHECK: aie.objectfifo @of_cons_given({{.*}}, [2 : i32, 2 : i32, 2 : i32]) : !aie.objectfifo<memref<16xi32>>
+# CHECK: aie.objectfifo @of_cons_given({{.*}}, [0 : i32, 0 : i32, 2 : i32]) : !aie.objectfifo<memref<16xi32>>
 def test_cons_depth_reaches_every_end():
-    """A cons(depth=2) given, equal to the default: the depths go per end."""
+    """A cons(depth=2) given, equal to the default: that end's pool, others spread."""
     of = ObjectFifo(tile_ty, name="of_cons_given")
     broadcast("explicit cons", of, 2)
 
@@ -86,7 +89,7 @@ def test_skip_connection_emits_array():
 
 
 # CHECK-LABEL: // forward
-# CHECK-DAG: aie.objectfifo @of_src({{.*}}, [2 : i32, 4 : i32]) : !aie.objectfifo<memref<16xi32>>
+# CHECK-DAG: aie.objectfifo @of_src({{.*}}, [0 : i32, 4 : i32]) : !aie.objectfifo<memref<16xi32>>
 # CHECK-DAG: aie.objectfifo @of_inherits({{.*}}, 4 : i32) : !aie.objectfifo<memref<16xi32>>
 # CHECK-DAG: aie.objectfifo @of_src2({{.*}}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
 # CHECK-DAG: aie.objectfifo @of_fwd_given({{.*}}, 3 : i32) : !aie.objectfifo<memref<16xi32>>
@@ -111,9 +114,29 @@ def test_forward_depth_stays_one_int():
     print(Program(NPU1Col1(), rt, workers=workers).resolve_program())
 
 
+# CHECK-LABEL: // runtime end
+# CHECK: aie.objectfifo @of_from_host({{.*}}, [4 : i32, 2 : i32, 0 : i32]) : !aie.objectfifo<memref<16xi32>>
+def test_an_end_with_no_core_keeps_the_fifo_depth():
+    """The runtime's end has no core to spread by: it keeps the fifo's 4."""
+    of = ObjectFifo(tile_ty, depth=4, name="of_from_host")
+    workers = [
+        Worker(consume, fn_args=[of.cons(depth=2)], tile=Tile(0, 2)),
+        Worker(consume, fn_args=[of.cons()], tile=Tile(0, 3)),
+    ]
+    data_ty = np.ndarray[(64,), np.dtype[np.int32]]
+
+    def sequence(data, host_end):
+        host_end.fill(data)
+
+    rt = Runtime(sequence, [data_ty, of.prod()])
+    print("// runtime end")
+    print(Program(NPU1Col1(), rt, workers=workers).resolve_program())
+
+
 if __name__ == "__main__":
     test_default_depth_stays_one_int()
     test_fifo_depth_stays_one_int()
     test_cons_depth_reaches_every_end()
     test_skip_connection_emits_array()
     test_forward_depth_stays_one_int()
+    test_an_end_with_no_core_keeps_the_fifo_depth()

@@ -341,7 +341,11 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         exists, a new reference to this handle will be returned.
 
         Args:
-            depth (int | None, optional): The depth of the buffers at the endpoint corresponding to the producer handle. Given, it is that end's pool exactly; otherwise the end takes the ObjectFifo's depth, which the lowering spreads by what each end's core acquires. Defaults to None.
+            depth (int | None, optional): The depth of the buffers at the endpoint corresponding to the producer handle.
+                Given, it is that end's pool exactly, and every end not given one
+                is spread by its core's acquires (a per-end 0). Otherwise the end
+                takes the ObjectFifo's depth, which the lowering spreads over the
+                ends by their acquires. Defaults to None.
             port (Port | None, optional): What drives the producer end:
                 ``Port.dma(1)`` pins DMA channel 1, and ``Port.stream(0)`` wires it to
                 the core's stream port 0. Defaults to None (a DMA channel allocation picks).
@@ -391,7 +395,11 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         consumer handle every time it is called.
 
         Args:
-            depth (int | None, optional): The depth of the buffers at the endpoint corresponding to this consumer handle. Given, it is that end's pool exactly; otherwise the end takes the ObjectFifo's depth, which the lowering spreads by what each end's core acquires. Defaults to None.
+            depth (int | None, optional): The depth of the buffers at the endpoint corresponding to this consumer handle.
+                Given, it is that end's pool exactly, and every end not given one
+                is spread by its core's acquires (a per-end 0). Otherwise the end
+                takes the ObjectFifo's depth, which the lowering spreads over the
+                ends by their acquires. Defaults to None.
             from_stream (TensorAccessPattern | None, optional): How this consumer's DMA writes
                 the stream into its object (see ``from_stream_per_cons``). Defaults to None.
             port (Port | None, optional): What drives this consumer end:
@@ -462,11 +470,26 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 "Cannot return depths since no cons ObjectFifoHandles are created."
             )
         handles = [self._prod, *self._cons]
-        depths = [handle.depth for handle in handles]
-        # A depth a handle is given is its end's pool; one depth is spread by the lowering.
-        if len(set(depths)) == 1 and not any(h._depth_given for h in handles):
-            return depths[0]
-        return depths
+        if not any(handle._depth_given for handle in handles):
+            return self._prod.depth
+        # A depth a handle is given is its end's pool. Another end takes 0,
+        # spread by its core's acquires as a single depth is; an end with no
+        # core to spread by, an out-of-order end and a depth of 1 keep the
+        # fifo's depth, which is what a single depth gives them.
+        out_of_order = self._transport is not None and self._transport.out_of_order
+        return [
+            (
+                0
+                if not handle._depth_given
+                and not out_of_order
+                and handle.depth > 1
+                and handle.endpoint is not None
+                and handle.endpoint.tile is not None
+                and handle.endpoint.tile.tile_type == AIETileType.CoreTile
+                else handle.depth
+            )
+            for handle in handles
+        ]
 
     def _get_endpoint(self, is_prod: bool) -> list[ObjectFifoEndpoint]:
         if is_prod:
