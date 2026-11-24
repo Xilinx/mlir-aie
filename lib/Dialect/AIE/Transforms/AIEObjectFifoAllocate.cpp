@@ -560,8 +560,7 @@ struct AIEObjectFifoAllocatePass
       return;
     StringRef base = pool.getBaseName();
     int depth = pool.getDepth();
-    auto initValues = pool.getInitValues();
-    int filled = initValues ? initValues->size() : 0;
+    int filled = pool.initialObjects();
     int repeat = pool.getRepeatCount().value_or(1);
 
     if (!semaphoreLocks) {

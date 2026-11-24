@@ -2744,6 +2744,19 @@ def AIE_ObjectFifoCreateOp
     their producer ports to the same DMA channel on the same core tile,
     `--aie-objectfifo-split` selects `push_queue` for all of them. Shared shim
     channels continue to use runtime submission.
+
+    `resident` names a module-level `memref.global` whose data an earlier
+    configuration left in the device's buffer resident for it on the
+    producer's tile. That buffer is the producer's one object, which starts
+    full, as an initialized one does, and nothing writes: without a producer,
+    the sending DMA sends it again whenever a receiver has room.
+
+    ```
+      memref.global "private" @weights : memref<256xi32>
+      %w = aie.buffer(%mem) {resident = @weights} : memref<256xi32>
+      aie.objectfifo @wts (%mem, { %core }, 1 : i32) {resident = @weights}
+          : !aie.objectfifo<memref<256xi32>>
+    ```
   }];
 
   let arguments = (ins SymbolNameAttr:$sym_name, Index:$producerTile,
@@ -2776,7 +2789,8 @@ def AIE_ObjectFifoCreateOp
       // Lowered onto the memtile MM2S channel; see aie.dma_start's pad_value.
       DefaultValuedOptionalAttr<AIEI32Attr, "0">:$padValue,
       OptionalAttr<AIEI32Attr>:$iter_count,
-      OptionalAttr<ObjectFifoReleaseAttr>:$release_strategy);
+      OptionalAttr<ObjectFifoReleaseAttr>:$release_strategy,
+      OptionalAttr<FlatSymbolRefAttr>:$resident);
 
   let assemblyFormat = [{
     $sym_name
@@ -2795,6 +2809,10 @@ def AIE_ObjectFifoCreateOp
   let hasVerifier = 1;
 
   let extraClassDeclaration = [{
+    /// Objects the producer's pool holds before anything fills it: its
+    /// initial values, or its resident one.
+    int initialObjects();
+
     int size(int index = 0) {
       if (llvm::isa<mlir::ArrayAttr>(getElemNumber()))
         return llvm::dyn_cast<mlir::IntegerAttr>(
@@ -3238,7 +3256,10 @@ def AIE_ObjectFifoPoolOp
       UnitAttr:$contiguous,
       // On a contiguous pool, `[before, after]` objects of zeros around the
       // `depth` objects in its buffer, which no endpoint fills.
-      OptionalAttr<DenseI32ArrayAttr>:$zeroObjects);
+      OptionalAttr<DenseI32ArrayAttr>:$zeroObjects,
+      // The memref.global whose resident data `buffers` already hold, so the
+      // pool starts full without initial values.
+      OptionalAttr<FlatSymbolRefAttr>:$resident);
 
   let regions = (region SizedRegion<1>:$segments);
 
@@ -3263,6 +3284,10 @@ def AIE_ObjectFifoPoolOp
     /// Objects each buffer holds: one, or on a contiguous pool `depth` and
     /// its zero objects.
     int64_t getObjectsPerBuffer();
+
+    /// Objects the pool holds before any endpoint fills it: its initial
+    /// values, or all of them when its buffers hold resident data.
+    int initialObjects();
 
     /// One entry per way the object is divided, in increasing offset order.
     std::vector<ObjectFifoSegmentOp> getSegmentOps();

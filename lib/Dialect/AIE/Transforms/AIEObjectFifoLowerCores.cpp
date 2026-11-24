@@ -527,11 +527,11 @@ struct AIEObjectFifoLowerCoresPass
     // written at the first object they leave empty.
     auto firstObject = [](ObjectFifoCoreEndpointOp endpoint) -> int64_t {
       ObjectFifoPoolOp pool = endpoint.getPoolOp();
-      auto initValues = pool.getInitValues();
-      if (endpoint.drains() || !initValues || pool.getDepth() <= 0) {
+      int filled = pool.initialObjects();
+      if (endpoint.drains() || !filled || pool.getDepth() <= 0) {
         return 0;
       }
-      return static_cast<int64_t>(initValues->size()) % pool.getDepth();
+      return static_cast<int64_t>(filled) % pool.getDepth();
     };
 
     auto record = [&](DenseMap<std::pair<Operation *, Operation *>,

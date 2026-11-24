@@ -881,6 +881,35 @@ LogicalResult ObjectFifoCreateOp::verify() {
       return failure();
   }
 
+  if (FlatSymbolRefAttr resident = getResidentAttr()) {
+    if (getInitValues())
+      return emitError("`resident` and `init_values` both fill the "
+                       "producer's objects");
+    if (producerTile.isShimTile())
+      return emitError("`resident` unavailable for shim tiles");
+    if (size() != 1)
+      return emitError("a resident fifo's producer keeps one object");
+    auto module = (*this)->getParentOfType<mlir::ModuleOp>();
+    auto global = dyn_cast_or_null<memref::GlobalOp>(
+        module ? SymbolTable::lookupSymbolIn(module, resident.getValue())
+               : nullptr);
+    if (!global)
+      return emitError("`resident` names no memref.global ")
+             << resident << " at module scope";
+    if (global.getType() !=
+        cast<AIEObjectFifoType>(getElemType()).getElementType())
+      return emitError("`resident` ")
+             << resident << "'s type " << global.getType()
+             << " does not match the fifo's objects";
+    auto device = (*this)->getParentOfType<DeviceOp>();
+    if (device && llvm::none_of(device.getOps<BufferOp>(), [&](BufferOp b) {
+          return b.getResidentAttr() == resident &&
+                 b.getTile() == getProducerTile();
+        }))
+      return emitError("`resident` needs a buffer resident for ")
+             << resident << " on the producer's tile";
+  }
+
   if (auto iterCountAttr = getIterCount()) {
     int iterCount = *iterCountAttr;
     if (iterCount < 1 || iterCount > 256)
@@ -957,6 +986,20 @@ bool ObjectFifoPoolOp::hasReaderSegments() {
          });
 }
 
+int ObjectFifoPoolOp::initialObjects() {
+  if (getResident())
+    return getDepth();
+  std::optional<ArrayAttr> values = getInitValues();
+  return values ? values->size() : 0;
+}
+
+int ObjectFifoCreateOp::initialObjects() {
+  if (getResident())
+    return size();
+  std::optional<ArrayAttr> values = getInitValues();
+  return values ? values->size() : 0;
+}
+
 int64_t ObjectFifoPoolOp::getObjectsPerBuffer() {
   if (!getContiguous())
     return 1;
@@ -998,6 +1041,10 @@ LogicalResult ObjectFifoPoolOp::verify() {
       return emitOpError("expects 'depth' buffers");
     }
   }
+
+  if (getResident() && (getInitValues() || !getBuffers()))
+    return emitOpError("a resident pool holds the buffers it names, with no "
+                       "'init_values'");
 
   if (auto initValues = getInitValues()) {
     if (static_cast<int64_t>(initValues->size()) > getDepth()) {
@@ -1253,7 +1300,7 @@ LogicalResult ObjectFifoCoreEndpointOp::verify() {
   if (auto push = getCorePushAttr()) {
     if (drains())
       return emitOpError("core_push requires a filling core endpoint");
-    if (auto values = pool.getInitValues(); values && !values->empty())
+    if (pool.initialObjects())
       return emitOpError("core_push does not support initialized objects");
     if (push.getBdTags().size() != static_cast<size_t>(pool.getDepth()))
       return emitOpError("core_push requires one BD tag per pool buffer");
@@ -1472,7 +1519,7 @@ LogicalResult ObjectFifoDmaEndpointOp::verify() {
         getTargetModel(*this).getDmaTaskQueueDepth() == 0)
       return emitOpError("push_queue requires a sending DMA on a core tile "
                          "with core-issued task support");
-    if (auto values = pool.getInitValues(); values && !values->empty())
+    if (pool.initialObjects())
       return emitOpError("push_queue does not support initialized objects");
     if (getRepeat() - 1 > getTargetModel(*this).getMaxRepeatCount())
       return emitOpError(
@@ -2327,7 +2374,7 @@ ObjectFifoCreateOp::placedDmaReason(AIETargetModel::SharedMemory &shared) {
 }
 
 std::optional<StringRef> ObjectFifoCreateOp::pushQueueRefusal() {
-  if (auto values = getInitValues(); values && !values->empty())
+  if (initialObjects())
     return StringRef("push_queue does not support initialized objects");
   auto tile = cast<TileLike>(getProducerTile().getDefiningOp());
   auto device = (*this)->getParentOfType<DeviceOp>();
@@ -2388,7 +2435,7 @@ bool ObjectFifoCreateOp::sharesSendChannel() {
 int ObjectFifoCreateOp::dmaDepth(std::optional<unsigned> consumer) {
   if (consumer ? streamsToConsumer(*consumer) : streamsFromProducer())
     return 0;
-  if (!consumer && getInitValues())
+  if (!consumer && initialObjects())
     return size();
   bool perEnd = isa<ArrayAttr>(getElemNumber());
   int given = size(perEnd && consumer ? *consumer + 1 : 0);

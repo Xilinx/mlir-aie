@@ -2787,8 +2787,7 @@ void SAPlacer::buildFifoBufferInfo(DeviceOp device,
     fb.linkSharedProd =
         link && llvm::is_contained(link->getOutputObjectFifos(), ofOp);
     fb.unsynchronized = ofOp.getDisableSynchronization();
-    if (auto init = ofOp.getInitValues())
-      fb.initObjects = init->size();
+    fb.initObjects = ofOp.initialObjects();
     fb.rearmed = poolLocks.rearms().contains(ofOp.getSymName());
     fb.producerCore = hasCoreAccess(device, ofOp.getProducerTile(), ofOp,
                                     ObjectFifoPort::Produce);

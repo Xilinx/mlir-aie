@@ -79,8 +79,27 @@ struct AIEObjectFifoSplitPass
         disableSynchronization || from.getDisableSynchronization(),
         builder.getStringAttr(from.name().getValue()),
         holdsInitialContents ? from.getInitValuesAttr() : ArrayAttr(),
-        /*contiguous=*/false, /*zeroObjects=*/nullptr);
+        /*contiguous=*/false, /*zeroObjects=*/nullptr, /*resident=*/nullptr);
     createSegments(pool, loc, extents);
+    if (FlatSymbolRefAttr resident = from.getResidentAttr();
+        resident && holdsInitialContents) {
+      auto held = llvm::find_if(device.getOps<BufferOp>(), [&](BufferOp b) {
+        return b.getResidentAttr() == resident && b.getTile() == tile;
+      });
+      if (held == device.getOps<BufferOp>().end()) {
+        from.emitError("its producer's pool is not on the tile of the buffer "
+                       "resident for ")
+            << resident;
+        signalPassFailure();
+        return pool;
+      }
+      BufferOp buffer = *held;
+      if (!buffer.hasName())
+        buffer.setSymNameAttr(builder.getStringAttr(name + "__resident"));
+      pool.setBuffersAttr(builder.getArrayAttr(
+          {FlatSymbolRefAttr::get(buffer.getSymNameAttr())}));
+      pool.setResidentAttr(resident);
+    }
     return pool;
   }
 
@@ -195,7 +214,7 @@ struct AIEObjectFifoSplitPass
         fifo.getDisableSynchronization(),
         builder.getStringAttr(fifo.name().getValue()),
         /*initValues=*/ArrayAttr(), /*contiguous=*/false,
-        /*zeroObjects=*/nullptr);
+        /*zeroObjects=*/nullptr, /*resident=*/nullptr);
     createSegments(pool, fifo.getLoc(), {{0, elemType.getNumElements()}});
     return PoolRef{pool, {0}};
   }

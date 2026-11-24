@@ -553,7 +553,7 @@ struct AIEObjectFifoVerifyPass
       if (segment.drainers.empty() && !hostDrains && !manualDrain) {
         return pool.emitOpError("segment ") << index << " has no drainer";
       }
-      if (segment.fillers.empty() && !pool.getInitValues() && !hostFills &&
+      if (segment.fillers.empty() && !pool.initialObjects() && !hostFills &&
           !manualFill) {
         return pool.emitOpError("segment ") << index << " has no filler";
       }
@@ -849,7 +849,7 @@ struct AIEObjectFifoVerifyPass
       }
 
       if (!acquired.contains(name) || uncounted.contains(name) ||
-          dma.getSegments() || pool.getInitValues() ||
+          dma.getSegments() || pool.initialObjects() ||
           dma.drains() == endpoint.drains() || !poolLocks->needsLocks(pool)) {
         continue;
       }
@@ -994,7 +994,7 @@ struct AIEObjectFifoVerifyPass
 
     for (auto endpoint : device.getOps<ObjectFifoCoreEndpointOp>()) {
       ObjectFifoPoolOp pool = endpoint.getPoolOp();
-      if (!pool || pool.getInitValues() || endpoint.getSegments() ||
+      if (!pool || pool.initialObjects() || endpoint.getSegments() ||
           !poolLocks->needsLocks(pool))
         continue;
       Operation *keepsMoving = nullptr;
@@ -1169,7 +1169,7 @@ struct AIEObjectFifoVerifyPass
 
     for (auto endpoint : device.getOps<ObjectFifoCoreEndpointOp>()) {
       ObjectFifoPoolOp pool = endpoint.getPoolOp();
-      if (!pool || pool.getInitValues() || endpoint.getSegments() ||
+      if (!pool || pool.initialObjects() || endpoint.getSegments() ||
           !poolLocks->needsLocks(pool))
         continue;
       ObjectFifoDmaEndpointOp dma;
@@ -1320,7 +1320,7 @@ struct AIEObjectFifoVerifyPass
       if (!fill || fill.drains() || !passesOn(fill))
         continue;
       ObjectFifoPoolOp pool = fill.getPoolOp();
-      if (!pool || pool.getInitValues() || pool.getContiguous() ||
+      if (!pool || pool.initialObjects() || pool.getContiguous() ||
           !poolLocks->needsLocks(pool) || onPath.contains(pool))
         continue;
       auto it = actors.find(pool);
@@ -1464,7 +1464,7 @@ struct AIEObjectFifoVerifyPass
           ObjectFifoPoolOp pool = producer.getPoolOp();
           if (producer.drains() || producer.getSegments() ||
               producer.getTile() != consumer.getTile() || !pool ||
-              pool.getInitValues() || !poolLocks->needsLocks(pool))
+              pool.initialObjects() || !poolLocks->needsLocks(pool))
             continue;
           auto it = actors.find(pool);
           if (it == actors.end() || it->second.size() != 1 ||
