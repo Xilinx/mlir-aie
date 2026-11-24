@@ -2892,6 +2892,22 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
       llvm::any_of(link.getOutputObjectFifos(), [](ObjectFifoCreateOp out) {
         return !out.getDimensionsToStream().empty();
       });
+  // A fill whose walk takes a chain keeps the pool from being walked whole
+  // (ObjectFifoPoolOp::canWalkWhole), whichever end this is.
+  int64_t poolElements = link.getLinkedElemType(link.getPoolOwner())
+                             .getElementType()
+                             .getNumElements();
+  bool fillChains =
+      llvm::any_of(link.getInputObjectFifos(), [&](ObjectFifoCreateOp in) {
+        std::optional<unsigned> end = link.getInputEnd(in);
+        if (!end)
+          return false;
+        ArrayRef<BDDimLayoutAttr> dims =
+            in.getDimensionsFromStreamPerConsumer()[*end].getValue();
+        return !dims.empty() &&
+               needsChain(device.getTargetModel(), tileLike.getTileType(), dims,
+                          element, poolElements);
+      });
   // A merge's one fill end is made for its first output.
   bool linkOrdered =
       llvm::all_of(
@@ -2906,7 +2922,8 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
                        depth,
                        walkable(depth) && segments == 1 && perObject == 1 &&
                            !link.getRepeatCount() && !link.walksStream() &&
-                           !link.isDispatch() && !drainLaysOut && linkOrdered,
+                           !link.isDispatch() && !drainLaysOut &&
+                           !fillChains && linkOrdered,
                        objectBytes(link.getLinkedElemType(link.getPoolOwner())),
                        contiguousObjects,
                        channel};
