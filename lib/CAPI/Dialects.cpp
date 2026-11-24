@@ -5,16 +5,22 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <utility>
 
 #include "aie-c/Dialects.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIE/Transforms/AIEChannelTurns.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecDialect.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 #include "aie/Dialect/XLLVM/XLLVMDialect.h"
 
+#include "mlir/CAPI/IR.h"
 #include "mlir/CAPI/Registration.h"
+#include "mlir/CAPI/Support.h"
 
 MLIR_DEFINE_CAPI_DIALECT_REGISTRATION(AIE, aie, xilinx::AIE::AIEDialect)
 MLIR_DEFINE_CAPI_DIALECT_REGISTRATION(AIEX, aiex, xilinx::AIEX::AIEXDialect)
@@ -92,6 +98,34 @@ bool aieTileLikeIsShimPLTile(MlirOperation op) {
 bool aieTileLikeIsShimNOCorPLTile(MlirOperation op) {
   auto tileLike = llvm::dyn_cast<xilinx::AIE::TileLike>(unwrap(op));
   return tileLike && tileLike.isShimNOCorPLTile();
+}
+
+//===---------------------------------------------------------------------===//
+// Channel turns
+//===---------------------------------------------------------------------===//
+
+bool aieObjectFifoCanTakeTurns(MlirOperation op) {
+  return llvm::cast<xilinx::AIE::ObjectFifoCreateOp>(unwrap(op)).canTakeTurns();
+}
+
+MlirStringRef aieCoreTurnsRefusal(MlirOperation core,
+                                  const MlirStringRef *names, intptr_t numNames,
+                                  bool coreDrains, const int64_t *depths) {
+  auto coreOp = llvm::cast<xilinx::AIE::CoreOp>(unwrap(core));
+  llvm::SmallVector<mlir::StringAttr> attrs;
+  for (intptr_t i = 0; i < numNames; ++i)
+    attrs.push_back(
+        mlir::StringAttr::get(coreOp->getContext(), unwrap(names[i])));
+  std::string reason;
+  xilinx::AIE::CoreTurns turns;
+  if (mlir::succeeded(turns.read(coreOp, attrs, coreDrains, reason)) &&
+      !turns.keepsUp(llvm::ArrayRef<int64_t>(depths, numNames)))
+    reason = "a channel serving them in turns stalls the core at these depths";
+  if (reason.empty())
+    return mlirStringRefCreate(nullptr, 0);
+  char *data = static_cast<char *>(malloc(reason.size()));
+  memcpy(data, reason.data(), reason.size());
+  return mlirStringRefCreate(data, reason.size());
 }
 
 //===---------------------------------------------------------------------===//

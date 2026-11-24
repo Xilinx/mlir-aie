@@ -57,6 +57,24 @@ MLIR_CAPI_EXPORTED bool aieTileLikeIsShimPLTile(MlirOperation op);
 MLIR_CAPI_EXPORTED bool aieTileLikeIsShimNOCorPLTile(MlirOperation op);
 
 //===---------------------------------------------------------------------===//
+// Channel turns
+//===---------------------------------------------------------------------===//
+
+/// Whether `op`, which must be an aie.objectfifo, may take turns with others
+/// on one DMA channel (`ObjectFifoCreateOp::canTakeTurns`).
+MLIR_CAPI_EXPORTED bool aieObjectFifoCanTakeTurns(MlirOperation op);
+
+/// Why one DMA channel of `core`, which must be an aie.core, cannot serve the
+/// objectFIFOs `names` in turns through pools of `depths`, as the placer asks
+/// (`CoreTurns::read`, then `CoreTurns::keepsUp`); empty where it can. The
+/// core drains them (`coreDrains`) or fills them. The caller frees the data.
+MLIR_CAPI_EXPORTED MlirStringRef aieCoreTurnsRefusal(MlirOperation core,
+                                                    const MlirStringRef *names,
+                                                    intptr_t numNames,
+                                                    bool coreDrains,
+                                                    const int64_t *depths);
+
+//===---------------------------------------------------------------------===//
 // TraceBufferAttr / TraceSliceAttr
 //===---------------------------------------------------------------------===//
 
