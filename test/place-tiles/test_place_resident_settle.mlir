@@ -111,3 +111,24 @@ module @named_above {
     }
   }
 }
+
+// -----
+
+// A resident named low on the tile, just above the core's stack, leaves the
+// room above it to one given none, which takes the highest free run there
+// rather than the stack's bytes below it.
+// CHECK-LABEL: module @named_low
+// CHECK-DAG: aie.buffer(%{{.*}}) {address = 65472 : i32, resident = @free, sym_name = "settled"}
+// CHECK-DAG: aie.buffer(%{{.*}}) {address = 1024 : i32, resident = @pinned, sym_name = "named"}
+module @named_low {
+  memref.global "private" @free : memref<16xi32>
+  memref.global "private" @pinned : memref<256xi32>
+  aie.device(npu2) {
+    %t = aie.logical_tile<CoreTile>(3, 4)
+    %free = aie.buffer(%t) {sym_name = "settled", resident = @free} : memref<16xi32>
+    %pinned = aie.buffer(%t) {sym_name = "named", address = 1024 : i32, resident = @pinned} : memref<256xi32>
+    aie.core(%t) {
+      aie.end
+    }
+  }
+}

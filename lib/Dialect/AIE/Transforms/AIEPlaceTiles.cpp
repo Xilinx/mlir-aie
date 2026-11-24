@@ -203,15 +203,16 @@ struct AIEPlaceTilesPass
   // else the highest free one on the tile. Every other device with that tile
   // holds the same bytes, unused, so no allocation of its own lands on them.
   LogicalResult settleResidents(ArrayRef<DeviceOp> devices) {
-    // A resident given no address settles below every resident on its tile
-    // that names one, wherever that one sits.
-    DenseMap<TileID, int64_t> floors;
+    // A resident given no address takes the highest free run on its tile
+    // that no other resident holds, those naming an address included,
+    // wherever they sit.
+    DenseMap<TileID, SmallVector<std::pair<int64_t, int64_t>>> held;
     for (auto &[global, buffers] : holders)
       for (BufferOp holder : buffers)
         if (std::optional<int> own = holder.getAddress()) {
-          TileID at = residents.lookup(global).second;
-          auto [floor, fresh] = floors.try_emplace(at, *own);
-          floor->second = std::min<int64_t>(floor->second, *own);
+          held[residents.lookup(global).second].push_back(
+              {*own, *own + holder.getAllocationSize()});
+          break;
         }
     for (auto &[global, buffers] : holders) {
       auto [first, at] = residents.lookup(global);
@@ -244,17 +245,24 @@ struct AIEPlaceTilesPass
         int64_t top = target.isMemTile(at.col, at.row)
                           ? target.getMemTileSize()
                           : target.getLocalMemorySize();
-        auto [floor, fresh] = floors.try_emplace(at, top);
         // Aligned for a core's widest vector access, which any DMA satisfies.
-        address = llvm::alignDown(
-            floor->second - bytes,
-            target.getComputeTileMaxVectorAlignBits() / 8);
+        int64_t align = target.getComputeTileMaxVectorAlignBits() / 8;
+        SmallVector<std::pair<int64_t, int64_t>> &taken = held[at];
+        address = llvm::alignDown(top - bytes, align);
+        for (bool moved = true; moved && address >= 0;) {
+          moved = false;
+          for (auto [start, end] : taken)
+            if (address < end && address + bytes > start) {
+              address = llvm::alignDown(start - bytes, align);
+              moved = true;
+            }
+        }
         if (address < 0)
           return first.emitError("buffer resident for @")
                  << global.getValue() << " needs " << bytes
-                 << " bytes, more than its tile holds above the other "
+                 << " bytes, more than its tile holds beside the other "
                     "residents there";
-        floor->second = address;
+        taken.push_back({address, address + bytes});
       }
       IntegerAttr pinned =
           IntegerAttr::get(IntegerType::get(&getContext(), 32), address);
