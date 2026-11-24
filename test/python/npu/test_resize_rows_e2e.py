@@ -51,7 +51,6 @@ def resize_rows(
 ):
     """Each of ``sizes``' images in turn: its chunks and its width then height table in, each core's rows out."""
     fn = vision.resize(words, chunk=chunk, patch_columns=patch_columns, cores=cores)
-    counts_ty = np.ndarray[(5,), np.dtype[np.int32]]
     image_ty = np.ndarray[(chunk,), np.dtype[np.uint8]]
     taps_ty = np.ndarray[(words,), np.dtype[np.int32]]
     row_ty = np.ndarray[(ROW_BYTES,), np.dtype[np.uint8]]
@@ -59,29 +58,33 @@ def resize_rows(
     of_taps = ObjectFifo(taps_ty, name="taps", depth=2)
     of_rows = [ObjectFifo(row_ty, name=f"rows_{k}", depth=2) for k in range(cores)]
 
-    def core_body(
-        core, image, taps, out_rows, counts, consume, setup, take, band, emit, finish
-    ):
-        for rows, columns, out_h, out_w in sizes:
-            setup(counts, rows, columns, out_h, out_w, core)
-            for k in range_(counts[0]):
+    # Each image's counts, worked out from its sizes as a design does, each
+    # band's image chunks a word a core reads by the band.
+    counts = [
+        vision.resize_counts(*size, words=words, chunk=chunk, cores=cores)
+        for size in sizes
+    ]
+
+    def core_body(core, image, taps, out_rows, needs, consume, setup, take, band, emit):
+        for (rows, columns, out_h, out_w), n, need in zip(sizes, counts, needs):
+            setup(rows, columns, out_h, out_w, core, n.width_chunks, n.bands, n.patches)
+            for k in range_(n.width_chunks):
                 width = taps.acquire(1)
                 take(width, k)
                 taps.release(1)
-            for _ in range_(counts[1]):
+            for b in range_(n.bands):
                 height = taps.acquire(1)
-                band(height, counts)
-                for _ in range_(counts[2]):
+                band(height, need[b])
+                for _ in range_(need[b]):
                     pixels = image.acquire(1)
                     consume(pixels, height)
                     image.release(1)
-                for i in range_(counts[3]):
+                for i in range_(n.patches):
                     row = out_rows.acquire(1)
                     emit(row, i)
                     out_rows.release(1)
                 taps.release(1)
-            finish(counts)
-            for _ in range_(counts[4]):
+            for _ in range_(n.tail):
                 image.acquire(1)
                 image.release(1)
 
@@ -93,13 +96,19 @@ def resize_rows(
                 of_image.cons(),
                 of_taps.cons(),
                 of_rows[k].prod(),
-                Buffer(counts_ty, name=f"counts_{k}"),
+                [
+                    Buffer(
+                        np.ndarray[(max(n.bands, 1),), np.dtype[np.int32]],
+                        initial_value=np.array(n.needs or (0,), np.int32),
+                        name=f"needs_{k}_{i}",
+                    )
+                    for i, n in enumerate(counts)
+                ],
                 fn,
                 fn.resize_setup,
                 fn.resize_take,
                 fn.resize_band,
                 fn.resize_emit_row,
-                fn.resize_finish,
             ],
         )
         for k in range(cores)

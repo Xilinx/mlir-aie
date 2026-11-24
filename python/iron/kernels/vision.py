@@ -654,7 +654,6 @@ class _ResizeKernel(ExternalFunction):
     resize_band: Kernel
     resize_emit: Kernel
     resize_emit_row: Kernel
-    resize_finish: Kernel
 
 
 def resample_peak(
@@ -787,27 +786,31 @@ def resize(
     16 slots, one chunk a patch column (width) or a band of 16 rows
     (height). ``cores`` cores receive every ``chunk``-byte image chunk, each
     image row padded to whole chunks; core ``c`` owns patch columns ``c, c +
-    cores, ...``, at most ``patch_columns`` of them. Six entry points share
-    one core's state, and a core runs:
+    cores, ...``, at most ``patch_columns`` of them. Five entry points share
+    one core's state, and a core runs, by the counts
+    [`resize_counts`][aie.iron.kernels.vision.resize_counts] works out from
+    the image's sizes (``n``):
 
     ```text
-    resize_setup(counts, rows, columns, out_rows, out_columns, c)
-    for k in range(counts[0]): resize_take(width chunk k, k)
-    for each of counts[1] bands:
-        resize_band(height chunk, counts)
-        for counts[2] image chunks: resize_consume(image chunk, height chunk)
-        for i in range(counts[3]): resize_emit(patch, i)
-    resize_finish(counts)
-    then counts[4] image chunks, unread
+    resize_setup(rows, columns, out_rows, out_columns, c,
+                 n.width_chunks, n.bands, n.patches)
+    for k in range(n.width_chunks): resize_take(width chunk k, k)
+    for b in range(n.bands):
+        resize_band(height chunk, n.needs[b])
+        for n.needs[b] image chunks: resize_consume(image chunk, height chunk)
+        for i in range(n.patches): resize_emit(patch, i)
+    then n.tail image chunks, unread
     ```
 
-    ``counts`` is five int32. Band ``b``'s patch ``i`` is patch column ``c
-    + i * cores``, zeros past the image: a core writes ``out_columns // 16
-    // cores + 1`` patches a band, so the last patch column of every band is
-    zeros. The counts are the same on every core whatever the input, so the
-    broadcast streams stay in step; sizes or a table the kernel refuses
-    write zeros from there on, where
-    [`resize_ref`][aie.iron.kernels.vision.resize_ref] says. amd/IRON's
+    Band ``b``'s patch ``i`` is patch column ``c + i * cores``, zeros past
+    the image: a core writes ``out_columns // 16 // cores + 1`` patches a
+    band, so the last patch column of every band is zeros. The counts are a
+    design's, the same on every core whatever the input, so the broadcast
+    streams stay in step and a program reads its loops' counts off its
+    sizes. Sizes, counts or a table the kernel refuses write zeros from
+    there on, where [`resize_ref`][aie.iron.kernels.vision.resize_ref] says:
+    counts other than ``resize_counts``' zero every patch, a band's other
+    than its table's reach every patch from that band on. amd/IRON's
     ``Resample`` runs it for EmbeddingGemma 2's image processor.
 
     Args:
@@ -820,8 +823,8 @@ def resize(
     Returns:
         ExternalFunction for ``resize_consume(image_chunk, height_chunk)``,
         with ``resize_setup``, ``resize_take``, ``resize_band``,
-        ``resize_emit``, ``resize_emit_row`` and ``resize_finish`` bound on
-        its object. ``resize_emit_row(out, i)`` writes the same band and
+        ``resize_emit`` and ``resize_emit_row`` bound on its object.
+        ``resize_emit_row(out, i)`` writes the same band and
         patch column as ``resize_emit(out, i)`` -- a 16-row, 16-pixel-wide
         block, not a slice of a full-width raster row -- as 16 rows of
         ``SIDE`` interleaved uint8 RGB pixels (row 0's ``3 * SIDE`` bytes,
@@ -866,7 +869,6 @@ def resize(
             "resize() needs patch_columns >= 1 and cores >= 1, got "
             f"patch_columns={patch_columns}, cores={cores}."
         )
-    counts_ty = np.ndarray[(5,), np.dtype[np.int32]]
     taps_ty = np.ndarray[(words,), np.dtype[np.int32]]
     fn = _make_extern(
         "resize_consume",
@@ -882,20 +884,18 @@ def resize(
             trace=Trace.whole_call(),
             roles=(In, In),
             unsupported=(
-                "six entry points share one core's state, driven by counts "
-                "they write; test_resize_e2e.py drives and judges them"
+                "five entry points share one core's state, driven by the "
+                "counts resize_counts works out; test_resize_e2e.py drives "
+                "and judges them"
             ),
             ops_per_call=0,
         ),
         cls=_ResizeKernel,
     )
     lib = fn.object_file
-    fn.resize_setup = lib.bind(
-        "resize_setup",
-        [counts_ty, np.int32, np.int32, np.int32, np.int32, np.int32],
-    )
+    fn.resize_setup = lib.bind("resize_setup", [np.int32] * 8)
     fn.resize_take = lib.bind("resize_take", [taps_ty, np.int32])
-    fn.resize_band = lib.bind("resize_band", [taps_ty, counts_ty])
+    fn.resize_band = lib.bind("resize_band", [taps_ty, np.int32])
     fn.resize_emit = lib.bind(
         "resize_emit",
         [np.ndarray[(_RESIZE_SIDE * _RESIZE_SIDE * 3,), np.dtype[bfloat16]], np.int32],
@@ -904,8 +904,76 @@ def resize(
         "resize_emit_row",
         [np.ndarray[(_RESIZE_SIDE * _RESIZE_SIDE * 3,), np.dtype[np.uint8]], np.int32],
     )
-    fn.resize_finish = lib.bind("resize_finish", [counts_ty])
     return fn
+
+
+@dataclass(frozen=True)
+class ResizeCounts:
+    """The counts a [`resize`][aie.iron.kernels.vision.resize] core loops by for one image, the same on every core.
+
+    Attributes:
+        width_chunks: The width table's chunks, a patch column each.
+        bands: The height table's chunks, 16 output rows each.
+        patches: The patches a core writes a band.
+        needs: Each band's image chunks, read before its patches.
+        tail: The image chunks past the last band's, read and dropped.
+    """
+
+    width_chunks: int
+    bands: int
+    patches: int
+    needs: tuple[int, ...]
+    tail: int
+
+
+def resize_counts(
+    rows: int,
+    columns: int,
+    out_rows: int,
+    out_columns: int,
+    *,
+    words: int = 356,
+    chunk: int = 4096,
+    cores: int = 16,
+) -> ResizeCounts:
+    """Return the counts a [`resize`][aie.iron.kernels.vision.resize] core loops by for an image of these sizes.
+
+    Band ``b`` reads the image chunks up to the input row its last output
+    row's taps reach (row ``min(16 * (b + 1), out_rows) - 1``'s, as
+    [`resample_quantize`][aie.iron.kernels.vision.resample_quantize]'s
+    height table holds them), less those read before. Where that table
+    holds no taps (no ``words``-word chunk holds its window), the first
+    band reads every row, as ``resize_band`` refuses the table. ``resize``
+    checks each count against its own and writes zeros where one differs.
+
+    Args:
+        rows: The image's rows.
+        columns: The image's columns.
+        out_rows: The resized rows.
+        out_columns: The resized columns.
+        words: The int32 words of a table chunk, as ``resize``'s.
+        chunk: The bytes of an image chunk, as ``resize``'s.
+        cores: The cores the patch columns are dealt to, as ``resize``'s.
+    """
+    per_row = -(-3 * columns // chunk) if columns > 0 else 0
+    strips = -(-out_columns // _RESIZE_SIDE) if out_columns > 0 else 0
+    bands = -(-out_rows // _RESIZE_SIDE) if out_rows > 0 else 0
+    axis = _ResampleAxis.of(rows, out_rows, bands, words=words, slots=_RESIZE_SIDE)
+    needs, consumed = [], 0
+    for b in range(bands):
+        reach = rows
+        if axis.ok:
+            first, weights, _ = axis.taps(min((b + 1) * _RESIZE_SIDE, out_rows) - 1)
+            reach = min(max(first + len(weights), 0), rows)
+        needs.append(max(reach * per_row - consumed, 0))
+        consumed += needs[-1]
+    return ResizeCounts(
+        strips,
+        bands,
+        strips // cores + 1,
+        tuple(needs),
+        max(rows, 0) * per_row - consumed,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -1495,8 +1563,9 @@ def resize_ref(
         = (strips // cores + 1) * cores``, and patch columns past the image
         are zeros. Sizes the kernel refuses zero every patch, a width chunk
         a core refuses zeros that core's patch columns, and a height chunk
-        refused, or a band whose rows read past the image's, zeros every
-        patch from that band on. Neither ``out_rows`` nor ``out_columns``
+        refused, a band whose rows read past the image's, or one whose
+        table reaches other rows than its count's (``resize_counts``),
+        zeros every patch from that band on. Neither ``out_rows`` nor ``out_columns``
         need be a multiple of 16: the last strip or band is however many of
         its 16 outputs are real, the rest zero, as the kernel's last chunk
         of either axis is.
@@ -1567,8 +1636,12 @@ def resize_ref(
             acc = np.einsum("rotc,ot->roc", pixels[:, index], hweight[:, :taps])
             mid[:, k] = np.clip((acc + (1 << (hp - 1))) >> hp, 0, 255)
 
-    # Down: a band's output rows as their input rows arrive, every core alike.
-    arrived = 0
+    # Down: a band's output rows as their input rows arrive, every core alike,
+    # each band reading the image chunks its count (the design's) gives.
+    needs = resize_counts(
+        rows, columns, out_rows, out_columns, words=words, chunk=chunk, cores=cores
+    ).needs
+    arrived = consumed = 0
     for b in range(bands):
         vt = np.asarray(taps_h[b], np.int32)
         p, win = int(vt[0]), int(vt[1])
@@ -1581,6 +1654,9 @@ def resize_ref(
             break
         start, count, weights = _resize_slots(vt, win)
         e = min(max(int(start[real_rows - 1] + count[real_rows - 1]), 0), rows)
+        if max(e * cpr - consumed, 0) != needs[b]:
+            break
+        consumed += needs[b]
         hold = np.zeros((side, strips, side, 3), np.int64)
         done, failed = 0, False
         for now in range(arrived, max(arrived, e) + 1):

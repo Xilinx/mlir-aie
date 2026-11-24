@@ -223,11 +223,14 @@ void down(const int32_t *vt) {
 }
 } // namespace
 
-// counts: [width chunks, bands, image chunks now, patches a band, image
-// chunks left]. Every count is of what all cores share, never of `ok`, so
-// the broadcast streams stay in step on any input.
-extern "C" void resize_setup(int32_t *counts, int32_t h, int32_t w, int32_t ho,
-                             int32_t wo, int32_t c) {
+// The counts a core loops by are its design's, worked out from the call's
+// sizes as vision.resize_counts does: the width chunks, the bands and the
+// patches a band, the same on every core whatever the input, so the
+// broadcast streams stay in step. Counts other than these sizes' set ok
+// false: every patch is zeros.
+extern "C" void resize_setup(int32_t h, int32_t w, int32_t ho, int32_t wo,
+                             int32_t c, int32_t width_chunks, int32_t bands,
+                             int32_t patches) {
   rows = h;
   columns = w;
   core = c;
@@ -238,13 +241,10 @@ extern "C" void resize_setup(int32_t *counts, int32_t h, int32_t w, int32_t ho,
   // A column past the patches at least, so the last of every band is zeros.
   int nmax = strips / CORES + 1;
   owned = c < strips ? (strips - c + CORES - 1) / CORES : 0;
-  ok = h >= 1 && w >= 1 && ho >= 1 && wo >= 1 && nmax <= COLS;
+  int nbands = ho > 0 ? (ho + SIDE - 1) / SIDE : 0;
+  ok = h >= 1 && w >= 1 && ho >= 1 && wo >= 1 && nmax <= COLS &&
+       width_chunks == strips && bands == nbands && patches == nmax;
   consumed = part = ring = arrived = opened = next = 0;
-  counts[0] = strips;
-  counts[1] = ho > 0 ? (ho + SIDE - 1) / SIDE : 0;
-  counts[2] = 0;
-  counts[3] = nmax;
-  counts[4] = 0;
 }
 
 // Width chunk k is patch column k, this core's when k % CORES == core. wo
@@ -292,11 +292,14 @@ extern "C" void resize_take(int32_t *chunk, int32_t k) {
     ok = false;
 }
 
-// The next height chunk opens: the image chunks up to the last input row its
-// outputs read. The last band (opened == bands - 1) is outh - opened * SIDE
-// rows, its chunk's unused slots left at resample_quantize's zero init, not
-// real taps: down() zeros them past bandrows rather than reading them so.
-extern "C" void resize_band(int32_t *vt, int32_t *counts) {
+// The next height chunk opens, `need` image chunks to come before its
+// patches: those up to the last input row its outputs read, as the design
+// works them out from the call's sizes (vision.resize_counts). A table
+// reaching other rows sets ok false. The last band (opened == bands - 1) is
+// outh - opened * SIDE rows, its chunk's unused slots left at
+// resample_quantize's zero init, not real taps: down() zeros them past
+// bandrows rather than reading them so.
+extern "C" void resize_band(int32_t *vt, int32_t need) {
   int win = vt[1], e = rows;
   bandrows = (opened + 1) * SIDE <= outh ? SIDE : outh - opened * SIDE;
   if (vt[0] >= 1 && vt[0] <= 22 && win >= 1 && win <= WIN &&
@@ -307,8 +310,9 @@ extern "C" void resize_band(int32_t *vt, int32_t *counts) {
   } else {
     ok = false;
   }
-  int need = e * cpr - consumed;
-  counts[2] = need > 0 ? need : 0;
+  int reach = e * cpr - consumed;
+  if (need != (reach > 0 ? reach : 0))
+    ok = false;
   opened++;
   next = 0;
   down(vt);
@@ -418,8 +422,4 @@ extern "C" void resize_emit_row(uint8_t *out, int32_t i) {
       }
     }
   }
-}
-
-extern "C" void resize_finish(int32_t *counts) {
-  counts[4] = rows * cpr - consumed;
 }
