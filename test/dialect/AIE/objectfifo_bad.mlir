@@ -258,3 +258,16 @@ aie.device(xcvc1902) {
   %t = aie.logical_tile<CoreTile>(?, ?)
   aie.objectfifo @f(%p, {%p, %t, %t}, 4 : i32) : !aie.objectfifo<memref<16xi32>>
 }
+
+// -----
+
+// Two tile ops at one known position are one core tile (IRON gives each
+// worker and link its own): two core ends there are refused before placement.
+// CHECK: 'aie.objectfifo' op lists core tile (0, 2) as consumers 0 and 1; its core reads only the first of those ends, so the other would never be drained
+
+aie.device(npu2_1col) {
+  %p = aie.tile(0, 4)
+  %a = aie.logical_tile<CoreTile>(0, 2)
+  %b = aie.logical_tile<CoreTile>(0, 2)
+  aie.objectfifo @f(%p, {%a, %b}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+}

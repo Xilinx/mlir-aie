@@ -419,8 +419,24 @@ struct AIEObjectFifoSplitPass
             linkOp.emitOpError("core on the shared tile cannot access '")
             << fifo.name().getValue() << "': a link moves objects by DMA");
       };
+      // A distribute its input's producer fills in place (linkedInPlace)
+      // leaves the tile's core the end it has there of its own: one at the
+      // tile, by position, that no link claims.
+      auto point = cast<TileLike>(sharedTile->getDefiningOp());
+      auto atPoint = [&](Value tile) {
+        auto like = cast<TileLike>(tile.getDefiningOp());
+        std::optional<int> col = like.tryGetCol(), row = like.tryGetRow();
+        return tile == *sharedTile ||
+               (col && row && col == point.tryGetCol() &&
+                row == point.tryGetRow());
+      };
       for (ObjectFifoCreateOp in : linkOp.getInputObjectFifos()) {
-        if (hasCoreAccess(device, *sharedTile, in, ObjectFifoPort::Consume)) {
+        bool ownEnd = false;
+        if (in.linkedInPlace())
+          for (auto [index, tile] : llvm::enumerate(in.getConsumerTiles()))
+            ownEnd |= atPoint(tile) && !in.getConsumerLink(index);
+        if (!ownEnd &&
+            hasCoreAccess(device, *sharedTile, in, ObjectFifoPort::Consume)) {
           return reject(in);
         }
       }
@@ -937,7 +953,8 @@ void AIEObjectFifoSplitPass::runOnOperation() {
         consRef = PoolRef{pool, {0}};
       }
 
-      if (consRef &&
+      // A link's end is the link's: the tile's core reads its own end.
+      if (consRef && !fifo.getConsumerLink(consumerIndex) &&
           hasCoreAccess(device, consumerTile, fifo, ObjectFifoPort::Consume)) {
         auto name = (fifoName + suffix).str();
         createCoreEndpoint(loc, name, consumerTile, *consRef,

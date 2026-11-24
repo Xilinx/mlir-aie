@@ -155,9 +155,9 @@ aie.device(npu2_1col) {
 
 // -----
 
-// The same with the producer's core reading its own end too is refused by
-// the fifo verifier first: the core reads only one of its ends on the tile.
-// CHECK: lists core tile (0, 2) as consumers 0 and 2; its core reads only the first of those ends
+// The same with the producer's core reading its own end too: the core's end
+// is the first on the tile no link claims, so the allocate refuses it.
+// CHECK: allocates a fifo 2 links read whose pools it owns, which the producer cannot fill in place for all of them
 
 aie.device(npu2_1col) {
    %t = aie.tile(0, 2)

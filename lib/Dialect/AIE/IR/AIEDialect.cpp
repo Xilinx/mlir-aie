@@ -704,6 +704,8 @@ static LogicalResult verifyInitValues(Operation *op, ArrayAttr initValues,
   return success();
 }
 
+static bool atOnePosition(Value a, Value b);
+
 LogicalResult ObjectFifoCreateOp::verify() {
   for (Type fifoType : {Type(getElemType()), getConsumerElemTypeOrDefault()})
     if (MemRefType memref = cast<AIEObjectFifoType>(fifoType).getElementType();
@@ -797,11 +799,17 @@ LogicalResult ObjectFifoCreateOp::verify() {
   // a link does not already claim; a link on the tile reads one end each
   // (getConsumerLink), in the order its own aie.objectfifo.link ops appear.
   for (auto [index, consumer] : llvm::enumerate(getConsumerTiles())) {
-    size_t first =
-        llvm::find(getConsumerTiles(), consumer) - getConsumerTiles().begin();
     TileLike tile = getTileLikeFromValue(consumer);
-    if (first == index || tile.getTileType() != AIETileType::CoreTile ||
-        getConsumerLink(index))
+    if (tile.getTileType() != AIETileType::CoreTile || getConsumerLink(index))
+      continue;
+    size_t first = index;
+    for (size_t earlier = 0; earlier < index; ++earlier)
+      if (atOnePosition(getConsumerTiles()[earlier], consumer) &&
+          !getConsumerLink(earlier)) {
+        first = earlier;
+        break;
+      }
+    if (first == index)
       continue;
     InFlightDiagnostic diag = emitOpError("lists core tile ");
     if (std::optional<int> col = tile.tryGetCol(), row = tile.tryGetRow();
@@ -2766,8 +2774,10 @@ std::optional<bool>
 ObjectFifoCreateOp::drainsInPlace(unsigned consumer, TilePositions positions) {
   std::optional<unsigned> linkedAt = linkedInPlace();
   std::optional<ObjectFifoAllocateOp> alloc = getAllocate();
+  // An end a link claims is that link's to fill from: a join's input end on
+  // the tile, beside the core's own, moves by DMA into the join's pool.
   if (!alloc || getConsumerTiles().size() < 2 || consumer == linkedAt ||
-      (!linkedAt && getLink()))
+      (!linkedAt && getLink()) || getConsumerLink(consumer))
     return false;
   Value reader = getConsumerTiles()[consumer];
   if (!hasCoreAccess((*this)->getParentOfType<DeviceOp>(), reader, *this,
