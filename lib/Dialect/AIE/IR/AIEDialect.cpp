@@ -2568,27 +2568,53 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
   auto ordered = [](ObjectFifoCreateOp fifo, bool drains) {
     return !fifo.getOutOfOrder() && (!drains || !usesPushQueue(fifo));
   };
+  // Each object or selected segment is a chain of descriptors where it is past
+  // one, on the ends ObjectFifoDmaEndpointOp::getSegmentChain chains.
+  BDDimLayoutArrayAttr from =
+      drains ? nullptr : getDimensionsFromStream(getConsumerTiles()[*consumer]);
+  int64_t repeat =
+      drains ? (link ? link.getRepeatCount() : getRepeatCount()).value_or(1)
+             : 1;
+  bool chains =
+      device.getTargetModel().hasProperty(AIETargetModel::UsesSemaphoreLocks) &&
+      ordered(*this, drains) && repeat == 1 &&
+      (drains ? getDimensionsToStream().empty()
+              : !from || from.getValue().empty()) &&
+      (!link || (!link.walksStream() && !(drains && link.isDispatch())));
+  auto chain = [&](int64_t elements, Type element) -> int64_t {
+    return chains ? descriptorChain(device.getTargetModel(),
+                                    tileLike.getTileType(), elements, element)
+                        .second
+                  : 1;
+  };
   if (!link) {
     int depth = dmaDepth(consumer);
+    MemRefType type =
+        cast<AIEObjectFifoType>(drains ? getElemType()
+                                       : getConsumerElemTypeOrDefault())
+            .getElementType();
+    int64_t descriptors =
+        depth * chain(type.getNumElements(), type.getElementType());
     if (!drains)
-      return PlannedDmaEnd{depth,
+      return PlannedDmaEnd{descriptors,
                            *this,
                            static_cast<int>(*consumer),
                            depth,
-                           walkable(depth) && ordered(*this, false),
+                           walkable(depth) && ordered(*this, false) &&
+                               descriptors == depth,
                            objectBytes(getConsumerElemTypeOrDefault()),
                            0,
                            channel};
-    int64_t repeat = getRepeatCount().value_or(1);
-    bool inHardware =
-        repeat > 1 && (usesPushQueue(*this) || (depth == 1 && !getIterCount()));
-    return PlannedDmaEnd{depth * (inHardware ? 1 : repeat),
+    bool inHardware = repeat > 1 && (usesPushQueue(*this) ||
+                                     (descriptors == 1 && !getIterCount()));
+    return PlannedDmaEnd{descriptors * (inHardware ? 1 : repeat),
                          *this,
                          -1,
                          depth,
                          walkable(depth) && ordered(*this, true) &&
                              !getRepeatCount() &&
-                             getDimensionsToStream().empty(),
+                             getDimensionsToStream().empty() &&
+                             descriptors == depth,
                          objectBytes(getElemType()),
                          0,
                          channel};
@@ -2610,36 +2636,20 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
   SmallVector<std::pair<int64_t, int64_t>> poolSegments =
       link.getPoolSegments();
   int64_t segments = poolSegments.size();
-  // Each selected segment is a chain of descriptors where it is past one
-  // (ObjectFifoDmaEndpointOp::getSegmentChain).
   Type element = link.getLinkedElemType(link.getPoolOwner())
                      .getElementType()
                      .getElementType();
-  BDDimLayoutArrayAttr from =
-      drains ? nullptr : getDimensionsFromStream(getConsumerTiles()[*consumer]);
-  bool chains = device.getTargetModel().hasProperty(
-                    AIETargetModel::UsesSemaphoreLocks) &&
-                !link.walksStream() && !link.isDispatch() && !link.isMerge() &&
-                !link.getRepeatCount() && !packetHeader() &&
-                ordered(*this, drains) &&
-                (drains ? getDimensionsToStream().empty()
-                        : !from || from.getValue().empty());
-  auto chain = [&](int64_t elements) {
-    return chains ? descriptorChain(device.getTargetModel(),
-                                    tileLike.getTileType(), elements, element)
-                        .second
-                  : 1;
-  };
   int64_t perObject = 0;
   if (drains ? link.isDistribute() : link.isJoin()) {
     std::vector<ObjectFifoCreateOp> side =
         drains ? link.getOutputObjectFifos() : link.getInputObjectFifos();
     size_t index = llvm::find(side, *this) - side.begin();
-    perObject = index < poolSegments.size() ? chain(poolSegments[index].second)
-                                            : 1;
+    perObject = index < poolSegments.size()
+                    ? chain(poolSegments[index].second, element)
+                    : 1;
   } else {
     for (auto [offset, size] : poolSegments)
-      perObject += chain(size);
+      perObject += chain(size, element);
   }
   int64_t descriptors = depth * perObject;
   int64_t contiguousObjects = 0;
@@ -2650,7 +2660,6 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
     if (inferred)
       contiguousObjects = depth + window.top + window.bottom;
   }
-  int64_t repeat = drains ? link.getRepeatCount().value_or(1) : 1;
   bool inHardware = repeat > 1 && ((drains && usesPushQueue(*this)) ||
                                    (descriptors == 1 && !getIterCount()));
   int64_t passes = 1;
