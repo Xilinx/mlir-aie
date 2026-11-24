@@ -768,6 +768,16 @@ private:
   // True if `tile`'s stream ports and BDs still fit `logicalTile`'s demand on
   // top of what earlier placements use.
   bool fitsStreamAndBdBudgets(mlir::Operation *logicalTile, TileID tile) const;
+  // The bytes each unplaced mem tile LTO's pools and buffers take, and those
+  // each mem tile holds already: buffers pinned there, pools of ends placed
+  // there, and the LTOs placed since. A pool aie-objectfifo-allocate may
+  // spill to a neighbour, so a mem tile fits an LTO where it and its spill
+  // neighbours have the room together.
+  llvm::DenseMap<mlir::Operation *, int64_t> memTileBytes;
+  llvm::DenseMap<TileID, int64_t> memTileBytesUsed;
+  void buildMemTileBytes(DeviceOp device,
+                         llvm::ArrayRef<ObjectFifoCreateOp> objectFifos);
+  bool fitsMemTileBytes(mlir::Operation *logicalTile, TileID tile) const;
   // Records the streams, BDs and named DMA channels `logicalTile` takes on
   // `tile`.
   void recordStreamAndBdUsage(mlir::Operation *logicalTile, TileID tile);
