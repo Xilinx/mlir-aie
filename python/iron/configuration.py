@@ -672,6 +672,7 @@ class DeviceConfiguration(DeviceResources):
                     egress_shim_col=self._egress_shim_col,
                     implicit_configure_device_ref=implicit_configure_device_ref,
                     device=current_device,
+                    one_of_entries=runtime in entries and len(entries) > 1,
                 )
 
             for flow in self._flows:

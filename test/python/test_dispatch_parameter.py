@@ -200,6 +200,18 @@ def test_parameter_cannot_bind_multiple_sequences(npu2_device):
         CompilableDesign(gen).generate_mlir()
 
 
+def test_each_entry_of_a_program_binds_the_parameter_in_its_own_sequence(npu2_device):
+    """Several entries of one Program, taking one argument list, each bind it to their own block argument."""
+
+    def gen(*, count: DispatchTime[np.int32]):
+        entries = [Runtime(lambda value: None, [count], name=n) for n in ("a", "b")]
+        return Program(NPU2Col1(), entries).resolve_program()
+
+    text = str(CompilableDesign(gen).generate_mlir())
+    assert "aie.runtime_sequence @a(%arg0: i32)" in text
+    assert "aie.runtime_sequence @b(%arg0: i32)" in text
+
+
 def test_parameters_cannot_be_split_across_sequences(npu2_device):
     def gen(*, bar: DispatchTime[np.int32], baz: DispatchTime[np.int32]):
         Program(NPU2Col1(), Runtime(lambda value: None, [bar])).resolve_program()

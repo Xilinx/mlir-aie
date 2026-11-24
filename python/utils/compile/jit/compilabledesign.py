@@ -2429,15 +2429,25 @@ class CompilableDesign:
                 ):
                     result = self.mlir_generator(*bound.args, **bound.kwargs)
                 for parameter in _dispatch_placeholders.values():
-                    if parameter._binding is None:
+                    if not parameter._bound:
                         raise TypeError(
                             f"DispatchTime parameter {parameter.name!r} was not bound "
                             "to a Runtime sequence. Forward every unbound parameter "
                             "once in Runtime(seq, fn_args=[...]) and resolve the Program."
                         )
-                if len({id(p._binding) for p in _dispatch_placeholders.values()}) > 1:
+                # One sequence takes them all, or each entry of the Program does.
+                if (
+                    len(
+                        {
+                            tuple(map(id, p._bound))
+                            for p in _dispatch_placeholders.values()
+                        }
+                    )
+                    > 1
+                ):
                     raise TypeError(
-                        "All DispatchTime parameters must belong to one Runtime sequence."
+                        "All DispatchTime parameters must belong to one Runtime "
+                        "sequence, or each to every entry of the Program."
                     )
                 module = ctx.module if result is None else result
                 if not module.operation.verify():

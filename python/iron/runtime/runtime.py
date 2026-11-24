@@ -631,6 +631,7 @@ class Runtime(Declared, DeviceResources, Resolvable):
         egress_shim_col: int = 0,
         implicit_configure_device_ref: str | None = None,
         device: Device | None = None,
+        one_of_entries: bool = False,
     ) -> None:
         """Build the ``runtime_sequence`` op and run the sequence body inside it.
 
@@ -656,6 +657,8 @@ class Runtime(Declared, DeviceResources, Resolvable):
                 implicit full-ELF ``aiex.npu.load_pdi``. ``None`` on the xclbin path.
             device: The [`Device`][aie.iron.Device] that places tiles the body
                 reaches first, such as a buffer only a runtime task names.
+            one_of_entries: It is one of a Program's several entries, each of
+                which binds the DispatchTime parameters in its own sequence.
         """
         # A runtime_sequence block arg per runtime (type) input; folded-constant
         # inputs contribute no block arg.
@@ -742,6 +745,11 @@ class Runtime(Declared, DeviceResources, Resolvable):
                 with traced_body(self._seq_fn):
                     self._seq_fn(*body_args)
                 active.finalize()
+            # One of several entries holds its DispatchTime parameters' values
+            # while it is emitted; each other entry binds them in its own.
+            for arg in self._fn_args if one_of_entries else ():
+                if isinstance(arg, _DispatchParameter):
+                    arg._release(self._dispatch_binding)
 
         if implicit_configure_device_ref is not None:
             self.load_pdi_first(entry_block, implicit_configure_device_ref)

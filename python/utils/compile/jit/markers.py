@@ -378,13 +378,15 @@ def scaled_copy(a: In, b: Out, *, scale: DispatchTime[np.int32]):
 class _DispatchParameter(PerCall):
     """A ``PerCall`` with no value until Runtime binds it to a sequence block argument."""
 
-    __slots__ = ("position", "owner", "_binding")
+    __slots__ = ("position", "owner", "_binding", "_bound")
 
     def __init__(self, name: str, scalar_type: type, position: int, owner: object):
         super().__init__(name, "aie.dispatch_time", scalar_type)
         self.position = position
         self.owner = owner
         self._binding = None
+        # Each sequence it was bound in, in turn: a Program's entries each bind it.
+        self._bound: list[object] = []
 
     def __repr__(self) -> str:
         return f"DispatchTime({self.name!r}, {self.scalar_type.__name__})"
@@ -410,7 +412,14 @@ class _DispatchParameter(PerCall):
                 "in one Runtime sequence."
             )
         self._binding = binding
+        self._bound.append(binding)
         self.ssa = ssa
+
+    def _release(self, binding: object) -> None:
+        """Unbind this parameter from the sequence ``binding`` names, once it is emitted: another entry binds it in its own."""
+        if self._binding is binding:
+            self._binding = None
+            self.ssa = None
 
     # Python and NumPy must not silently interpret a symbolic parameter as a
     # truthy object, a dtype, an object-array element, or a generation-time
