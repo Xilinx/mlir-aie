@@ -1147,8 +1147,11 @@ class CompilableDesign:
                                 self.dispatch_params,
                                 self.dispatch_param_types,
                                 entry=name,
+                                add=index > 0,
                             )
-                            for name in (generated.entries if several_entries else ())
+                            for index, name in enumerate(
+                                generated.entries if several_entries else ()
+                            )
                         }
                         dispatch_so_path = (
                             entry_libraries[generated.entries[0]]

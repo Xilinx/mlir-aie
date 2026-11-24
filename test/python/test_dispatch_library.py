@@ -156,6 +156,20 @@ def test_the_bridge_build_time_joins_the_kernel_profile(tmp_path, npu2_device):
     assert profile == kernels
 
 
+@pytest.mark.parametrize("add", [False, True])
+def test_a_bridge_build_replaces_an_earlier_build_s_seconds(tmp_path, npu2_device, add):
+    """With no external kernels to rewrite the profile, a rebuild's first bridge replaces the stale seconds; a later entry's adds."""
+    design = CompilableDesign(_patch_bar_then_baz)
+    _generate_cpp(tmp_path, str(design.generate_mlir()), fold=False)
+    stale = 1e6
+    (tmp_path / KERNEL_PROFILE_NAME).write_text(json.dumps({"dispatch_bridge_s": stale}))
+    compile_dispatch_bridge(
+        tmp_path, design.dispatch_params, design.dispatch_param_types, add=add
+    )
+    seconds = json.loads((tmp_path / KERNEL_PROFILE_NAME).read_text())
+    assert (seconds["dispatch_bridge_s"] > stale) == add
+
+
 @pytest.mark.parametrize("compile_kwargs", [{}, {"bound": 8}])
 def test_defaulted_compile_param_does_not_consume_dispatch_argument(compile_kwargs):
     def generator(

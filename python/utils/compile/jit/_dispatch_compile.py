@@ -172,13 +172,19 @@ def compile_dispatch_bridge(
     dispatch_params: list[str],
     dispatch_param_types: list,
     entry: str | None = None,
+    add: bool = False,
 ) -> Path:
     """Build an immutable dispatch library under the kernel-directory lock.
 
-    The build's seconds are added to ``KERNEL_PROFILE_NAME`` in `kernel_dir`
+    The build's seconds are written to ``KERNEL_PROFILE_NAME`` in `kernel_dir`
     as ``"dispatch_bridge_s"``. With ``entry``, a ``"device:sequence"`` of a
     Program with several entries, the library is that entry's, from aiecc's
     builder of its sequence (``dispatch_gen_<device>_<sequence>.cpp``).
+
+    Args:
+        add: The library is one of a build's several, the first already
+            built: its seconds add to theirs rather than replace an earlier
+            build's.
     """
     start = time.perf_counter()
     lowered_mlir = kernel_dir / "npu_lowered.mlir"
@@ -227,8 +233,7 @@ def compile_dispatch_bridge(
             staging.replace(published)
     profile_path = kernel_dir / KERNEL_PROFILE_NAME
     profile = json.loads(profile_path.read_text()) if profile_path.exists() else {}
-    # Several entries' bridges are one build's: their seconds add up.
-    earlier = profile.get("dispatch_bridge_s", 0.0) if entry is not None else 0.0
+    earlier = profile.get("dispatch_bridge_s", 0.0) if add else 0.0
     profile["dispatch_bridge_s"] = earlier + time.perf_counter() - start
     profile_path.write_text(json.dumps(profile, indent=1))
     return published
