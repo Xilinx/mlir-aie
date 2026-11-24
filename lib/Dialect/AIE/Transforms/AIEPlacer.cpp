@@ -3286,6 +3286,17 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
       events.push_back({tasks.size(), true});
       tasks.push_back(std::move(task));
     };
+    // Ids the sequence programs itself are held, pinned, for all of it.
+    seq.walk([&](AIEX::ReserveBdIdsOp reserve) {
+      Operation *shim = shimOf(AIEX::getRuntimeDmaTile(reserve, symbols));
+      if (!shimCol || !shim)
+        return;
+      Task task{shim, {}, 1};
+      for (int32_t id : reserve.getIds())
+        task.bdIds.push_back(static_cast<uint32_t>(id));
+      events.push_back({tasks.size(), true});
+      tasks.push_back(std::move(task));
+    });
     seq.walk([&](Operation *op) {
       if (!shimCol)
         return;
@@ -3299,17 +3310,6 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
           events.push_back({tasks.size(), true});
           tasks.push_back(
               {shim, {static_cast<uint32_t>(copy.getId())}, 1, true});
-        }
-        return;
-      }
-      // Ids the sequence programs itself: held, pinned, to its end.
-      if (auto reserve = dyn_cast<AIEX::ReserveBdIdsOp>(op)) {
-        if (Operation *shim = shimOf(AIEX::getRuntimeDmaTile(op, symbols))) {
-          Task task{shim, {}, 1};
-          for (int32_t id : reserve.getIds())
-            task.bdIds.push_back(static_cast<uint32_t>(id));
-          events.push_back({tasks.size(), true});
-          tasks.push_back(std::move(task));
         }
         return;
       }

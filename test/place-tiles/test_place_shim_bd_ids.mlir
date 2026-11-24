@@ -40,6 +40,13 @@
 // SA-LABEL:    @reserved_shim
 // SA:          aie.objectfifo @in_b(%shim_noc_tile_1_0,
 
+// @reserved_after_task: the reservation holds its ids for the whole
+// sequence, also before it stands, so @in_b's earlier task moves too.
+// CHECK-LABEL: @reserved_after_task
+// CHECK:       aie.objectfifo @in_b(%shim_noc_tile_1_0,
+// SA-LABEL:    @reserved_after_task
+// SA:          aie.objectfifo @in_b(%shim_noc_tile_1_0,
+
 // @reserved_but_one: with one of the 16 left, @in_b's task takes it.
 // CHECK-LABEL: @reserved_but_one
 // CHECK:       aie.objectfifo @in_b(%shim_noc_tile_0_0,
@@ -167,6 +174,31 @@ module @reserved_shim {
       } {issue_token = true}
       aiex.dma_start_task(%tb)
       aiex.dma_await_task(%tb)
+    }
+  }
+}
+
+// -----
+
+module @reserved_after_task {
+  aie.device(npu2_2col) {
+    %core_b = aie.logical_tile<CoreTile>(0, 2)
+    %feed = aie.tile(0, 0)
+    %shim_b = aie.logical_tile<ShimNOCTile>(?, ?)
+    aie.objectfifo @in_b(%shim_b, {%core_b}, 2 : i32) : !aie.objectfifo<memref<4096xbf16>>
+    aie.core(%core_b) {
+      %0 = aie.objectfifo.acquire @in_b(Consume, 1) : memref<4096xbf16>
+      aie.objectfifo.release @in_b(Consume, 1)
+      aie.end
+    }
+    aie.runtime_sequence(%b: memref<4096xbf16>) {
+      %tb = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%b : memref<4096xbf16> offset = 0 len = 4096)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%tb)
+      aiex.dma_await_task(%tb)
+      aiex.reserve_bd_ids(%feed) [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     }
   }
 }

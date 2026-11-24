@@ -10,8 +10,9 @@
 // A runtime sequence that writes a shim's BDs 0-3 itself (as control packets
 // to its TileControl port, which no DMA task names) declares them with
 // aiex.reserve_bd_ids: a task on the same tile takes id 4, wherever in the
-// sequence the reservation stands, and the reservation emits nothing. Each
-// device keeps its own.
+// sequence the reservation stands, and the reservation emits nothing. It
+// holds them for its own sequence only, so another sequence's task takes id
+// 0.
 
 module {
   aie.device(npu2) {
@@ -27,6 +28,16 @@ module {
       } {issue_token = true}
       aiex.dma_start_task(%t)
       aiex.reserve_bd_ids(%shim) [0, 1, 2, 3]
+      aiex.dma_await_task(%t)
+    }
+    // CHECK-LABEL: aie.runtime_sequence @other
+    // CHECK: aie.dma_bd({{.*}}) {bd_id = 0 : i32}
+    aie.runtime_sequence @other(%arg0: memref<8xi32>) {
+      %t = aiex.dma_configure_task(%shim, MM2S, 0) {
+        aie.dma_bd(%arg0 : memref<8xi32> offset = 0 len = 4)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t)
       aiex.dma_await_task(%t)
     }
   }

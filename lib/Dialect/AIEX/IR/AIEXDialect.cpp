@@ -1737,6 +1737,9 @@ LogicalResult AIEX::DMAConfigureTaskOp::verify() {
 }
 
 LogicalResult AIEX::ReserveBdIdsOp::verify() {
+  if (!isa_and_nonnull<AIE::TileLike>(getTile().getDefiningOp()))
+    return emitOpError("reserves buffer descriptor ids of a value that is no "
+                       "tile");
   llvm::SmallDenseSet<int32_t> seen;
   for (int32_t id : getIds()) {
     if (id < 0)
