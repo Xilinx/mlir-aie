@@ -155,6 +155,41 @@ module @pieces_into_a_distribute {
 
 // -----
 
+// A producer core taking two of its objects at once cannot fill in pieces, one
+// at a time: the fifo keeps its DMAs, between neighbours as on one core.
+
+// SPLIT-LABEL: module @two_at_a_time
+// SPLIT-DAG:   aie.objectfifo.dma_endpoint @f__prod__dma
+// SPLIT-DAG:   aie.objectfifo.dma_endpoint @g__prod__dma
+// SPLIT-NOT:   parts =
+// LOWER-LABEL: module @two_at_a_time
+// LOWER-DAG:   aie.flow(%tile_0_2, DMA : 0, %tile_0_3, DMA : {{[01]}})
+// LOWER-DAG:   aie.flow(%tile_0_3, DMA : 0, %tile_0_3, DMA : {{[01]}})
+module @two_at_a_time {
+  aie.device(npu2_1col) {
+    %p = aie.tile(0, 2)
+    %c = aie.tile(0, 3)
+    aie.objectfifo @f(%p, {%c}, 2 : i32) : !aie.objectfifo<memref<2xi32>> -> !aie.objectfifo<memref<8xi32>>
+    aie.objectfifo @g(%c, {%c}, 2 : i32) : !aie.objectfifo<memref<2xi32>> -> !aie.objectfifo<memref<8xi32>>
+    aie.core(%p) {
+      %0:2 = aie.objectfifo.acquire @f(Produce, 2) : memref<2xi32>, memref<2xi32>
+      aie.objectfifo.release @f(Produce, 2)
+      aie.end
+    }
+    aie.core(%c) {
+      %0 = aie.objectfifo.acquire @f(Consume, 1) : memref<8xi32>
+      aie.objectfifo.release @f(Consume, 1)
+      %1 = aie.objectfifo.acquire @g(Produce, 1) : memref<2xi32>
+      aie.objectfifo.release @g(Produce, 2)
+      %2 = aie.objectfifo.acquire @g(Consume, 1) : memref<8xi32>
+      aie.objectfifo.release @g(Consume, 1)
+      aie.end
+    }
+  }
+}
+
+// -----
+
 // Binary locks (AIE1) cannot wait out the pieces: the fifo still moves by DMA.
 
 // SPLIT-LABEL: module @pieces_under_binary_locks

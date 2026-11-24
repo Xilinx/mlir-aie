@@ -2895,7 +2895,24 @@ int64_t ObjectFifoCreateOp::fillParts() {
       produced.getElementType() != taken.getElementType())
     return 1;
   int64_t piece = produced.getNumElements(), whole = taken.getNumElements();
-  return whole > piece && whole % piece == 0 ? whole / piece : 1;
+  if (whole <= piece || whole % piece)
+    return 1;
+  // A piece is taken one at a time; a producer core taking several at once
+  // keeps the DMA, which the placers, the split and the lowering all ask here.
+  bool several = false;
+  for (Operation *user : getProducerTile().getUsers())
+    if (auto core = dyn_cast<CoreOp>(user))
+      core.walk([&](Operation *op) {
+        if (auto acquire = dyn_cast<ObjectFifoAcquireOp>(op))
+          several |= acquire.getObjectFifo() == *this &&
+                     acquire.getPort() == ObjectFifoPort::Produce &&
+                     acquire.acqNumber() > 1;
+        if (auto release = dyn_cast<ObjectFifoReleaseOp>(op))
+          several |= release.getObjectFifo() == *this &&
+                     release.getPort() == ObjectFifoPort::Produce &&
+                     release.relNumber() > 1;
+      });
+  return several ? 1 : whole / piece;
 }
 
 //===----------------------------------------------------------------------===//
