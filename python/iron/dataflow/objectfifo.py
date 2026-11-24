@@ -343,7 +343,8 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         Args:
             depth (int | None, optional): The depth of the buffers at the endpoint corresponding to the producer handle.
                 Given, it is that end's pool exactly, and every end not given one
-                is spread by its core's acquires (a per-end 0). Otherwise the end
+                is spread by its core's acquires (a per-end 0), but a producer
+                filled by init_values, which keeps it. Otherwise the end
                 takes the ObjectFifo's depth, which the lowering spreads over the
                 ends by their acquires. Defaults to None.
             port (Port | None, optional): What drives the producer end:
@@ -397,7 +398,8 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         Args:
             depth (int | None, optional): The depth of the buffers at the endpoint corresponding to this consumer handle.
                 Given, it is that end's pool exactly, and every end not given one
-                is spread by its core's acquires (a per-end 0). Otherwise the end
+                is spread by its core's acquires (a per-end 0), but a producer
+                filled by init_values, which keeps it. Otherwise the end
                 takes the ObjectFifo's depth, which the lowering spreads over the
                 ends by their acquires. Defaults to None.
             from_stream (TensorAccessPattern | None, optional): How this consumer's DMA writes
@@ -474,8 +476,9 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
             return self._prod.depth
         # A depth a handle is given is its end's pool. Another end takes 0,
         # spread by its core's acquires as a single depth is; an end with no
-        # core to spread by, an out-of-order end and a depth of 1 keep the
-        # fifo's depth, which is what a single depth gives them.
+        # core to spread by, an out-of-order end, a depth of 1 and a producer
+        # the init values fill keep the fifo's depth, which is what a single
+        # depth gives them.
         out_of_order = self._transport is not None and self._transport.out_of_order
         return [
             (
@@ -483,6 +486,7 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 if not handle._depth_given
                 and not out_of_order
                 and handle.depth > 1
+                and not (handle is self._prod and self._init_values is not None)
                 and handle.endpoint is not None
                 and handle.endpoint.tile is not None
                 and handle.endpoint.tile.tile_type == AIETileType.CoreTile

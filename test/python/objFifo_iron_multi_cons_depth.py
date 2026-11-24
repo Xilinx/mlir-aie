@@ -16,8 +16,9 @@
 #     ArrayAttr [prod_depth, *cons_depths], which the lowering takes as each
 #     end's pool exactly, equal ends included. An end given none emits 0,
 #     spread by its core's acquires as a single depth is; an end with no core
-#     (a runtime's or a link's), a depth of 1 and an out-of-order end keep
-#     the fifo's depth, which is what a single depth gives them.
+#     (a runtime's or a link's), a depth of 1, an out-of-order end and a
+#     producer the init values fill keep the fifo's depth, which is what a
+#     single depth gives them.
 
 import numpy as np
 from aie.iron import ObjectFifo, Program, Runtime, Worker
@@ -133,6 +134,25 @@ def test_an_end_with_no_core_keeps_the_fifo_depth():
     print(Program(NPU1Col1(), rt, workers=workers).resolve_program())
 
 
+# CHECK-LABEL: // init values
+# CHECK: aie.objectfifo @of_init({{.*}}, [2 : i32, 3 : i32])
+def test_init_values_keep_the_producer_depth():
+    """The init values fill the producer's whole pool: it keeps the fifo's 2."""
+    of = ObjectFifo(
+        tile_ty,
+        depth=2,
+        init_values=[np.zeros(16, np.int32), np.ones(16, np.int32)],
+        name="of_init",
+    )
+    workers = [
+        Worker(produce, fn_args=[of.prod()], tile=Tile(0, 2)),
+        Worker(consume, fn_args=[of.cons(depth=3)], tile=Tile(0, 3)),
+    ]
+    rt = Runtime(lambda: None, [])
+    print("// init values")
+    print(Program(NPU1Col1(), rt, workers=workers).resolve_program())
+
+
 if __name__ == "__main__":
     test_default_depth_stays_one_int()
     test_fifo_depth_stays_one_int()
@@ -140,3 +160,4 @@ if __name__ == "__main__":
     test_skip_connection_emits_array()
     test_forward_depth_stays_one_int()
     test_an_end_with_no_core_keeps_the_fifo_depth()
+    test_init_values_keep_the_producer_depth()
