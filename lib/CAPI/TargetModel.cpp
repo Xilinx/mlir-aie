@@ -270,10 +270,11 @@ bool aieDmaBdFits(uint32_t device, int col, int row, MlirType elementType,
           pattern, linear))
     return false;
 
-  // The wrap checks leave the length field, d0 * d1 * d2 in address granules,
-  // to NpuWriteBdOp's verifier.
+  // The wrap checks leave the length field to NpuWriteBdOp's verifier:
+  // d0 * d1 * d2 in address granules, the iteration outside it; without the
+  // iteration, every dimension the descriptor holds.
   int64_t lenBits = elemBits;
-  for (int d = 0; d < 3; d++)
+  for (unsigned d = 0; d < (iteration ? 3u : xilinx::AIEX::kNdDmaDims); d++)
     if (llvm::MulOverflow(lenBits, pattern.sizes[d], lenBits))
       return false;
   return static_cast<uint64_t>(lenBits / tm.getAddressGenGranularity()) <=

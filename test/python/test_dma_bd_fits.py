@@ -294,6 +294,25 @@ def test_an_objectfifo_walk_takes_one_descriptor_or_a_chain_of_them(device, tile
 
 
 @pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
+def test_a_memtile_walk_without_the_iteration_holds_all_four_dimensions_in_its_length(
+    device,
+):
+    """A memtile's i32 [4, 64, 32, 32] walk is 2^18 words: past one descriptor's 2^17 as an objectfifo walks it, its four dimensions all in the length; within it where the iteration takes the outermost, and a chain of four as the lowering moves the object.
+
+    Interleaved, so no dimension coalesces into a linear transfer. No
+    memtile holds such an object, so the lowering's chain is not built here.
+    """
+    dev = device()
+    col, row = tile_of(dev, AIETileType.MemTile)
+    sizes, strides = [4, 64, 32, 32], [1, 4096, 128, 4]
+    tap = TensorAccessPattern((int(np.prod(sizes)),), 0, sizes, strides)
+    assert dev.dma_bd_fits(col, row, tap, np.int32, iteration=True)
+    assert not dev.dma_bd_fits(col, row, tap, np.int32, iteration=False)
+    bds = dev.objectfifo_walk_bds(col, row, tap, np.int32, length=int(np.prod(sizes)))
+    assert bds == 4
+
+
+@pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
 def test_an_end_with_no_walk_moves_an_object_past_one_descriptor_s_length_as_a_chain(
     device,
 ):
