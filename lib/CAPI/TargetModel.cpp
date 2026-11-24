@@ -329,7 +329,8 @@ int64_t aieObjectFifoWalkBDs(uint32_t device, int col, int row,
   if (inner.size() > xilinx::AIEX::kNdDmaDims)
     return 0;
   // Each descriptor's walk padded in front with unit dimensions: a piece's
-  // length all of its walk, one descriptor's the object's.
+  // length all of its walk, a lone descriptor's the object's, as
+  // getSegmentChain takes them.
   SmallVector<int64_t> padSizes(xilinx::AIEX::kNdDmaDims, 1);
   SmallVector<int64_t> padStrides(xilinx::AIEX::kNdDmaDims, 0);
   int64_t walked = 1;
@@ -341,7 +342,7 @@ int64_t aieObjectFifoWalkBDs(uint32_t device, int col, int row,
   }
   for (int64_t offset : offsets)
     if (!aieDmaBdFits(device, col, row, elementType, offset, padSizes.data(),
-                      padStrides.data(), chain ? walked : length,
+                      padStrides.data(), offsets.size() > 1 ? walked : length,
                       /*iteration=*/false))
       return 0;
   return static_cast<int64_t>(offsets.size());

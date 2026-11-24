@@ -287,9 +287,11 @@ class Device(Resolvable):
         where it is past one descriptor's length. The first takes the
         object's lock and the last gives it back.
 
-        What the end itself must hold is the caller's: a chained walk must
-        cover the object (the chain moves only what it walks), a walk of one
-        descriptor short of it runs its outer dimension on, the end's
+        What the end itself must hold is the caller's: the walk's furthest
+        index within the object (the descriptor is checked against no
+        buffer's bounds), a chained walk covering the object (the chain
+        moves only what it walks), a walk of one descriptor short of it
+        running its outer dimension on, the end's
         descriptors are these times its pool's depth (and every copy and pass
         it makes), and the end's own refusals of a chain (padding, out of
         order, turns, `push_queue`, a fan-in source) rule it out.
