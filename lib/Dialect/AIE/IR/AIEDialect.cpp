@@ -2609,11 +2609,17 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
         return merge.isMerge() &&
                llvm::is_contained(merge.getInputObjectFifos(), *this);
       });
+  // A merge's fill and a dispatch's drain are one end the split makes from
+  // the link's first output or input, with no dimensions.
+  bool shared = link && (drains ? link.isDispatch() : link.isMerge());
+  ObjectFifoCreateOp maker = !shared ? *this
+                             : drains ? link.getInputObjectFifos().front()
+                                      : link.getOutputObjectFifos().front();
+  bool laysOut = !shared && (drains ? !getDimensionsToStream().empty()
+                                    : from && !from.getValue().empty());
   bool chains =
       device.getTargetModel().hasProperty(AIETargetModel::UsesSemaphoreLocks) &&
-      ordered(*this, drains) && !(drains && mergeInput) &&
-      (drains ? getDimensionsToStream().empty()
-              : !from || from.getValue().empty()) &&
+      ordered(maker, drains) && !(drains && mergeInput) && !laysOut &&
       (!link || !link.walksStream());
   auto chain = [&](int64_t elements, Type element) -> int64_t {
     return chains ? descriptorChain(device.getTargetModel(),
