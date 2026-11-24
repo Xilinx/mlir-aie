@@ -1189,7 +1189,11 @@ SequentialPlacer::buildChannelRequirements(
 
     // Link tile needs one input channel per source ObjectFifo and one output
     // channel per dest ObjectFifo, except that a time link's turns share one,
-    // and so do ends pinning one channel; their pins hold it there.
+    // and so do ends pinning one channel; their pins hold it there. A fifo
+    // between the link and a core on the link's own tile, its objects kept
+    // there, meets it in the link's pool and takes none; kept elsewhere, it
+    // also takes the core's channel the other way, which the per-fifo loop
+    // leaves to a core peer.
     int numInputChannels = 0, numOutputChannels = 0;
     for (auto [sources, input] : {std::make_pair(linkOp.getFifoIns(), true),
                                   std::make_pair(linkOp.getFifoOuts(), false)})
@@ -1201,6 +1205,16 @@ SequentialPlacer::buildChannelRequirements(
           ++(input ? numInputChannels : numOutputChannels);
           continue;
         }
+        std::optional<ObjectFifoAllocateOp> alloc = fifo.getAllocate();
+        bool besideCore =
+            !fifo.dmaReason() && fifo.getConsumerTiles().size() == 1 &&
+            fifo.getProducerTile().getDefiningOp() == linkTileOp &&
+            fifo.getConsumerTiles()[0].getDefiningOp() == linkTileOp;
+        if (besideCore && alloc &&
+            alloc->getDelegateTile().getDefiningOp() == linkTileOp)
+          continue;
+        if (besideCore)
+          ++(input ? numOutputChannels : numInputChannels);
         if (!input) {
           numOutputChannels += drawsChannel(fifo, std::nullopt, linkTileOp);
           continue;
