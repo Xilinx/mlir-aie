@@ -128,8 +128,10 @@ static std::optional<int64_t> heldAfter(Block &block, StringRef name,
 /// 32-bit words the cores only load, which every runtime sequence of the
 /// device writes with the same constant (`aiex.npu.rtp_write`), directly in
 /// its body, before it sets a lock (`aiex.set_lock`) the core waits on ahead
-/// of the load. The lock starts at 0 and each release gives back no more
-/// than the acquire just before it took, so every load follows a write.
+/// of the load, for 1 or more, consuming it (AcquireGreaterEqual) or not
+/// (Acquire, as an IRON barrier waits). The lock starts at 0 and each release
+/// gives back no more than the acquire just before it waits for, so the first
+/// raise is a set_lock and every load follows a write.
 static std::optional<int64_t> tripCount(scf::ForOp forOp, DeviceOp device) {
   if (std::optional<int64_t> trip = getStaticTripCount(forOp))
     return trip;
@@ -161,7 +163,7 @@ static std::optional<int64_t> tripCount(scf::ForOp forOp, DeviceOp device) {
   std::optional<int64_t> waitsFor =
       wait ? getConstantIntValue(wait.getValue()) : std::nullopt;
   LockOp lock = wait ? wait.getLock().getDefiningOp<LockOp>() : LockOp();
-  if (!lock || !wait.acquireGE() || !waitsFor || *waitsFor < 1 ||
+  if (!lock || !waitsFor || *waitsFor < 1 ||
       !wait.getAcqEn() ||
       wait.getBlocking().value_or(LockBlocking::Blocking) !=
           LockBlocking::Blocking ||
