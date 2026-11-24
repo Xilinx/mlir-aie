@@ -342,11 +342,12 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
 
         Args:
             depth (int | None, optional): The depth of the buffers at the endpoint corresponding to the producer handle.
-                Given, it is that end's pool exactly, and every end not given one
-                is spread by its core's acquires (a per-end 0), but a producer
-                filled by init_values, which keeps it. Otherwise the end
-                takes the ObjectFifo's depth, which the lowering spreads over the
-                ends by their acquires. Defaults to None.
+                Given, it is that end's pool exactly. A Worker's end not given one
+                is then spread by its core's acquires (a per-end 0); a runtime's
+                or a link's end, an out-of-order end, a depth of 1 and a producer
+                filled by init_values keep the ObjectFifo's depth. With no handle
+                given a depth, every end takes the ObjectFifo's depth, which the
+                lowering spreads over the ends by their acquires. Defaults to None.
             port (Port | None, optional): What drives the producer end:
                 ``Port.dma(1)`` pins DMA channel 1, and ``Port.stream(0)`` wires it to
                 the core's stream port 0. Defaults to None (a DMA channel allocation picks).
@@ -397,11 +398,12 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
 
         Args:
             depth (int | None, optional): The depth of the buffers at the endpoint corresponding to this consumer handle.
-                Given, it is that end's pool exactly, and every end not given one
-                is spread by its core's acquires (a per-end 0), but a producer
-                filled by init_values, which keeps it. Otherwise the end
-                takes the ObjectFifo's depth, which the lowering spreads over the
-                ends by their acquires. Defaults to None.
+                Given, it is that end's pool exactly. A Worker's end not given one
+                is then spread by its core's acquires (a per-end 0); a runtime's
+                or a link's end, an out-of-order end, a depth of 1 and a producer
+                filled by init_values keep the ObjectFifo's depth. With no handle
+                given a depth, every end takes the ObjectFifo's depth, which the
+                lowering spreads over the ends by their acquires. Defaults to None.
             from_stream (TensorAccessPattern | None, optional): How this consumer's DMA writes
                 the stream into its object (see ``from_stream_per_cons``). Defaults to None.
             port (Port | None, optional): What drives this consumer end:
@@ -474,11 +476,11 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         handles = [self._prod, *self._cons]
         if not any(handle._depth_given for handle in handles):
             return self._prod.depth
-        # A depth a handle is given is its end's pool. Another end takes 0,
-        # spread by its core's acquires as a single depth is; an end with no
-        # core to spread by, an out-of-order end, a depth of 1 and a producer
-        # the init values fill keep the fifo's depth, which is what a single
-        # depth gives them.
+        # A depth a handle is given is its end's pool. A Worker's end given
+        # none takes 0, spread by its core's acquires as a single depth is.
+        # Every other end keeps the fifo's depth, which is what a single depth
+        # gives it: a runtime's or a link's end (no core acquires there), an
+        # out-of-order end, a depth of 1, and a producer the init values fill.
         out_of_order = self._transport is not None and self._transport.out_of_order
         return [
             (
@@ -487,6 +489,7 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 and not out_of_order
                 and handle.depth > 1
                 and not (handle is self._prod and self._init_values is not None)
+                and not isinstance(handle.endpoint, ObjectFifoLink)
                 and handle.endpoint is not None
                 and handle.endpoint.tile is not None
                 and handle.endpoint.tile.tile_type == AIETileType.CoreTile

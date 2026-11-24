@@ -21,6 +21,7 @@
 #     single depth gives them.
 
 import numpy as np
+from aie.dialects._aie_enum_gen import AIETileType
 from aie.iron import ObjectFifo, Program, Runtime, Worker
 from aie.iron.controlflow import range_
 from aie.iron.device import NPU1Col1, Tile
@@ -153,6 +154,23 @@ def test_init_values_keep_the_producer_depth():
     print(Program(NPU1Col1(), rt, workers=workers).resolve_program())
 
 
+# CHECK-LABEL: // link on a core tile
+# CHECK: aie.objectfifo @of_to_link({{.*}}, [3 : i32, 2 : i32])
+def test_a_link_end_keeps_the_fifo_depth():
+    """A forward on a compute tile has no core acquires: its end keeps the 2."""
+    of = ObjectFifo(tile_ty, name="of_to_link")
+    forwarded = of.cons().forward(
+        tile=Tile(0, 3, tile_type=AIETileType.CoreTile), name="of_from_link"
+    )
+    workers = [
+        Worker(produce, fn_args=[of.prod(depth=3)], tile=Tile(0, 2)),
+        Worker(consume, fn_args=[forwarded.cons()], tile=Tile(0, 4)),
+    ]
+    rt = Runtime(lambda: None, [])
+    print("// link on a core tile")
+    print(Program(NPU1Col1(), rt, workers=workers).resolve_program())
+
+
 if __name__ == "__main__":
     test_default_depth_stays_one_int()
     test_fifo_depth_stays_one_int()
@@ -161,3 +179,4 @@ if __name__ == "__main__":
     test_forward_depth_stays_one_int()
     test_an_end_with_no_core_keeps_the_fifo_depth()
     test_init_values_keep_the_producer_depth()
+    test_a_link_end_keeps_the_fifo_depth()

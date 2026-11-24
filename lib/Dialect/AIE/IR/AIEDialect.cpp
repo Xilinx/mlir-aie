@@ -739,19 +739,24 @@ LogicalResult ObjectFifoCreateOp::verify() {
       return emitOpError("does not have enough depths specified for producer "
                          "and for each consumer.");
     // A 0 is spread by the end's core acquires, which shim and mem tiles
-    // have none of.
+    // have none of, nor a link's end.
     for (auto [index, depth] : llvm::enumerate(depths)) {
+      if (cast<IntegerAttr>(depth).getInt() != 0)
+        continue;
       Value tile =
           index ? getConsumerTiles()[index - 1] : Value(getProducerTile());
       auto end = dyn_cast<TileLike>(tile.getDefiningOp());
-      if (cast<IntegerAttr>(depth).getInt() == 0 && end &&
-          (end.isShimTile() || end.isMemTile()))
+      std::string which = index ? "consumer " + std::to_string(index - 1)
+                                : std::string("producer");
+      if (end && (end.isShimTile() || end.isMemTile()))
         return emitOpError("a depth of 0 is spread by the end's core "
                            "acquires; the ")
-               << (index ? "consumer " + std::to_string(index - 1)
-                         : std::string("producer"))
-               << " end is on a "
+               << which << " end is on a "
                << (end.isShimTile() ? "shim" : "mem") << " tile";
+      if (index ? getConsumerLink(index - 1) : getProducerLink())
+        return emitOpError("a depth of 0 is spread by the end's core "
+                           "acquires; the ")
+               << which << " end is a link's";
     }
   }
 

@@ -136,3 +136,19 @@ aie.device(npu2) {
 
    aie.objectfifo @of_0 (%mem, {%tile12}, [0, 2]) : !aie.objectfifo<memref<16xi32>>
 }
+
+// -----
+
+// Nor a link's end on a compute tile: the link's DMAs fill its pool.
+
+// CHECK: 'aie.objectfifo' op a depth of 0 is spread by the end's core acquires; the consumer 0 end is a link's
+
+aie.device(npu2) {
+   %tile12 = aie.tile(1, 2)
+   %tile13 = aie.tile(1, 3)
+   %tile14 = aie.tile(1, 4)
+
+   aie.objectfifo @of_0 (%tile12, {%tile13}, [3, 0]) : !aie.objectfifo<memref<16xi32>>
+   aie.objectfifo @of_1 (%tile13, {%tile14}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+   aie.objectfifo.link [@of_0] -> [@of_1] ([] [])
+}
