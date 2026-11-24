@@ -8,6 +8,8 @@
 #ifndef AIE_CONVERSION_AIETOCONFIGURATION_AIETOCONFIGURATION_H
 #define AIE_CONVERSION_AIETOCONFIGURATION_AIETOCONFIGURATION_H
 
+#include "aie/Dialect/AIE/IR/AIEDialect.h"
+
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
 #include <memory>
@@ -17,8 +19,6 @@ class BlockwriteData;
 } // namespace xilinx::AIEX
 
 namespace xilinx::AIE {
-
-class DeviceOp;
 
 // --------------------------------------------------------------------------
 // Device configuration
@@ -46,9 +46,10 @@ convertTransactionBinaryToMLIR(mlir::MLIRContext *ctx,
 // on its tile keeps its program memory (aiex.npu.write_config's `after`).
 mlir::LogicalResult generateAndInsertConfigOps(
     mlir::OpBuilder &builder, xilinx::AIE::DeviceOp device,
-    xilinx::AIEX::BlockwriteData &blockwriteData, llvm::StringRef clElfDir,
-    AIEToConfigurationOutputType outputType, bool skipCtrlPktOverlay,
-    xilinx::AIE::DeviceOp after);
+    xilinx::AIEX::BlockwriteData &blockwriteData, llvm::StringRef clElfDir = "",
+    AIEToConfigurationOutputType outputType =
+        AIEToConfigurationOutputType::Transaction,
+    bool skipCtrlPktOverlay = false, xilinx::AIE::DeviceOp after = {});
 
 // Inserts, before each site in a runtime sequence, the configuration ops of
 // its device. They are generated once per device and sequence-holding device,

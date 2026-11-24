@@ -147,3 +147,51 @@ module {
     }
   }
 }
+
+// -----
+
+// Another configuration written between the teardown and the write rewrites
+// what @a left.
+module {
+  aie.device(npu2_1col) @empty_0 {
+  }
+  aie.device(npu2_1col) @empty_1 {
+  }
+  aie.device(npu2_1col) @a {
+    %t = aie.tile(0, 2)
+  }
+  aie.device(npu2_1col) @b {
+    %t = aie.tile(0, 2)
+  }
+  aie.device(npu2_1col) @c {
+    %t = aie.tile(0, 2)
+  }
+  aie.device(npu2_1col) @main {
+    aie.runtime_sequence() {
+      aiex.npu.load_pdi {device_ref = @empty_0}
+      aiex.npu.write_config @a
+      aiex.npu.write_teardown @a
+      aiex.npu.write_config @c
+      // expected-error @+1 {{follows @a, but the write_teardown of @a does not come just before it}}
+      aiex.npu.write_config @b after @a
+      aiex.npu.load_pdi {device_ref = @empty_1}
+    }
+  }
+}
+
+// -----
+
+// The first dispatch runs the sequence's first write on what was there
+// before, not on the teardown that ends the sequence.
+module {
+  aie.device(npu2_1col) @a {
+    %t = aie.tile(0, 2)
+  }
+  aie.device(npu2_1col) @main {
+    aie.runtime_sequence() {
+      // expected-error @+1 {{follows @a, but the write_teardown of @a does not come just before it}}
+      aiex.npu.write_config @a after @a
+      aiex.npu.write_teardown @a
+    }
+  }
+}
