@@ -12,7 +12,7 @@
 // in0's producer end shares the link's pool through its allocate, so the pool
 // keeps the 17 objects it asks for, one BD each for out to drain: past a
 // compute tile's 16.
-// CHECK: error: 'aie.mem' op has more than 16 blocks
+// CHECK: error: 'aie.objectfifo.dma_endpoint' op needs 17 buffer descriptors, but
 // CHECK-NEXT: aie.objectfifo @out(%l, {%s}, 2 : i32)
 module @owner_declared_17 {
   aie.device(npu2_1col) {
@@ -35,7 +35,7 @@ module @owner_declared_17 {
 
 // A time dispatch to four outputs walks lcm(depth, 4) BDs: 20 for the five
 // in0's producer end asks for, past the link tile's 16.
-// CHECK: error: 'aie.mem' op has more than 16 blocks
+// CHECK: error: 'aie.objectfifo.dma_endpoint' op needs 20 buffer descriptors, but
 // CHECK-NEXT: aie.objectfifo.link [@in0] -> [@o0, @o1, @o2, @o3]
 module @dispatch_declared_5 {
   aie.device(npu2) {
