@@ -783,6 +783,9 @@ LogicalResult SequentialPlacer::placeNonCoreLogicalTiles(
   });
 
   for (auto logicalTile : nonCoreOrdered) {
+    // Placed with its colocated set.
+    if (result.count(logicalTile.getOperation()))
+      continue;
     if (failed(placeNonCoreTileByCentroid(logicalTile, flowIndex,
                                           channelRequirements)))
       return failure();
@@ -1312,7 +1315,8 @@ SequentialPlacer::buildChannelRequirements(
 void SequentialPlacer::countTurns(
     DeviceOp device,
     llvm::DenseMap<Operation *, std::pair<int, int>> &requirements) {
-  colocatedPeers.clear();
+  colocatedSets.clear();
+  colocatedSetOf.clear();
   for (CoreOp core : device.getOps<CoreOp>()) {
     auto tile = dyn_cast_or_null<LogicalTileOp>(core.getTile().getDefiningOp());
     if (!tile || !requirements.count(tile))
@@ -1328,9 +1332,26 @@ void SequentialPlacer::countTurns(
       CoreTurnPlan plan =
           planCoreTurns(core, coreDrains, need, budget, mergeLogicalTiles);
       need -= static_cast<int>(plan.spared);
-      for (ArrayRef<Operation *> peers : plan.colocated)
-        for (Operation *peer : peers)
-          llvm::append_range(colocatedPeers[peer], peers);
+      // A mem tile in two cores' sets places them all as one.
+      for (const ColocatedPeers &colocated : plan.colocated) {
+        std::optional<unsigned> into;
+        for (Operation *peer : colocated.peers)
+          if (auto it = colocatedSetOf.find(peer); it != colocatedSetOf.end())
+            into = it->second;
+        if (!into) {
+          into = colocatedSets.size();
+          colocatedSets.emplace_back();
+        }
+        ColocatedSet &set = colocatedSets[*into];
+        for (Operation *peer : colocated.peers)
+          if (colocatedSetOf.try_emplace(peer, *into).second)
+            set.peers.push_back(peer);
+        set.cores.push_back(core);
+        // The core's S2MM in turns is one MM2S of the mem tile, and its
+        // MM2S one S2MM.
+        (coreDrains ? set.sparedOut : set.sparedIn) +=
+            static_cast<int>(colocated.turned) - 1;
+      }
     }
   }
 }
@@ -2773,19 +2794,17 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
       channelRequirements.lookup(logicalTile.getOperation());
 
   // A mem tile whose fifos take turns with another's on a core's channel
-  // goes where that one went (countTurns).
-  std::optional<TileID> maybeTile;
-  for (Operation *partner : colocatedPeers.lookup(logicalTile))
-    if (auto at = result.find(partner);
-        !maybeTile && at != result.end() &&
-        hasAvailableChannels(at->second, numInputChannels, numOutputChannels,
-                             logicalTile))
-      maybeTile = at->second;
-  if (!maybeTile)
-    maybeTile = findTileWithCapacity(targetCol, availability.nonCompTiles,
-                                     numInputChannels, numOutputChannels,
-                                     logicalTile.getTileType(), logicalTile,
-                                     /*withinBudgets=*/true);
+  // is placed with all of its set (countTurns).
+  if (auto set = colocatedSetOf.find(logicalTile);
+      set != colocatedSetOf.end())
+    return placeColocated(colocatedSets[set->second], logicalTile, targetCol,
+                          channelRequirements);
+
+  std::optional<TileID> maybeTile =
+      findTileWithCapacity(targetCol, availability.nonCompTiles,
+                           numInputChannels, numOutputChannels,
+                           logicalTile.getTileType(), logicalTile,
+                           /*withinBudgets=*/true);
   if (!maybeTile)
     maybeTile = findTileWithCapacity(targetCol, availability.nonCompTiles,
                                      numInputChannels, numOutputChannels,
@@ -2901,8 +2920,6 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
     return failure();
   }
 
-  result[logicalTile] = *maybeTile;
-  addPlacedStreams(logicalTile);
   LLVM_DEBUG({
     auto showCol = [](std::optional<int> c) {
       return c ? std::to_string(*c) : std::string("none");
@@ -2912,21 +2929,84 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
                  << maybeTile->row << ") (centroid col=" << showCol(centroidCol)
                  << ", target col=" << showCol(targetCol) << ")\n";
   });
+  return recordNonCorePlacement(logicalTile, *maybeTile, numInputChannels,
+                                numOutputChannels);
+}
+
+LogicalResult SequentialPlacer::recordNonCorePlacement(
+    LogicalTileOp logicalTile, TileID tile, int inputChannels,
+    int outputChannels) {
+  result[logicalTile] = tile;
+  addPlacedStreams(logicalTile);
   if (!mergeLogicalTiles)
-    assignedNonCoreTiles.insert(*maybeTile);
+    assignedNonCoreTiles.insert(tile);
   std::optional<std::pair<int, int>> held =
-      pinsAt.heldAt(*maybeTile, pinnedEnds.lookup(logicalTile));
+      pinsAt.heldAt(tile, pinnedEnds.lookup(logicalTile));
   if (!held)
     return logicalTile.emitError()
-           << "pins a channel that (" << maybeTile->col << ", "
-           << maybeTile->row << ") cannot hold beside its other pinned ends";
+           << "pins a channel that (" << tile.col << ", " << tile.row
+           << ") cannot hold beside its other pinned ends";
   auto [heldIn, heldOut] = *held;
-  recordStreamAndBdUsage(logicalTile, *maybeTile);
-  if (numInputChannels > heldIn)
-    updateChannelUsage(*maybeTile, DmaDir::In, numInputChannels - heldIn);
-  if (numOutputChannels > heldOut)
-    updateChannelUsage(*maybeTile, DmaDir::Out, numOutputChannels - heldOut);
-  recordShimEnds(*maybeTile, logicalTile);
+  recordStreamAndBdUsage(logicalTile, tile);
+  if (inputChannels > heldIn)
+    updateChannelUsage(tile, DmaDir::In, inputChannels - heldIn);
+  if (outputChannels > heldOut)
+    updateChannelUsage(tile, DmaDir::Out, outputChannels - heldOut);
+  recordShimEnds(tile, logicalTile);
+  return success();
+}
+
+LogicalResult SequentialPlacer::placeColocated(
+    const ColocatedSet &set, LogicalTileOp first, std::optional<int> targetCol,
+    const llvm::DenseMap<Operation *, std::pair<int, int>>
+        &channelRequirements) {
+  // Each peer still to place takes its channels, less those the set's turns
+  // spare; one placed already decides the tile.
+  SmallVector<std::pair<LogicalTileOp, std::pair<int, int>>> toPlace;
+  std::optional<TileID> tile;
+  int sparedIn = set.sparedIn, sparedOut = set.sparedOut;
+  int unionIn = 0, unionOut = 0;
+  for (Operation *peer : set.peers) {
+    if (auto at = result.find(peer); at != result.end()) {
+      tile = at->second;
+      continue;
+    }
+    auto [in, out] = channelRequirements.lookup(peer);
+    int lessIn = std::min(in, sparedIn), lessOut = std::min(out, sparedOut);
+    sparedIn -= lessIn;
+    sparedOut -= lessOut;
+    toPlace.push_back(
+        {cast<LogicalTileOp>(peer), {in - lessIn, out - lessOut}});
+    unionIn += in - lessIn;
+    unionOut += out - lessOut;
+  }
+  if (tile && !hasAvailableChannels(*tile, unionIn, unionOut, first))
+    tile.reset();
+  else if (!tile)
+    for (bool withinBudgets : {true, false})
+      if (!tile)
+        tile = findTileWithCapacity(targetCol, availability.nonCompTiles,
+                                    unionIn, unionOut, AIETileType::MemTile,
+                                    first, withinBudgets);
+  if (!tile) {
+    InFlightDiagnostic diag = first.emitError()
+                              << "takes turns with " << set.peers.size() - 1
+                              << " other mem tile(s) on a core's DMA channel, "
+                                 "so they are placed as one, which needs "
+                              << unionIn << " input/" << unionOut
+                              << " output DMA channels; no mem tile has them "
+                                 "free";
+    for (Operation *peer : set.peers)
+      if (peer != first)
+        diag.attachNote(peer->getLoc()) << "a mem tile placed with it";
+    for (CoreOp core : set.cores)
+      diag.attachNote(core.getLoc())
+          << "the core whose channel they take turns on";
+    return diag;
+  }
+  for (auto &[peer, need] : toPlace)
+    if (failed(recordNonCorePlacement(peer, *tile, need.first, need.second)))
+      return failure();
   return success();
 }
 

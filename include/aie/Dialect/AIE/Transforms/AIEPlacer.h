@@ -731,9 +731,27 @@ private:
   void countTurns(
       DeviceOp device,
       llvm::DenseMap<mlir::Operation *, std::pair<int, int>> &requirements);
-  // Each mem tile's partners that countTurns placed with it.
-  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Operation *>>
-      colocatedPeers;
+  // Mem tiles countTurns places as one, and the channels of that mem tile
+  // their fifos' turns spare.
+  struct ColocatedSet {
+    llvm::SmallVector<mlir::Operation *> peers;
+    llvm::SmallVector<CoreOp> cores;
+    int sparedIn = 0;
+    int sparedOut = 0;
+  };
+  llvm::SmallVector<ColocatedSet> colocatedSets;
+  llvm::DenseMap<mlir::Operation *, unsigned> colocatedSetOf;
+  // Places a ColocatedSet on the one mem tile with channels for all of it.
+  mlir::LogicalResult placeColocated(
+      const ColocatedSet &set, LogicalTileOp first,
+      std::optional<int> targetCol,
+      const llvm::DenseMap<mlir::Operation *, std::pair<int, int>>
+          &channelRequirements);
+  // Records `logicalTile` placed at `tile`, taking `inputChannels` and
+  // `outputChannels` there beside what its pinned ends hold.
+  mlir::LogicalResult recordNonCorePlacement(LogicalTileOp logicalTile,
+                                             TileID tile, int inputChannels,
+                                             int outputChannels);
 
   // DMA channel direction selector.
   enum class DmaDir { In, Out };

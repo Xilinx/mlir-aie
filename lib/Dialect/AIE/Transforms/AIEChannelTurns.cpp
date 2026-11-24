@@ -479,28 +479,35 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
       return true;
     return false;
   };
-  int64_t loose = 0;
+  llvm::DenseMap<Operation *, int64_t> loose;
   for (auto &[peer, fifos] : byTile) {
     if (fifos.size() < 2 || need - plan.spared <= budget || !takeTurns(fifos))
       continue;
     plan.spared += static_cast<int64_t>(fifos.size()) - 1;
     if (!peer.second)
-      loose += static_cast<int64_t>(fifos.size()) - 1;
+      loose[peer.first] = static_cast<int64_t>(fifos.size()) - 1;
   }
-  // The fifos to mem tiles with no position yet take turns across them where
-  // the core still needs channels, those mem tiles placed as one.
-  SmallVector<ObjectFifoCreateOp> unplaced;
-  SmallVector<Operation *> peers;
-  for (auto &[peer, fifos] : byTile)
-    if (!peer.second) {
-      llvm::append_range(unplaced, fifos);
-      peers.push_back(peer.first);
-    }
-  int64_t merged = static_cast<int64_t>(unplaced.size()) - 1;
-  if (colocate && peers.size() > 1 && need - plan.spared > budget &&
-      merged > loose && takeTurns(unplaced)) {
-    plan.spared += merged - loose;
-    plan.colocated.push_back(peers);
+  if (!colocate)
+    return plan;
+  // The fifos to mem tiles with no position yet take turns across them, as
+  // many mem tiles as the core still needs channels from, placed as one.
+  SmallVector<ObjectFifoCreateOp> merged;
+  ColocatedPeers colocated;
+  int64_t looseOfMerged = 0, credit = 0;
+  for (auto &[peer, fifos] : byTile) {
+    if (need - plan.spared - credit <= budget)
+      break;
+    if (peer.second)
+      continue;
+    llvm::append_range(merged, fifos);
+    colocated.peers.push_back(peer.first);
+    looseOfMerged += loose.lookup(peer.first);
+    credit = static_cast<int64_t>(merged.size()) - 1 - looseOfMerged;
+  }
+  if (colocated.peers.size() > 1 && credit > 0 && takeTurns(merged)) {
+    plan.spared += credit;
+    colocated.turned = static_cast<int64_t>(merged.size());
+    plan.colocated.push_back(std::move(colocated));
   }
   return plan;
 }

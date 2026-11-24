@@ -1,0 +1,60 @@
+//===- test_place_turns_colocate_refused.mlir ------------------*- MLIR -*-===//
+//
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+// RUN: aie-opt --split-input-file --verify-diagnostics --aie-place-tiles %s
+
+// @joins_too_wide: a core reads @a and @b, joined on mem tiles of their own
+// from three and four shims, and @c: in turns on one channel @a and @b need
+// their mem tiles placed as one, with seven S2MM, which no mem tile has. The
+// placer says so, naming the mem tiles and the core, where it placed one
+// beside the other and left allocation short a core channel before.
+
+module @joins_too_wide {
+  aie.device(npu2) {
+    %shim0 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %shim1 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %shim2 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %shim3 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %shim4 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %shim5 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %shim6 = aie.logical_tile<ShimNOCTile>(?, ?)
+    // expected-note@+1 {{a mem tile placed with it}}
+    %m1 = aie.logical_tile<MemTile>(?, ?)
+    // expected-error@+1 {{takes turns with 1 other mem tile(s) on a core's DMA channel, so they are placed as one, which needs 7 input/1 output DMA channels; no mem tile has them free}}
+    %m2 = aie.logical_tile<MemTile>(?, ?)
+    %shimc = aie.logical_tile<ShimNOCTile>(?, ?)
+    %core = aie.logical_tile<CoreTile>(?, ?)
+    aie.objectfifo @a0(%shim0, {%m1}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @a1(%shim1, {%m1}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @a2(%shim2, {%m1}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @a(%m1, {%core}, 2 : i32) : !aie.objectfifo<memref<48xi32>>
+    aie.objectfifo.link [@a0, @a1, @a2] -> [@a] ([0, 16, 32] [])
+    aie.objectfifo @b0(%shim3, {%m2}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @b1(%shim4, {%m2}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @b2(%shim5, {%m2}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @b3(%shim6, {%m2}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @b(%m2, {%core}, 2 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo.link [@b0, @b1, @b2, @b3] -> [@b] ([0, 16, 32, 48] [])
+    aie.objectfifo @c(%shimc, {%core}, 2 : i32) : !aie.objectfifo<memref<64xi32>>
+    // expected-note@+1 {{the core whose channel they take turns on}}
+    aie.core(%core) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c4 = arith.constant 4 : index
+      scf.for %i = %c0 to %c4 step %c1 {
+        %0 = aie.objectfifo.acquire @a(Consume, 1) : memref<48xi32>
+        aie.objectfifo.release @a(Consume, 1)
+        %1 = aie.objectfifo.acquire @b(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @b(Consume, 1)
+        %2 = aie.objectfifo.acquire @c(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @c(Consume, 1)
+      }
+      aie.end
+    }
+  }
+}
+

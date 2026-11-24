@@ -91,11 +91,17 @@ private:
 
 /// The DMA channels a core spares by moving several objectFIFOs to or from one
 /// mem tile in turns on one channel (`planCoreTurns`).
+/// Mem tiles with no position yet whose fifos take turns with one another,
+/// so they have to be placed on one mem tile.
+struct ColocatedPeers {
+  llvm::SmallVector<mlir::Operation *> peers;
+  /// The fifos taking turns, on one channel of the mem tile as of the core.
+  int64_t turned = 0;
+};
+
 struct CoreTurnPlan {
   int64_t spared = 0;
-  /// Mem tiles with no position yet whose fifos take turns with one another,
-  /// so each set has to be placed on one mem tile.
-  llvm::SmallVector<llvm::SmallVector<mlir::Operation *>> colocated;
+  llvm::SmallVector<ColocatedPeers> colocated;
   /// Why some of the core's candidates took no turns, if any did not.
   std::string reason;
 };
@@ -106,8 +112,9 @@ struct CoreTurnPlan {
 /// core and each mem tile, two or more of them, take turns where the core's
 /// program reads a static order and one channel keeps up through their
 /// pools (CoreTurns::read, CoreTurns::keepsUp), until the core fits. Where
-/// that is not enough and `colocate` allows it, the fifos to mem tiles with
-/// no position yet take turns across them, those mem tiles placed as one.
+/// that is not enough and `colocate` allows it, the fifos to as many mem
+/// tiles with no position yet as the core still needs take turns across
+/// them, those mem tiles placed as one.
 CoreTurnPlan planCoreTurns(CoreOp core, bool coreDrains, int64_t need,
                            int64_t budget, bool colocate);
 
