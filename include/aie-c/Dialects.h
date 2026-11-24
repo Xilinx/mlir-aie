@@ -60,19 +60,21 @@ MLIR_CAPI_EXPORTED bool aieTileLikeIsShimNOCorPLTile(MlirOperation op);
 // Channel turns
 //===---------------------------------------------------------------------===//
 
-/// Whether `op`, which must be an aie.objectfifo, may take turns with others
-/// on one DMA channel (`ObjectFifoCreateOp::canTakeTurns`).
-MLIR_CAPI_EXPORTED bool aieObjectFifoCanTakeTurns(MlirOperation op);
+/// Whether `op`, an aie.objectfifo, may take turns with others on one DMA
+/// channel (`ObjectFifoCreateOp::canTakeTurns`), written to `canTakeTurns`.
+/// Fails where `op` is no aie.objectfifo.
+MLIR_CAPI_EXPORTED MlirLogicalResult
+aieObjectFifoCanTakeTurns(MlirOperation op, bool *canTakeTurns);
 
-/// Why one DMA channel of `core`, which must be an aie.core, cannot serve the
-/// objectFIFOs `names` in turns through pools of `depths`, as the placer asks
-/// (`CoreTurns::read`, then `CoreTurns::keepsUp`); empty where it can. The
-/// core drains them (`coreDrains`) or fills them. The caller frees the data.
-MLIR_CAPI_EXPORTED MlirStringRef aieCoreTurnsRefusal(MlirOperation core,
-                                                    const MlirStringRef *names,
-                                                    intptr_t numNames,
-                                                    bool coreDrains,
-                                                    const int64_t *depths);
+/// The DMA channels of one direction `core`, an aie.core needing `need` of
+/// them, spares by taking turns, as the sequential placer counts them
+/// (`planCoreTurns`, mem tiles with no position yet placed as one where that
+/// helps), written to `spared`. Where some candidates take no turns, the
+/// reason is passed to `callback`. Fails where `core` is no aie.core.
+MLIR_CAPI_EXPORTED MlirLogicalResult
+aieCoreTurnSavings(MlirOperation core, bool coreDrains, int64_t need,
+                   int64_t *spared, MlirStringCallback callback,
+                   void *userData);
 
 //===---------------------------------------------------------------------===//
 // TraceBufferAttr / TraceSliceAttr

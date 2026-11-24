@@ -5,17 +5,17 @@
 #
 
 # RUN: %pytest %s
-"""The placer's channel-turn rule, read from Python on IRON designs (no NPU).
+"""The placer's channel-turn decision, read from Python on IRON designs (no NPU).
 
-A Worker reads two objectFIFOs forwarded through a mem tile; whether one DMA
-channel of its core may serve them in turns is what the placer decides with
-``ObjectFifoCreateOp::canTakeTurns`` and ``CoreTurns``, which
-``object_fifo_can_take_turns`` and ``core_turns_refusal`` expose.
+A Worker reads two objectFIFOs, each forwarded through a mem tile of its own;
+how many DMA channels its core spares by serving them in turns on one is what
+the sequential placer decides (``planCoreTurns``), which
+``object_fifo_can_take_turns`` and ``core_turn_savings`` expose.
 """
 
 import numpy as np
 import pytest
-from aie.dialects.aie import core_turns_refusal, object_fifo_can_take_turns
+from aie.dialects.aie import core_turn_savings, object_fifo_can_take_turns
 from aie.iron import ObjectFifo, Packet, Program, Runtime, Transport, Worker
 from aie.iron.controlflow import if_, range_
 from aie.iron.device import NPU2Col1
@@ -78,13 +78,20 @@ def test_alternating_forwarded_fifos_take_turns():
     _module, fifos, core = _design(_alternate)
     assert object_fifo_can_take_turns(fifos["a"])
     assert object_fifo_can_take_turns(fifos["b"])
-    assert core_turns_refusal(core, ["a", "b"], True, [2, 2]) is None
+    # Their mem tiles have no position yet, so the placer puts them on one.
+    assert core_turn_savings(core, True, 3) == (1, None)
+
+
+def test_a_core_that_fits_spares_nothing():
+    _module, _fifos, core = _design(_alternate)
+    assert core_turn_savings(core, True, 2) == (0, None)
 
 
 def test_a_packet_fifo_takes_no_turns():
-    _module, fifos, _core = _design(_alternate, packet_b=True)
+    _module, fifos, core = _design(_alternate, packet_b=True)
     assert object_fifo_can_take_turns(fifos["a"])
     assert not object_fifo_can_take_turns(fifos["b"])
+    assert core_turn_savings(core, True, 3) == (0, None)
 
 
 def test_a_branch_on_data_is_refused():
@@ -97,20 +104,9 @@ def test_a_branch_on_data_is_refused():
             a.release(1)
 
     _module, _fifos, core = _design(body)
-    assert "depends on data" in core_turns_refusal(core, ["a", "b"], True, [2, 2])
-
-
-def test_too_shallow_pools_are_refused():
-    def body(a, b):
-        for _ in range_(8):
-            a.acquire(2)
-            a.release(2)
-            b.acquire(1)
-            b.release(1)
-
-    _module, _fifos, core = _design(body)
-    assert core_turns_refusal(core, ["a", "b"], True, [3, 3]) is None
-    assert "stalls the core" in core_turns_refusal(core, ["a", "b"], True, [1, 1])
+    spared, reason = core_turn_savings(core, True, 3)
+    assert spared == 0
+    assert "depends on data" in reason
 
 
 def test_other_ops_are_refused():
@@ -118,6 +114,4 @@ def test_other_ops_are_refused():
     with pytest.raises(TypeError, match="not an aie.objectfifo"):
         object_fifo_can_take_turns(core)
     with pytest.raises(TypeError, match="not an aie.core"):
-        core_turns_refusal(fifos["a"], ["a", "b"], True, [2, 2])
-    with pytest.raises(ValueError, match="one depth per objectFIFO"):
-        core_turns_refusal(core, ["a", "b"], True, [2])
+        core_turn_savings(fifos["a"], True, 3)

@@ -23,7 +23,6 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <unicodeobject.h>
 #include <vector>
 
@@ -453,41 +452,34 @@ NB_MODULE(_aie, m) {
   m.def(
       "object_fifo_can_take_turns",
       [](MlirOperation op) {
-        MlirStringRef name = mlirIdentifierStr(mlirOperationGetName(op));
-        if (std::string_view(name.data, name.length) != "aie.objectfifo")
+        bool canTakeTurns = false;
+        if (mlirLogicalResultIsFailure(
+                aieObjectFifoCanTakeTurns(op, &canTakeTurns)))
           throw nb::type_error("object_fifo_can_take_turns: not an "
                                "aie.objectfifo");
-        return aieObjectFifoCanTakeTurns(op);
+        return canTakeTurns;
       },
       "op"_a,
       "Whether an aie.objectfifo may take turns with others on one DMA "
       "channel (ObjectFifoCreateOp::canTakeTurns).");
   m.def(
-      "core_turns_refusal",
-      [](MlirOperation core, const std::vector<std::string> &names,
-         bool coreDrains, const std::vector<int64_t> &depths) -> nb::object {
-        MlirStringRef name = mlirIdentifierStr(mlirOperationGetName(core));
-        if (std::string_view(name.data, name.length) != "aie.core")
-          throw nb::type_error("core_turns_refusal: not an aie.core");
-        if (names.size() != depths.size())
-          throw nb::value_error("core_turns_refusal: one depth per objectFIFO");
-        std::vector<MlirStringRef> refs;
-        refs.reserve(names.size());
-        for (const std::string &name : names)
-          refs.push_back({name.data(), name.size()});
-        MlirStringRef why = aieCoreTurnsRefusal(
-            core, refs.data(), static_cast<intptr_t>(refs.size()), coreDrains,
-            depths.data());
-        if (!why.data)
-          return nb::none();
-        nb::str text(why.data, why.length);
-        free(const_cast<char *>(why.data));
-        return text;
+      "core_turn_savings",
+      [](MlirOperation core, bool coreDrains,
+         int64_t need) -> std::pair<int64_t, nb::object> {
+        int64_t spared = 0;
+        std::string reason;
+        auto collect = [](MlirStringRef text, void *userData) {
+          static_cast<std::string *>(userData)->append(text.data, text.length);
+        };
+        if (mlirLogicalResultIsFailure(aieCoreTurnSavings(
+                core, coreDrains, need, &spared, collect, &reason)))
+          throw nb::type_error("core_turn_savings: not an aie.core");
+        return {spared, reason.empty() ? nb::none() : nb::str(reason.c_str())};
       },
-      "core"_a, "names"_a, "core_drains"_a, "depths"_a,
-      "Why one DMA channel of `core` cannot serve the objectFIFOs `names` in "
-      "turns through pools of `depths`, as the placer asks; None where it "
-      "can.");
+      "core"_a, "core_drains"_a, "need"_a,
+      "The DMA channels of one direction an aie.core needing `need` of them "
+      "spares by taking turns, as the sequential placer counts them, and why "
+      "some candidates took none (None where all did).");
 
   // #aie.trace_buffer and #aie.trace_slice field access
   m.def(

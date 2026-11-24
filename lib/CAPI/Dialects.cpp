@@ -5,15 +5,13 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include <cstdlib>
-#include <cstring>
-#include <string>
 #include <utility>
 
 #include "aie-c/Dialects.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIE/Transforms/AIEChannelTurns.h"
+#include "aie/Dialect/AIE/Transforms/AIEPlacer.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecDialect.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 #include "aie/Dialect/XLLVM/XLLVMDialect.h"
@@ -104,28 +102,37 @@ bool aieTileLikeIsShimNOCorPLTile(MlirOperation op) {
 // Channel turns
 //===---------------------------------------------------------------------===//
 
-bool aieObjectFifoCanTakeTurns(MlirOperation op) {
-  return llvm::cast<xilinx::AIE::ObjectFifoCreateOp>(unwrap(op)).canTakeTurns();
+MlirLogicalResult aieObjectFifoCanTakeTurns(MlirOperation op,
+                                            bool *canTakeTurns) {
+  auto fifo = llvm::dyn_cast<xilinx::AIE::ObjectFifoCreateOp>(unwrap(op));
+  if (!fifo)
+    return mlirLogicalResultFailure();
+  *canTakeTurns = fifo.canTakeTurns();
+  return mlirLogicalResultSuccess();
 }
 
-MlirStringRef aieCoreTurnsRefusal(MlirOperation core,
-                                  const MlirStringRef *names, intptr_t numNames,
-                                  bool coreDrains, const int64_t *depths) {
-  auto coreOp = llvm::cast<xilinx::AIE::CoreOp>(unwrap(core));
-  llvm::SmallVector<mlir::StringAttr> attrs;
-  for (intptr_t i = 0; i < numNames; ++i)
-    attrs.push_back(
-        mlir::StringAttr::get(coreOp->getContext(), unwrap(names[i])));
-  std::string reason;
-  xilinx::AIE::CoreTurns turns;
-  if (mlir::succeeded(turns.read(coreOp, attrs, coreDrains, reason)) &&
-      !turns.keepsUp(llvm::ArrayRef<int64_t>(depths, numNames)))
-    reason = "a channel serving them in turns stalls the core at these depths";
-  if (reason.empty())
-    return mlirStringRefCreate(nullptr, 0);
-  char *data = static_cast<char *>(malloc(reason.size()));
-  memcpy(data, reason.data(), reason.size());
-  return mlirStringRefCreate(data, reason.size());
+MlirLogicalResult aieCoreTurnSavings(MlirOperation core, bool coreDrains,
+                                     int64_t need, int64_t *spared,
+                                     MlirStringCallback callback,
+                                     void *userData) {
+  auto coreOp = llvm::dyn_cast<xilinx::AIE::CoreOp>(unwrap(core));
+  if (!coreOp)
+    return mlirLogicalResultFailure();
+  mlir::Operation *tile = coreOp.getTile().getDefiningOp();
+  xilinx::AIE::TileID at =
+      llvm::isa<xilinx::AIE::LogicalTileOp>(tile)
+          ? llvm::cast<xilinx::AIE::LogicalTileOp>(tile).getCanonicalTileID()
+          : llvm::cast<xilinx::AIE::TileOp>(tile).getTileID();
+  auto [inBudget, outBudget] =
+      xilinx::AIE::getDMACapacity(xilinx::AIE::getTargetModel(coreOp), at);
+  xilinx::AIE::CoreTurnPlan plan = xilinx::AIE::planCoreTurns(
+      coreOp, coreDrains, need, coreDrains ? inBudget : outBudget,
+      /*colocate=*/true);
+  *spared = plan.spared;
+  if (!plan.reason.empty())
+    callback(mlirStringRefCreate(plan.reason.data(), plan.reason.size()),
+             userData);
+  return mlirLogicalResultSuccess();
 }
 
 //===---------------------------------------------------------------------===//

@@ -46,7 +46,7 @@ from .._mlir_libs._aie import (
     tile_like_is_shim_pl_tile,
     tile_like_is_shim_tile,
     object_fifo_can_take_turns,
-    core_turns_refusal,
+    core_turn_savings,
 )
 from ..extras import types as T
 from ..extras.meta import region_op
