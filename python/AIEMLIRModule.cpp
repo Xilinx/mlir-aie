@@ -410,6 +410,10 @@ NB_MODULE(_aie, m) {
            [](PyAieTargetModel &self) {
              return aieTargetModelIsNPU(self.get());
            })
+      .def("reset_keeps_data_memory",
+           [](PyAieTargetModel &self) {
+             return aieTargetModelResetKeepsDataMemory(self.get());
+           })
       .def("get_target_arch",
            [](PyAieTargetModel &self) {
              return aieTargetModelGetTargetArch(self.get());

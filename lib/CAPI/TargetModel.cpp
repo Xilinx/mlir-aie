@@ -305,6 +305,11 @@ bool aieTargetModelIsNPU(AieTargetModel targetModel) {
   return unwrap(targetModel).hasProperty(xilinx::AIE::AIETargetModel::IsNPU);
 }
 
+bool aieTargetModelResetKeepsDataMemory(AieTargetModel targetModel) {
+  return unwrap(targetModel)
+      .hasProperty(xilinx::AIE::AIETargetModel::ResetKeepsDataMemory);
+}
+
 uint32_t aieTargetModelGetTargetArch(AieTargetModel targetModel) {
   return static_cast<uint32_t>(unwrap(targetModel).getTargetArch());
 }

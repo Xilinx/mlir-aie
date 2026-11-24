@@ -428,6 +428,19 @@ def test_target_model():
 test_target_model()
 
 
+# CHECK-LABEL: test_target_model_reset_keeps_data_memory
+# CHECK: npu1 False
+# CHECK: npu2 True
+# CHECK: npu2_1col True
+def test_target_model_reset_keeps_data_memory():
+    print("test_target_model_reset_keeps_data_memory")
+    for d in [AIEDevice.npu1, AIEDevice.npu2, AIEDevice.npu2_1col]:
+        print(f"{d} {get_target_model(d).reset_keeps_data_memory()}")
+
+
+test_target_model_reset_keeps_data_memory()
+
+
 # CHECK-LABEL: test_target_model_dma_bd_bits
 # CHECK: npu1 (0, 0) wrap 10 step 20 iter 6
 # CHECK: npu1 (0, 1) wrap 10 step 17 iter 6

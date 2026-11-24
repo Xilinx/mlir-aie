@@ -52,6 +52,11 @@ MLIR_CAPI_EXPORTED int aieTargetModelRows(AieTargetModel targetModel);
 /// Returns true if this is an NPU target model.
 MLIR_CAPI_EXPORTED bool aieTargetModelIsNPU(AieTargetModel targetModel);
 
+/// Returns true if a PDI load's array reset leaves tiles' data memory as it
+/// was (it resets locks).
+MLIR_CAPI_EXPORTED bool
+aieTargetModelResetKeepsDataMemory(AieTargetModel targetModel);
+
 /// Returns the AIE architecture (as the underlying value of
 /// xilinx::AIE::AIEArch: AIE1=1, AIE2=2, AIE2p=3).
 MLIR_CAPI_EXPORTED uint32_t
