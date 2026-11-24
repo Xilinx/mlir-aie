@@ -2511,7 +2511,9 @@ std::optional<StringRef> ObjectFifoCreateOp::dmaReason() {
     return "an end is a Core stream port";
   bool fillsInPieces = fillParts() > 1, drainsInPieces = drainParts() > 1;
   if (getConsumerElemType() && !fillsInPieces && !drainsInPieces)
-    return "its consumer takes a different element type";
+    return "its ends' objects are not pieces of one another the in-place "
+           "lowering takes (rank-1 runs of one element type, a whole number "
+           "of them, each core taking one at a time)";
   // Locks count whole objects; a binary lock cannot wait out the pieces.
   if ((fillsInPieces || drainsInPieces) &&
       !(*this)->getParentOfType<DeviceOp>().getTargetModel().hasProperty(

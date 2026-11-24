@@ -81,7 +81,7 @@ module @consumer_type {
  aie.device(xcve2302) {
     %tile12 = aie.tile(1, 2)
     %tile13 = aie.tile(1, 3)
-    // expected-error@+1 {{asks for a shared_mem transport, but its consumer takes a different element type}}
+    // expected-error@+1 {{asks for a shared_mem transport, but its ends' objects are not pieces of one another the in-place lowering takes}}
     aie.objectfifo @of (%tile12, {%tile13}, 2 : i32) {transport = #aie.transport<shared_mem>} : !aie.objectfifo<memref<16xi32>> -> !aie.objectfifo<memref<2x4xi32>>
  }
 }

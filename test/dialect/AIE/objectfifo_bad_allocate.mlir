@@ -56,9 +56,9 @@ aie.device(xcve2302) {
 
 // -----
 
-// The fifo's consumer takes a different element type, which only the DMA can
-// convert (a rank-1 piece of the producer's object would be drained in place).
-// CHECK: cannot allocate a shared memory module to an objectfifo that moves by DMA: its consumer takes a different element type
+// The fifo's consumer takes rank-2 pieces of the producer's rank-1 objects,
+// which the in-place lowering does not take.
+// CHECK: cannot allocate a shared memory module to an objectfifo that moves by DMA: its ends' objects are not pieces of one another the in-place lowering takes
 
 aie.device(xcve2302) {
    %tile12 = aie.tile(1, 2)
