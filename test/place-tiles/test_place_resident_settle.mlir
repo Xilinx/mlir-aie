@@ -90,3 +90,23 @@ module @memtile {
     }
   }
 }
+
+// -----
+
+// A resident given an address keeps its bytes from one given none, which
+// settles below it, whichever global comes first.
+// CHECK-LABEL: module @named_above
+// CHECK-DAG: aie.buffer(%{{.*}}) {address = 64448 : i32, resident = @free, sym_name = "settled"}
+// CHECK-DAG: aie.buffer(%{{.*}}) {address = 64512 : i32, resident = @pinned, sym_name = "named"}
+module @named_above {
+  memref.global "private" @free : memref<16xi32>
+  memref.global "private" @pinned : memref<256xi32>
+  aie.device(npu2) {
+    %t = aie.logical_tile<CoreTile>(3, 4)
+    %free = aie.buffer(%t) {sym_name = "settled", resident = @free} : memref<16xi32>
+    %pinned = aie.buffer(%t) {sym_name = "named", address = 64512 : i32, resident = @pinned} : memref<256xi32>
+    aie.core(%t) {
+      aie.end
+    }
+  }
+}

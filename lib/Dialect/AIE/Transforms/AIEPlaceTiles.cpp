@@ -202,7 +202,16 @@ struct AIEPlaceTilesPass
   // else the highest free one on the tile. Every other device with that tile
   // holds the same bytes, unused, so no allocation of its own lands on them.
   LogicalResult settleResidents(ArrayRef<DeviceOp> devices) {
+    // A resident given no address settles below every resident on its tile
+    // that names one, wherever that one sits.
     DenseMap<TileID, int64_t> floors;
+    for (auto &[global, buffers] : holders)
+      for (BufferOp holder : buffers)
+        if (std::optional<int> own = holder.getAddress()) {
+          TileID at = residents.lookup(global).second;
+          auto [floor, fresh] = floors.try_emplace(at, *own);
+          floor->second = std::min<int64_t>(floor->second, *own);
+        }
     for (auto &[global, buffers] : holders) {
       auto [first, at] = residents.lookup(global);
       BufferOp named;
