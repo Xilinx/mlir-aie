@@ -2392,9 +2392,10 @@ int ObjectFifoCreateOp::dmaDepth(std::optional<unsigned> consumer) {
     return size();
   bool perEnd = isa<ArrayAttr>(getElemNumber());
   int given = size(perEnd && consumer ? *consumer + 1 : 0);
-  // A depth given per end is that end's pool exactly; a 0 there is spread by
-  // the end's acquires, as a single depth is.
-  if (perEnd ? given != 0 : given == 0)
+  // A depth given per end is that end's pool exactly, but on an out-of-order
+  // fifo, where it is floored as a single depth of that value is (below); a 0
+  // there is spread by the end's acquires, as a single depth is.
+  if (perEnd ? given != 0 && !getOutOfOrder() : given == 0)
     return given;
   // Enough objects for the largest acquire the end's core makes, plus one so
   // it can hold an object while the next arrives. A core on the producer's
@@ -2412,12 +2413,14 @@ int ObjectFifoCreateOp::dmaDepth(std::optional<unsigned> consumer) {
   // A spread end no core acquires at keeps one object (the verifier refuses a
   // 0 on a shim or mem tile, which no core reaches).
   if (maxAcquire == 0)
-    return perEnd ? 1 : given;
+    return perEnd && given == 0 ? 1 : given;
   if (maxAcquire == 1 && given == 1)
     return 1;
   // Out of order, each sending buffer names a receiving one, and the depth
   // asked for is what keeps a channel the fifo shares from stalling on a
-  // full pool while its core waits on another fifo's packet behind it.
+  // full pool while its core waits on another fifo's packet behind it; the
+  // one more than its largest acquire keeps it from stalling with every
+  // object held, so a depth given per end gets that floor too.
   if (getOutOfOrder())
     return std::max(given, maxAcquire + 1);
   return maxAcquire + 1;

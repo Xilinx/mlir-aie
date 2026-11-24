@@ -342,12 +342,15 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
 
         Args:
             depth (int | None, optional): The depth of the buffers at the endpoint corresponding to the producer handle.
-                Given, it is that end's pool exactly. A Worker's end not given one
-                is then spread by its core's acquires (a per-end 0); a runtime's
-                or a link's end, an out-of-order end, a depth of 1 and a producer
-                filled by init_values keep the ObjectFifo's depth. With no handle
-                given a depth, every end takes the ObjectFifo's depth, which the
-                lowering spreads over the ends by their acquires. Defaults to None.
+                Given, it is that end's pool exactly, but on an out-of-order
+                ObjectFifo, where it is a floor: the end keeps at least one more
+                than its core's largest acquire, as with the ObjectFifo's depth.
+                A Worker's end not given one is then spread by its core's acquires
+                (a per-end 0); a runtime's or a link's end, an out-of-order end, a
+                depth of 1 and a producer filled by init_values keep the
+                ObjectFifo's depth. With no handle given a depth, every end takes
+                the ObjectFifo's depth, which the lowering spreads over the ends
+                by their acquires. Defaults to None.
             port (Port | None, optional): What drives the producer end:
                 ``Port.dma(1)`` pins DMA channel 1, and ``Port.stream(0)`` wires it to
                 the core's stream port 0. Defaults to None (a DMA channel allocation picks).
@@ -398,12 +401,15 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
 
         Args:
             depth (int | None, optional): The depth of the buffers at the endpoint corresponding to this consumer handle.
-                Given, it is that end's pool exactly. A Worker's end not given one
-                is then spread by its core's acquires (a per-end 0); a runtime's
-                or a link's end, an out-of-order end, a depth of 1 and a producer
-                filled by init_values keep the ObjectFifo's depth. With no handle
-                given a depth, every end takes the ObjectFifo's depth, which the
-                lowering spreads over the ends by their acquires. Defaults to None.
+                Given, it is that end's pool exactly, but on an out-of-order
+                ObjectFifo, where it is a floor: the end keeps at least one more
+                than its core's largest acquire, as with the ObjectFifo's depth.
+                A Worker's end not given one is then spread by its core's acquires
+                (a per-end 0); a runtime's or a link's end, an out-of-order end, a
+                depth of 1 and a producer filled by init_values keep the
+                ObjectFifo's depth. With no handle given a depth, every end takes
+                the ObjectFifo's depth, which the lowering spreads over the ends
+                by their acquires. Defaults to None.
             from_stream (TensorAccessPattern | None, optional): How this consumer's DMA writes
                 the stream into its object (see ``from_stream_per_cons``). Defaults to None.
             port (Port | None, optional): What drives this consumer end:

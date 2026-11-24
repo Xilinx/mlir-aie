@@ -10,9 +10,11 @@
 
 // A 0 in a per-end list is spread by that end's acquires, as a single depth
 // is: the end's core keeps its largest acquire plus one. A nonzero entry is
-// exact, an out-of-order fifo's too (its sending and receiving descriptors
-// must still pair up, which [0, 3] does with a producer acquiring two). Ends
-// sharing a memory module share one pool, of the larger.
+// exact, but on an out-of-order fifo, which floors it as a single depth of
+// that value is, at one more than its core's largest acquire: [3, 3] keeps 3
+// at ends acquiring less, and 4 at ends acquiring all 3 (@ooo_full; an
+// out-of-order fifo's two ends pair up, so both do). Ends sharing a memory
+// module share one pool, of the larger.
 
 // CHECK-DAG: aie.objectfifo.pool @spread_prod__pool(%{{.*}}) {depth = 2 : i32
 // CHECK-DAG: aie.objectfifo.pool @spread_prod__cons__pool(%{{.*}}) {depth = 4 : i32
@@ -25,6 +27,8 @@
 // CHECK-DAG: aie.objectfifo.pool @ooo_zero__cons__pool(%{{.*}}) {depth = 3 : i32
 // CHECK-DAG: aie.objectfifo.pool @ooo_given__pool(%{{.*}}) {depth = 3 : i32
 // CHECK-DAG: aie.objectfifo.pool @ooo_given__cons__pool(%{{.*}}) {depth = 3 : i32
+// CHECK-DAG: aie.objectfifo.pool @ooo_full__pool(%{{.*}}) {depth = 4 : i32
+// CHECK-DAG: aie.objectfifo.pool @ooo_full__cons__pool(%{{.*}}) {depth = 4 : i32
 // CHECK-DAG: aie.objectfifo.pool @shared__pool(%{{.*}}) {depth = 3 : i32
 
 // STATEFUL-DAG: aie.lock(%{{.*}}) {init = 2 : i32, sym_name = "spread_prod__prodlock0"}
@@ -47,12 +51,15 @@ module @per_end_zero {
     %t44 = aie.tile(4, 4)
     %t52 = aie.tile(5, 2)
     %t53 = aie.tile(5, 3)
+    %t62 = aie.tile(6, 2)
+    %t64 = aie.tile(6, 4)
     aie.objectfifo @spread_prod(%t02, {%t04}, [0, 4]) : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo @spread_cons(%t12, {%t14}, [3, 0]) : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo @bcast(%t22, {%t24, %t25}, [4, 0, 2]) : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo @ooo_zero(%t32, {%t34}, [0, 3]) {cons_ports = [#aie.end_port<DMA : 0>], transport = #aie.transport<dma, packet = #aie.packet_info<>, out_of_order = true>} : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo @ooo_given(%t42, {%t44}, [3, 3]) {cons_ports = [#aie.end_port<DMA : 1>], transport = #aie.transport<dma, packet = #aie.packet_info<>, out_of_order = true>} : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo @shared(%t52, {%t53}, [0, 3]) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @ooo_full(%t62, {%t64}, [3, 3]) {cons_ports = [#aie.end_port<DMA : 0>], transport = #aie.transport<dma, packet = #aie.packet_info<>, out_of_order = true>} : !aie.objectfifo<memref<16xi32>>
     aie.core(%t02) {
       %0 = aie.objectfifo.acquire @spread_prod(Produce, 1) : memref<16xi32>
       aie.objectfifo.release @spread_prod(Produce, 1)
@@ -106,6 +113,16 @@ module @per_end_zero {
     aie.core(%t44) {
       %0 = aie.objectfifo.acquire @ooo_given(Consume, 1) : memref<16xi32>
       aie.objectfifo.release @ooo_given(Consume, 1)
+      aie.end
+    }
+    aie.core(%t62) {
+      %0, %1, %2 = aie.objectfifo.acquire @ooo_full(Produce, 3) : memref<16xi32>, memref<16xi32>, memref<16xi32>
+      aie.objectfifo.release @ooo_full(Produce, 3)
+      aie.end
+    }
+    aie.core(%t64) {
+      %0, %1, %2 = aie.objectfifo.acquire @ooo_full(Consume, 3) : memref<16xi32>, memref<16xi32>, memref<16xi32>
+      aie.objectfifo.release @ooo_full(Consume, 3)
       aie.end
     }
     aie.core(%t52) {
