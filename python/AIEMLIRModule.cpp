@@ -203,6 +203,26 @@ NB_MODULE(_aie, m) {
       "`iteration`, whether its iteration may take the outermost dimension, "
       "as a runtime-sequence task's does, not an objectfifo walk's.");
 
+  m.def(
+      "objectfifo_walk_bds",
+      [](uint32_t device, int col, int row, MlirType elementType,
+         const std::vector<int64_t> &sizes,
+         const std::vector<int64_t> &strides, int64_t length) {
+        if (sizes.size() != strides.size())
+          throw nb::value_error(
+              "objectfifo_walk_bds takes a stride for each size");
+        return aieObjectFifoWalkBDs(device, col, row, elementType, sizes.data(),
+                                    strides.data(), sizes.size(), length);
+      },
+      "device"_a, "col"_a, "row"_a, "element_type"_a, "sizes"_a, "strides"_a,
+      "length"_a,
+      "The buffer descriptors an objectfifo end on a tile moves each "
+      "length-element object by, walking it by sizes and strides (outermost "
+      "first; none, in order): 1, a chain's pieces, 0 where a piece is past a "
+      "descriptor's limits, -1 where it needs a chain and the tile's locks are "
+      "binary, or -2 where its innermost dimension alone is past one "
+      "descriptor's length.");
+
   nb::class_<PyAieTargetModel>(m, "AIETargetModel")
       .def(
           "columns",

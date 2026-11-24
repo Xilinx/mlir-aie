@@ -280,6 +280,72 @@ bool aieDmaBdFits(uint32_t device, int col, int row, MlirType elementType,
          tm.getDmaBdMaxLen(col, row);
 }
 
+int64_t aieObjectFifoWalkBDs(uint32_t device, int col, int row,
+                             MlirType elementType, const int64_t *sizes,
+                             const int64_t *strides, size_t rank,
+                             int64_t length) {
+  Type elemType = unwrap(elementType);
+  MLIRContext *ctx = elemType.getContext();
+  ctx->getOrLoadDialect<xilinx::AIE::AIEDialect>();
+  OpBuilder builder(ctx);
+  Location loc = builder.getUnknownLoc();
+  OwningOpRef<ModuleOp> module = ModuleOp::create(loc);
+  builder.setInsertionPointToStart(module->getBody());
+  auto dev = xilinx::AIE::DeviceOp::create(
+      builder, loc, static_cast<xilinx::AIE::AIEDevice>(device),
+      xilinx::AIE::DeviceOp::getDefaultDeviceName(), nullptr);
+  const xilinx::AIE::AIETargetModel &tm = dev.getTargetModel();
+  xilinx::AIE::AIETileType type = tm.getTileType(col, row);
+  // A chain's pieces release the object's lock but on its last, which a
+  // binary lock cannot hold to.
+  bool chains =
+      tm.hasProperty(xilinx::AIE::AIETargetModel::UsesSemaphoreLocks);
+
+  // A walk-less end moves its object in order, in equal pieces where it is
+  // past one descriptor's length (the chain the lowering builds).
+  if (rank == 0) {
+    int64_t pieces =
+        xilinx::AIE::descriptorChain(tm, type, length, elemType).second;
+    return pieces > 1 && !chains ? -1 : pieces;
+  }
+  SmallVector<xilinx::AIE::BDDimLayoutAttr> dims;
+  for (size_t d = 0; d < rank; d++) {
+    if (sizes[d] < 0 || sizes[d] > UINT32_MAX || strides[d] < 0 ||
+        strides[d] > UINT32_MAX)
+      return 0;
+    dims.push_back(
+        xilinx::AIE::BDDimLayoutAttr::get(ctx, sizes[d], strides[d]));
+  }
+  std::optional<xilinx::AIE::WalkChain> chain =
+      xilinx::AIE::walkChain(tm, type, dims, elemType, length);
+  if (chain && chain->offsets.empty())
+    return -2;
+  SmallVector<int64_t> offsets =
+      chain ? chain->offsets : SmallVector<int64_t>{0};
+  ArrayRef<xilinx::AIE::BDDimLayoutAttr> inner = chain ? chain->inner : dims;
+  if (offsets.size() > 1 && !chains)
+    return -1;
+  if (inner.size() > xilinx::AIEX::kNdDmaDims)
+    return 0;
+  // Each descriptor's walk padded in front with unit dimensions: a piece's
+  // length all of its walk, one descriptor's the object's.
+  SmallVector<int64_t> padSizes(xilinx::AIEX::kNdDmaDims, 1);
+  SmallVector<int64_t> padStrides(xilinx::AIEX::kNdDmaDims, 0);
+  int64_t walked = 1;
+  for (size_t d = 0; d < inner.size(); d++) {
+    size_t at = xilinx::AIEX::kNdDmaDims - inner.size() + d;
+    padSizes[at] = inner[d].getSize();
+    padStrides[at] = inner[d].getStride();
+    walked *= inner[d].getSize();
+  }
+  for (int64_t offset : offsets)
+    if (!aieDmaBdFits(device, col, row, elementType, offset, padSizes.data(),
+                      padStrides.data(), chain ? walked : length,
+                      /*iteration=*/false))
+      return 0;
+  return static_cast<int64_t>(offsets.size());
+}
+
 uint32_t aieTargetModelGetNumDestSwitchboxConnections(
     AieTargetModel targetModel, int col, int row, uint32_t bundle) {
   xilinx::AIE::WireBundle wireBundle =

@@ -200,6 +200,21 @@ MLIR_CAPI_EXPORTED bool aieDmaBdFits(uint32_t device, int col, int row,
                                      const int64_t *strides, int64_t len,
                                      bool iteration);
 
+/// The buffer descriptors an objectfifo end on tile (col, row) moves each
+/// `length`-element object of `elementType` by, walking it by `rank`
+/// dimensions (`sizes`, `strides`, outermost first), or in order where `rank`
+/// is 0: 1 where one descriptor moves it, else the pieces of the chain the
+/// lowering builds (xilinx::AIE::walkChain, or descriptorChain for an end with
+/// no walk), each within a descriptor's limits. 0 where a piece is past a
+/// descriptor's limits; -1 where it needs a chain and the tile's locks are
+/// binary, which cannot chain one; -2 where the walk's innermost dimension
+/// alone is past one descriptor's length.
+MLIR_CAPI_EXPORTED int64_t aieObjectFifoWalkBDs(uint32_t device, int col,
+                                                int row, MlirType elementType,
+                                                const int64_t *sizes,
+                                                const int64_t *strides,
+                                                size_t rank, int64_t length);
+
 MLIR_CAPI_EXPORTED uint32_t aieTargetModelGetMaxChannelNumForAdjacentTile(
     AieTargetModel targetModel, int col, int row);
 

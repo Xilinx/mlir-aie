@@ -1106,13 +1106,9 @@ int64_t ObjectFifoPoolOp::getObjectSizeInBytes() {
   return getMemRefSizeInBytes(getElemType(), DataLayout::closest(*this));
 }
 
-// The elements each descriptor of a chain moving `elements` of `element` on a
-// tile of `type` takes, and how many: equal pieces of whole address granules,
-// none past one descriptor's length. One, for an element with no bit width.
-static std::pair<int64_t, int64_t> descriptorChain(const AIETargetModel &target,
-                                                   AIETileType type,
-                                                   int64_t elements,
-                                                   Type element) {
+std::pair<int64_t, int64_t>
+xilinx::AIE::descriptorChain(const AIETargetModel &target, AIETileType type,
+                             int64_t elements, Type element) {
   if (!element.isIntOrFloat())
     return {elements, 1};
   int64_t bits = element.getIntOrFloatBitWidth();
@@ -1131,25 +1127,10 @@ static std::pair<int64_t, int64_t> descriptorChain(const AIETargetModel &target,
   return {piece, llvm::divideCeil(elements, piece)};
 }
 
-namespace {
-// A walk split into a chain of descriptors: where each starts, and the
-// dimensions each walks.
-struct WalkChain {
-  SmallVector<int64_t> offsets;
-  SmallVector<BDDimLayoutAttr> inner;
-};
-} // namespace
-
-// The descriptors a walk by `dims` (outermost first) moving `length`
-// `element`s takes on a tile of `type` where one descriptor cannot, the walk
-// too deep or too long: one per index of the fewest outer dimensions that
-// leave the rest one descriptor's, each starting at that index's offset and
-// walking the rest. Dimensions of one size go first. None when one descriptor
-// walks it as written; no offsets when even the innermost dimension alone is
-// past one descriptor's length.
-static std::optional<WalkChain>
-walkChain(const AIETargetModel &target, AIETileType type,
-          ArrayRef<BDDimLayoutAttr> dims, Type element, int64_t length) {
+std::optional<WalkChain>
+xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
+                       ArrayRef<BDDimLayoutAttr> dims, Type element,
+                       int64_t length) {
   size_t most = target.getBDMaxDims(type);
   auto fits = [&](size_t depth, int64_t elements) {
     return depth <= most &&

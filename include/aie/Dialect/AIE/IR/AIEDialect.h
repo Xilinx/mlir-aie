@@ -568,6 +568,32 @@ int64_t getMemRefSizeInBytes(mlir::MemRefType type,
 std::optional<llvm::SmallVector<BDDimLayoutAttr>>
 normalizedBDDims(llvm::ArrayRef<BDDimLayoutAttr> dims, int64_t len);
 
+// The elements each descriptor of a chain moving `elements` of `element` on a
+// tile of `type` takes, and how many: equal pieces of whole address granules,
+// none past one descriptor's length. One, for an element with no bit width.
+std::pair<int64_t, int64_t> descriptorChain(const AIETargetModel &target,
+                                            AIETileType type, int64_t elements,
+                                            mlir::Type element);
+
+// A walk split into a chain of descriptors (walkChain): where each starts,
+// and the dimensions each walks.
+struct WalkChain {
+  llvm::SmallVector<int64_t> offsets;
+  llvm::SmallVector<BDDimLayoutAttr> inner;
+};
+
+// The descriptors a walk by `dims` (outermost first) moving `length`
+// `element`s takes on a tile of `type` where one descriptor cannot, the walk
+// too deep or too long: one per index of the fewest outer dimensions that
+// leave the rest one descriptor's, each starting at that index's offset and
+// walking the rest. Dimensions of one size go first. None when one descriptor
+// walks it as written; no offsets when even the innermost dimension alone is
+// past one descriptor's length.
+std::optional<WalkChain> walkChain(const AIETargetModel &target,
+                                   AIETileType type,
+                                   llvm::ArrayRef<BDDimLayoutAttr> dims,
+                                   mlir::Type element, int64_t length);
+
 // The byte size of `lengthUnit` elements of `buffer`, checked to be a multiple
 // of 16 bytes whose word count fits a 32-bit BD length.
 mlir::FailureOr<int64_t> getLengthUnitBytes(mlir::Operation *op,

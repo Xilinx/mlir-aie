@@ -30,6 +30,7 @@ from array import array
 from .._mlir_libs._aie import (
     ObjectFifoType,
     dma_bd_fits,
+    objectfifo_walk_bds,
     get_target_model,
     aie_llvm_link,
     generate_bcf,

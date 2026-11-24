@@ -18,7 +18,7 @@ from ml_dtypes import bfloat16
 
 from aie.dialects._aie_enum_gen import AIETileType
 from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import Context, Location, MLIRError, Module
+from aie.ir import Context, IntegerAttr, Location, MLIRError, Module
 from aie.iron.device import NPU1Col1, NPU2Col1
 from aie.passmanager import PassManager
 
@@ -212,21 +212,114 @@ DEBLOCK = ([4, 8, 4, 8], [256, 8, 64, 1])
 DEBLOCK_3D = ([4, 32, 8], [8, 32, 1])
 
 
+def fifo_bds(dev, tile_type, sizes, strides, length=None):
+    """The descriptors an objectfifo from a tile of `tile_type` moving each object (`length` elements, else the walk's) by the pattern, or in order where `sizes` is empty, takes on that tile, as aie-objectFifo-stateful-transform lowers it one object deep; None where it does not lower."""
+    col, row = tile_of(dev, tile_type)
+    core = tile_of(dev, AIETileType.CoreTile)
+    reader = (core[0], core[1] + 2)
+    obj = f"memref<{length or int(np.prod(sizes))}xbf16>"
+    walk = ", ".join(f"<size = {n}, stride = {s}>" for n, s in zip(sizes, strides))
+    walks = f"dimensionsToStream [{walk}]" if sizes else ""
+    if tile_type is AIETileType.CoreTile:
+        fill = f"""
+          %core = aie.core(%t) {{
+            %0 = aie.objectfifo.acquire @of(Produce, 1) : {obj}
+            aie.objectfifo.release @of(Produce, 1)
+            aie.end
+          }}"""
+    else:
+        shim = tile_of(dev, AIETileType.ShimNOCTile)
+        fill = f"""
+          %s = aie.tile({shim[0]}, {shim[1]})
+          aie.objectfifo @in(%s, {{%t}}, 1 : i32) : !aie.objectfifo<{obj}>
+          aie.objectfifo.link [@in] -> [@of]([] [])"""
+    text = f"""
+        aie.device({dev.name}) {{
+          %t = aie.tile({col}, {row})
+          %r = aie.tile({reader[0]}, {reader[1]})
+          aie.objectfifo @of(%t {walks}, {{%r}}, 1 : i32) : !aie.objectfifo<{obj}>
+          {fill}
+          %read = aie.core(%r) {{
+            %0 = aie.objectfifo.acquire @of(Consume, 1) : {obj}
+            aie.objectfifo.release @of(Consume, 1)
+            aie.end
+          }}
+        }}"""
+    with Context(), Location.unknown():
+        try:
+            module = Module.parse(text)
+            PassManager.parse(
+                "builtin.module(aie.device(aie-objectFifo-stateful-transform))"
+            ).run(module.operation)
+        except MLIRError:
+            return None
+        (device_op,) = module.body.operations
+        dmas = [
+            op
+            for op in device_op.regions[0].blocks[0].operations
+            if op.operation.name in ("aie.mem", "aie.memtile_dma")
+            and IntegerAttr(op.operands[0].owner.attributes["col"]).value == col
+            and IntegerAttr(op.operands[0].owner.attributes["row"]).value == row
+        ]
+        return sum(moving_bds(op.operation, walked=bool(sizes)) for op in dmas)
+
+
+def moving_bds(op, walked):
+    """The `aie.dma_bd`s under `op` that walk dimensions (`walked`), else all of them."""
+    here = op.name == "aie.dma_bd" and (not walked or "static_sizes" in op.attributes)
+    return here + sum(
+        moving_bds(inner.operation, walked)
+        for region in op.regions
+        for block in region.blocks
+        for inner in block.operations
+    )
+
+
 @pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
 @pytest.mark.parametrize(
     "tile_type", [AIETileType.MemTile, AIETileType.CoreTile], ids=lambda t: t.name
 )
-def test_an_objectfifo_walk_takes_the_tile_s_descriptor_dimensions_alone(
-    device, tile_type
-):
-    """GEMM C's four-dimensional de-block fits one descriptor where its iteration takes its outermost dimension, but as an objectfifo's walk only on a memtile, whose descriptors have four."""
+def test_an_objectfifo_walk_takes_one_descriptor_or_a_chain_of_them(device, tile_type):
+    """GEMM C's four-dimensional de-block fits one descriptor where its iteration takes the outermost dimension; as an objectfifo's walk, one of a memtile's, or a chain of four on a core, a descriptor a row of blocks, as the stateful transform lowers it."""
     dev = device()
     col, row = tile_of(dev, tile_type)
     memtile = tile_type is AIETileType.MemTile
-    for (sizes, strides), walked in ((DEBLOCK, memtile), (DEBLOCK_3D, True)):
+    for (sizes, strides), one in ((DEBLOCK, memtile), (DEBLOCK_3D, True)):
         tap = TensorAccessPattern((32, 32), 0, sizes, strides)
         assert dev.dma_bd_fits(col, row, tap, bfloat16, iteration=True)
-        assert dev.dma_bd_fits(col, row, tap, bfloat16, iteration=False) is walked
+        assert dev.dma_bd_fits(col, row, tap, bfloat16, iteration=False) is one
+        bds = dev.objectfifo_walk_bds(col, row, tap, bfloat16, length=32 * 32)
+        assert bds == (1 if one else 4)
+        assert fifo_bds(dev, tile_type, sizes, strides) == bds
+
+
+@pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
+def test_an_end_with_no_walk_moves_an_object_past_one_descriptor_s_length_as_a_chain(
+    device,
+):
+    """A core's object one descriptor's length long moves in one; a few elements longer, in two, as the lowering chains it."""
+    dev = device()
+    col, row = tile_of(dev, AIETileType.CoreTile)
+    # The bf16 elements in a core descriptor's 2^14 - 1 words.
+    most = 2 * ((1 << 14) - 1)
+    for length, bds in ((most, 1), (most + 64, 2)):
+        assert dev.objectfifo_walk_bds(col, row, None, bfloat16, length=length) == bds
+        assert fifo_bds(dev, AIETileType.CoreTile, [], [], length=length) == bds
+
+
+@pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
+def test_a_walk_whose_pieces_pass_a_descriptor_s_wrap_takes_no_chain(device):
+    """A core walk chained into pieces whose own dimensions pass the wrap moves as no chain of descriptors: refused, as the lowering refuses it."""
+    dev = device()
+    col, row = tile_of(dev, AIETileType.CoreTile)
+    wrap = (1 << dev.get_dma_bd_wrap_bits(col, row)) - 1
+    # Each half of the object read two at a time, a column of them past the wrap.
+    sizes = [2, 2, wrap + 1, 2]
+    strides = [4 * (wrap + 1), 2, 4, 1]
+    tap = TensorAccessPattern((int(np.prod(sizes)),), 0, sizes, strides)
+    with pytest.raises(ValueError, match="past a descriptor's limits"):
+        dev.objectfifo_walk_bds(col, row, tap, bfloat16, length=int(np.prod(sizes)))
+    assert fifo_bds(dev, AIETileType.CoreTile, sizes, strides) is None
 
 
 def test_a_pattern_of_five_dimensions_does_not_fit():
