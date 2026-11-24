@@ -293,6 +293,9 @@ partial_softmax_row_f32(const float *__restrict A, bfloat16 *__restrict P,
 #ifndef EXP2_BF16_ACCURATE
 #error "SOFTMAX_F32_INPUT takes 2^x from the accurate exp2: EXP2_BF16_ACCURATE"
 #endif
+#ifdef SOFTMAX_F32_PLAIN_ROW
+#error "SOFTMAX_F32_PLAIN_ROW follows from the cap, addend and mask flags"
+#endif
 #if !defined(SOFTMAX_SOFT_CAP) && !defined(SOFTMAX_ADDEND) &&                 \
     !defined(SOFTMAX_MASKED)
 #define SOFTMAX_F32_PLAIN_ROW
@@ -681,8 +684,9 @@ void softmax_f32_bf16(float *restrict input,
 #ifdef SOFTMAX_F32_PLAIN_ROW
 // softmax_f32_bf16's three passes over a plain row split into blocks: every
 // block's max, then every block's sum, then every block's scale, ``state``
-// (SM_VEC_LEN + 1 floats) carried between them; ``first`` on the row's first
-// block. Bit-identical to softmax_f32_bf16 on the whole row.
+// (SM_VEC_LEN + 1 floats, vector-aligned) carried between them; ``first`` on
+// the row's first block. A block is a multiple of SM_VEC_LEN elements.
+// Bit-identical to softmax_f32_bf16 on the whole row.
 void softmax_max_f32(float *restrict input, float *restrict state,
                      const int32_t first, const int32_t input_size) {
   event0();
