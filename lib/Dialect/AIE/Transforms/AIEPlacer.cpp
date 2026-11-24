@@ -1240,9 +1240,11 @@ SequentialPlacer::buildChannelRequirements(
           numOutputChannels += drawsChannel(fifo, std::nullopt, linkTileOp);
           continue;
         }
+        // A distribute its input's producer fills in place takes no channel.
         for (unsigned index = 0, e = fifo.getConsumerTiles().size(); index < e;
              ++index)
-          if (fifo.getConsumerLink(index) == linkOp)
+          if (fifo.getConsumerLink(index) == linkOp &&
+              fifo.linkedInPlace() != index)
             numInputChannels += drawsChannel(fifo, index, linkTileOp);
       }
     if (linkOp.isMerge())

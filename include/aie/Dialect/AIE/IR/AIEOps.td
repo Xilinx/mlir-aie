@@ -2908,6 +2908,13 @@ def AIE_ObjectFifoCreateOp
     /// aie.objectfifo.allocate, when allocatedHome finds no home: a link's
     /// participant that does not own the link's pool.
     bool allocateFallsBackToDMA();
+    /// The consumer whose distribute, on the producer's tile, reads the
+    /// fifo's objects in place, where the fifo has other consumers too and
+    /// its aie.objectfifo.allocate names the producer's tile: the producer
+    /// fills the distribute's pool, and each other consumer drains a
+    /// whole-object segment of its own there, in place where it reaches the
+    /// pool, else through one broadcast. Nothing otherwise.
+    std::optional<unsigned> linkedInPlace();
     /// Why the fifo's objects cannot be its link's pool's, should it share
     /// memory with the link; LinkPoolMisfit documents each reason.
     LinkPoolMisfit linkPoolMisfit();
@@ -3297,7 +3304,9 @@ def AIE_ObjectFifoPoolOp
 
     /// Byte-agnostic element count of one object, taken from the element type.
     int64_t getObjectSize();
-    /// Whether its segments are several whole-object ones, a reader each.
+    /// Whether it leads with whole-object segments, a reader each: several
+    /// alone, or before pieces tiling the object (a distribute its input's
+    /// producer fills in place, ObjectFifoCreateOp::linkedInPlace).
     bool hasReaderSegments();
 
     /// Size of one object in bytes, under the closest data layout.

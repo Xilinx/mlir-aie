@@ -113,3 +113,20 @@ aie.device(npu2) {
    aie.objectfifo.allocate @out (%tile13)
    aie.objectfifo.link [@in] -> [@out] ([] [])
 }
+
+// -----
+
+// A linked fifo of several readers shares its pool only with a distribute on
+// its producer's tile; a forward link's input moves by DMA.
+// CHECK: can only be used in 1-to-1 object FIFOs
+
+aie.device(npu2_1col) {
+   %t = aie.tile(0, 2)
+   %a = aie.tile(0, 4)
+   %f = aie.tile(0, 5)
+
+   aie.objectfifo @l (%t, {%t, %f}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+   aie.objectfifo @o (%t, {%a}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+   aie.objectfifo.link [@l] -> [@o] ([] [])
+   aie.objectfifo.allocate @l (%t)
+}
