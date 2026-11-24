@@ -3033,6 +3033,14 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
 bool ObjectFifoCreateOp::canTakeTurns() {
   if (getConsumerTiles().size() != 1)
     return false;
+  // A mem tile's turns follow what its link moves across it; an end it is
+  // not linked through has nothing across it to follow.
+  using LinkedEnd = std::pair<Value, ObjectFifoLinkOp>;
+  for (auto [tile, link] :
+       {LinkedEnd(getProducerTile(), getProducerLink()),
+        LinkedEnd(getConsumerTiles()[0], getConsumerLink(0))})
+    if (cast<TileLike>(tile.getDefiningOp()).isMemTile() && !link)
+      return false;
   // A turn moves one object in one descriptor, so neither end chains it.
   const AIETargetModel &target = getTargetModel(*this);
   using End = std::tuple<Value, ArrayRef<BDDimLayoutAttr>, Type>;

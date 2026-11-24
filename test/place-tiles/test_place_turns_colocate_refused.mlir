@@ -58,3 +58,58 @@ module @joins_too_wide {
   }
 }
 
+// -----
+
+// @eight_mem_tile_sources: eight mem tiles send a core their fifos' initial
+// objects, linked through nothing. Allocation turns a mem tile's fifos as
+// their link moves objects across it, so these take no turns, and the
+// placer refuses the core's eight channels, where it counted turns
+// allocation never takes before.
+
+module @eight_mem_tile_sources {
+  aie.device(npu2) {
+    %m_a = aie.logical_tile<MemTile>(?, ?)
+    %m_b = aie.logical_tile<MemTile>(?, ?)
+    %m_c = aie.logical_tile<MemTile>(?, ?)
+    %m_d = aie.logical_tile<MemTile>(?, ?)
+    %m_e = aie.logical_tile<MemTile>(?, ?)
+    %m_f = aie.logical_tile<MemTile>(?, ?)
+    %m_g = aie.logical_tile<MemTile>(?, ?)
+    %m_h = aie.logical_tile<MemTile>(?, ?)
+    // expected-error@+2 {{requires 8 input/0 output DMA channels}}
+    // expected-note@+1 {{placer selected this tile}}
+    %core = aie.logical_tile<CoreTile>(?, ?)
+    aie.objectfifo @a(%m_a, {%core}, 2 : i32) : !aie.objectfifo<memref<64xi32>> = [dense<1> : memref<64xi32>, dense<2> : memref<64xi32>]
+    aie.objectfifo @b(%m_b, {%core}, 2 : i32) : !aie.objectfifo<memref<64xi32>> = [dense<1> : memref<64xi32>, dense<2> : memref<64xi32>]
+    aie.objectfifo @c(%m_c, {%core}, 2 : i32) : !aie.objectfifo<memref<64xi32>> = [dense<1> : memref<64xi32>, dense<2> : memref<64xi32>]
+    aie.objectfifo @d(%m_d, {%core}, 2 : i32) : !aie.objectfifo<memref<64xi32>> = [dense<1> : memref<64xi32>, dense<2> : memref<64xi32>]
+    aie.objectfifo @e(%m_e, {%core}, 2 : i32) : !aie.objectfifo<memref<64xi32>> = [dense<1> : memref<64xi32>, dense<2> : memref<64xi32>]
+    aie.objectfifo @f(%m_f, {%core}, 2 : i32) : !aie.objectfifo<memref<64xi32>> = [dense<1> : memref<64xi32>, dense<2> : memref<64xi32>]
+    aie.objectfifo @g(%m_g, {%core}, 2 : i32) : !aie.objectfifo<memref<64xi32>> = [dense<1> : memref<64xi32>, dense<2> : memref<64xi32>]
+    aie.objectfifo @h(%m_h, {%core}, 2 : i32) : !aie.objectfifo<memref<64xi32>> = [dense<1> : memref<64xi32>, dense<2> : memref<64xi32>]
+    aie.core(%core) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c4 = arith.constant 4 : index
+      scf.for %i = %c0 to %c4 step %c1 {
+        %0 = aie.objectfifo.acquire @a(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @a(Consume, 1)
+        %1 = aie.objectfifo.acquire @b(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @b(Consume, 1)
+        %2 = aie.objectfifo.acquire @c(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @c(Consume, 1)
+        %3 = aie.objectfifo.acquire @d(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @d(Consume, 1)
+        %4 = aie.objectfifo.acquire @e(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @e(Consume, 1)
+        %5 = aie.objectfifo.acquire @f(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @f(Consume, 1)
+        %6 = aie.objectfifo.acquire @g(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @g(Consume, 1)
+        %7 = aie.objectfifo.acquire @h(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @h(Consume, 1)
+      }
+      aie.end
+    }
+  }
+}
