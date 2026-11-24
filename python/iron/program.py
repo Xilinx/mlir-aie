@@ -46,6 +46,7 @@ class Program:
         expand_load_pdis: bool | None = None,
         reconfig_teardown: bool | None = None,
         reconfig_init_entry: bool | None = None,
+        load_pdi_to_ctrl_pkt: bool | None = None,
     ):
         """Construct a Program with all design information needed to run the design on a device.
 
@@ -71,6 +72,10 @@ class Program:
                 ``--reconfig-teardown`` option. ``None`` omits the option.
             reconfig_init_entry: The value passed to aiecc's
                 ``--reconfig-init-entry`` option. ``None`` omits the option.
+            load_pdi_to_ctrl_pkt: The value passed to aiecc's
+                ``--load-pdi-to-ctrl-pkt`` option: each configuration loaded
+                as control packets a DMA streams, which can overlap compute.
+                ``None`` omits the option.
 
         Raises:
             ValueError: If ``device`` is None (no NPU device was selected/detected),
@@ -94,6 +99,7 @@ class Program:
             "expand_load_pdis": expand_load_pdis,
             "reconfig_teardown": reconfig_teardown,
             "reconfig_init_entry": reconfig_init_entry,
+            "load_pdi_to_ctrl_pkt": load_pdi_to_ctrl_pkt,
         }
         self._site = SourceSite.capture()
         self._assign_names()
@@ -107,6 +113,7 @@ class Program:
         expand_load_pdis: bool | None = None,
         reconfig_teardown: bool | None = None,
         reconfig_init_entry: bool | None = None,
+        load_pdi_to_ctrl_pkt: bool | None = None,
     ) -> "Program":
         """Compose configurations into one Program run from ``entry``.
 
@@ -121,6 +128,10 @@ class Program:
                 ``--reconfig-teardown`` option. ``None`` omits the option.
             reconfig_init_entry: The value passed to aiecc's
                 ``--reconfig-init-entry`` option. ``None`` omits the option.
+            load_pdi_to_ctrl_pkt: The value passed to aiecc's
+                ``--load-pdi-to-ctrl-pkt`` option: each configuration loaded
+                as control packets a DMA streams, which can overlap compute.
+                ``None`` omits the option.
         """
         program = cls.__new__(cls)
         program._configurations = list(configurations)
@@ -131,6 +142,7 @@ class Program:
             "expand_load_pdis": expand_load_pdis,
             "reconfig_teardown": reconfig_teardown,
             "reconfig_init_entry": reconfig_init_entry,
+            "load_pdi_to_ctrl_pkt": load_pdi_to_ctrl_pkt,
         }
         program._site = SourceSite.capture()
         program._assign_names()

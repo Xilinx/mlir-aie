@@ -3129,6 +3129,7 @@ def test_program_reconfiguration_options_reach_aiecc(tmp_path):
             entry=runtime,
             reconfig_teardown=True,
             reconfig_init_entry=False,
+            load_pdi_to_ctrl_pkt=True,
         ).resolve_program()
         mlir_path = tmp_path / "design.mlir"
         mlir_path.write_text(str(module))
@@ -3137,6 +3138,7 @@ def test_program_reconfiguration_options_reach_aiecc(tmp_path):
     assert design._generated_for(full_elf=True).aiecc_options == [
         "--reconfig-teardown=true",
         "--reconfig-init-entry=false",
+        "--load-pdi-to-ctrl-pkt=true",
     ]
 
 
@@ -3161,6 +3163,7 @@ def test_single_configuration_program_reconfiguration_options():
         ("iron.expand_load_pdis = true", False),
         ("iron.reconfig_teardown = true", True),
         ("iron.reconfig_init_entry = true", True),
+        ("iron.load_pdi_to_ctrl_pkt = true", True),
     ],
 )
 def test_reconfiguration_option_implies_full_elf(tmp_path, attribute, inferred):

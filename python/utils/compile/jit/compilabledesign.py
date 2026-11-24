@@ -107,9 +107,10 @@ COMPILE_LOCK_TIMEOUT_SECONDS = 1800
 _GENERATION_LOCK = threading.RLock()
 
 _MULTI_CONFIGURATION_OUTPUTS = (
-    "A Program with more than one configuration, teardown or an init entry "
-    "requires full-ELF compilation and does not produce xclbin, instruction, "
-    "wrapped-ELF, standalone-PDI, or C++ builder outputs."
+    "A Program with more than one configuration, teardown, an init entry or "
+    "control-packet configuration loads requires full-ELF compilation and "
+    "does not produce xclbin, instruction, wrapped-ELF, standalone-PDI, or "
+    "C++ builder outputs."
 )
 
 # The Program options forwarded to aiecc. Each is an ``iron.<name>`` module
@@ -118,9 +119,14 @@ _RECONFIGURATION_OPTIONS = (
     "expand_load_pdis",
     "reconfig_teardown",
     "reconfig_init_entry",
+    "load_pdi_to_ctrl_pkt",
 )
 # The options aiecc accepts only for a full ELF.
-_FULL_ELF_OPTIONS = ("reconfig_teardown", "reconfig_init_entry")
+_FULL_ELF_OPTIONS = (
+    "reconfig_teardown",
+    "reconfig_init_entry",
+    "load_pdi_to_ctrl_pkt",
+)
 
 logger = logging.getLogger(__name__)
 
