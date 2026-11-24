@@ -19,7 +19,7 @@ from ...dialects._aie_enum_gen import (  # pyright: ignore[reportMissingImports]
 from ...dialects._aie_ops_gen import (  # pyright: ignore[reportMissingImports]
     ObjectFifoCreateOp,
 )
-from ...dialects.aie import Port, Transport, object_fifo, object_fifo_link
+from ...dialects.aie import Port, Transport, buffer, object_fifo, object_fifo_link
 from ...helpers.npdtypes import (
     NpuDType,
     is_block_float,
@@ -33,6 +33,7 @@ from ...helpers.sourceloc import Declared, SourceSite, iron_name
 from ...helpers.taplib import TensorAccessPattern
 from ...helpers.taplib._symbolic import sprod
 from ...helpers.util import np_ndarray_type_to_memref_type
+from ..buffer import Resident
 from ..device import AnyComputeTile, AnyMemTile, AnyShimTile, Tile
 from ..resolvable import NotResolvedError, PerDeviceConfigurationResolvable
 from ..runtime._context import active_recording
@@ -124,6 +125,7 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         init_values: list[np.ndarray] | None = None,
         consumer_obj_type: type[np.ndarray] | In | Out | InOut | None = None,
         release_strategy: str | None = None,
+        resident: Resident | None = None,
     ):
         """Construct an ObjectFifo.
 
@@ -194,6 +196,12 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 DMA to walk the pool's buffers on its own. ``"push_queue"`` has the
                 core push the descriptor of each buffer it releases, which is what
                 lets two ObjectFifos share a sending channel. Defaults to None.
+            resident (Resident | None, optional): The producer's one object is
+                the data an earlier configuration left for ``resident`` on the
+                producer's tile: it starts full and nothing fills it, so with
+                no producer the tile sends it again whenever a consumer has
+                room, each call. Needs a depth of one and ``resident``'s type.
+                Defaults to None.
 
         Raises:
             TypeError: If a stream walk is not a ``TensorAccessPattern``.
@@ -231,6 +239,16 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         self._transport: Transport | None = Transport.coerce(transport)
         self._init_values: list[np.ndarray] | None = init_values
         self._release_strategy: str | None = release_strategy
+        if resident is not None and (
+            resident.type != self._obj_type
+            or init_values is not None
+            or self._depth != 1
+        ):
+            raise ValueError(
+                f"ObjectFifo resident for {resident.name!r} needs its type "
+                f"{resident.type}, a depth of 1 and no init_values."
+            )
+        self._resident: Resident | None = resident
 
     @property
     def depth(self) -> int | None:
@@ -565,6 +583,15 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 else None
             )
             assert self.name is not None
+            if self._resident is not None:
+                buffer(
+                    tile=self._prod_tile_op(),
+                    datatype=np_ndarray_type_to_memref_type(self._obj_type),
+                    name=f"{self.name}_resident",
+                    resident=self._resident.declare(ip),
+                    loc=loc or self._site.location(),
+                    ip=ip,
+                )
             op = object_fifo(
                 self.name,
                 self._prod_tile_op(),
@@ -605,6 +632,9 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
 
             if self._release_strategy is not None:
                 op.set_release_strategy(self._release_strategy)
+
+            if self._resident is not None:
+                op.operation.attributes["resident"] = self._resident.declare(ip)
 
             # Shared-memory delegate: redirect the fifo's buffer pool to a tile
             # whose memory module is shared with both prod and cons. See the

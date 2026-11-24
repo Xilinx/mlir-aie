@@ -546,6 +546,7 @@ class buffer(BufferOp):
         mem_bank=None,
         initial_value: np.ndarray | None = None,
         use_write_rtp: bool = False,
+        resident=None,
         loc=None,
         ip=None,
     ):
@@ -565,6 +566,7 @@ class buffer(BufferOp):
             address=address,
             mem_bank=mem_bank,
             initial_value=initial_value,
+            resident=resident,
             loc=loc,
             ip=ip,
         )
