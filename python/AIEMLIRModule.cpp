@@ -486,22 +486,24 @@ NB_MODULE(_aie, m) {
       "channel (ObjectFifoCreateOp::canTakeTurns).");
   m.def(
       "core_turn_savings",
-      [](MlirOperation core, bool coreDrains,
-         int64_t need) -> std::pair<int64_t, nb::object> {
+      [](MlirOperation core, bool coreDrains, int64_t need,
+         bool colocate) -> std::pair<int64_t, nb::object> {
         int64_t spared = 0;
         std::string reason;
         auto collect = [](MlirStringRef text, void *userData) {
           static_cast<std::string *>(userData)->append(text.data, text.length);
         };
         if (mlirLogicalResultIsFailure(aieCoreTurnSavings(
-                core, coreDrains, need, &spared, collect, &reason)))
+                core, coreDrains, need, colocate, &spared, collect, &reason)))
           throw nb::type_error("core_turn_savings: not an aie.core");
         return {spared, reason.empty() ? nb::none() : nb::str(reason.c_str())};
       },
-      "core"_a, "core_drains"_a, "need"_a,
+      "core"_a, "core_drains"_a, "need"_a, "colocate"_a = true,
       "The DMA channels of one direction an aie.core needing `need` of them "
       "spares by taking turns, as the sequential placer counts them, and why "
-      "some candidates took none (None where all did).");
+      "some candidates took none (None where all did). `colocate` is the "
+      "placer's merge-logical-tiles, under which mem tiles with no position "
+      "yet are placed as one where that helps.");
 
   // #aie.trace_buffer and #aie.trace_slice field access
   m.def(

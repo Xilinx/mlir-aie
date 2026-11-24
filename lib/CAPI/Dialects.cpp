@@ -112,7 +112,8 @@ MlirLogicalResult aieObjectFifoCanTakeTurns(MlirOperation op,
 }
 
 MlirLogicalResult aieCoreTurnSavings(MlirOperation core, bool coreDrains,
-                                     int64_t need, int64_t *spared,
+                                     int64_t need, bool colocate,
+                                     int64_t *spared,
                                      MlirStringCallback callback,
                                      void *userData) {
   auto coreOp = llvm::dyn_cast<xilinx::AIE::CoreOp>(unwrap(core));
@@ -126,8 +127,7 @@ MlirLogicalResult aieCoreTurnSavings(MlirOperation core, bool coreDrains,
   auto [inBudget, outBudget] =
       xilinx::AIE::getDMACapacity(xilinx::AIE::getTargetModel(coreOp), at);
   xilinx::AIE::CoreTurnPlan plan = xilinx::AIE::planCoreTurns(
-      coreOp, coreDrains, need, coreDrains ? inBudget : outBudget,
-      /*colocate=*/true);
+      coreOp, coreDrains, need, coreDrains ? inBudget : outBudget, colocate);
   *spared = plan.spared;
   if (!plan.reason.empty())
     callback(mlirStringRefCreate(plan.reason.data(), plan.reason.size()),

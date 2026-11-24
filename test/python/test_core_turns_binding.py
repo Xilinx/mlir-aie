@@ -82,6 +82,11 @@ def test_alternating_forwarded_fifos_take_turns():
     assert core_turn_savings(core, True, 3) == (1, None)
 
 
+def test_mem_tiles_kept_apart_take_no_turns():
+    _module, _fifos, core = _design(_alternate)
+    assert core_turn_savings(core, True, 3, colocate=False) == (0, None)
+
+
 def test_a_core_that_fits_spares_nothing():
     _module, _fifos, core = _design(_alternate)
     assert core_turn_savings(core, True, 2) == (0, None)
