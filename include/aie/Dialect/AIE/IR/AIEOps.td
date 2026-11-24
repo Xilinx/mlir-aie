@@ -1969,7 +1969,8 @@ def AIE_BufferOp
 
     `resident` names a module-level `memref.global` whose data this buffer
     stays resident for, across a later configuration that reuses it without a
-    resetting reload; its type must match the buffer's. `aie-place-tiles`
+    resetting reload, or through one on a device whose reset keeps data memory
+    (npu2); its type must match the buffer's. `aie-place-tiles`
     gives every buffer resident for one global the same tile and address (the
     one a buffer names, else the highest free one on the tile), and gives
     every other device with that tile a buffer resident for it too, so no

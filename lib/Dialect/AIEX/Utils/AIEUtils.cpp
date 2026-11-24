@@ -395,6 +395,10 @@ bool AIEX::namesFifo(Operation *op, StringRef fifo,
 
 LogicalResult AIEX::checkResidentsSurvive(AIE::RuntimeSequenceOp seq,
                                           ArrayRef<ConfigStep> steps) {
+  // Each configuration holding a resident buffer initialises its own locks.
+  if (seq->getParentOfType<AIE::DeviceOp>().getTargetModel().hasProperty(
+          AIE::AIETargetModel::ResetKeepsDataMemory))
+    return success();
   struct Cleared {
     AIE::BufferOp holder;
     Operation *reset;

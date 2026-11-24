@@ -145,6 +145,9 @@ public:
     SupportsOutOfOrderDMA = 1U << 5,
     // Device tiles can be configured by control packets.
     SupportsControlPackets = 1U << 6,
+    // A PDI load's array reset leaves tiles' data memory as it was; it resets
+    // locks.
+    ResetKeepsDataMemory = 1U << 7,
   };
 
 private:
@@ -1286,6 +1289,7 @@ class BaseNPU2TargetModel : public AIE2TargetModel {
 public:
   BaseNPU2TargetModel(TargetModelKind k) : AIE2TargetModel(k) {
     addModelProperty(AIETargetModel::IsNPU);
+    addModelProperty(AIETargetModel::ResetKeepsDataMemory);
   }
 
   AIEArch getTargetArch() const override;

@@ -189,7 +189,8 @@ struct ConfigStep {
 };
 
 // Verifies that a buffer resident on a global finds the data the last
-// configuration holding that global left: no reset between them. `steps` are
+// configuration holding that global left: no reset between them, unless the
+// device's reset keeps data memory (ResetKeepsDataMemory). `steps` are
 // `seq`'s, in program order; the array starts configured as `seq`'s own device,
 // and the host runs `seq` again from its first step on each dispatch.
 LogicalResult checkResidentsSurvive(AIE::RuntimeSequenceOp seq,

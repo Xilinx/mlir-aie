@@ -8,15 +8,18 @@
 # and echoes it back; another, loaded after it, reads the same bytes through a
 # resident ObjectFifo into a core, which adds them to each call's inputs. No
 # shim fill in the second configuration: the memtile sends the weights again
-# each call.
+# each call. The weights survive a teardown between the two, and on npu2 a
+# resetting load too, a PDI load's or an expanded load's preload.
 
 import aie.iron as iron
 import numpy as np
+import pytest
 from aie.dialects._aie_enum_gen import AIETileType, DMAChannelDir
 from aie.iron import (
     Acquire,
     Bd,
     Buffer,
+    CompileTime,
     DeviceConfiguration,
     DmaChannel,
     Flow,
@@ -114,7 +117,15 @@ def read_configuration(weights):
 
 
 @iron.jit(full_elf=True)
-def resident_design(source: In, echo: Out, inputs: In, outputs: Out):
+def resident_design(
+    source: In,
+    echo: Out,
+    inputs: In,
+    outputs: Out,
+    *,
+    expand_load_pdis: CompileTime[bool],
+    teardown: CompileTime[bool],
+):
     weights = Resident(Weights, name="weights")
     fill, fill_sequence = fill_configuration(weights)
     read, read_sequence = read_configuration(weights)
@@ -134,13 +145,18 @@ def resident_design(source: In, echo: Out, inputs: In, outputs: Out):
     return Program.compose(
         [main, fill, read],
         entry=entry,
-        expand_load_pdis=True,
-        reconfig_teardown=True,
-        reconfig_init_entry=True,
+        expand_load_pdis=expand_load_pdis,
+        reconfig_teardown=teardown,
+        reconfig_init_entry=teardown,
     ).resolve_program()
 
 
-def test_resident_weights_reach_each_call():
+@pytest.mark.parametrize(
+    "expand_load_pdis,teardown",
+    [(True, True), (True, False), (False, False)],
+    ids=["teardown", "preload", "pdi_load"],
+)
+def test_resident_weights_reach_each_call(expand_load_pdis, teardown):
     rng = np.random.default_rng(7)
     weights = rng.integers(-1000, 1000, N, dtype=np.int32)
     ins = rng.integers(-1000, 1000, CALLS * N, dtype=np.int32)
@@ -149,7 +165,14 @@ def test_resident_weights_reach_each_call():
     inputs = iron.tensor(ins, dtype=np.int32, device="npu")
     outputs = iron.zeros(CALLS * N, dtype=np.int32, device="npu")
 
-    resident_design(source, echo, inputs, outputs)
+    resident_design(
+        source,
+        echo,
+        inputs,
+        outputs,
+        expand_load_pdis=expand_load_pdis,
+        teardown=teardown,
+    )
 
     np.testing.assert_array_equal(echo.numpy(), weights)
     np.testing.assert_array_equal(outputs.numpy(), ins + np.tile(weights, CALLS))
