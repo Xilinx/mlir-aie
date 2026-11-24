@@ -83,3 +83,29 @@ module @dispatch {
     aie.objectfifo.link [@in] -> [@x, @y]([] []) {mode = #aie.link_mode<time>}
   }
 }
+
+// -----
+
+// A dispatch walking its outputs' layout over an object past one BD's length
+// peels the walk's outer dimension: each turn is two BDs, 64 elements apart,
+// each walking the rest under the turn's header.
+// CHECK-LABEL: module @dispatch_walk
+// CHECK:       aie.dma_start(MM2S, 0, ^[[W0:bb[0-9]+]], ^{{bb[0-9]+}})
+// CHECK:       ^[[W0]]:
+// CHECK:         aie.dma_bd_packet(0, [[X:[0-9]+]])
+// CHECK-NEXT:    aie.dma_bd(%[[BUF:.*]] : memref<262144xbf16> offset = 0 len = 131072 sizes = [4, 512, 64] strides = [65536, 128, 1])
+// CHECK:         aie.dma_bd_packet(0, [[X]])
+// CHECK-NEXT:    aie.dma_bd(%[[BUF]] : memref<262144xbf16> offset = 64 len = 131072 sizes = [4, 512, 64] strides = [65536, 128, 1])
+// CHECK:         aie.dma_bd_packet(0, [[Y:[0-9]+]])
+// CHECK-NEXT:    aie.dma_bd(%[[BUF]] : memref<262144xbf16> offset = 0 len = 131072 sizes = [4, 512, 64] strides = [65536, 128, 1])
+module @dispatch_walk {
+  aie.device(npu2) {
+    %shim0 = aie.tile(0, 0)
+    %shim1 = aie.tile(1, 0)
+    %mem = aie.tile(0, 1)
+    aie.objectfifo @in(%shim0, {%mem}, 1 : i32) : !aie.objectfifo<memref<262144xbf16>>
+    aie.objectfifo @x(%mem dimensionsToStream [<size = 2, stride = 64>, <size = 4, stride = 65536>, <size = 512, stride = 128>, <size = 64, stride = 1>], {%shim0}, 1 : i32) : !aie.objectfifo<memref<262144xbf16>>
+    aie.objectfifo @y(%mem dimensionsToStream [<size = 2, stride = 64>, <size = 4, stride = 65536>, <size = 512, stride = 128>, <size = 64, stride = 1>], {%shim1}, 1 : i32) : !aie.objectfifo<memref<262144xbf16>>
+    aie.objectfifo.link [@in] -> [@x, @y]([] []) {mode = #aie.link_mode<time>}
+  }
+}

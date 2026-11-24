@@ -1140,31 +1140,57 @@ struct WalkChain {
 };
 } // namespace
 
-// The descriptors a walk by `dims` (outermost first) deeper than one on a
-// tile of `type` takes: one per index of the outer dimensions, each starting
-// at that index's offset and walking the rest. Dimensions of one size go
-// first. None when the walk fits as written.
-static std::optional<WalkChain> walkChain(const AIETargetModel &target,
-                                          AIETileType type,
-                                          ArrayRef<BDDimLayoutAttr> dims) {
+// The descriptors a walk by `dims` (outermost first) moving `length`
+// `element`s takes on a tile of `type` where one descriptor cannot, the walk
+// too deep or too long: one per index of the fewest outer dimensions that
+// leave the rest one descriptor's, each starting at that index's offset and
+// walking the rest. Dimensions of one size go first. None when one descriptor
+// walks it as written; no offsets when even the innermost dimension alone is
+// past one descriptor's length.
+static std::optional<WalkChain>
+walkChain(const AIETargetModel &target, AIETileType type,
+          ArrayRef<BDDimLayoutAttr> dims, Type element, int64_t length) {
   size_t most = target.getBDMaxDims(type);
-  if (dims.size() <= most)
+  auto fits = [&](size_t depth, int64_t elements) {
+    return depth <= most &&
+           descriptorChain(target, type, elements, element).second == 1;
+  };
+  if (fits(dims.size(), length))
     return std::nullopt;
   SmallVector<BDDimLayoutAttr> kept;
   for (BDDimLayoutAttr dim : dims)
     if (dim.getSize() != 1)
       kept.push_back(dim);
-  SmallVector<int64_t> offsets{0};
-  size_t outer = kept.size() > most ? kept.size() - most : 0;
-  for (BDDimLayoutAttr dim : ArrayRef(kept).take_front(outer)) {
-    SmallVector<int64_t> next;
-    for (int64_t base : offsets)
-      for (int64_t i = 0; i < dim.getSize(); ++i)
-        next.push_back(base + i * dim.getStride());
-    offsets = std::move(next);
+  for (size_t outer = 0; outer < kept.size(); ++outer) {
+    ArrayRef<BDDimLayoutAttr> inner = ArrayRef(kept).drop_front(outer);
+    int64_t elements = 1;
+    for (BDDimLayoutAttr dim : inner)
+      elements *= dim.getSize();
+    if (!fits(inner.size(), outer ? elements : length))
+      continue;
+    SmallVector<int64_t> offsets{0};
+    for (BDDimLayoutAttr dim : ArrayRef(kept).take_front(outer)) {
+      SmallVector<int64_t> next;
+      for (int64_t base : offsets)
+        for (int64_t i = 0; i < dim.getSize(); ++i)
+          next.push_back(base + i * dim.getStride());
+      offsets = std::move(next);
+    }
+    return WalkChain{offsets, SmallVector<BDDimLayoutAttr>(inner)};
   }
-  return WalkChain{offsets, SmallVector<BDDimLayoutAttr>(
-                               ArrayRef(kept).drop_front(outer))};
+  return WalkChain{};
+}
+
+// Whether one descriptor on a tile of `type` cannot move `length` `element`s
+// by `dims` (linearly where there are none), so they take a chain.
+static bool needsChain(const AIETargetModel &target, AIETileType type,
+                       ArrayRef<BDDimLayoutAttr> dims, Type element,
+                       int64_t length) {
+  if (dims.empty())
+    return descriptorChain(target, type, length, element).second > 1;
+  std::optional<WalkChain> chain =
+      walkChain(target, type, dims, element, length);
+  return chain && chain->offsets.size() != 1;
 }
 
 // A walk moving one whole `object` at a time covers it: one descriptor would
@@ -1245,16 +1271,26 @@ bool ObjectFifoPoolOp::canWalkWhole() {
                  .second == 1 &&
          !getContiguous() && getSegmentOps().size() == 1 && !getRepeatCount() &&
          !getBuffers() &&
-         llvm::all_of(device.getOps<ObjectFifoDmaEndpointOp>(),
-                      [&](ObjectFifoDmaEndpointOp end) {
-                        auto dims = end.getDimensions();
-                        return end.getPool() != getSymName() ||
-                               (!end.getDispatch() && !end.getOutOfOrder() &&
-                                end.getReleaseStrategy() !=
-                                    ObjectFifoRelease::PushQueue &&
-                                (!end.drains() || !dims || dims->empty() ||
-                                 (*dims)[0].getValue().empty()));
-                      });
+         llvm::all_of(
+             device.getOps<ObjectFifoDmaEndpointOp>(),
+             [&](ObjectFifoDmaEndpointOp end) {
+               auto dims = end.getDimensions();
+               // A drain walking whole walks no dimensions; a fill's walk
+               // fits one descriptor, which a chain would not.
+               bool walks = dims && !dims->empty() &&
+                            !(*dims)[0].getValue().empty();
+               return end.getPool() != getSymName() ||
+                      (!end.getDispatch() && !end.getOutOfOrder() &&
+                       end.getReleaseStrategy() !=
+                           ObjectFifoRelease::PushQueue &&
+                       (!walks ||
+                        (!end.drains() &&
+                         !needsChain(device.getTargetModel(),
+                                     getTileLike().getTileType(),
+                                     (*dims)[0].getValue(),
+                                     type.getElementType(),
+                                     type.getNumElements()))));
+             });
 }
 
 //===----------------------------------------------------------------------===//
@@ -1473,9 +1509,18 @@ ObjectFifoDmaEndpointOp::getSegmentChain(size_t position) {
   SmallVector<SegmentPiece> whole{{0, size, walk}};
   const AIETargetModel &target = getTargetModel(*this);
   AIETileType tileType = getTileLike().getTileType();
+  auto type = llvm::dyn_cast<MemRefType>(getPoolOp().getElemType());
+  if (!type)
+    return whole;
   if (walk && !walk.getValue().empty()) {
-    auto chain = walkChain(target, tileType, walk.getValue());
-    if (!chain)
+    // Padding keeps the walk's rank, so its dimensions stay as written.
+    auto pads = getPadDimensions();
+    if (pads && position < pads->size() &&
+        !(*pads)[position].getValue().empty())
+      return whole;
+    auto chain = walkChain(target, tileType, walk.getValue(),
+                           type.getElementType(), size);
+    if (!chain || chain->offsets.empty())
       return whole;
     auto [offsets, inner] = *chain;
     auto innerAttr = BDDimLayoutArrayAttr::get(getContext(), inner);
@@ -1491,9 +1536,6 @@ ObjectFifoDmaEndpointOp::getSegmentChain(size_t position) {
       pieces.push_back({offset, elements, innerAttr});
     return pieces;
   }
-  auto type = llvm::dyn_cast<MemRefType>(getPoolOp().getElemType());
-  if (!type)
-    return whole;
   auto [piece, count] =
       descriptorChain(target, tileType, size, type.getElementType());
   if (count == 1 || getUnchainedReason(position))
@@ -1757,24 +1799,32 @@ LogicalResult ObjectFifoDmaEndpointOp::verify() {
     AIETileType tileType = getTileLike().getTileType();
     SmallVector<SegmentPiece> pieces = getSegmentChain(position);
     if (dims && !dims.empty()) {
-      auto chain = walkChain(target, tileType, dims.getValue());
-      if (chain && chain->offsets.size() > 1 && pieces.size() == 1)
+      auto chain =
+          walkChain(target, tileType, dims.getValue(), type.getElementType(),
+                    selected[position].getSize());
+      // A chain moves only what its pieces walk; one descriptor moves its
+      // length, its outermost dimension running on.
+      if (pieces.size() > 1 &&
+          failed(verifyWalkCovers([&] { return emitOpError(); },
+                                  getFifoName().value_or(getSymName()),
+                                  dims.getValue(), /*padded=*/false,
+                                  selected[position].getSize())))
+        return failure();
+      if (chain && chain->offsets.empty())
+        return emitOpError("walks selected segment '")
+               << selected[position].getSymName() << "' in "
+               << dims.getValue().size()
+               << " dimensions, which no chain of buffer descriptors on its "
+                  "tile walks: its innermost dimension alone is past one "
+                  "descriptor's length";
+      // Moved whole where one descriptor cannot walk it.
+      if (chain && pieces.size() == 1 && pieces.front().dimensions == dims)
         return emitOpError("walks selected segment '")
                << selected[position].getSymName() << "' in "
                << dims.getValue().size()
                << " dimensions, more than one buffer descriptor on its tile "
                   "walks, in one descriptor: "
                << *getUnchainedReason(position);
-      for (const SegmentPiece &piece : pieces)
-        if (descriptorChain(target, tileType, piece.size,
-                            type.getElementType())
-                .second > 1)
-          return emitOpError("moves selected segment '")
-                 << selected[position].getSymName() << "' of "
-                 << selected[position].getSize()
-                 << " elements, past one buffer descriptor's length on its "
-                    "tile, in one descriptor: it walks the segment with "
-                    "dimensions";
       continue;
     }
     if (descriptorChain(target, tileType, selected[position].getSize(),
@@ -2743,8 +2793,10 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
       return 1;
     if (walk && !walk.getValue().empty()) {
       auto pieces = walkChain(device.getTargetModel(), tileLike.getTileType(),
-                              walk.getValue());
-      return pieces ? static_cast<int64_t>(pieces->offsets.size()) : 1;
+                              walk.getValue(), element, elements);
+      return pieces && !pieces->offsets.empty()
+                 ? static_cast<int64_t>(pieces->offsets.size())
+                 : 1;
     }
     return descriptorChain(device.getTargetModel(), tileLike.getTileType(),
                            elements, element)
@@ -2859,6 +2911,21 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
 bool ObjectFifoCreateOp::canTakeTurns() {
   if (getConsumerTiles().size() != 1)
     return false;
+  // A turn moves one object in one descriptor, so neither end chains it.
+  const AIETargetModel &target = getTargetModel(*this);
+  using End = std::tuple<Value, ArrayRef<BDDimLayoutAttr>, Type>;
+  for (auto [tile, dims, fifoType] :
+       {End(getProducerTile(), getDimensionsToStream(), getElemType()),
+        End(getConsumerTiles()[0],
+            getDimensionsFromStreamPerConsumer()[0].getValue(),
+            getConsumerElemTypeOrDefault())}) {
+    auto like = cast<TileLike>(tile.getDefiningOp());
+    MemRefType type = cast<AIEObjectFifoType>(fifoType).getElementType();
+    if (!like.isShimTile() &&
+        needsChain(target, like.getTileType(), dims, type.getElementType(),
+                   type.getNumElements()))
+      return false;
+  }
   auto pinned = [](ObjectFifoEndPortAttr port) {
     return port && (port.isCore() || port.channelIndex());
   };
@@ -2879,6 +2946,25 @@ bool ObjectFifoCreateOp::canTakeTurns() {
       pinned(getProdPortAttr()) || pinned(getConsumerPort(0)), dispatch,
       packetHeader() != nullptr, getIterCount().has_value(), repeat,
       walksStream);
+}
+
+bool ObjectFifoDmaEndpointOp::canTakeTurns() {
+  // A turn moves one object in one descriptor.
+  auto dims = getDimensions();
+  auto type = llvm::dyn_cast<MemRefType>(getPoolOp().getElemType());
+  std::vector<ObjectFifoSegmentOp> segments = getSelectedSegments();
+  for (auto [position, segment] : llvm::enumerate(segments)) {
+    ArrayRef<BDDimLayoutAttr> walk;
+    if (dims && position < dims->size())
+      walk = (*dims)[position].getValue();
+    if (type && needsChain(getTargetModel(*this), getTileLike().getTileType(),
+                           walk, type.getElementType(), segment.getSize()))
+      return false;
+  }
+  return canTakeTurns(getReleaseStrategy() == ObjectFifoRelease::PushQueue,
+                      getChannelIndex().has_value(), !!getDispatch(),
+                      !!getPacketAttr(), getIterCount().has_value(),
+                      getRepeat(), walksStream());
 }
 
 bool ObjectFifoDmaEndpointOp::canTakeTurns(bool pushQueue, bool pinned,

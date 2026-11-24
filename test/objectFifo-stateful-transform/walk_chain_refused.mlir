@@ -67,3 +67,50 @@ module @pushed {
     }
   }
 }
+
+// -----
+
+// A chain moves only what its BDs walk, so a walk it splits covers its
+// object; one BD would run its outermost dimension on instead.
+module @short_chain {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    %core = aie.tile(0, 2)
+    // expected-error@+1 {{@c's walk covers 512 elements, but each transfer moves a whole 1024-element object}}
+    aie.objectfifo @c(%core dimensionsToStream [<size = 4, stride = 256>, <size = 8, stride = 8>, <size = 4, stride = 64>, <size = 4, stride = 1>], {%shim}, 2 : i32) : !aie.objectfifo<memref<1024xbf16>>
+    aie.core(%core) {
+      %0 = aie.objectfifo.acquire @c(Produce, 1) : memref<1024xbf16>
+      aie.objectfifo.release @c(Produce, 1)
+      aie.end
+    }
+  }
+}
+
+// -----
+
+// Peeling outer dimensions leaves no BD's walk short enough.
+module @innermost_too_long {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    %mem = aie.tile(0, 1)
+    aie.objectfifo @in(%shim, {%mem}, 1 : i32) : !aie.objectfifo<memref<262144xbf16>>
+    // expected-error@+1 {{which no chain of buffer descriptors on its tile walks: its innermost dimension alone is past one descriptor's length}}
+    aie.objectfifo @out(%mem dimensionsToStream [<size = 262144, stride = 1>], {%shim}, 1 : i32) : !aie.objectfifo<memref<262144xbf16>>
+    aie.objectfifo.link [@in] -> [@out] ([] [])
+  }
+}
+
+// -----
+
+// Padding keeps a walk's rank, so a padded walk past its tile's BD is not
+// cut down, its size-1 dimension padded like any other.
+module @padded_deep {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    %mem = aie.tile(0, 1)
+    aie.objectfifo @in(%shim, {%mem}, 2 : i32) : !aie.objectfifo<memref<64xi32>>
+    // expected-error@+1 {{walks selected segment 's0' in 5 dimensions, more than one buffer descriptor on its tile walks, in one descriptor: it pads the segment}}
+    aie.objectfifo @out(%mem dimensionsToStream [<size = 1, stride = 0>, <size = 2, stride = 32>, <size = 2, stride = 16>, <size = 2, stride = 8>, <size = 8, stride = 1>], {%shim}, 2 : i32) {padDimensions = #aie<bd_pad_layout_array[<const_pad_before = 0, const_pad_after = 0>, <const_pad_before = 0, const_pad_after = 0>, <const_pad_before = 0, const_pad_after = 0>, <const_pad_before = 0, const_pad_after = 0>, <const_pad_before = 0, const_pad_after = 1>]>} : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo.link [@in] -> [@out] ([] [])
+  }
+}

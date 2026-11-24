@@ -3551,12 +3551,8 @@ def AIE_ObjectFifoDmaEndpointOp
     static bool canTakeTurns(bool pushQueue, bool pinned, bool dispatch,
                              bool packet, bool iterates, int64_t repeat,
                              bool walksStream);
-    bool canTakeTurns() {
-      return canTakeTurns(getReleaseStrategy() == ObjectFifoRelease::PushQueue,
-                          getChannelIndex().has_value(), !!getDispatch(),
-                          !!getPacketAttr(), getIterCount().has_value(),
-                          getRepeat(), walksStream());
-    }
+    /// The same, and not one moving an object as a chain of descriptors.
+    bool canTakeTurns();
   }];
 }
 
