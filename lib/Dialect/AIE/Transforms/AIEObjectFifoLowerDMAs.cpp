@@ -449,8 +449,38 @@ struct AIEObjectFifoLowerDMAsPass
           ++nextSendTag;
         sendTags.push_back(nextSendTag++);
       }
+      // A core-tile link's segments, each a sending endpoint, are pushed by
+      // the one core filling the pool: each release pushes one descriptor of
+      // each, so the tags are grouped by buffer.
+      SmallVector<int32_t> pushed;
+      if (ObjectFifoCorePushAttr earlier = producer.getCorePushAttr()) {
+        if (earlier.getChannel() != static_cast<uint32_t>(channel)) {
+          auto diag = endpoint.emitOpError(
+              "push_queue sends a pool's segments on different channels; "
+              "its core pushes onto one");
+          for (auto other : device.getOps<ObjectFifoDmaEndpointOp>())
+            if (other != endpoint && other.drains() &&
+                other.getPoolOp() == pool &&
+                other.getReleaseStrategy() == ObjectFifoRelease::PushQueue &&
+                other.getChannelIndex() ==
+                    static_cast<int>(earlier.getChannel())) {
+              diag.attachNote(other.getLoc())
+                  << "first core-pushed drainer is here";
+              break;
+            }
+          return diag;
+        }
+        ArrayRef<int32_t> before = earlier.getBdTags();
+        size_t each = before.size() / descriptors.size();
+        for (size_t slot = 0; slot < descriptors.size(); ++slot) {
+          llvm::append_range(pushed, before.slice(slot * each, each));
+          pushed.push_back(sendTags[slot]);
+        }
+      } else {
+        pushed = sendTags;
+      }
       producer.setCorePushAttr(
-          ObjectFifoCorePushAttr::get(pool.getContext(), channel, sendTags));
+          ObjectFifoCorePushAttr::get(pool.getContext(), channel, pushed));
     }
 
     SmallVector<PacketInfoAttr> turns;
@@ -583,19 +613,23 @@ struct AIEObjectFifoLowerDMAsPass
 
     SmallVector<ObjectFifoDmaEndpointOp> endpoints(
         device.getOps<ObjectFifoDmaEndpointOp>());
+    // Several core-pushed drainers of one pool each take a segment of their
+    // own, a core-tile link's outputs; two never drain one segment.
     DenseMap<Operation *, ObjectFifoDmaEndpointOp> pushedDrainers;
     for (ObjectFifoDmaEndpointOp endpoint : endpoints) {
       if (!endpoint.drains() ||
           endpoint.getReleaseStrategy() != ObjectFifoRelease::PushQueue)
         continue;
-      auto [it, inserted] =
-          pushedDrainers.try_emplace(endpoint.getPoolOp(), endpoint);
-      if (!inserted) {
-        auto diag = endpoint.emitOpError(
-            "a pool supports only one core-pushed DMA drainer");
-        diag.attachNote(it->second.getLoc())
-            << "first core-pushed drainer is here";
-        return signalPassFailure();
+      for (ObjectFifoSegmentOp segment : endpoint.getSelectedSegments()) {
+        auto [it, inserted] =
+            pushedDrainers.try_emplace(segment.getOperation(), endpoint);
+        if (!inserted) {
+          auto diag = endpoint.emitOpError(
+              "a pool segment supports only one core-pushed DMA drainer");
+          diag.attachNote(it->second.getLoc())
+              << "first core-pushed drainer is here";
+          return signalPassFailure();
+        }
       }
     }
     // A tile's chains, and so the BD ids they get, follow its channels rather

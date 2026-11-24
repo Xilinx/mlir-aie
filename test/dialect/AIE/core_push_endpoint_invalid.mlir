@@ -22,7 +22,7 @@ module {
     aie.objectfifo.pool @p(%tile) {depth = 2 : i32} : memref<16xi32> {
       aie.objectfifo.segment @all {offset = 0 : i32, size = 16 : i32}
     }
-    // expected-error @+1 {{core_push requires one BD tag per pool buffer}}
+    // expected-error @+1 {{core_push requires the same number of BD tags per pool buffer}}
     aie.objectfifo.core_endpoint @end(%tile) fills @p {core_push = #aie.core_push<channel = 0, bd_tags = [0]>}
   }
 }

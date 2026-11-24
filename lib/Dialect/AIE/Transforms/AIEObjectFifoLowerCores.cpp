@@ -238,12 +238,19 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
     Value current =
         memref::LoadOp::create(rewriter, loc, slot.getResult(), ValueRange{});
     Value depthValue = arith::ConstantIndexOp::create(rewriter, loc, depth);
+    // Each buffer's tags, one a sending segment, pushed in turn.
+    size_t each = tags.size() / depth;
     for (int step = 0; step < size; ++step) {
       Value offset = arith::ConstantIndexOp::create(rewriter, loc, step);
       Value raw = arith::AddIOp::create(rewriter, loc, current, offset);
       Value which = arith::RemUIOp::create(rewriter, loc, raw, depthValue);
-      emitPushSwitch(rewriter, loc, which, tags, channel,
-                     pool.getRepeatCount().value_or(1) - 1, waitForRoom);
+      for (size_t sender = 0; sender < each; ++sender) {
+        SmallVector<int32_t> ofSender;
+        for (int buffer = 0; buffer < depth; ++buffer)
+          ofSender.push_back(tags[buffer * each + sender]);
+        emitPushSwitch(rewriter, loc, which, ofSender, channel,
+                       pool.getRepeatCount().value_or(1) - 1, waitForRoom);
+      }
     }
     Value taken = arith::ConstantIndexOp::create(rewriter, loc, size);
     Value raw = arith::AddIOp::create(rewriter, loc, current, taken);
@@ -683,7 +690,7 @@ struct AIEObjectFifoLowerCoresPass
         continue;
       if (auto push = endpoint.getCorePushAttr()) {
         auto queue = std::make_pair(endpoint.getTile(), int(push.getChannel()));
-        ctx.sendQueueObjects[queue] += pool.getDepth();
+        ctx.sendQueueObjects[queue] += push.getBdTags().size();
         bool missingLocks = llvm::any_of(
             endpoint.getSelectedSegments(), [](ObjectFifoSegmentOp segment) {
               return !segment.getProduceLockAttr() ||

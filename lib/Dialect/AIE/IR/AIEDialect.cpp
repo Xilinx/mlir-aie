@@ -1302,8 +1302,12 @@ LogicalResult ObjectFifoCoreEndpointOp::verify() {
       return emitOpError("core_push requires a filling core endpoint");
     if (pool.initialObjects())
       return emitOpError("core_push does not support initialized objects");
-    if (push.getBdTags().size() != static_cast<size_t>(pool.getDepth()))
-      return emitOpError("core_push requires one BD tag per pool buffer");
+    // A pool several sending endpoints drain, each a segment, pushes one
+    // descriptor of each a buffer: its tags grouped by buffer.
+    if (push.getBdTags().empty() ||
+        push.getBdTags().size() % static_cast<size_t>(pool.getDepth()))
+      return emitOpError(
+          "core_push requires the same number of BD tags per pool buffer");
     if (llvm::any_of(push.getBdTags(), [](int32_t tag) { return tag < 0; }))
       return emitOpError("core_push requires nonnegative BD tags");
   }
@@ -2382,11 +2386,18 @@ std::optional<StringRef> ObjectFifoCreateOp::pushQueueRefusal() {
       device.getTargetModel().getDmaTaskQueueDepth() == 0)
     return StringRef("push_queue requires a sending DMA on a core tile with "
                      "core-issued task support");
+  // A link's output on a core tile is filled in place by the core writing
+  // the link's inputs there: its releases of those submit the send tasks.
+  SmallVector<ObjectFifoCreateOp> filled = {*this};
+  if (ObjectFifoLinkOp link = getProducerLink())
+    for (ObjectFifoCreateOp in : link.getInputObjectFifos())
+      if (in.getProducerTile() == getProducerTile())
+        filled.push_back(in);
   bool hasRelease = false;
   for (Operation *user : getProducerTile().getUsers())
     if (auto core = dyn_cast<CoreOp>(user))
       core.walk([&](ObjectFifoReleaseOp release) {
-        hasRelease |= release.getObjectFifo() == *this &&
+        hasRelease |= llvm::is_contained(filled, release.getObjectFifo()) &&
                       release.getPort() == ObjectFifoPort::Produce;
       });
   if (!hasRelease)
