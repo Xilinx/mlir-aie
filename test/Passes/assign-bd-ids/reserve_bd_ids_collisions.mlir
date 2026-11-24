@@ -9,7 +9,9 @@
 
 // A transfer naming an id its sequence reserves (aiex.reserve_bd_ids), or
 // finding no id left beside the reserved ones, is told so, wherever in the
-// sequence the reservation stands.
+// sequence the reservation stands; within a reservation's span where an
+// aiex.release_bd_ids ends it. A span may not open on an id a transfer from
+// before it still holds.
 
 module @pinned_task {
   aie.device(npu2) {
@@ -58,6 +60,45 @@ module @none_left {
       aiex.dma_start_task(%t)
       aiex.dma_await_task(%t)
       aiex.reserve_bd_ids(%shim) [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    }
+  }
+}
+
+// -----
+
+module @none_left_in_span {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    aie.runtime_sequence @seq(%arg0: memref<8xi32>) {
+      aiex.reserve_bd_ids(%shim) [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+      // expected-error@+1 {{Of those, this sequence reserves ids 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 for the buffer descriptors it programs itself}}
+      %t = aiex.dma_configure_task(%shim, MM2S, 0) {
+        aie.dma_bd(%arg0 : memref<8xi32> offset = 0 len = 4)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t)
+      aiex.dma_await_task(%t)
+      aiex.release_bd_ids(%shim) [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    }
+  }
+}
+
+// -----
+
+module @held_across_span {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    aie.runtime_sequence @seq(%arg0: memref<8xi32>) {
+      // expected-note@+1 {{the task holding it is here}}
+      %t = aiex.dma_configure_task(%shim, MM2S, 0) {
+        aie.dma_bd(%arg0 : memref<8xi32> offset = 0 len = 4)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t)
+      // expected-error@+1 {{reserves buffer descriptor id 0 on tile (0,0) while an earlier transfer may still hold it}}
+      aiex.reserve_bd_ids(%shim) [0, 1]
+      aiex.release_bd_ids(%shim) [0, 1]
+      aiex.dma_await_task(%t)
     }
   }
 }

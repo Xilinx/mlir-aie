@@ -1761,6 +1761,26 @@ LogicalResult AIEX::ReserveBdIdsOp::verify() {
   return success();
 }
 
+AIEX::ReleaseBdIdsOp AIEX::ReserveBdIdsOp::getRelease() {
+  for (Operation *op = getOperation()->getNextNode(); op;
+       op = op->getNextNode())
+    if (auto release = dyn_cast<ReleaseBdIdsOp>(op);
+        release && release.getTile() == getTile() &&
+        release.getIds() == getIds())
+      return release;
+  return {};
+}
+
+LogicalResult AIEX::ReleaseBdIdsOp::verify() {
+  for (Operation *op = getOperation()->getPrevNode(); op;
+       op = op->getPrevNode())
+    if (auto reserve = dyn_cast<ReserveBdIdsOp>(op);
+        reserve && reserve.getRelease() == *this)
+      return success();
+  return emitOpError("releases buffer descriptor ids no aiex.reserve_bd_ids "
+                     "of this tile before it in its block reserves");
+}
+
 LogicalResult AIEX::DMAStartTaskOp::verify() {
   if (getRepeatCountAttr() && getRepeatCountVal())
     return emitOpError(

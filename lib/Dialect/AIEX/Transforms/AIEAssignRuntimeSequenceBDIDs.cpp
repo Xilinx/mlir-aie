@@ -145,8 +145,11 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         gen.assignBdId(id);
   }
 
-  // The sequence's aiex.reserve_bd_ids by tile: the ids it programs itself,
-  // held for the whole sequence wherever in it the reservation stands.
+  // The sequence's aiex.reserve_bd_ids by tile: the ids it programs itself.
+  // One without an aiex.release_bd_ids holds for the whole sequence wherever
+  // in it the reservation stands; reservedOn holds those and the scoped ones
+  // open at the walk's position.
+  llvm::DenseMap<AIE::TileID, SmallVector<ReserveBdIdsOp>> wholeSequence;
   llvm::DenseMap<AIE::TileID, SmallVector<ReserveBdIdsOp>> reservedOn;
 
   ReserveBdIdsOp reservationOf(AIE::TileID tile, int32_t id) {
@@ -408,8 +411,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
               << bd_op.getBdId().value()
               << " is one this runtime sequence reserves on tile ("
               << tile.getCol() << "," << tile.getRow()
-              << ") for the buffer descriptors it programs itself, for the "
-                 "whole sequence; give the task another ID.";
+              << ") for the buffer descriptors it programs itself while "
+                 "the reservation holds; give the task another ID.";
           diag.attachNote(reserve.getLoc()) << "the reservation is here";
           return WalkResult::interrupt();
         }
@@ -697,6 +700,61 @@ struct AIEAssignRuntimeSequenceBDIDsPass
   // while it may run.
   llvm::DenseMap<Operation *, SmallVector<std::pair<int32_t, Operation *>>>
       forbidden;
+
+  // A scoped reservation takes its ids where it stands; one an earlier
+  // transfer still holds would be reprogrammed under it.
+  LogicalResult openReservation(ReserveBdIdsOp reserve) {
+    auto tile =
+        dyn_cast_or_null<AIE::TileOp>(reserve.getTile().getDefiningOp());
+    if (!tile || !reserve.getRelease())
+      return success();
+    AIE::TileID tileId = tile.getTileID();
+    auto gen = gens.find(tileId);
+    if (gen != gens.end())
+      for (int32_t id : reserve.getIds()) {
+        if (!gen->second.bdIdAlreadyAssigned(id)) {
+          gen->second.assignBdId(id);
+          continue;
+        }
+        if (reservationOf(tileId, id))
+          continue;
+        InFlightDiagnostic diag =
+            reserve.emitOpError("reserves buffer descriptor id ")
+            << id << " on tile (" << tile.getCol() << "," << tile.getRow()
+            << ") while an earlier transfer may still hold it; await or free "
+               "that transfer before the reservation.";
+        for (DMAConfigureTaskOp task : liveByTile.lookup(tileId))
+          if (!releasedTasks.contains(task) &&
+              task.walk([&](AIE::DMABDOp bd) {
+                    return bd.getBdId() == id ? WalkResult::interrupt()
+                                              : WalkResult::advance();
+                  }).wasInterrupted())
+            diag.attachNote(task.getLoc()) << "the task holding it is here";
+        if (const HeldBy *held = copyHolding(tileId, id))
+          diag.attachNote(held->copy->getLoc())
+              << "the copy holding it is here";
+        return diag;
+      }
+    reservedOn[tileId].push_back(reserve);
+    return success();
+  }
+
+  void closeReservation(ReleaseBdIdsOp release) {
+    auto tile =
+        dyn_cast_or_null<AIE::TileOp>(release.getTile().getDefiningOp());
+    if (!tile)
+      return;
+    AIE::TileID tileId = tile.getTileID();
+    llvm::erase_if(reservedOn[tileId], [&](ReserveBdIdsOp reserve) {
+      return reserve.getRelease() == release;
+    });
+    auto gen = gens.find(tileId);
+    if (gen == gens.end())
+      return;
+    for (int32_t id : release.getIds())
+      if (!reservationOf(tileId, id))
+        releaseTaskBdId(tileId, gen->second, id);
+  }
 
   // The oldest copy still holding `id` on `tile`, if copies hold it.
   const HeldBy *copyHolding(AIE::TileID tile, int32_t id) const {
@@ -2080,7 +2138,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     // Each tile's generator seeds from its sequence's as it is made, after a
     // PDI load too, and aie-lower-dynamic-bd-pool withholds them from its
     // pools; they emit nothing, so they go once every id is handed out.
-    SmallVector<ReserveBdIdsOp> reserved;
+    SmallVector<Operation *> reserved;
     WalkResult wr = device.walk([&](AIE::RuntimeSequenceOp seq) -> WalkResult {
       if (failed(checkForeignTail(seq)))
         return WalkResult::interrupt();
@@ -2091,19 +2149,20 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       bool dynamicPool = false;
       bool hasTasks = false;
       bool hasControlFlow = false;
-      reservedOn.clear();
+      wholeSequence.clear();
       seq.walk([&](Operation *op) {
         dynamicPool |= isa<DMABdPoolPopOp>(op);
         hasControlFlow |= isa<scf::ForOp, scf::IfOp, scf::WhileOp>(op);
         hasTasks |=
             isa<DMAConfigureTaskOp, DMAConfigureTaskForOp, DMAStartBdChainOp,
                 DMAStartTaskOp, DMAAwaitTaskOp, DMAFreeTaskOp>(op);
-        if (auto reserve = dyn_cast<ReserveBdIdsOp>(op)) {
-          reserved.push_back(reserve);
+        if (isa<ReserveBdIdsOp, ReleaseBdIdsOp>(op))
+          reserved.push_back(op);
+        if (auto reserve = dyn_cast<ReserveBdIdsOp>(op))
           if (auto tile = dyn_cast_or_null<AIE::TileOp>(
-                  reserve.getTile().getDefiningOp()))
-            reservedOn[tile.getTileID()].push_back(reserve);
-        }
+                  reserve.getTile().getDefiningOp());
+              tile && !reserve.getRelease())
+            wholeSequence[tile.getTileID()].push_back(reserve);
       });
       if (dynamicPool || (!hasTasks && hasControlFlow))
         return WalkResult::advance();
@@ -2151,6 +2210,11 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                      start.getPushIssueToken(cfg), start, allocationOf(cfg),
                      pushVolume(start, cfg));
           }
+        } else if (auto reserve = dyn_cast<ReserveBdIdsOp>(op)) {
+          if (failed(openReservation(reserve)))
+            return WalkResult::interrupt();
+        } else if (auto release = dyn_cast<ReleaseBdIdsOp>(op)) {
+          closeReservation(release);
         } else if (auto load = dyn_cast<NpuLoadPdiOp>(op)) {
           noteLoadPdi(load);
         } else if (auto reset = dyn_cast<DmaChannelResetOp>(op)) {
@@ -2198,6 +2262,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       std::vector<Diagnostic> held;
       for (;;) {
         resetPerSequenceState();
+        reservedOn = wholeSequence;
         // roundState.positionOf/roundState.lastReleaseOf only ever feed
         // reclaimFor.
         if (reclaimBds)
@@ -2233,8 +2298,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       return WalkResult::advance();
     });
     emitUnsafeReuses();
-    for (ReserveBdIdsOp reserve : reserved)
-      reserve.erase();
+    for (Operation *reservation : reserved)
+      reservation->erase();
     return failure(wr.wasInterrupted());
   }
 };

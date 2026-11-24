@@ -1628,8 +1628,39 @@ def AIE_ReserveBdIdsOp
     and `aie-assign-runtime-sequence-bd-ids` hands none of them to a task.
     It emits no instruction: that pass erases it.
 
+    Where an `aiex.release_bd_ids` of the same tile and ids follows it in its
+    block, the reservation holds from itself to that release instead.
+    `aie-materialize-runtime-sequences` scopes each sequence an `aiex.run`
+    inlines that way, so its reservations hold for its own span only: the
+    sequence awaits the transfers its own writes start before it ends.
+
     ```mlir
     aiex.reserve_bd_ids(%shim) [0, 1, 2, 3]
+    ```
+  }];
+  let arguments = (ins Index:$tile, DenseI32ArrayAttr:$ids);
+  let assemblyFormat = [{
+    `(` $tile `)` $ids attr-dict
+  }];
+  let extraClassDeclaration = [{
+    // The aiex.release_bd_ids ending this reservation, if one does.
+    ReleaseBdIdsOp getRelease();
+  }];
+  let hasVerifier = 1;
+}
+
+def AIE_ReleaseBdIdsOp
+    : AIEX_Op<"release_bd_ids", [HasAncestor<"AIE::RuntimeSequenceOp">]> {
+  let summary = "End an aiex.reserve_bd_ids";
+  let description = [{
+    Ends the `aiex.reserve_bd_ids` of the same tile and ids before it in its
+    block: tasks after it may take those ids. Like the reservation, it emits
+    no instruction.
+
+    ```mlir
+    aiex.reserve_bd_ids(%shim) [0, 1, 2, 3]
+    ...
+    aiex.release_bd_ids(%shim) [0, 1, 2, 3]
     ```
   }];
   let arguments = (ins Index:$tile, DenseI32ArrayAttr:$ids);

@@ -3268,20 +3268,37 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
       events.push_back({tasks.size(), true});
       tasks.push_back(std::move(task));
     };
-    // Ids the sequence programs itself are held, pinned, for all of it.
-    seq.walk([&](AIEX::ReserveBdIdsOp reserve) {
+    // Ids the sequence programs itself are held, pinned, for all of it, or
+    // from the reservation to its aiex.release_bd_ids.
+    DenseMap<Operation *, unsigned> reservationOf;
+    auto reserveIds = [&](AIEX::ReserveBdIdsOp reserve) {
       Operation *shim = shimOf(AIEX::getRuntimeDmaTile(reserve, symbols));
       if (!shimCol || !shim)
         return;
       Task task{shim, {}, 1};
       for (int32_t id : reserve.getIds())
         task.bdIds.push_back(static_cast<uint32_t>(id));
+      if (AIEX::ReleaseBdIdsOp release = reserve.getRelease())
+        reservationOf[release] = tasks.size();
       events.push_back({tasks.size(), true});
       tasks.push_back(std::move(task));
+    };
+    seq.walk([&](AIEX::ReserveBdIdsOp reserve) {
+      if (!reserve.getRelease())
+        reserveIds(reserve);
     });
     seq.walk([&](Operation *op) {
       if (!shimCol)
         return;
+      if (auto reserve = dyn_cast<AIEX::ReserveBdIdsOp>(op)) {
+        if (reserve.getRelease())
+          reserveIds(reserve);
+        return;
+      }
+      if (auto it = reservationOf.find(op); it != reservationOf.end()) {
+        events.push_back({it->second, false});
+        return;
+      }
       if (auto cfg = dyn_cast<AIEX::DMAConfigureTaskLike>(op)) {
         if (Operation *shim = shimOf(AIEX::getRuntimeDmaTile(op, symbols)))
           configure(shim, op->getResult(0), cfg.getBody());

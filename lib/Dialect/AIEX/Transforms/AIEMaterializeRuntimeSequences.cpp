@@ -586,10 +586,23 @@ struct InlineRuntimeCallsPattern : RewritePattern {
     // runtime sequence instead of being placed at the call site, so a single
     // scratchpad is created per sequence regardless of how many callees were
     // inlined.
+    //
+    // The callee's own BD id reservations hold for its whole body, so they
+    // open its span and an aiex.release_bd_ids closes each at the span's end.
     rewriter.setInsertionPoint(runOp);
+    llvm::SmallPtrSet<Operation *, 4> spanReservations;
+    SmallVector<ReserveBdIdsOp> opened;
+    for (ReserveBdIdsOp reserve : calleeBody.getOps<ReserveBdIdsOp>())
+      if (!reserve.getRelease()) {
+        spanReservations.insert(reserve);
+        opened.push_back(
+            cast<ReserveBdIdsOp>(rewriter.clone(*reserve, argMap)));
+      }
     mlir::OpBuilder::InsertPoint clonedOpInsertionPoint =
         rewriter.saveInsertionPoint();
     for (Operation &op : calleeBody.getOps()) {
+      if (spanReservations.contains(&op))
+        continue;
       bool shouldHoist = llvm::isa<NpuCreateScratchpadOp>(&op);
       if (shouldHoist) {
         rewriter.setInsertionPoint(&callerBodyBlock, hoistPos);
@@ -615,6 +628,11 @@ struct InlineRuntimeCallsPattern : RewritePattern {
         return failure();
       }
     }
+
+    rewriter.restoreInsertionPoint(clonedOpInsertionPoint);
+    for (ReserveBdIdsOp reserve : opened)
+      ReleaseBdIdsOp::create(rewriter, reserve.getLoc(), reserve.getTile(),
+                             reserve.getIdsAttr());
 
     // The aiex.run op has been inlined; erase it.
     rewriter.eraseOp(runOp);
