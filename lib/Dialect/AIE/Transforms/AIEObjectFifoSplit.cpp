@@ -587,10 +587,10 @@ AIEObjectFifoSplitPass::timeLinkEndpointFor(ObjectFifoLinkOp link, PoolRef ref,
   if (!endpoint) {
     ObjectFifoCreateOp owner = link.isMerge() ? link.getOutputObjectFifos()[0]
                                               : link.getInputObjectFifos()[0];
-    // A dispatch's outputs stream in one layout (ObjectFifoLinkOp::verify),
-    // which its draining end walks.
-    ObjectFifoCreateOp layout =
-        link.isMerge() ? owner : link.getOutputObjectFifos()[0];
+    // A merge's inputs and a dispatch's outputs stream in one layout
+    // (ObjectFifoLinkOp::verify), which the shared end walks.
+    ObjectFifoCreateOp layout = link.isMerge() ? link.getInputObjectFifos()[0]
+                                               : link.getOutputObjectFifos()[0];
     endpoint = createDmaEndpoint(
         linkLocation(link),
         (owner.name().getValue() +
@@ -598,7 +598,7 @@ AIEObjectFifoSplitPass::timeLinkEndpointFor(ObjectFifoLinkOp link, PoolRef ref,
             .str(),
         ref.pool.getTile(), ref,
         link.isMerge() ? ObjectFifoRole::Fill : ObjectFifoRole::Drain, owner,
-        link.isMerge() ? BDDimLayoutArrayAttr()
+        link.isMerge() ? layout.getDimensionsFromStream(ref.pool.getTile())
                        : layout.getDimensionsToStreamAttr(),
         channel, layout);
   }

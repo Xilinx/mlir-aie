@@ -72,3 +72,40 @@ module @dispatch_layout {
     aie.objectfifo.link [@in] -> [@to_a, @to_b] ([] []) {mode = #aie.link_mode<time>}
   }
 }
+
+// -----
+
+// A merge's inputs arrive in one layout, which its filling end walks.
+// CHECK-LABEL: module @merge_layout
+// CHECK:       aie.objectfifo.dma_endpoint @ab__merge__dma(%{{.*}}) fills @ab__pool {dimensions = #aie<bd_dim_layout_array_array{{\[\[}}<size = 4, stride = 1>, <size = 4, stride = 4>{{\]\]}}>
+module @merge_layout {
+  aie.device(npu2) {
+    %s0 = aie.tile(0, 0)
+    %s1 = aie.tile(1, 0)
+    %m = aie.tile(0, 1)
+    aie.objectfifo @a(%s0, {%m dimensionsFromStream [<size = 4, stride = 1>, <size = 4, stride = 4>]}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @b(%s1, {%m dimensionsFromStream [<size = 4, stride = 1>, <size = 4, stride = 4>]}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @ab(%m, {%s0}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo.link [@a, @b] -> [@ab] ([] []) {mode = #aie.link_mode<time>}
+  }
+}
+
+// -----
+
+// A dispatch's input pads only its own producer's stream: the dispatch's
+// draining end takes its outputs' layout, here none.
+// CHECK-LABEL: module @dispatch_input_pads
+// CHECK:       aie.objectfifo.dma_endpoint @in__prod__dma(%{{.*}}) drains @in__pool {dimensions = {{.*}}, padDimensions = {{.*}}
+// CHECK:       aie.objectfifo.dma_endpoint @in__dispatch__dma(%{{.*}}) drains @in__cons__pool {dispatch = [@to_a__cons__dma, @to_b__cons__dma], fifoName = "in"}
+module @dispatch_input_pads {
+  aie.device(npu2) {
+    %s0 = aie.tile(0, 0)
+    %s1 = aie.tile(1, 0)
+    %m0 = aie.tile(0, 1)
+    %m1 = aie.tile(1, 1)
+    aie.objectfifo @in(%m0 dimensionsToStream [<size = 3, stride = 4>, <size = 4, stride = 1>], {%m1}, 2 : i32) {padDimensions = #aie<bd_pad_layout_array[<const_pad_before = 1, const_pad_after = 0>, <const_pad_before = 0, const_pad_after = 0>]>} : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @to_a(%m1, {%s0}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @to_b(%m1, {%s1}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo.link [@in] -> [@to_a, @to_b] ([] []) {mode = #aie.link_mode<time>}
+  }
+}

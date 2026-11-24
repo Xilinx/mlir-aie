@@ -126,3 +126,20 @@ module {
     aie.objectfifo.link [@in] -> [@to_a, @to_b] ([] []) {mode = #aie.link_mode<time>}
   }
 }
+
+// -----
+
+// A merge's inputs take turns through one filling end, which walks one
+// layout for all of them.
+module {
+  aie.device(npu2) {
+    %s0 = aie.tile(0, 0)
+    %s1 = aie.tile(1, 0)
+    %m = aie.tile(0, 1)
+    aie.objectfifo @a(%s0, {%m dimensionsFromStream [<size = 4, stride = 1>, <size = 4, stride = 4>]}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @b(%s1, {%m}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @ab(%m, {%s0}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    // expected-error@+1 {{a merge's inputs take turns through one filling end, which walks one layout, but 'b' streams with other dimensionsFromStream}}
+    aie.objectfifo.link [@a, @b] -> [@ab] ([] []) {mode = #aie.link_mode<time>}
+  }
+}

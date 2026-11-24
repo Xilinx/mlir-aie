@@ -2610,8 +2610,8 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
                llvm::is_contained(merge.getInputObjectFifos(), *this);
       });
   // A merge's fill and a dispatch's drain are one end the split makes from
-  // the link's first output or input; the merge's walks no dimensions, the
-  // dispatch's its outputs' one layout.
+  // the link's first output or input, walking the inputs' or outputs' one
+  // layout.
   bool shared = link && (drains ? link.isDispatch() : link.isMerge());
   ObjectFifoCreateOp maker = !shared ? *this
                              : drains ? link.getInputObjectFifos().front()
@@ -2620,7 +2620,7 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
                                    : *this)
                                .getDimensionsToStream()
                                .empty()
-                        : !shared && from && !from.getValue().empty();
+                        : from && !from.getValue().empty();
   bool chains =
       device.getTargetModel().hasProperty(AIETargetModel::UsesSemaphoreLocks) &&
       ordered(maker, drains) && !(drains && mergeInput) && !laysOut &&
@@ -3007,6 +3007,15 @@ LogicalResult ObjectFifoLinkOp::verify() {
       if (!llvm::is_contained(in.getConsumerTiles(), *sharedTile))
         return emitOpError("a time link's participants meet on its tile, but '")
                << in.name().getValue() << "' is consumed on others";
+    ObjectFifoCreateOp first = getInputObjectFifos().front();
+    for (ObjectFifoCreateOp in : getInputObjectFifos())
+      if (isMerge() && in.getDimensionsFromStream(*sharedTile) !=
+                           first.getDimensionsFromStream(*sharedTile))
+        return emitOpError("a merge's inputs take turns through one filling "
+                           "end, which walks one layout, but '")
+               << in.name().getValue()
+               << "' streams with other dimensionsFromStream than '"
+               << first.name().getValue() << "'";
   }
 
   // A fifo has one producer, so one link at most fills it; each link reading
