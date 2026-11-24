@@ -980,12 +980,19 @@ class CompilableDesign:
                         _cleanup_failed_compilation(kernel_dir)
                         xclbin_exists = inst_exists = False
                     elif not all(
-                        (kernel_dir / f"insts_{name.replace(':', '_')}.bin").exists()
+                        (
+                            _manifest.resolve_entry_dispatch_library(kernel_dir, name)
+                            is not None
+                            if has_dispatch
+                            else (
+                                kernel_dir / f"insts_{name.replace(':', '_')}.bin"
+                            ).exists()
+                        )
                         for name in _manifest.resolve_entries(kernel_dir)
                     ):
                         logger.debug(
-                            "An entry's instruction stream is missing for '%s'; "
-                            "rebuilding",
+                            "An entry's instruction stream or dispatch library is "
+                            "missing for '%s'; rebuilding",
                             self.generator_name,
                         )
                         inst_exists = False
@@ -1039,11 +1046,11 @@ class CompilableDesign:
                     digests: dict[str, str] = {}
 
                     several_entries = len(generated.entries) > 1
-                    if several_entries and (explicit_paths or has_dispatch):
+                    if several_entries and explicit_paths:
                         raise ValueError(
                             f"{self.generator_name!r} has several entries "
                             f"{list(generated.entries)}; they compile only into the "
-                            "JIT cache, without DispatchTime[T] parameters."
+                            "JIT cache."
                         )
                     compiler_options = [
                         *self.aiecc_flags,
@@ -1057,9 +1064,10 @@ class CompilableDesign:
                         compiler_options.append("--get=npu_lowered.mlir")
                     compile_mlir_module(
                         mlir_module=generated.mlir_text,
+                        # A DispatchTime[T] design's streams are its bridges'.
                         insts_path=(
                             kernel_dir / "insts_{0}.bin"
-                            if several_entries
+                            if several_entries and not has_dispatch
                             else inst_path
                         ),
                         xclbin_path=xclbin_path,
@@ -1069,8 +1077,14 @@ class CompilableDesign:
                         use_chess=use_chess,
                         options=compiler_options or None,
                         fold_ddr_addr_offset=fold_ddr_addr_offset,
+                        # One builder a sequence, dispatch_gen_<device>_<sequence>.cpp.
                         npu_cpp_path=(
-                            kernel_dir / "dispatch_gen.cpp"
+                            kernel_dir
+                            / (
+                                "dispatch_gen_{0}.cpp"
+                                if several_entries
+                                else "dispatch_gen.cpp"
+                            )
                             if has_dispatch
                             else npu_cpp_path
                         ),
@@ -1085,7 +1099,7 @@ class CompilableDesign:
                         ),
                     )
 
-                    if several_entries:
+                    if several_entries and not has_dispatch:
                         assert inst_path is not None and generated.entry is not None
                         streams = [
                             kernel_dir / f"insts_{name.replace(':', '_')}.bin"
@@ -1121,18 +1135,39 @@ class CompilableDesign:
                         )
 
                     manifest_sources = list(self.source_files)
+                    # Each entry's bridge, by "device:sequence"; the default
+                    # entry's is the design's.
+                    entry_libraries: dict[str, Path] = {}
                     if has_dispatch:
                         from aie.utils import config
 
-                        dispatch_so_path = compile_dispatch_bridge(
-                            kernel_dir,
-                            self.dispatch_params,
-                            self.dispatch_param_types,
+                        entry_libraries = {
+                            name: compile_dispatch_bridge(
+                                kernel_dir,
+                                self.dispatch_params,
+                                self.dispatch_param_types,
+                                entry=name,
+                            )
+                            for name in (generated.entries if several_entries else ())
+                        }
+                        dispatch_so_path = (
+                            entry_libraries[generated.entries[0]]
+                            if several_entries
+                            else compile_dispatch_bridge(
+                                kernel_dir,
+                                self.dispatch_params,
+                                self.dispatch_param_types,
+                            )
                         )
-                        if not dispatch_so_path.exists():
+                        unbuilt = [
+                            p
+                            for p in (dispatch_so_path, *entry_libraries.values())
+                            if not p.exists()
+                        ]
+                        if unbuilt:
                             raise RuntimeError(
                                 "[dispatch bridge] Compilation appeared to succeed "
-                                f"but {dispatch_so_path} was not created."
+                                f"but {unbuilt[0]} was not created."
                             )
                         manifest_sources.append(
                             Path(config.runtime_header_path())
@@ -1153,6 +1188,9 @@ class CompilableDesign:
                         ),
                         digests=digests,
                         entries=generated.entries if several_entries else (),
+                        entry_dispatch_libraries={
+                            name: path.name for name, path in entry_libraries.items()
+                        },
                     )
                     if explicit_paths:
                         if dispatch_so_path is not None:
@@ -1707,6 +1745,40 @@ class CompilableDesign:
         assert self._kernel_dir is not None, "compile() runs first"
         qualified = self._qualified_entry(entry)
         return self._kernel_dir / f"insts_{qualified.replace(':', '_')}.bin"
+
+    @property
+    def entries(self) -> tuple[str, ...]:
+        """The last ``compile()``'s entry runtimes, each ``"device:sequence"``, the default first; empty for one entry."""
+        assert self._kernel_dir is not None, "compile() runs first"
+        return _manifest.resolve_entries(self._kernel_dir)
+
+    def entry_dispatch_lib_path(self, entry: str) -> Path:
+        """Return the dispatch library of the entry runtime ``entry`` of a design with ``DispatchTime[T]`` parameters.
+
+        Each entry's sequence is its own builder: the library generates that
+        stream per call from the design's dispatch parameters, as
+        ``get_dispatch_lib_path()`` the default entry's.
+
+        Args:
+            entry: One of the Program's entry runtimes, by ``"device:sequence"``
+                or, when no other entry shares it, by sequence name.
+
+        Returns:
+            Its library from the last ``compile()``.
+
+        Raises:
+            ValueError: The build has no entry runtime named ``entry``, or
+                several, or the design takes no ``DispatchTime[T]`` parameter.
+        """
+        assert self._kernel_dir is not None, "compile() runs first"
+        qualified = self._qualified_entry(entry)
+        path = _manifest.resolve_entry_dispatch_library(self._kernel_dir, qualified)
+        if path is None:
+            raise ValueError(
+                f"{self.generator_name!r} built no dispatch library for entry "
+                f"{qualified!r}: it takes no DispatchTime[T] parameter."
+            )
+        return path
 
     def entry_tensor_sizes(self, entry: str) -> list[int] | None:
         """Return each host tensor's footprint in bits for the entry runtime ``entry``.

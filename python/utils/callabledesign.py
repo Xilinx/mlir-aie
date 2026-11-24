@@ -253,8 +253,13 @@ class CallableDesign:
         from aie.utils.npukernel import NPUKernel
 
         xclbin_path, inst_path = compilable.compile()
+        dispatch_lib_path = compilable.get_dispatch_lib_path()
+        # A DispatchTime[T] design's entry generates its stream per call.
         if entry is not None and not compilable.full_elf:
-            inst_path = compilable.entry_insts_path(entry)
+            if compilable.dispatch_params:
+                dispatch_lib_path = compilable.entry_dispatch_lib_path(entry)
+            else:
+                inst_path = compilable.entry_insts_path(entry)
         if trace_config is not None and compilable._kernel_dir is not None:
             physical_mlir = compilable._kernel_dir / "input_with_addresses.mlir"
             if physical_mlir.exists():
@@ -302,7 +307,7 @@ class CallableDesign:
                 trace_config=trace_config,
                 num_host_bos=num_host_bos,
                 dispatch_params=compilable.dispatch_params,
-                dispatch_lib_path=compilable.get_dispatch_lib_path(),
+                dispatch_lib_path=dispatch_lib_path,
             )
         return kernel
 

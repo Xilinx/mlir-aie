@@ -32,6 +32,7 @@ from aie.ir import (  # pyright: ignore[reportMissingImports]
     MemRefType,  # pyright: ignore[reportAttributeAccessIssue]
     MLIRError,  # pyright: ignore[reportAttributeAccessIssue]
     Module,  # pyright: ignore[reportAttributeAccessIssue]
+    StringAttr,  # pyright: ignore[reportAttributeAccessIssue]
     UnrankedMemRefType,  # pyright: ignore[reportAttributeAccessIssue]
     WalkResult,  # pyright: ignore[reportAttributeAccessIssue]
 )
@@ -83,13 +84,18 @@ def dispatch_scalar_c_type(declared) -> str:
 
 
 def _check_runtime_sequence_abi(
-    module: Module, dispatch_params: list[str], dispatch_param_types: list
+    module: Module,
+    dispatch_params: list[str],
+    dispatch_param_types: list,
+    entry: str | None = None,
 ) -> None:
     """Validate the compiler's canonical scalar ABI before loading its builder.
 
     Memrefs become address patches, not C parameters. Every other argument
     must have a supported scalar ABI. IRON Runtime assigns dispatch block
     arguments in signature order, independently of callback argument order.
+    With ``entry``, a ``"device:sequence"`` of a Program with several entries,
+    that runtime_sequence is the one checked; without, the module holds one.
     """
     sequences = []
     requires_pdi_resources = False
@@ -103,7 +109,22 @@ def _check_runtime_sequence_abi(
         return WalkResult.ADVANCE
 
     module.operation.walk(collect)
-    if len(sequences) != 1:
+    if entry is not None:
+        device, _, sequence = entry.partition(":")
+        sequences = [
+            op
+            for op in sequences
+            if "sym_name" in op.attributes
+            and StringAttr(op.attributes["sym_name"]).value == sequence
+            and "sym_name" in op.parent.attributes
+            and StringAttr(op.parent.attributes["sym_name"]).value == device
+        ]
+        if len(sequences) != 1:
+            raise DispatchCompileError(
+                f"dispatch bridge of entry {entry!r} names {len(sequences)} "
+                "runtime_sequences; it names one."
+            )
+    elif len(sequences) != 1:
         raise DispatchCompileError(
             "dispatch bridge requires exactly one runtime_sequence; "
             f"found {len(sequences)}."
@@ -150,15 +171,22 @@ def compile_dispatch_bridge(
     kernel_dir: Path,
     dispatch_params: list[str],
     dispatch_param_types: list,
+    entry: str | None = None,
 ) -> Path:
     """Build an immutable dispatch library under the kernel-directory lock.
 
     The build's seconds are added to ``KERNEL_PROFILE_NAME`` in `kernel_dir`
-    as ``"dispatch_bridge_s"``.
+    as ``"dispatch_bridge_s"``. With ``entry``, a ``"device:sequence"`` of a
+    Program with several entries, the library is that entry's, from aiecc's
+    builder of its sequence (``dispatch_gen_<device>_<sequence>.cpp``).
     """
     start = time.perf_counter()
     lowered_mlir = kernel_dir / "npu_lowered.mlir"
-    gen_cpp = kernel_dir / "dispatch_gen.cpp"
+    gen_cpp = kernel_dir / (
+        "dispatch_gen.cpp"
+        if entry is None
+        else f"dispatch_gen_{entry.replace(':', '_')}.cpp"
+    )
     for path in (lowered_mlir, gen_cpp):
         if not path.is_file():
             raise DispatchCompileError(
@@ -168,7 +196,9 @@ def compile_dispatch_bridge(
     with Context():
         try:
             module = Module.parse(lowered_mlir.read_text())
-            _check_runtime_sequence_abi(module, dispatch_params, dispatch_param_types)
+            _check_runtime_sequence_abi(
+                module, dispatch_params, dispatch_param_types, entry
+            )
         except (MLIRError, RuntimeError) as e:
             raise DispatchCompileError(f"dispatch bridge ABI validation: {e}") from e
     # Keep linker companions (.lib/.exp on Windows) in the same cleanup scope.
@@ -197,6 +227,8 @@ def compile_dispatch_bridge(
             staging.replace(published)
     profile_path = kernel_dir / KERNEL_PROFILE_NAME
     profile = json.loads(profile_path.read_text()) if profile_path.exists() else {}
-    profile["dispatch_bridge_s"] = time.perf_counter() - start
+    # Several entries' bridges are one build's: their seconds add up.
+    earlier = profile.get("dispatch_bridge_s", 0.0) if entry is not None else 0.0
+    profile["dispatch_bridge_s"] = earlier + time.perf_counter() - start
     profile_path.write_text(json.dumps(profile, indent=1))
     return published

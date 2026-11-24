@@ -423,6 +423,60 @@ def test_exactly_one_runtime_sequence_required(count):
             _check_runtime_sequence_abi(module, ["n"], [np.uintp])
 
 
+def test_an_entry_s_runtime_sequence_is_the_one_checked():
+    """Of a Program's several entries, the named entry's sequence is the one whose ABI is checked."""
+    with Context():
+        module = Module.parse(
+            "module { aie.device(npu2_1col) @main { "
+            "aie.runtime_sequence @first(%n: index) {} "
+            "aie.runtime_sequence @second(%m: i32) {} } }"
+        )
+        _check_runtime_sequence_abi(module, ["n"], [np.uintp], "main:first")
+        _check_runtime_sequence_abi(module, ["m"], [np.int32], "main:second")
+        with pytest.raises(DispatchCompileError, match="parameter 'n' is declared"):
+            _check_runtime_sequence_abi(module, ["n"], [np.uintp], "main:second")
+        with pytest.raises(DispatchCompileError, match="names 0 runtime_sequences"):
+            _check_runtime_sequence_abi(module, ["n"], [np.uintp], "main:third")
+
+
+def _two_entries(*, scale: DispatchTime[np.int32] = 3):
+    """Two entries, each patching its own address by ``scale``, one argument list."""
+
+    def first(buffer, scale_value):
+        npu_address_patch(addr=119300, arg_idx=0, arg_plus=scale_value)
+
+    def second(buffer, scale_value):
+        npu_address_patch(addr=119304, arg_idx=0, arg_plus=scale_value)
+
+    types = [np.ndarray[(8,), np.dtype[np.int32]], scale]
+    entries = [
+        Runtime(first, types, name="first"),
+        Runtime(second, types, name="second"),
+    ]
+    return Program(NPU2Col1(), entries).resolve_program()
+
+
+@pytest.mark.skipif(shutil.which("xclbinutil") is None, reason="xclbinutil")
+@pytest.mark.skipif(not os.path.isdir(configure.peano_install_dir), reason="Peano")
+def test_each_entry_of_a_dispatch_design_has_its_own_bridge(npu2_device):
+    """A Program with two entries and a DispatchTime[T] parameter builds one bridge an entry, each generating its own sequence, the first the design's."""
+    design = CompilableDesign(_two_entries, use_cache=False)
+    design.compile()
+    assert design.entries == ("main:first", "main:second")
+    libraries = [design.entry_dispatch_lib_path(e) for e in ("first", "second")]
+    assert libraries[0] != libraries[1]
+    assert design.get_dispatch_lib_path() == libraries[0]
+    for library, address in zip(libraries, (119300, 119304)):
+        bridge = DispatchBridge(library, design.dispatch_params)
+        patch = bridge.generate({"scale": 11})[4:].reshape(1, 12)
+        assert patch[0, 10] == 11
+        assert address in patch[0]
+    again = CompilableDesign(_two_entries)
+    again.compile()
+    again.compile()
+    assert again.entry_dispatch_lib_path("second").is_file()
+
+
 @pytest.mark.parametrize("scalar_type", ["f32", "i7", "vector<4xi32>"])
 def test_unsupported_runtime_scalar_rejected(scalar_type):
     with Context():

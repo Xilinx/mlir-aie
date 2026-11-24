@@ -160,6 +160,7 @@ def record(
     digests: dict[str, str] | None = None,
     full_elf_init_entry: bool = False,
     entries: tuple[str, ...] = (),
+    entry_dispatch_libraries: dict[str, str] | None = None,
 ) -> None:
     """Record the inputs this build consumed, if they can be known exactly.
 
@@ -195,6 +196,7 @@ def record(
             full_elf_kernel=full_elf_kernel,
             full_elf_init_entry=full_elf_init_entry,
             entries=entries,
+            entry_dispatch_libraries=entry_dispatch_libraries,
         )
         return
 
@@ -226,6 +228,7 @@ def record(
                 full_elf_kernel=full_elf_kernel,
                 full_elf_init_entry=full_elf_init_entry,
                 entries=entries,
+                entry_dispatch_libraries=entry_dispatch_libraries,
             )
             return
 
@@ -257,6 +260,7 @@ def record(
         full_elf_init_entry=full_elf_init_entry,
         digests=digests,
         entries=entries,
+        entry_dispatch_libraries=entry_dispatch_libraries,
     )
 
 
@@ -269,6 +273,7 @@ def _write(
     full_elf_init_entry: bool = False,
     digests: dict[str, str] | None = None,
     entries: tuple[str, ...] = (),
+    entry_dispatch_libraries: dict[str, str] | None = None,
 ) -> None:
     recorded: list[dict] = []
     for path, st in inputs.items():
@@ -292,6 +297,8 @@ def _write(
         payload["full_elf_init_entry"] = True
     if entries:
         payload["entries"] = list(entries)
+    if entry_dispatch_libraries:
+        payload["entry_dispatch_libraries"] = dict(entry_dispatch_libraries)
     with _staged(str(Path(kernel_dir) / MANIFEST_NAME)) as tmp:
         Path(tmp).write_text(json.dumps(payload))
 
@@ -310,6 +317,22 @@ def resolve_dispatch_library(kernel_dir: Path) -> Path | None:
     if not isinstance(payload, dict) or payload.get("version") != _VERSION:
         return None
     name = payload.get("dispatch_library")
+    if not isinstance(name, str) or not _is_dispatch_library_name(name):
+        return None
+    path = kernel_dir / name
+    return path if path.is_file() else None
+
+
+def resolve_entry_dispatch_library(kernel_dir: Path, entry: str) -> Path | None:
+    """Resolve the published generation of entry ``entry``'s dispatch library, as ``resolve_dispatch_library`` the default one's."""
+    try:
+        payload = json.loads((kernel_dir / MANIFEST_NAME).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict) or payload.get("version") != _VERSION:
+        return None
+    names = payload.get("entry_dispatch_libraries")
+    name = names.get(entry) if isinstance(names, dict) else None
     if not isinstance(name, str) or not _is_dispatch_library_name(name):
         return None
     path = kernel_dir / name
