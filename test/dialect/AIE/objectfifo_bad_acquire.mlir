@@ -104,3 +104,35 @@ aie.device(xcve2302) {
       aie.end
    }
 }
+
+// -----
+
+// The producer's own depth is its bound too.
+
+// CHECK: 'aie.objectfifo.acquire' op acquires 3 objects from an objectFifo that holds 2
+
+aie.device(xcve2302) {
+   %tile12 = aie.tile(1, 2)
+   %tile23 = aie.tile(2, 3)
+
+   aie.objectfifo @of_0 (%tile12, {%tile23}, [2, 4]) : !aie.objectfifo<memref<16xi32>>
+
+   %core12 = aie.core(%tile12) {
+      %obj0, %obj1, %obj2 = aie.objectfifo.acquire @of_0 (Produce, 3) : memref<16xi32>, memref<16xi32>, memref<16xi32>
+
+      aie.end
+   }
+}
+
+// -----
+
+// A 0 is spread by the acquires of a core's end, which a mem tile has none of.
+
+// CHECK: 'aie.objectfifo' op a depth of 0 is spread by the end's core acquires; the producer end is on a mem tile
+
+aie.device(npu2) {
+   %mem = aie.tile(1, 1)
+   %tile12 = aie.tile(1, 2)
+
+   aie.objectfifo @of_0 (%mem, {%tile12}, [0, 2]) : !aie.objectfifo<memref<16xi32>>
+}

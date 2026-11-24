@@ -734,11 +734,25 @@ LogicalResult ObjectFifoCreateOp::verify() {
       return emitOpError("`")
              << gone << "` has been replaced; write " << replacement;
 
-  if (isa<ArrayAttr>(getElemNumber())) {
-    if (size_t numDepths = dyn_cast<ArrayAttr>(getElemNumber()).size();
-        numDepths != getConsumerTiles().size() + 1) // +1 for producer depth
+  if (auto depths = dyn_cast<ArrayAttr>(getElemNumber())) {
+    if (depths.size() != getConsumerTiles().size() + 1) // +1 for producer
       return emitOpError("does not have enough depths specified for producer "
                          "and for each consumer.");
+    // A 0 is spread by the end's core acquires, which shim and mem tiles
+    // have none of.
+    for (auto [index, depth] : llvm::enumerate(depths)) {
+      Value tile =
+          index ? getConsumerTiles()[index - 1] : Value(getProducerTile());
+      auto end = dyn_cast<TileLike>(tile.getDefiningOp());
+      if (cast<IntegerAttr>(depth).getInt() == 0 && end &&
+          (end.isShimTile() || end.isMemTile()))
+        return emitOpError("a depth of 0 is spread by the end's core "
+                           "acquires; the ")
+               << (index ? "consumer " + std::to_string(index - 1)
+                         : std::string("producer"))
+               << " end is on a "
+               << (end.isShimTile() ? "shim" : "mem") << " tile";
+    }
   }
 
   if (ArrayAttr consPorts = getConsPortsAttr();
@@ -2371,11 +2385,12 @@ int ObjectFifoCreateOp::dmaDepth(std::optional<unsigned> consumer) {
     return 0;
   if (!consumer && getInitValues())
     return size();
-  // A depth given per end is that end's pool exactly.
-  if (isa<ArrayAttr>(getElemNumber()))
-    return size(consumer ? *consumer + 1 : 0);
-  if (size() == 0)
-    return 0;
+  bool perEnd = isa<ArrayAttr>(getElemNumber());
+  int given = size(perEnd && consumer ? *consumer + 1 : 0);
+  // A depth given per end is that end's pool exactly; a 0 there is spread by
+  // the end's acquires, as a single depth is.
+  if (perEnd ? given != 0 : given == 0)
+    return given;
   // Enough objects for the largest acquire the end's core makes, plus one so
   // it can hold an object while the next arrives. A core on the producer's
   // tile may also consume, through another end.
@@ -2389,15 +2404,17 @@ int ObjectFifoCreateOp::dmaDepth(std::optional<unsigned> consumer) {
         if (acquire.getObjectFifo() == *this && acquire.getPort() == port)
           maxAcquire = std::max(maxAcquire, acquire.acqNumber());
       });
+  // A spread end no core acquires at keeps one object (the verifier refuses a
+  // 0 on a shim or mem tile, which no core reaches).
   if (maxAcquire == 0)
-    return size();
-  if (maxAcquire == 1 && size() == 1)
+    return perEnd ? 1 : given;
+  if (maxAcquire == 1 && given == 1)
     return 1;
   // Out of order, each sending buffer names a receiving one, and the depth
   // asked for is what keeps a channel the fifo shares from stalling on a
   // full pool while its core waits on another fifo's packet behind it.
   if (getOutOfOrder())
-    return std::max(size(), maxAcquire + 1);
+    return std::max(given, maxAcquire + 1);
   return maxAcquire + 1;
 }
 
@@ -2607,10 +2624,13 @@ bool ObjectFifoDmaEndpointOp::canTakeTurns(bool pushQueue, bool pinned,
 }
 
 int ObjectFifoCreateOp::sharedDepth() {
-  int depth = size();
-  if (auto depths = dyn_cast<ArrayAttr>(getElemNumber()))
-    for (int index = 1, e = depths.size(); index < e; ++index)
-      depth = std::max(depth, size(index));
+  auto depths = dyn_cast<ArrayAttr>(getElemNumber());
+  if (!depths)
+    return size();
+  // The one pool holds what each end keeps, a spread end its acquires' share.
+  int depth = dmaDepth(std::nullopt);
+  for (unsigned consumer = 0, e = depths.size() - 1; consumer < e; ++consumer)
+    depth = std::max(depth, dmaDepth(consumer));
   return depth;
 }
 
@@ -3154,7 +3174,7 @@ LinkPoolPlan ObjectFifoLinkOp::getPoolPlan() {
   ObjectFifoCreateOp owner = getPoolOwner();
   if (!owner.getAllocate()) {
     std::optional<unsigned> index = getOwnerConsumerIndex();
-    plan.depth = index ? owner.dmaDepth(index) : owner.size();
+    plan.depth = owner.dmaDepth(index);
   }
   // The owner's allocate puts both its ends in the pool; another
   // participant's puts there only its end off the link's tile, the one its
@@ -3473,7 +3493,10 @@ LogicalResult ObjectFifoAcquireOp::verify() {
         }
       }
     }
-    if (static_cast<int>(getObjects().size()) > fifo.size(index)) {
+    // A 0 depth is spread to hold whatever this end acquires.
+    int holds = fifo.size(index);
+    bool spread = isa<ArrayAttr>(fifo.getElemNumber()) && holds == 0;
+    if (!spread && static_cast<int>(getObjects().size()) > holds) {
       return emitOpError("acquires ")
              << getObjects().size() << " objects from an objectFifo that holds "
              << fifo.size(index);

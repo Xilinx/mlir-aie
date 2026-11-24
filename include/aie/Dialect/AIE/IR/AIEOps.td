@@ -2599,9 +2599,10 @@ def AIE_ObjectFifoCreateOp
     more specifically, of its object pool.
 
     For the producer and for each consumer, a different size (i.e., element number) can be specified as an
-    array of integer values. This will take effect in the case of consumers placed on tiles non-adjacent to
-    the producer. Otherwise, the producer size will be applied. If a single size is specified, it will be
-    applied to both producer and consumers.
+    array of integer values, each that end's pool exactly, the producer's included. An entry of 0 is spread
+    by the end's acquires as a single size is: a core's end keeps its largest acquire plus one (a shim or
+    mem tile end, which no core reaches, needs a size). Ends sharing a memory module share one pool of the
+    largest. A single size is the conceptual depth, spread over the ends.
 
     This operation is then converted by the `--aie-objectfifo-allocate` into `aie.buffer`s and their associated
     `aie.locks`. The pass also establishes Flow and DMA operations between the producer and consumer tiles if they are
@@ -2922,8 +2923,9 @@ def AIE_ObjectFifoCreateOp
     /// Objects in the pool an end keeps on its own tile when the fifo moves by
     /// DMA: the producer's when `consumer` is empty, else that consumer's. An
     /// end wired to a core stream port keeps none. A depth given per end is
-    /// that end's pool. Otherwise a core's end keeps what its largest acquire
-    /// needs plus one, and an out-of-order fifo's at least its depth.
+    /// that end's pool; a 0 there, like a single depth, is spread: a core's end
+    /// keeps what its largest acquire needs plus one, and an out-of-order
+    /// fifo's at least its single depth.
     int dmaDepth(std::optional<unsigned> consumer);
     /// Objects in the one pool of a fifo whose ends share a memory module.
     int sharedDepth();
