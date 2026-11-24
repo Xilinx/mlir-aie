@@ -6,8 +6,7 @@
 //===----------------------------------------------------------------------===//
 
 // A later buffer resident for a global must fit where the first one is: the
-// same tile type, no pin elsewhere, and no other address. Without an address
-// on either, the data may move, which a warning says.
+// same tile type, no pin elsewhere, and no other address.
 
 // RUN: aie-opt --split-input-file --verify-diagnostics --aie-place-tiles %s -o /dev/null
 
@@ -68,29 +67,6 @@ module @resident_address {
     %t = aie.logical_tile<CoreTile>(?, ?)
     // expected-error@+1 {{buffer resident for @w has address 2048, but the earlier buffer resident for it has 1024}}
     %buf = aie.buffer(%t) {sym_name = "wb", address = 2048 : i32, resident = @w} : memref<256xi32>
-    aie.core(%t) {
-      %c0 = arith.constant 0 : index
-      %v = memref.load %buf[%c0] : memref<256xi32>
-      aie.end
-    }
-  }
-}
-
-// -----
-
-module @resident_no_address {
-  memref.global "private" @w : memref<256xi32>
-  aie.device(npu2) @a {
-    %t = aie.logical_tile<CoreTile>(3, 4)
-    %buf = aie.buffer(%t) {sym_name = "wa", resident = @w} : memref<256xi32>
-    aie.core(%t) {
-      aie.end
-    }
-  }
-  aie.device(npu2) @b {
-    %t = aie.logical_tile<CoreTile>(?, ?)
-    // expected-warning@+1 {{buffer resident for @w has no address, so its data may move between configurations; give it and its earlier twin one}}
-    %buf = aie.buffer(%t) {sym_name = "wb", resident = @w} : memref<256xi32>
     aie.core(%t) {
       %c0 = arith.constant 0 : index
       %v = memref.load %buf[%c0] : memref<256xi32>

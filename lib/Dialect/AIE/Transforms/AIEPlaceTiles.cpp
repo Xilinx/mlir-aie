@@ -17,7 +17,9 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Transforms/DialectConversion.h"
 
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSet.h"
 
 #include <cmath>
@@ -124,6 +126,7 @@ struct AIEPlaceTilesPass
       });
     }
     residents.clear();
+    holders.clear();
     placedCores.clear();
     programKeys.clear();
     // Configurations the host loads one right after the other.
@@ -152,6 +155,8 @@ struct AIEPlaceTilesPass
       if (failed(pinResidents(device)) || failed(placeDevice(device)) ||
           failed(recordPlaced(device)))
         return signalPassFailure();
+    if (failed(settleResidents(devices)))
+      return signalPassFailure();
   }
 
   // Pins each resident buffer to the tile and address an earlier device gave
@@ -189,24 +194,83 @@ struct AIEPlaceTilesPass
         logical.setCol(at.col);
         logical.setRow(at.row);
       }
-      auto address = twin.getAddress(), own = buffer.getAddress();
-      if (address && own && *own != *address) {
-        InFlightDiagnostic diag =
-            buffer.emitError("buffer resident for ")
-            << global << " has address " << *own
-            << ", but the earlier buffer resident for it has " << *address;
-        diag.attachNote(twin.getLoc()) << "the earlier buffer";
-        return diag;
+    }
+    return success();
+  }
+
+  // Gives each global's resident buffers one address: the one a holder names,
+  // else the highest free one on the tile. Every other device with that tile
+  // holds the same bytes, unused, so no allocation of its own lands on them.
+  LogicalResult settleResidents(ArrayRef<DeviceOp> devices) {
+    DenseMap<TileID, int64_t> floors;
+    for (auto &[global, buffers] : holders) {
+      auto [first, at] = residents.lookup(global);
+      BufferOp named;
+      for (BufferOp holder : buffers) {
+        std::optional<int> own = holder.getAddress();
+        if (!own)
+          continue;
+        if (!named) {
+          named = holder;
+          continue;
+        }
+        if (*own != *named.getAddress()) {
+          InFlightDiagnostic diag =
+              holder.emitError("buffer resident for @")
+              << global.getValue() << " has address " << *own
+              << ", but the earlier buffer resident for it has "
+              << *named.getAddress();
+          diag.attachNote(named.getLoc()) << "the earlier buffer";
+          return diag;
+        }
       }
-      if (address)
-        buffer.setAddress(address);
-      else if (own)
-        twin.setAddress(own);
-      else
-        buffer.emitWarning("buffer resident for ")
-            << global
-            << " has no address, so its data may move between "
-               "configurations; give it and its earlier twin one";
+      int64_t bytes = first.getAllocationSize();
+      int64_t address;
+      if (named) {
+        address = *named.getAddress();
+      } else {
+        const AIETargetModel &target =
+            first->getParentOfType<DeviceOp>().getTargetModel();
+        int64_t top = target.isMemTile(at.col, at.row)
+                          ? target.getMemTileSize()
+                          : target.getLocalMemorySize();
+        auto [floor, fresh] = floors.try_emplace(at, top);
+        // Aligned for a core's widest vector access, which any DMA satisfies.
+        address = llvm::alignDown(
+            floor->second - bytes,
+            target.getComputeTileMaxVectorAlignBits() / 8);
+        if (address < 0)
+          return first.emitError("buffer resident for @")
+                 << global.getValue() << " needs " << bytes
+                 << " bytes, more than its tile holds above the other "
+                    "residents there";
+        floor->second = address;
+      }
+      IntegerAttr pinned =
+          IntegerAttr::get(IntegerType::get(&getContext(), 32), address);
+      llvm::SmallPtrSet<Operation *, 4> holding;
+      for (BufferOp holder : buffers) {
+        holder.setAddressAttr(pinned);
+        holding.insert(holder->getParentOfType<DeviceOp>());
+      }
+      for (DeviceOp device : devices) {
+        if (holding.contains(device))
+          continue;
+        for (TileOp tile : device.getOps<TileOp>()) {
+          if (tile.getTileID() != at)
+            continue;
+          OpBuilder builder(tile->getContext());
+          builder.setInsertionPointAfter(tile);
+          unsigned counter = 0;
+          StringAttr name = builder.getStringAttr(NamedOpTable(device).uniqueName(
+              (global.getValue() + "_resident").str(), counter));
+          BufferOp::create(builder, first.getLoc(), first.getType(), tile,
+                           name, pinned, /*initial_value=*/{}, /*mem_bank=*/{},
+                           /*core_data=*/false, /*bank_reserved=*/false,
+                           /*aligned=*/true, FlatSymbolRefAttr::get(global));
+          break;
+        }
+      }
     }
     return success();
   }
@@ -216,8 +280,10 @@ struct AIEPlaceTilesPass
   LogicalResult recordPlaced(DeviceOp device) {
     for (BufferOp buffer : device.getOps<BufferOp>())
       if (FlatSymbolRefAttr global = buffer.getResidentAttr())
-        if (auto tile = dyn_cast<TileOp>(buffer.getTile().getDefiningOp()))
+        if (auto tile = dyn_cast<TileOp>(buffer.getTile().getDefiningOp())) {
           residents.try_emplace(global.getAttr(), buffer, tile.getTileID());
+          holders[global.getAttr()].push_back(buffer);
+        }
     DenseMap<TileID, unsigned> &cores = placedCores[device];
     for (auto [tile, key] : programKeysOf(device))
       if (auto placed = dyn_cast<TileOp>(tile))
@@ -380,6 +446,8 @@ struct AIEPlaceTilesPass
 private:
   // The first buffer placed resident for each memref.global, and its tile.
   DenseMap<StringAttr, std::pair<BufferOp, TileID>> residents;
+  // Every buffer resident for each memref.global, in placement order.
+  llvm::MapVector<StringAttr, SmallVector<BufferOp>> holders;
   // Each placed device's cores, by position, and the program key each runs.
   DenseMap<Operation *, DenseMap<TileID, unsigned>> placedCores;
   llvm::StringMap<unsigned> programKeys;
