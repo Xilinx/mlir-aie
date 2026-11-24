@@ -132,3 +132,31 @@ module @named_low {
     }
   }
 }
+
+// -----
+
+// A buffer another configuration pins to the tile, resident for nothing,
+// keeps its bytes too: the resident settles below it.
+// CHECK-LABEL: module @pinned_elsewhere
+// CHECK: aie.device(npu2) @a
+// CHECK: aie.buffer(%{{.*}}) {address = 65408 : i32, resident = @free, sym_name = "settled"}
+// CHECK: aie.device(npu2) @b
+// CHECK-DAG: aie.buffer(%{{.*}}) {address = 65472 : i32, sym_name = "pinned"}
+// CHECK-DAG: aie.buffer(%{{.*}}) {address = 65408 : i32, resident = @free, sym_name = "free_resident0"}
+module @pinned_elsewhere {
+  memref.global "private" @free : memref<16xi32>
+  aie.device(npu2) @a {
+    %t = aie.logical_tile<CoreTile>(3, 4)
+    %free = aie.buffer(%t) {sym_name = "settled", resident = @free} : memref<16xi32>
+    aie.core(%t) {
+      aie.end
+    }
+  }
+  aie.device(npu2) @b {
+    %t = aie.tile(3, 4)
+    %pinned = aie.buffer(%t) {sym_name = "pinned", address = 65472 : i32} : memref<16xi32>
+    aie.core(%t) {
+      aie.end
+    }
+  }
+}

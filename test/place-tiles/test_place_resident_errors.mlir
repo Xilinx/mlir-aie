@@ -74,3 +74,23 @@ module @resident_address {
     }
   }
 }
+
+// -----
+
+// A core's stack keeps its bytes from a resident: with the rest of the tile
+// pinned, one given no address finds no room, refused here rather than
+// overlapping the stack and refused at address assignment.
+
+module @stack_kept {
+  memref.global "private" @free : memref<16xi32>
+  memref.global "private" @pinned : memref<16128xi32>
+  aie.device(npu2) {
+    %t = aie.logical_tile<CoreTile>(3, 4)
+    // expected-error@+1 {{buffer resident for @free needs 64 bytes, more than its tile holds beside what the configurations pin there}}
+    %free = aie.buffer(%t) {sym_name = "settled", resident = @free} : memref<16xi32>
+    %pinned = aie.buffer(%t) {sym_name = "named", address = 1024 : i32, resident = @pinned} : memref<16128xi32>
+    aie.core(%t) {
+      aie.end
+    }
+  }
+}

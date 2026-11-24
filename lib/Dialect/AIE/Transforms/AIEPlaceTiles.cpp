@@ -204,16 +204,22 @@ struct AIEPlaceTilesPass
   // holds the same bytes, unused, so no allocation of its own lands on them.
   LogicalResult settleResidents(ArrayRef<DeviceOp> devices) {
     // A resident given no address takes the highest free run on its tile
-    // that no other resident holds, those naming an address included,
-    // wherever they sit.
+    // that nothing any configuration pins there holds: a buffer naming an
+    // address, resident or not, and a core's stack.
     DenseMap<TileID, SmallVector<std::pair<int64_t, int64_t>>> held;
-    for (auto &[global, buffers] : holders)
-      for (BufferOp holder : buffers)
-        if (std::optional<int> own = holder.getAddress()) {
-          held[residents.lookup(global).second].push_back(
-              {*own, *own + holder.getAllocationSize()});
-          break;
+    for (DeviceOp device : devices) {
+      for (BufferOp buffer : device.getOps<BufferOp>()) {
+        auto tile = dyn_cast<TileOp>(buffer.getTile().getDefiningOp());
+        if (std::optional<int> own = buffer.getAddress(); tile && own)
+          held[tile.getTileID()].push_back(
+              {*own, *own + buffer.getAllocationSize()});
+      }
+      for (CoreOp core : device.getOps<CoreOp>())
+        if (auto tile = dyn_cast<TileOp>(core.getTile().getDefiningOp())) {
+          MemoryRun stack = core.getStackRun();
+          held[tile.getTileID()].push_back({stack.start, stack.end()});
         }
+    }
     for (auto &[global, buffers] : holders) {
       auto [first, at] = residents.lookup(global);
       BufferOp named;
@@ -260,8 +266,8 @@ struct AIEPlaceTilesPass
         if (address < 0)
           return first.emitError("buffer resident for @")
                  << global.getValue() << " needs " << bytes
-                 << " bytes, more than its tile holds beside the other "
-                    "residents there";
+                 << " bytes, more than its tile holds beside what the "
+                    "configurations pin there";
         taken.push_back({address, address + bytes});
       }
       IntegerAttr pinned =
