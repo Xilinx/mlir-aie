@@ -48,7 +48,8 @@ module @core_tile {
 // A memtile's 512 KiB: 1024 words at 520192. @fill and @read hold it; @other
 // uses the memtile for its own buffers, which fill it up to the resident bytes
 // (test_place_resident_reserved_full.mlir has one more); @far has no memtile
-// there and is left alone.
+// there, nor one that may spill there (test_place_resident_spill.mlir has
+// one), and is left alone.
 // CHECK-LABEL: module @memtile
 // CHECK: aie.device(npu2) @fill
 // CHECK: aie.buffer(%{{.*}}) {address = 520192 : i32, resident = @r, sym_name = "filled"}
@@ -79,7 +80,7 @@ module @memtile {
     %big = aie.buffer(%m) {sym_name = "big"} : memref<130048xi32>
   }
   aie.device(npu2) @far {
-    %m = aie.tile(1, 1)
+    %m = aie.tile(3, 1)
     %buf = aie.buffer(%m) {sym_name = "elsewhere"} : memref<1024xi32>
   }
   aie.device(npu2) @main {

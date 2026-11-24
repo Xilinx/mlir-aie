@@ -6,6 +6,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIE/Transforms/AIEBufferAllocation.h"
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h"
 #include "aie/Dialect/AIE/Transforms/AIEPlacer.h"
 #include "aie/Dialect/AIE/Transforms/AIEStructuralRank.h"
@@ -270,15 +271,46 @@ struct AIEPlaceTilesPass
             continue;
           OpBuilder builder(tile->getContext());
           builder.setInsertionPointAfter(tile);
-          unsigned counter = 0;
-          StringAttr name = builder.getStringAttr(NamedOpTable(device).uniqueName(
-              (global.getValue() + "_resident").str(), counter));
-          BufferOp::create(builder, first.getLoc(), first.getType(), tile,
-                           name, pinned, /*initial_value=*/{}, /*mem_bank=*/{},
-                           /*core_data=*/false, /*bank_reserved=*/false,
-                           /*aligned=*/true, FlatSymbolRefAttr::get(global));
+          reserveResident(builder, tile, first);
           break;
         }
+      }
+    }
+    // aie-objectfifo-allocate may spill a mem tile's buffers to a neighbour
+    // the device has no tile op at, after this pass, where it sees only its
+    // own device: a neighbour holding a resident gets the tile op and its
+    // reservation here, which may make more neighbours.
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (DeviceOp device : devices) {
+        const AIETargetModel &target = device.getTargetModel();
+        llvm::SmallDenseSet<TileID> declared;
+        SmallVector<TileID> memTiles;
+        for (TileOp tile : device.getOps<TileOp>()) {
+          declared.insert(tile.getTileID());
+          if (tile.isMemTile())
+            memTiles.push_back(tile.getTileID());
+        }
+        for (TileID home : memTiles)
+          for (TileID at : memTileSpillNeighbours(target, home)) {
+            if (declared.contains(at))
+              continue;
+            OpBuilder builder(device.getContext());
+            TileOp made;
+            for (auto &[global, buffers] : holders) {
+              auto [first, there] = residents.lookup(global);
+              if (there != at)
+                continue;
+              if (!made) {
+                made = TileOp::getOrCreate(builder, device, at.col, at.row,
+                                           first.getLoc());
+                declared.insert(at);
+                grew = true;
+              }
+              builder.setInsertionPointAfter(made);
+              reserveResident(builder, made, first);
+            }
+          }
       }
     }
     return success();
