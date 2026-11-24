@@ -2815,6 +2815,14 @@ LogicalResult ObjectFifoLinkOp::verify() {
     return emitError("ObjectFifoLinkOp does not support 'join' and "
                      "'distribute' at the same time");
 
+  // A resident fifo's one producer object is the data an earlier
+  // configuration left, which a later one reads again.
+  for (ObjectFifoCreateOp out : getOutputObjectFifos())
+    if (FlatSymbolRefAttr resident = out.getResidentAttr())
+      return emitOpError("fills '")
+             << out.name().getValue() << "', whose one object is the data "
+             << "resident for " << resident << "; nothing may fill it";
+
   if (isTime()) {
     if (isMerge() && isDispatch())
       return emitOpError("a time link merges or dispatches, not both");
@@ -3536,6 +3544,11 @@ LogicalResult ObjectFifoAcquireOp::verify() {
     return success();
   }
   auto fifo = dyn_cast<ObjectFifoCreateOp>(target);
+  if (fifo && getPort() == ObjectFifoPort::Produce)
+    if (FlatSymbolRefAttr resident = fifo.getResidentAttr())
+      return emitOpError("fills '")
+             << fifo.name().getValue() << "', whose one object is the data "
+             << "resident for " << resident << "; nothing may fill it";
   if (fifo) {
     // A fifo may state a depth per endpoint, the producer first.
     int index = 0;
