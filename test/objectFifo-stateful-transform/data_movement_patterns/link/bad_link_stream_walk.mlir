@@ -123,6 +123,20 @@ aie.device(npu2) {
   %core = aie.tile(0, 2)
   aie.objectfifo @rows(%shim, {%mem}, 2 : i32) : !aie.objectfifo<memref<32xi32>>
   aie.objectfifo @heads(%mem dimensionsToStream [<size = 2, stride = 16>, <size = 4, stride = 1>], {%core}, 2 : i32) : !aie.objectfifo<memref<8xi32>>
-  // expected-error@+1 {{@heads's walk covers 8 elements, but each transfer sends a whole 32-element object; to send part of each input object, walk the stream}}
+  // expected-error@+1 {{@heads's walk covers 8 elements, but each transfer moves a whole 32-element object; to send part of each input object, walk the stream}}
   aie.objectfifo.link [@rows] -> [@heads] ([] [])
+}
+
+// -----
+
+// The link's input arrives whole too: a walk at its tile covering part of
+// the object would write on past itself.
+aie.device(npu2) {
+  %shim = aie.tile(0, 0)
+  %mem = aie.tile(0, 1)
+  %core = aie.tile(0, 2)
+  aie.objectfifo @rows(%shim, {%mem dimensionsFromStream [<size = 2, stride = 16>, <size = 4, stride = 1>]}, 2 : i32) : !aie.objectfifo<memref<32xi32>>
+  aie.objectfifo @whole(%mem, {%core}, 2 : i32) : !aie.objectfifo<memref<32xi32>>
+  // expected-error@+1 {{@rows's walk covers 8 elements, but each transfer moves a whole 32-element object}}
+  aie.objectfifo.link [@rows] -> [@whole] ([] [])
 }

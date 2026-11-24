@@ -158,7 +158,7 @@ struct AIEObjectFifoSplitPass
         segments,
         channelIndex ? builder.getI32IntegerAttr(*channelIndex) : IntegerAttr(),
         dimensions, padding,
-        padFrom.getPadValue()
+        padding && padFrom.getPadValue()
             ? builder.getI32IntegerAttr(padFrom.getPadValue())
             : IntegerAttr(),
         iterCount ? builder.getI32IntegerAttr(*iterCount) : IntegerAttr(),
@@ -598,7 +598,8 @@ AIEObjectFifoSplitPass::timeLinkEndpointFor(ObjectFifoLinkOp link, PoolRef ref,
             .str(),
         ref.pool.getTile(), ref,
         link.isMerge() ? ObjectFifoRole::Fill : ObjectFifoRole::Drain, owner,
-        link.isMerge() ? layout.getDimensionsFromStream(ref.pool.getTile())
+        link.isMerge() ? layout.getDimensionsFromStreamPerConsumer()
+                             [*link.getInputEnd(layout)]
                        : layout.getDimensionsToStreamAttr(),
         channel, layout);
   }

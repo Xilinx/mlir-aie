@@ -1167,6 +1167,23 @@ static std::optional<WalkChain> walkChain(const AIETargetModel &target,
                                ArrayRef(kept).drop_front(outer))};
 }
 
+// A walk moving one whole `object` at a time covers it: one descriptor would
+// run its outer dimension on past the walk, and a chain of them
+// (ObjectFifoDmaEndpointOp::getSegmentChain) moves only what it walks.
+static LogicalResult
+verifyWalkCovers(function_ref<InFlightDiagnostic()> emitError, StringRef fifo,
+                 ArrayRef<BDDimLayoutAttr> dims, bool padded, int64_t object,
+                 StringRef hint = "") {
+  int64_t walked = 1;
+  for (BDDimLayoutAttr dim : dims)
+    walked *= dim.getSize();
+  if (dims.empty() || padded || walked == object)
+    return success();
+  return emitError() << "@" << fifo << "'s walk covers " << walked
+                     << " elements, but each transfer moves a whole " << object
+                     << "-element object" << hint;
+}
+
 // Whether one iterating descriptor could walk a pool of `depth` objects on a
 // tile: a mem tile's pool, deeper than one object and no deeper than a lock
 // counts (ObjectFifoPoolOp::canWalkWhole, ObjectFifoCreateOp::plannedDmaEnd).
@@ -2636,6 +2653,13 @@ ObjectFifoLinkOp ObjectFifoCreateOp::getProducerLink() {
   return {};
 }
 
+std::optional<unsigned> ObjectFifoLinkOp::getInputEnd(ObjectFifoCreateOp in) {
+  for (unsigned end = 0, e = in.getConsumerTiles().size(); end < e; ++end)
+    if (in.getConsumerLink(end) == *this)
+      return end;
+  return std::nullopt;
+}
+
 ObjectFifoLinkOp ObjectFifoCreateOp::getConsumerLink(unsigned consumer) {
   auto consumers = getConsumerTiles();
   Value tile = consumers[consumer];
@@ -2687,7 +2711,7 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
   // chains; a merge input's drain, one of the merge's several sources, sends
   // it whole.
   BDDimLayoutArrayAttr from =
-      drains ? nullptr : getDimensionsFromStream(getConsumerTiles()[*consumer]);
+      drains ? nullptr : getDimensionsFromStreamPerConsumer()[*consumer];
   int64_t repeat =
       drains ? (link ? link.getRepeatCount() : getRepeatCount()).value_or(1)
              : 1;
@@ -3091,6 +3115,14 @@ LogicalResult ObjectFifoLinkOp::verify() {
                  << first.name().getValue() << "'";
     }
     if (isMerge()) {
+      // Each input's producer sends into one fan-in route, which reaches the
+      // merge alone.
+      for (ObjectFifoCreateOp in : getInputObjectFifos())
+        if (in.getConsumerTiles().size() != 1)
+          return emitOpError("a merge's inputs each reach it alone, over its "
+                             "one fan-in route, but '")
+                 << in.name().getValue() << "' has "
+                 << in.getConsumerTiles().size() << " consumers";
       PacketInfoAttr pinned;
       for (ObjectFifoCreateOp in : getInputObjectFifos()) {
         PacketInfoAttr header = in.packetHeader();
@@ -3121,8 +3153,9 @@ LogicalResult ObjectFifoLinkOp::verify() {
                << in.name().getValue() << "' is consumed on others";
     ObjectFifoCreateOp first = getInputObjectFifos().front();
     for (ObjectFifoCreateOp in : getInputObjectFifos())
-      if (isMerge() && in.getDimensionsFromStream(*sharedTile) !=
-                           first.getDimensionsFromStream(*sharedTile))
+      if (isMerge() &&
+          in.getDimensionsFromStreamPerConsumer()[*getInputEnd(in)] !=
+              first.getDimensionsFromStreamPerConsumer()[*getInputEnd(first)])
         return emitOpError("a merge's inputs take turns through one filling "
                            "end, which walks one layout, but '")
                << in.name().getValue()
@@ -3313,25 +3346,29 @@ LogicalResult ObjectFifoLinkOp::verify() {
     if (!getSrcOffsets().empty() && !getDstOffsets().empty())
       return emitOpError("all offsets should be empty if there is no "
                          "join or distribute");
-    // Each pool object leaves whole in one descriptor, so a walk that covers
-    // less would run its outer dimension on past the walk.
-    std::vector<ObjectFifoCreateOp> outs = getOutputObjectFifos();
-    if (!isTime() && !walksStream() && !outs.empty()) {
-      ArrayRef<BDDimLayoutAttr> dims = outs[0].getDimensionsToStream();
-      std::optional<ArrayRef<BDPadLayoutAttr>> pads =
-          outs[0].getPadDimensions();
-      int64_t walked = 1;
-      for (BDDimLayoutAttr dim : dims)
-        walked *= dim.getSize();
+    // Each pool object leaves and arrives whole, so a walk at the link's tile
+    // covers it.
+    if (!walksStream()) {
       int64_t object = elementsOf(getLinkedElemType(getPoolOwner()));
-      if (!dims.empty() && (!pads || pads->empty()) && walked != object)
-        return emitOpError()
-               << "@" << outs[0].name().getValue() << "'s walk covers "
-               << walked << " elements, but each transfer sends a whole "
-               << object
-               << "-element object; to send part of each input object, walk "
-                  "the stream (an outer dimension stepping whole input "
-                  "objects)";
+      auto emit = [&] { return emitOpError(); };
+      for (ObjectFifoCreateOp out : getOutputObjectFifos())
+        if (failed(verifyWalkCovers(
+                emit, out.name().getValue(), out.getDimensionsToStream(),
+                !out.getPadDimensions()
+                     .value_or(ArrayRef<BDPadLayoutAttr>())
+                     .empty(),
+                object,
+                isTime() ? "" : "; to send part of each input object, walk "
+                                "the stream (an outer dimension stepping "
+                                "whole input objects)")))
+          return failure();
+      for (ObjectFifoCreateOp in : getInputObjectFifos())
+        if (std::optional<unsigned> end = getInputEnd(in))
+          if (failed(verifyWalkCovers(
+                  emit, in.name().getValue(),
+                  in.getDimensionsFromStreamPerConsumer()[*end].getValue(),
+                  false, object)))
+            return failure();
     }
   }
 

@@ -3137,6 +3137,9 @@ def AIE_ObjectFifoLinkOp : AIE_Op<"objectfifo.link", [HasParent<"DeviceOp">]> {
   let extraClassDeclaration = [{
     std::vector<ObjectFifoCreateOp> getInputObjectFifos();
     std::vector<ObjectFifoCreateOp> getOutputObjectFifos();
+    /// The consumer end of input `in` this link reads on its tile, if any
+    /// (ObjectFifoCreateOp::getConsumerLink's inverse).
+    std::optional<unsigned> getInputEnd(ObjectFifoCreateOp in);
     bool isTime() { return getMode() == ObjectFifoLinkMode::Time; }
     bool isJoin() { return !isTime() && getFifoIns().size() > 1; }
     bool isDistribute() { return !isTime() && getFifoOuts().size() > 1; }
