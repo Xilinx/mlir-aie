@@ -330,6 +330,7 @@ class Program:
                     loc=loc,
                     entries=self._entries,
                     owners=owners,
+                    program=self,
                 )
 
             for configuration in self._configurations:

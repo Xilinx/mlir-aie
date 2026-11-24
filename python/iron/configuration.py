@@ -483,6 +483,7 @@ class DeviceConfiguration(DeviceResources):
         loc: ir.Location,
         entries: "list[Runtime]",
         owners: dict[int, "DeviceConfiguration"],
+        program: object | None = None,
     ) -> None:
         """Emit this configuration as one ``aie.device`` operation.
 
@@ -492,6 +493,7 @@ class DeviceConfiguration(DeviceResources):
             entries: The Program's host entries; on a full ELF each of this
                 configuration's entries loads its PDI first.
             owners: The configuration owning each resource, by ``id``.
+            program: The Program resolving it (``Runtime.resolve``).
         """
         # The remaining emission order matches the dependencies between device ops.
         self._owners = owners
@@ -673,6 +675,7 @@ class DeviceConfiguration(DeviceResources):
                     implicit_configure_device_ref=implicit_configure_device_ref,
                     device=current_device,
                     one_of_entries=runtime in entries and len(entries) > 1,
+                    program=program,
                 )
 
             for flow in self._flows:
