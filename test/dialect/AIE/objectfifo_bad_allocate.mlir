@@ -80,3 +80,36 @@ aie.device(xcve2302) {
    aie.objectfifo @of_0 (%tile12, {%tile13 dimensionsFromStream [<size = 4, stride = 4>, <size = 4, stride = 1>]}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
    aie.objectfifo.allocate @of_0 (%tile13)
 }
+
+// -----
+
+// A link's end takes whole objects by DMA, not pieces: a link input whose
+// link takes a fraction of each object at once moves by DMA.
+// CHECK: cannot allocate a shared memory module to an objectfifo that moves by DMA: its ends' objects are not pieces of one another the in-place lowering takes
+
+aie.device(npu2) {
+   %tile12 = aie.tile(1, 2)
+   %tile13 = aie.tile(1, 3)
+   %tile14 = aie.tile(1, 4)
+
+   aie.objectfifo @in (%tile12, {%tile13}, 2 : i32) : !aie.objectfifo<memref<32xi32>> -> !aie.objectfifo<memref<8xi32>>
+   aie.objectfifo.allocate @in (%tile13)
+   aie.objectfifo @out (%tile13, {%tile14}, 2 : i32) : !aie.objectfifo<memref<8xi32>>
+   aie.objectfifo.link [@in] -> [@out] ([] [])
+}
+
+// -----
+
+// Nor does a link output the link fills a piece of each object at a time.
+// CHECK: cannot allocate a shared memory module to an objectfifo that moves by DMA: its ends' objects are not pieces of one another the in-place lowering takes
+
+aie.device(npu2) {
+   %tile12 = aie.tile(1, 2)
+   %tile13 = aie.tile(1, 3)
+   %tile14 = aie.tile(1, 4)
+
+   aie.objectfifo @in (%tile12, {%tile13}, 2 : i32) : !aie.objectfifo<memref<8xi32>>
+   aie.objectfifo @out (%tile13, {%tile14}, 2 : i32) : !aie.objectfifo<memref<8xi32>> -> !aie.objectfifo<memref<32xi32>>
+   aie.objectfifo.allocate @out (%tile13)
+   aie.objectfifo.link [@in] -> [@out] ([] [])
+}

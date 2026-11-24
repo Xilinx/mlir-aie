@@ -2513,7 +2513,7 @@ std::optional<StringRef> ObjectFifoCreateOp::dmaReason() {
   if (getConsumerElemType() && !fillsInPieces && !drainsInPieces)
     return "its ends' objects are not pieces of one another the in-place "
            "lowering takes (rank-1 runs of one element type, a whole number "
-           "of them, each core taking one at a time)";
+           "of them, taken one at a time by a core, not a link)";
   // Locks count whole objects; a binary lock cannot wait out the pieces.
   if ((fillsInPieces || drainsInPieces) &&
       !(*this)->getParentOfType<DeviceOp>().getTargetModel().hasProperty(
@@ -2995,8 +2995,8 @@ int ObjectFifoCreateOp::sharedDepth() {
 // How many of one end's objects make the other end's, where the larger is a
 // whole number of the smaller and the fifo may share it in place a piece at a
 // time: both plain rank-1 memrefs of one element type, one consumer, nothing
-// repeated, reshaped, initialized or streamed, and the core at the end taking
-// pieces taking one at a time. `consumerWhole` picks which end is the whole
+// repeated, reshaped, initialized or streamed, and the end taking pieces a
+// core's, taking one at a time. `consumerWhole` picks which end is the whole
 // one. 1 otherwise.
 static int64_t piecesPerObject(ObjectFifoCreateOp fifo, bool consumerWhole) {
   std::optional<Type> consumer = fifo.getConsumerElemType();
@@ -3018,6 +3018,9 @@ static int64_t piecesPerObject(ObjectFifoCreateOp fifo, bool consumerWhole) {
   int64_t whole = (consumerWhole ? taken : produced).getNumElements();
   int64_t piece = (consumerWhole ? produced : taken).getNumElements();
   if (whole <= piece || whole % piece)
+    return 1;
+  // Only a core takes pieces; a link's end takes whole objects by DMA.
+  if (consumerWhole ? fifo.getProducerLink() : fifo.getConsumerLink(0))
     return 1;
   // A piece is taken one at a time; the core at the end taking pieces taking
   // several at once keeps the DMA, which the placers, the split and the
