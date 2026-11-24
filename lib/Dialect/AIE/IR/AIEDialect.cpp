@@ -3635,22 +3635,26 @@ LinkPoolPlan ObjectFifoLinkOp::getPoolPlan() {
   // participant's puts there only its end off the link's tile, the one its
   // no-allocate twin keeps in a pool of its own (no core acquires on the
   // link's tile).
+  // An end taking pieces counts its depth in them; the pool holds whole
+  // objects, as sharedDepth counts them.
   std::vector<ObjectFifoCreateOp> ins = getInputObjectFifos();
   std::vector<ObjectFifoCreateOp> outs = getOutputObjectFifos();
   for (ObjectFifoCreateOp fifo : llvm::concat<ObjectFifoCreateOp>(ins, outs)) {
     std::optional<ObjectFifoAllocateOp> alloc = fifo.getAllocate();
     if (!alloc)
       continue;
+    int64_t fill = fifo.fillParts(), drain = fifo.drainParts();
+    int64_t produced = (fifo.dmaDepth(std::nullopt) + fill - 1) / fill;
+    int64_t consumed = (fifo.dmaDepth(0) + drain - 1) / drain;
     if (fifo == owner)
-      plan.depth = std::max<int64_t>(
-          {plan.depth, fifo.dmaDepth(std::nullopt), fifo.dmaDepth(0)});
+      plan.depth = std::max<int64_t>({plan.depth, produced, consumed});
     else if (plan.linkTile && fifo.getConsumerTiles().size() == 1 &&
              fifo.linkPoolMisfit() == LinkPoolMisfit::None)
-      plan.sharers.push_back(
-          {fifo.getProducerTile(), fifo.getConsumerTiles()[0],
-           alloc->getDelegateTile(),
-           llvm::is_contained(outs, fifo) ? fifo.dmaDepth(0)
-                                          : fifo.dmaDepth(std::nullopt)});
+      plan.sharers.push_back({fifo.getProducerTile(),
+                              fifo.getConsumerTiles()[0],
+                              alloc->getDelegateTile(),
+                              llvm::is_contained(outs, fifo) ? consumed
+                                                             : produced});
   }
   return plan;
 }

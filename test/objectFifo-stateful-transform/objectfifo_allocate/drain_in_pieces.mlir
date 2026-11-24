@@ -163,6 +163,41 @@ module @band_on_the_link_tile {
 
 // -----
 
+// The band again, its reader keeping 8 rows (per end): the pool holds whole
+// bands, the 8 rows' 2 of them.
+
+// SPLIT-LABEL: module @band_of_eight_rows
+// SPLIT: aie.objectfifo.pool @{{.*}} {depth = 2 : i32{{.*}}} : memref<32xi32>
+module @band_of_eight_rows {
+  aie.device(npu2_1col) {
+    %t = aie.tile(0, 2)
+    %a = aie.tile(0, 4)
+    %b = aie.tile(0, 5)
+    aie.objectfifo @in0(%a, {%t}, 1 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @in1(%b, {%t}, 1 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @band(%t, {%t}, [1, 8]) : !aie.objectfifo<memref<32xi32>> -> !aie.objectfifo<memref<8xi32>>
+    aie.objectfifo.allocate @band(%t)
+    aie.objectfifo.link [@in0, @in1] -> [@band] ([0, 16] [])
+    aie.core(%a) {
+      %0 = aie.objectfifo.acquire @in0(Produce, 1) : memref<16xi32>
+      aie.objectfifo.release @in0(Produce, 1)
+      aie.end
+    }
+    aie.core(%b) {
+      %0 = aie.objectfifo.acquire @in1(Produce, 1) : memref<16xi32>
+      aie.objectfifo.release @in1(Produce, 1)
+      aie.end
+    }
+    aie.core(%t) {
+      %0 = aie.objectfifo.acquire @band(Consume, 1) : memref<8xi32>
+      aie.objectfifo.release @band(Consume, 1)
+      aie.end
+    }
+  }
+}
+
+// -----
+
 // A consumer core taking two pieces at once cannot drain in pieces, one at a
 // time: the fifo keeps its DMAs.
 
