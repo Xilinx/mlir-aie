@@ -1761,24 +1761,41 @@ LogicalResult AIEX::ReserveBdIdsOp::verify() {
   return success();
 }
 
+// Reservations and releases of one tile and ids nest, as brackets do.
+static int bracketOf(Operation *op, Value tile, ArrayRef<int32_t> ids) {
+  if (auto reserve = dyn_cast<AIEX::ReserveBdIdsOp>(op);
+      reserve && reserve.getTile() == tile && reserve.getIds() == ids)
+    return 1;
+  if (auto release = dyn_cast<AIEX::ReleaseBdIdsOp>(op);
+      release && release.getTile() == tile && release.getIds() == ids)
+    return -1;
+  return 0;
+}
+
 AIEX::ReleaseBdIdsOp AIEX::ReserveBdIdsOp::getRelease() {
+  int open = 1;
   for (Operation *op = getOperation()->getNextNode(); op;
        op = op->getNextNode())
-    if (auto release = dyn_cast<ReleaseBdIdsOp>(op);
-        release && release.getTile() == getTile() &&
-        release.getIds() == getIds())
-      return release;
+    if ((open += bracketOf(op, getTile(), getIds())) == 0)
+      return cast<ReleaseBdIdsOp>(op);
+  return {};
+}
+
+AIEX::ReserveBdIdsOp AIEX::ReleaseBdIdsOp::getReservation() {
+  int closed = 1;
+  for (Operation *op = getOperation()->getPrevNode(); op;
+       op = op->getPrevNode())
+    if ((closed -= bracketOf(op, getTile(), getIds())) == 0)
+      return cast<ReserveBdIdsOp>(op);
   return {};
 }
 
 LogicalResult AIEX::ReleaseBdIdsOp::verify() {
-  for (Operation *op = getOperation()->getPrevNode(); op;
-       op = op->getPrevNode())
-    if (auto reserve = dyn_cast<ReserveBdIdsOp>(op);
-        reserve && reserve.getRelease() == *this)
-      return success();
-  return emitOpError("releases buffer descriptor ids no aiex.reserve_bd_ids "
-                     "of this tile before it in its block reserves");
+  if (getReservation())
+    return success();
+  return emitOpError("releases buffer descriptor ids no open "
+                     "aiex.reserve_bd_ids of this tile before it in its "
+                     "block reserves");
 }
 
 LogicalResult AIEX::DMAStartTaskOp::verify() {

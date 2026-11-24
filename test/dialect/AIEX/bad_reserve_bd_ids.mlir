@@ -6,7 +6,8 @@
 //===----------------------------------------------------------------------===//
 
 // A reservation names a tile, each id once, and only ids its BD table has;
-// a release ends a reservation of the same tile and ids before it.
+// a release closes the nearest open reservation of the same tile and ids
+// before it, as brackets nest.
 
 // RUN: aie-opt --verify-diagnostics --split-input-file %s
 
@@ -51,8 +52,24 @@ module {
     %shim = aie.tile(0, 0)
     aie.runtime_sequence @released_unreserved() {
       aiex.reserve_bd_ids(%shim) [0, 1]
-      // expected-error @+1 {{releases buffer descriptor ids no aiex.reserve_bd_ids of this tile before it in its block reserves}}
+      // expected-error @+1 {{releases buffer descriptor ids no open aiex.reserve_bd_ids of this tile before it in its block reserves}}
       aiex.release_bd_ids(%shim) [0]
+    }
+  }
+}
+
+// -----
+
+module {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    aie.runtime_sequence @released_twice() {
+      aiex.reserve_bd_ids(%shim) [0, 1]
+      aiex.reserve_bd_ids(%shim) [0, 1]
+      aiex.release_bd_ids(%shim) [0, 1]
+      aiex.release_bd_ids(%shim) [0, 1]
+      // expected-error @+1 {{releases buffer descriptor ids no open aiex.reserve_bd_ids}}
+      aiex.release_bd_ids(%shim) [0, 1]
     }
   }
 }

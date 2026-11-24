@@ -36,6 +36,7 @@
 // IDS:       aie.dma_bd({{.*}}) {bd_id = 1 : i32}
 // IDS:       aie.dma_bd({{.*}}) {bd_id = 0 : i32}
 // IDS-NOT:   aiex.release_bd_ids
+// IDS-LABEL: aie.runtime_sequence @gather
 
 module {
   aie.device(npu2) @main {

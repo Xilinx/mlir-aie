@@ -745,9 +745,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     if (!tile)
       return;
     AIE::TileID tileId = tile.getTileID();
-    llvm::erase_if(reservedOn[tileId], [&](ReserveBdIdsOp reserve) {
-      return reserve.getRelease() == release;
-    });
+    llvm::erase(reservedOn[tileId], release.getReservation());
     auto gen = gens.find(tileId);
     if (gen == gens.end())
       return;

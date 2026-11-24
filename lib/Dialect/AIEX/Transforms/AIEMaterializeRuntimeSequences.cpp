@@ -630,7 +630,7 @@ struct InlineRuntimeCallsPattern : RewritePattern {
     }
 
     rewriter.restoreInsertionPoint(clonedOpInsertionPoint);
-    for (ReserveBdIdsOp reserve : opened)
+    for (ReserveBdIdsOp reserve : llvm::reverse(opened))
       ReleaseBdIdsOp::create(rewriter, reserve.getLoc(), reserve.getTile(),
                              reserve.getIdsAttr());
 
