@@ -505,27 +505,35 @@ struct AIEObjectFifoLowerDMAsPass
     size_t emitted = 0;
     Block *current = bdBlock;
     for (int64_t pass = 0; pass < passes; pass++) {
-      for (Descriptor &descriptor : descriptors) {
+      // A copy replays one object's whole chain, from the descriptor taking
+      // its lock to the one giving it back.
+      for (size_t first = 0, last = 0; first < descriptors.size();
+           first = ++last) {
+        while (!descriptors[last].releases)
+          ++last;
         PacketInfoAttr packet = endpoint.getPacketAttr();
         if (!turns.empty())
-          packet = turns[(pass * depth + descriptor.object) % turns.size()];
+          packet =
+              turns[(pass * depth + descriptors[first].object) % turns.size()];
         for (int64_t copy = 0; copy < copies; copy++) {
-          Block *successor;
-          if (emitted + 1 < total) {
-            successor = builder.createBlock(endBlock);
-          } else if (iterCount) {
-            // A bounded chain exits after its final iteration.
-            successor = builder.createBlock(endBlock);
-            builder.setInsertionPointToStart(successor);
-            EndOp::create(builder, loc);
-          } else {
-            successor = bdBlock;
+          for (size_t piece = first; piece <= last; ++piece) {
+            Block *successor;
+            if (emitted + 1 < total) {
+              successor = builder.createBlock(endBlock);
+            } else if (iterCount) {
+              // A bounded chain exits after its final iteration.
+              successor = builder.createBlock(endBlock);
+              builder.setInsertionPointToStart(successor);
+              EndOp::create(builder, loc);
+            } else {
+              successor = bdBlock;
+            }
+            builder.setInsertionPointToStart(current);
+            emitDescriptor(endpoint, pool, descriptors[piece], packet,
+                           successor, binaryLocks, drains, emitted, sendTags);
+            current = successor;
+            emitted++;
           }
-          builder.setInsertionPointToStart(current);
-          emitDescriptor(endpoint, pool, descriptor, packet, successor,
-                         binaryLocks, drains, emitted, sendTags);
-          current = successor;
-          emitted++;
         }
       }
     }

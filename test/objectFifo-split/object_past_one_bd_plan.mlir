@@ -10,9 +10,8 @@
 // An object past one BD's length (131071 words on an npu2 mem tile, 16383 on
 // a core tile) moves as a chain of BDs wherever the split's endpoint chains
 // it, and the plan the placers take from plannedDmaEnd counts the same chain:
-// on an end with no link, on a link carrying a packet header, on the filling
-// side of a repeating link or of a time link, and on a merge's drain. A
-// drain that repeats or dispatches keeps one BD per object.
+// on an end with no link, on a link carrying a packet header, and on both
+// sides of a repeating link, a merge and a dispatch.
 
 // A mem tile producer with no link: two objects, each two BDs, so its pool is
 // not walked whole.
@@ -61,7 +60,8 @@ module @packet_link {
 
 // -----
 
-// The fill takes the repeated object once, as a chain; the drain replays it.
+// The fill takes the repeated object once, as a chain; the drain replays the
+// chain.
 // CHECK-LABEL: module @repeating_link
 // CHECK: aie.objectfifo.dma_endpoint @in__cons__dma(%{{.*}}) fills @in__cons__pool
 // CHECK: aie.objectfifo.dma_endpoint @in_fwd__prod__dma(%{{.*}}) drains @in__cons__pool

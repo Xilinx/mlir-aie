@@ -1413,27 +1413,42 @@ int64_t ObjectFifoDmaEndpointOp::getNumDescriptors() {
 
 std::pair<int64_t, int64_t>
 ObjectFifoDmaEndpointOp::getSegmentChain(size_t position) {
-  std::vector<ObjectFifoSegmentOp> segments = getSelectedSegments();
-  int64_t size = segments[position].getSize();
-  ObjectFifoPoolOp pool = getPoolOp();
-  auto type = llvm::dyn_cast<MemRefType>(pool.getElemType());
-  auto dims = getDimensions();
-  auto pads = getPadDimensions();
-  bool walks =
-      dims && position < dims->size() && !(*dims)[position].getValue().empty();
-  bool padded =
-      pads && position < pads->size() && !(*pads)[position].getValue().empty();
-  bool turns = (getTurns() && !getTurns()->empty()) ||
-               (getDispatch() && !getDispatch()->empty());
-  // A binary lock has no release that leaves it as it is.
-  const AIETargetModel &targetModel = getTargetModel(*this);
-  if (!type || !targetModel.hasProperty(AIETargetModel::UsesSemaphoreLocks) ||
-      pool.getContiguous() || walks || padded || getOutOfOrder() ||
-      getPacketAttr() || turns || getRepeat() > 1 ||
-      getReleaseStrategy() == ObjectFifoRelease::PushQueue)
+  int64_t size = getSelectedSegments()[position].getSize();
+  auto type = llvm::dyn_cast<MemRefType>(getPoolOp().getElemType());
+  if (!type)
     return {size, 1};
-  return descriptorChain(targetModel, getTileLike().getTileType(), size,
-                         type.getElementType());
+  std::pair<int64_t, int64_t> chain =
+      descriptorChain(getTargetModel(*this), getTileLike().getTileType(), size,
+                      type.getElementType());
+  if (chain.second == 1 || getUnchainedReason(position))
+    return {size, 1};
+  return chain;
+}
+
+std::optional<StringRef>
+ObjectFifoDmaEndpointOp::getUnchainedReason(size_t position) {
+  ObjectFifoPoolOp pool = getPoolOp();
+  auto dims = getDimensions();
+  // A binary lock has no release that leaves it as it is.
+  if (!getTargetModel(*this).hasProperty(AIETargetModel::UsesSemaphoreLocks))
+    return StringRef("its tile's locks are binary");
+  if (pool.getContiguous())
+    return StringRef("its pool lays its objects out in one buffer");
+  if (dims && position < dims->size() && !(*dims)[position].getValue().empty())
+    return StringRef("it walks the segment with dimensions");
+  if (getOutOfOrder())
+    return StringRef("it tags each buffer out of order");
+  if (getTurns() && !getTurns()->empty())
+    return StringRef("it takes turns on its channel with other ends");
+  if (getReleaseStrategy() == ObjectFifoRelease::PushQueue)
+    return StringRef("its core pushes one task per object (push_queue)");
+  // The packets of a route's other sources can come between a chain's.
+  if (drains())
+    for (RouteOp route :
+         (*this)->getParentOfType<DeviceOp>().getOps<RouteOp>())
+      if (route.isFanIn() && route.namesAsSource(getSymName()))
+        return StringRef("it is one of several sources of a packet route");
+  return std::nullopt;
 }
 
 bool ObjectFifoDmaEndpointOp::walksStream() {
@@ -1656,6 +1671,19 @@ LogicalResult ObjectFifoDmaEndpointOp::verify() {
              << selected[position].getSymName() << "' of size "
              << selected[position].getSize();
     }
+    auto type = llvm::dyn_cast<MemRefType>(pool.getElemType());
+    if (!type)
+      continue;
+    if (descriptorChain(getTargetModel(*this), getTileLike().getTileType(),
+                        selected[position].getSize(), type.getElementType())
+            .second > 1)
+      if (std::optional<StringRef> reason = getUnchainedReason(position))
+        return emitOpError("moves selected segment '")
+               << selected[position].getSymName() << "' of "
+               << selected[position].getSize()
+               << " elements, past one buffer descriptor's length on its "
+                  "tile, in one descriptor: "
+               << *reason;
   }
   return success();
 }
@@ -2569,18 +2597,24 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
     return !fifo.getOutOfOrder() && (!drains || !usesPushQueue(fifo));
   };
   // Each object or selected segment is a chain of descriptors where it is past
-  // one, on the ends ObjectFifoDmaEndpointOp::getSegmentChain chains.
+  // one, on the ends ObjectFifoDmaEndpointOp::getSegmentChain chains; a merge
+  // input's drain, one of the merge's several sources, sends it whole.
   BDDimLayoutArrayAttr from =
       drains ? nullptr : getDimensionsFromStream(getConsumerTiles()[*consumer]);
   int64_t repeat =
       drains ? (link ? link.getRepeatCount() : getRepeatCount()).value_or(1)
              : 1;
+  bool mergeInput = llvm::any_of(
+      device.getOps<ObjectFifoLinkOp>(), [&](ObjectFifoLinkOp merge) {
+        return merge.isMerge() &&
+               llvm::is_contained(merge.getInputObjectFifos(), *this);
+      });
   bool chains =
       device.getTargetModel().hasProperty(AIETargetModel::UsesSemaphoreLocks) &&
-      ordered(*this, drains) && repeat == 1 &&
+      ordered(*this, drains) && !(drains && mergeInput) &&
       (drains ? getDimensionsToStream().empty()
               : !from || from.getValue().empty()) &&
-      (!link || (!link.walksStream() && !(drains && link.isDispatch())));
+      (!link || !link.walksStream());
   auto chain = [&](int64_t elements, Type element) -> int64_t {
     return chains ? descriptorChain(device.getTargetModel(),
                                     tileLike.getTileType(), elements, element)
