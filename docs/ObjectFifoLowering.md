@@ -395,7 +395,8 @@ endpoint's role gives the direction.
 
 Pool depth covers the largest acquire a core on that tile makes, plus one so the
 core can hold an object while the next arrives. A tile no core touches gets the
-fifo's declared size.
+fifo's declared size. A depth given per end, `[producer, consumer...]`, is each
+end's pool exactly. A link's pool keeps its owner's depth on the link's tile.
 
 The fifo's `transport` names the path. Absent (`auto`), split uses shared
 memory when both ends reach one memory module and nothing forces DMAs.

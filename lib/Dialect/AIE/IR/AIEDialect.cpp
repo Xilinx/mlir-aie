@@ -2371,8 +2371,9 @@ int ObjectFifoCreateOp::dmaDepth(std::optional<unsigned> consumer) {
     return 0;
   if (!consumer && getInitValues())
     return size();
-  if (consumer && isa<ArrayAttr>(getElemNumber()))
-    return size(*consumer + 1);
+  // A depth given per end is that end's pool exactly.
+  if (isa<ArrayAttr>(getElemNumber()))
+    return size(consumer ? *consumer + 1 : 0);
   if (size() == 0)
     return 0;
   // Enough objects for the largest acquire the end's core makes, plus one so
