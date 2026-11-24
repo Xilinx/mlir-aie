@@ -5644,6 +5644,20 @@ LogicalResult BufferOp::verify() {
       return emitOpError("resident ")
              << resident << "'s type " << global.getType()
              << " does not match this buffer's " << getType();
+    // Every buffer resident for one global takes its one address: two in a
+    // device would overlap.
+    if (auto device = (*this)->getParentOfType<DeviceOp>())
+      for (BufferOp other : device.getOps<BufferOp>()) {
+        if (other == *this)
+          break;
+        if (other.getResidentAttr() == resident) {
+          InFlightDiagnostic diag =
+              emitOpError("is a second buffer resident for ")
+              << resident << " in its device, which holds one";
+          diag.attachNote(other.getLoc()) << "the first";
+          return diag;
+        }
+      }
   }
 
   // A view of another buffer's bytes, which it lies within.

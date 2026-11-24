@@ -39,3 +39,18 @@ module {
     %buf = aie.buffer(%tile_0_2) {sym_name = "buf", resident = @w} : memref<8xi32>
   }
 }
+
+// -----
+
+// A device holds one buffer resident for a global: a second, a placeholder
+// added beside the buffer a reader reads, would take the same address.
+module {
+  memref.global "private" @w : memref<16xi32>
+  aie.device(npu2) {
+    %mem = aie.tile(0, 1)
+    // expected-note@+1 {{the first}}
+    %read = aie.buffer(%mem) {sym_name = "read", resident = @w} : memref<16xi32>
+    // expected-error@+1 {{'aie.buffer' op is a second buffer resident for @w in its device, which holds one}}
+    %kept = aie.buffer(%mem) {sym_name = "kept", resident = @w} : memref<16xi32>
+  }
+}
