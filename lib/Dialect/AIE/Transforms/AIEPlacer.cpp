@@ -1931,12 +1931,14 @@ void Placer::buildShimModel(
   });
   // Without gates the spans keep no per-sequence bytes, which ddrGroups
   // reads; empty ones let no receiving end share either.
+  shimGatesUnproven.clear();
   shimSpans.emplace(
       device,
       [&](StringAttr symbol) {
         return ShimTransferSpans::endOf(device, symbol);
       },
-      receiving ? provenShimGates(device) : ShimTransferSpans::Gates(),
+      receiving ? provenShimGates(device, &shimGatesUnproven)
+                : ShimTransferSpans::Gates(),
       controlOverlay);
 
   ddrGroups.clear();
@@ -2459,26 +2461,43 @@ Placer::PinnedChannelUse::heldAt(TileID at,
 }
 
 DenseMap<StringAttr, SmallVector<ShimTransferSpans::Gate>>
-Placer::provenShimGates(DeviceOp device) {
+Placer::provenShimGates(DeviceOp device, std::string *unproven) {
   // A context of its own: the passes below cannot run nested in this one's.
-  // Printing just this device, not its whole module, keeps the roundtrip's
-  // cost to this device's size on a module with several; the parse skips
-  // reverifying IR this context already verified once.
+  // The whole module comes along, as the device's ops may name anything at
+  // module scope (a scratchpad parameter, another device, a resident's
+  // global) and the passes verify the copy; the parse skips reverifying IR
+  // this context already verified once.
+  ModuleOp module = device->getParentOfType<ModuleOp>();
   std::string text;
   llvm::raw_string_ostream os(text);
-  device->print(os, OpPrintingFlags().printGenericOpForm());
+  (module ? module.getOperation() : device.getOperation())
+      ->print(os, OpPrintingFlags().printGenericOpForm());
   MLIRContext context(device.getContext()->getDialectRegistry(),
                       MLIRContext::Threading::DISABLED);
-  ScopedDiagnosticHandler quiet(&context,
-                                [](Diagnostic &) { return success(); });
+  std::string first;
+  ScopedDiagnosticHandler quiet(&context, [&](Diagnostic &diagnostic) {
+    if (first.empty() && diagnostic.getSeverity() == DiagnosticSeverity::Error)
+      first = diagnostic.str();
+    return success();
+  });
+  auto none = [&](StringRef why) {
+    if (unproven)
+      *unproven = (why + (first.empty() ? "" : ": " + first)).str();
+    return DenseMap<StringAttr, SmallVector<ShimTransferSpans::Gate>>();
+  };
   OwningOpRef<ModuleOp> copy = parseSourceString<ModuleOp>(
       text, ParserConfig(&context, /*verifyAfterParse=*/false));
   if (!copy)
-    return {};
+    return none("the copy proving them does not parse");
+  // The copy's devices are the module's, in order.
+  SmallVector<DeviceOp> originals =
+      module ? llvm::to_vector(module.getOps<DeviceOp>())
+             : SmallVector<DeviceOp>{device};
+  size_t index = llvm::find(originals, device) - originals.begin();
   auto devices = llvm::to_vector(copy->getOps<DeviceOp>());
-  if (devices.empty())
-    return {};
-  DeviceOp clone = devices.front();
+  if (index >= devices.size())
+    return none("the copy proving them lost the device");
+  DeviceOp clone = devices[index];
 
   // Split needs placed tiles. With every fifo between two tiles on DMA,
   // which tiles they are does not change what verify proves.
@@ -2506,7 +2525,7 @@ Placer::provenShimGates(DeviceOp device) {
              !usedCores.contains({col, row})))
           fits.push_back({col, row});
     if (fits.empty())
-      return {};
+      return none("the copy proving them finds no tile for a logical tile");
     TileID at = lt.getTileType() == AIETileType::CoreTile
                     ? fits.front()
                     : fits[turn[lt.getTileType()]++ % fits.size()];
@@ -2535,7 +2554,7 @@ Placer::provenShimGates(DeviceOp device) {
   pm.addPass(createAIEObjectFifoSplitPass());
   pm.addPass(createAIEObjectFifoVerifyPass());
   if (failed(pm.run(clone)))
-    return {};
+    return none("the copy proving them does not verify");
   DenseMap<StringAttr, SmallVector<ShimTransferSpans::Gate>> gates;
   MLIRContext *ctx = device.getContext();
   for (auto &[fifo, proven] :
@@ -2946,6 +2965,10 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
       diag.attachNote() << "this is the device's total " << tileTypeName
                         << " DMA budget, not a placement choice -- no column "
                            "has spare capacity to pin to";
+      if (requestedType == AIETileType::ShimNOCTile && numInputChannels > 0 &&
+          !shimGatesUnproven.empty())
+        diag.attachNote() << "receiving ends share by no proven gate: "
+                          << shimGatesUnproven;
       if (diagnosis.overlayOut)
         diag.attachNote()
             << diagnosis.overlayOut

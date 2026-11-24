@@ -377,11 +377,11 @@ public:
   // #aie.consumed_by proofs aie-objectfifo-verify finds on a copy of the
   // design with every fifo between two tiles moved by DMA. Placing a fifo on
   // shared memory instead keeps every proof the DMA-moved copy has, so these
-  // never promise a turn allocation refuses. Empty when the copy does not
-  // verify.
+  // never promise a turn allocation refuses. Empty when the copy cannot be
+  // made or does not verify, and `unproven` then says why.
   static llvm::DenseMap<mlir::StringAttr,
                         llvm::SmallVector<ShimTransferSpans::Gate>>
-  provenShimGates(DeviceOp device);
+  provenShimGates(DeviceOp device, std::string *unproven = nullptr);
 
   // The BD ids a shim tile's DMAs take, as aie-assign-bd-ids and
   // aie-assign-runtime-sequence-bd-ids hand them out: static BDs around the ids
@@ -478,6 +478,9 @@ protected:
   // Shim channels count one per end until a shim tile runs out; then ends
   // never in flight together count once, as allocation will share them.
   std::optional<ShimTransferSpans> shimSpans;
+  // Why no receiving shim end may share by a gate, when provenShimGates found
+  // none; a shim refusal says so.
+  std::string shimGatesUnproven;
   ShareableShimEnds shareableShimEnds;
   // A shim tile is also charged for the runtime BD ids its tile ops' tasks
   // lack.

@@ -3633,4 +3633,7 @@ void SAPlacer::explainPenalties(InFlightDiagnostic &diag) {
     for (auto [i, at] : llvm::enumerate(tiles))
       note << (i ? ", " : " on ") << "(" << at.col << ", " << at.row << ")";
   }
+  if (channelPenalty && !shimGatesUnproven.empty())
+    diag.attachNote() << "receiving shim ends share by no proven gate: "
+                      << shimGatesUnproven;
 }
