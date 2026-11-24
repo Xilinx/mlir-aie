@@ -145,6 +145,22 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         gen.assignBdId(id);
   }
 
+  // Mark every BD id a runtime sequence of `device` programs itself on `tile`
+  // (aiex.reserve_bd_ids), so no task takes one, wherever in it the
+  // reservation stands.
+  void seedFromReservedBds(AIE::DeviceOp device, AIE::TileOp tile,
+                           BdIdGenerator &gen) {
+    device.walk([&](ReserveBdIdsOp reserve) {
+      auto on =
+          dyn_cast_or_null<AIE::TileOp>(reserve.getTile().getDefiningOp());
+      if (!on || on.getTileID() != tile.getTileID())
+        return;
+      for (int32_t id : reserve.getIds())
+        if (!gen.bdIdAlreadyAssigned(id))
+          gen.assignBdId(id);
+    });
+  }
+
   // Keyed by (col, row), not the aie.tile op's own identity: two tile ops
   // for one coordinate (accepted elsewhere, see runtime_vs_static_multi_
   // tile.mlir) must share one generator, not bypass each other's claims.
@@ -157,6 +173,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                                           device.getTargetModel())})
                .first;
       seedFromStaticBds(device, tile, it->second);
+      seedFromReservedBds(device, tile, it->second);
       if (loadedDevice && loadedDevice != device)
         seedFromStaticBds(loadedDevice, tile, it->second);
     }
@@ -2026,6 +2043,11 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                       proof.getOutput().getAttr()))
             deviceState.proofsByOutput[output].push_back({input, proof});
 
+    // Each tile's generator seeds from them as it is made, after a PDI load
+    // too (seedFromReservedBds), and aie-lower-dynamic-bd-pool withholds them
+    // from its pools; they emit nothing, so they go once every id is handed
+    // out.
+    SmallVector<ReserveBdIdsOp> reserved;
     WalkResult wr = device.walk([&](AIE::RuntimeSequenceOp seq) -> WalkResult {
       if (failed(checkForeignTail(seq)))
         return WalkResult::interrupt();
@@ -2042,6 +2064,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         hasTasks |=
             isa<DMAConfigureTaskOp, DMAConfigureTaskForOp, DMAStartBdChainOp,
                 DMAStartTaskOp, DMAAwaitTaskOp, DMAFreeTaskOp>(op);
+        if (auto reserve = dyn_cast<ReserveBdIdsOp>(op))
+          reserved.push_back(reserve);
       });
       if (dynamicPool || (!hasTasks && hasControlFlow))
         return WalkResult::advance();
@@ -2171,6 +2195,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       return WalkResult::advance();
     });
     emitUnsafeReuses();
+    for (ReserveBdIdsOp reserve : reserved)
+      reserve.erase();
     return failure(wr.wasInterrupted());
   }
 };

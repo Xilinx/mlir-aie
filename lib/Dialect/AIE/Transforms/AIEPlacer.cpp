@@ -3302,6 +3302,17 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
         }
         return;
       }
+      // Ids the sequence programs itself: held, pinned, to its end.
+      if (auto reserve = dyn_cast<AIEX::ReserveBdIdsOp>(op)) {
+        if (Operation *shim = shimOf(AIEX::getRuntimeDmaTile(op, symbols))) {
+          Task task{shim, {}, 1};
+          for (int32_t id : reserve.getIds())
+            task.bdIds.push_back(static_cast<uint32_t>(id));
+          events.push_back({tasks.size(), true});
+          tasks.push_back(std::move(task));
+        }
+        return;
+      }
       Value released;
       if (auto await = dyn_cast<AIEX::DMAAwaitTaskOp>(op))
         released = await.getTask();

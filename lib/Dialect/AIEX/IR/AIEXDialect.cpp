@@ -1736,6 +1736,28 @@ LogicalResult AIEX::DMAConfigureTaskOp::verify() {
   return result;
 }
 
+LogicalResult AIEX::ReserveBdIdsOp::verify() {
+  llvm::SmallDenseSet<int32_t> seen;
+  for (int32_t id : getIds()) {
+    if (id < 0)
+      return emitOpError("reserves the negative buffer descriptor id ") << id;
+    if (!seen.insert(id).second)
+      return emitOpError("reserves buffer descriptor id ") << id << " twice";
+  }
+  // A placed tile's ids are checked against its table; a logical one's once
+  // placed, by the placers' charge.
+  if (auto tile = dyn_cast_or_null<AIE::TileOp>(getTile().getDefiningOp())) {
+    int32_t bds =
+        AIE::getTargetModel(*this).getNumBDs(tile.getCol(), tile.getRow());
+    for (int32_t id : getIds())
+      if (id >= bds)
+        return emitOpError("reserves buffer descriptor id ")
+               << id << ", past the " << bds << " of tile (" << tile.getCol()
+               << ", " << tile.getRow() << ")";
+  }
+  return success();
+}
+
 LogicalResult AIEX::DMAStartTaskOp::verify() {
   if (getRepeatCountAttr() && getRepeatCountVal())
     return emitOpError(

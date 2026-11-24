@@ -1607,6 +1607,30 @@ def AIE_DMAFreeTaskOp
   }];
 }
 
+def AIE_ReserveBdIdsOp
+    : AIEX_Op<"reserve_bd_ids", [HasAncestor<"AIE::RuntimeSequenceOp">]> {
+  let summary = "Reserve BD IDs the Runtime Sequence Programs Itself";
+  let description = [{
+    Declares that the runtime sequence writes these buffer descriptor ids of
+    `tile` by means other than a DMA task (as control packets an operator
+    sends to the tile's control port), so that no other transfer may take
+    them for the whole sequence. The placers charge them to the tile as
+    runtime-pinned ids (`forEachRuntimePinnedBdId`, so
+    `aie-reserve-runtime-bd-ids` also keeps the static BD allocator off them),
+    and `aie-assign-runtime-sequence-bd-ids` hands none of them to a task.
+    It emits no instruction: that pass erases it.
+
+    ```mlir
+    aiex.reserve_bd_ids(%shim) [0, 1, 2, 3]
+    ```
+  }];
+  let arguments = (ins Index:$tile, DenseI32ArrayAttr:$ids);
+  let assemblyFormat = [{
+    `(` $tile `)` $ids attr-dict
+  }];
+  let hasVerifier = 1;
+}
+
 def AIE_DMAStartTaskOp
     : AIEX_Op<"dma_start_task", [HasAncestor<"AIE::RuntimeSequenceOp">]> {
   let summary = "Submit a Preconfigured Task to the Task Queue";

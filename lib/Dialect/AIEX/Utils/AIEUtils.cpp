@@ -582,6 +582,8 @@ static StringAttr runtimeDmaSymbol(Operation *op) {
 Operation *AIEX::getRuntimeDmaTile(Operation *op, SymbolTable &symbols) {
   if (auto task = dyn_cast<AIEX::DMAConfigureTaskOp>(op))
     return task.getTile().getDefiningOp();
+  if (auto reserve = dyn_cast<AIEX::ReserveBdIdsOp>(op))
+    return reserve.getTile().getDefiningOp();
   StringAttr symbol = runtimeDmaSymbol(op);
   Operation *named = symbol ? symbols.lookup(symbol) : nullptr;
   if (auto alloc = dyn_cast_or_null<AIE::ShimDMAAllocationOp>(named))
@@ -618,6 +620,12 @@ void AIEX::forEachRuntimePinnedBdId(
       channel = alloc.getChannelIndex();
     if (auto copy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op)) {
       pinned(op, tile, channel, static_cast<int32_t>(copy.getId()));
+      return;
+    }
+    // Ids the sequence programs itself, on no one channel.
+    if (auto reserve = dyn_cast<AIEX::ReserveBdIdsOp>(op)) {
+      for (int32_t id : reserve.getIds())
+        pinned(op, tile, std::nullopt, id);
       return;
     }
     cast<AIEX::DMAConfigureTaskLike>(op).getBody().walk([&](AIE::DMABDOp bd) {

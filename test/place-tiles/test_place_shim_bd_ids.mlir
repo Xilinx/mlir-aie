@@ -13,8 +13,8 @@
 // RUN: aie-opt --split-input-file --pass-pipeline='builtin.module(aie.device(aie-objectFifo-stateful-transform,aie-assign-bd-ids,aie-materialize-bd-chains,aie-substitute-shim-dma-allocations,aie-decompose-large-dma-bd),aie-assign-runtime-sequence-bd-ids)' %t.sa -o /dev/null
 
 // The placers count a shim's BD ids as aie-assign-bd-ids and
-// aie-assign-runtime-sequence-bd-ids hand them out, static aie.shim_dma BDs
-// and shims placed by hand included.
+// aie-assign-runtime-sequence-bd-ids hand them out, static aie.shim_dma BDs,
+// shims placed by hand and ids a sequence programs itself included.
 
 // @static_shim_bds: @shim_s's static program holds 10 BD ids for good and
 // @in_b's tasks 8 at once (each descriptor splits into 4); both are pulled
@@ -32,6 +32,19 @@
 // CHECK:       aie.objectfifo @in_b(%shim_noc_tile_1_0,
 // SA-LABEL:    @placed_shim
 // SA:          aie.objectfifo @in_b(%shim_noc_tile_1_0,
+
+// @reserved_shim: the sequence programs all 16 of aie.tile(0, 0)'s BD ids
+// itself (aiex.reserve_bd_ids), so @in_b's task moves to column 1.
+// CHECK-LABEL: @reserved_shim
+// CHECK:       aie.objectfifo @in_b(%shim_noc_tile_1_0,
+// SA-LABEL:    @reserved_shim
+// SA:          aie.objectfifo @in_b(%shim_noc_tile_1_0,
+
+// @reserved_but_one: with one of the 16 left, @in_b's task takes it.
+// CHECK-LABEL: @reserved_but_one
+// CHECK:       aie.objectfifo @in_b(%shim_noc_tile_0_0,
+// SA-LABEL:    @reserved_but_one
+// SA:          aie.objectfifo @in_b(%shim_noc_tile_0_0,
 
 module @static_shim_bds {
   aie.device(npu2_2col) {
@@ -129,6 +142,56 @@ module @placed_shim {
       aiex.dma_await_task(%ta2)
       aiex.dma_await_task(%tb0)
       aiex.dma_await_task(%tb1)
+    }
+  }
+}
+
+// -----
+
+module @reserved_shim {
+  aie.device(npu2_2col) {
+    %core_b = aie.logical_tile<CoreTile>(0, 2)
+    %feed = aie.tile(0, 0)
+    %shim_b = aie.logical_tile<ShimNOCTile>(?, ?)
+    aie.objectfifo @in_b(%shim_b, {%core_b}, 2 : i32) : !aie.objectfifo<memref<4096xbf16>>
+    aie.core(%core_b) {
+      %0 = aie.objectfifo.acquire @in_b(Consume, 1) : memref<4096xbf16>
+      aie.objectfifo.release @in_b(Consume, 1)
+      aie.end
+    }
+    aie.runtime_sequence(%b: memref<4096xbf16>) {
+      aiex.reserve_bd_ids(%feed) [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+      %tb = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%b : memref<4096xbf16> offset = 0 len = 4096)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%tb)
+      aiex.dma_await_task(%tb)
+    }
+  }
+}
+
+// -----
+
+module @reserved_but_one {
+  aie.device(npu2_2col) {
+    %core_b = aie.logical_tile<CoreTile>(0, 2)
+    %feed = aie.tile(0, 0)
+    %shim_b = aie.logical_tile<ShimNOCTile>(?, ?)
+    aie.objectfifo @in_b(%shim_b, {%core_b}, 2 : i32) : !aie.objectfifo<memref<4096xbf16>>
+    aie.core(%core_b) {
+      %0 = aie.objectfifo.acquire @in_b(Consume, 1) : memref<4096xbf16>
+      aie.objectfifo.release @in_b(Consume, 1)
+      aie.end
+    }
+    aie.runtime_sequence(%b: memref<4096xbf16>) {
+      aiex.reserve_bd_ids(%feed) [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+      %tb = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%b : memref<4096xbf16> offset = 0 len = 4096)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%tb)
+      aiex.dma_await_task(%tb)
     }
   }
 }
