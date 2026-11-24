@@ -152,7 +152,7 @@ class DeviceResources:
         return list(self._locks)
 
     @property
-    def buffers(self) -> list:
+    def held_buffers(self) -> list:
         return list(self._buffers)
 
     @property

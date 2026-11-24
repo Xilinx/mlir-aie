@@ -116,7 +116,25 @@ def test_a_configuration_holds_a_buffer_nothing_reaches():
     print(Program.compose([main, held], entry=entry).resolve_program())
 
 
+# A Runtime subclass may keep a `buffers` of its own (amd/IRON's
+# OperatorRuntime does); the Buffers a configuration holds are
+# `held_buffers`.
+# CHECK-LABEL: test_a_runtime_subclass_keeps_its_own_buffers
+# CHECK: held [] own ['its own']
+def test_a_runtime_subclass_keeps_its_own_buffers():
+    print("test_a_runtime_subclass_keeps_its_own_buffers")
+
+    class Owning(Runtime):
+        def __init__(self):
+            super().__init__(lambda: None, [], name="sequence")
+            self.buffers = ["its own"]
+
+    runtime = Owning()
+    print("held", runtime.held_buffers, "own", runtime.buffers)
+
+
 if __name__ == "__main__":
     test_resident_names_one_global()
     test_a_mismatched_resident_is_refused()
     test_a_configuration_holds_a_buffer_nothing_reaches()
+    test_a_runtime_subclass_keeps_its_own_buffers()

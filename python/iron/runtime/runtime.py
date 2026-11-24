@@ -443,7 +443,7 @@ class Runtime(Declared, DeviceResources, Resolvable):
                 merged.add_flow(flow)
             for lock in runtime.locks:
                 merged.add_lock(lock)
-            for buffer in runtime.buffers:
+            for buffer in runtime.held_buffers:
                 merged.add_buffer(buffer)
             for tile_dma in runtime.tile_dmas:
                 merged.add_tile_dma(tile_dma)
