@@ -434,3 +434,73 @@ bool CoreTurns::keepsUp(ArrayRef<unsigned> order,
   }
   return false;
 }
+
+CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
+                                        int64_t need, int64_t budget,
+                                        bool colocate) {
+  CoreTurnPlan plan;
+  // Peers with coordinates are one mem tile however many ops name it.
+  llvm::MapVector<std::pair<Operation *, std::optional<TileID>>,
+                  SmallVector<ObjectFifoCreateOp>>
+      byTile;
+  for (ObjectFifoCreateOp fifo :
+       core->getParentOfType<DeviceOp>().getOps<ObjectFifoCreateOp>()) {
+    if (!fifo.canTakeTurns())
+      continue;
+    Value mine =
+        coreDrains ? fifo.getConsumerTiles()[0] : fifo.getProducerTile();
+    Value other =
+        coreDrains ? fifo.getProducerTile() : fifo.getConsumerTiles()[0];
+    auto peer = dyn_cast_or_null<TileLike>(other.getDefiningOp());
+    if (mine != core.getTile() || !peer || !peer.isMemTile())
+      continue;
+    std::optional<int> col = peer.tryGetCol(), row = peer.tryGetRow();
+    if (col && row)
+      byTile[{nullptr, TileID{*col, *row}}].push_back(fifo);
+    else
+      byTile[{peer, std::nullopt}].push_back(fifo);
+  }
+  auto takeTurns = [&](ArrayRef<ObjectFifoCreateOp> fifos) {
+    SmallVector<StringAttr> names;
+    SmallVector<int64_t> depths;
+    for (ObjectFifoCreateOp fifo : fifos) {
+      names.push_back(fifo.getSymNameAttr());
+      depths.push_back(fifo.dmaDepth(coreDrains ? std::optional<unsigned>(0)
+                                                : std::nullopt));
+    }
+    CoreTurns turns;
+    std::string why;
+    if (failed(turns.read(core, names, coreDrains, why)))
+      plan.reason = why;
+    else if (!turns.keepsUp(depths))
+      plan.reason = "a channel serving them in turns stalls the core at their "
+                    "depths";
+    else
+      return true;
+    return false;
+  };
+  int64_t loose = 0;
+  for (auto &[peer, fifos] : byTile) {
+    if (fifos.size() < 2 || need - plan.spared <= budget || !takeTurns(fifos))
+      continue;
+    plan.spared += static_cast<int64_t>(fifos.size()) - 1;
+    if (!peer.second)
+      loose += static_cast<int64_t>(fifos.size()) - 1;
+  }
+  // The fifos to mem tiles with no position yet take turns across them where
+  // the core still needs channels, those mem tiles placed as one.
+  SmallVector<ObjectFifoCreateOp> unplaced;
+  SmallVector<Operation *> peers;
+  for (auto &[peer, fifos] : byTile)
+    if (!peer.second) {
+      llvm::append_range(unplaced, fifos);
+      peers.push_back(peer.first);
+    }
+  int64_t merged = static_cast<int64_t>(unplaced.size()) - 1;
+  if (colocate && peers.size() > 1 && need - plan.spared > budget &&
+      merged > loose && takeTurns(unplaced)) {
+    plan.spared += merged - loose;
+    plan.colocated.push_back(peers);
+  }
+  return plan;
+}

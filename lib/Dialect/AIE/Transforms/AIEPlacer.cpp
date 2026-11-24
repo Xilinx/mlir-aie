@@ -251,7 +251,7 @@ LogicalResult SequentialPlacer::place(DeviceOp device) {
     channelRequirements[tile].first += inOut.first;
     channelRequirements[tile].second += inOut.second;
   }
-  countTurns(device, objectFifos, channelRequirements);
+  countTurns(device, channelRequirements);
   buildStreamDemand(objectFifos);
   columnStreamsUsed.clear();
   columnIncomingFifos.clear();
@@ -1258,55 +1258,27 @@ SequentialPlacer::buildChannelRequirements(
 }
 
 void SequentialPlacer::countTurns(
-    DeviceOp device, ArrayRef<ObjectFifoCreateOp> objectFifos,
+    DeviceOp device,
     llvm::DenseMap<Operation *, std::pair<int, int>> &requirements) {
+  colocatedPeers.clear();
   for (CoreOp core : device.getOps<CoreOp>()) {
     auto tile = dyn_cast_or_null<LogicalTileOp>(core.getTile().getDefiningOp());
     if (!tile || !requirements.count(tile))
       continue;
     auto &[in, out] = requirements[tile];
+    auto [inBudget, outBudget] =
+        getDMACapacity(*targetModel, tile.getCanonicalTileID());
     for (bool coreDrains : {true, false}) {
       int &need = coreDrains ? in : out;
-      auto [inBudget, outBudget] =
-          getDMACapacity(*targetModel, tile.getCanonicalTileID());
       int budget = coreDrains ? inBudget : outBudget;
       if (need <= budget)
         continue;
-      // Peers with coordinates are one mem tile however many ops name it.
-      llvm::MapVector<std::pair<Operation *, std::optional<TileID>>,
-                      SmallVector<ObjectFifoCreateOp>>
-          byTile;
-      for (ObjectFifoCreateOp fifo : objectFifos) {
-        if (!fifo.canTakeTurns())
-          continue;
-        auto consumers = fifo.getConsumerTiles();
-        Value mine = coreDrains ? consumers[0] : fifo.getProducerTile();
-        Value other = coreDrains ? fifo.getProducerTile() : consumers[0];
-        auto peer = dyn_cast_or_null<TileLike>(other.getDefiningOp());
-        if (mine != tile.getResult() || !peer || !peer.isMemTile())
-          continue;
-        std::optional<int> col = peer.tryGetCol(), row = peer.tryGetRow();
-        if (col && row)
-          byTile[{nullptr, TileID{*col, *row}}].push_back(fifo);
-        else
-          byTile[{peer, std::nullopt}].push_back(fifo);
-      }
-      for (auto &[peer, fifos] : byTile) {
-        if (fifos.size() < 2 || need <= budget)
-          continue;
-        SmallVector<StringAttr> names;
-        SmallVector<int64_t> depths;
-        for (ObjectFifoCreateOp fifo : fifos) {
-          names.push_back(fifo.getSymNameAttr());
-          depths.push_back(fifo.dmaDepth(coreDrains ? std::optional<unsigned>(0)
-                                                    : std::nullopt));
-        }
-        CoreTurns turns;
-        std::string reason;
-        if (succeeded(turns.read(core, names, coreDrains, reason)) &&
-            turns.keepsUp(depths))
-          need -= static_cast<int>(fifos.size()) - 1;
-      }
+      CoreTurnPlan plan =
+          planCoreTurns(core, coreDrains, need, budget, mergeLogicalTiles);
+      need -= static_cast<int>(plan.spared);
+      for (ArrayRef<Operation *> peers : plan.colocated)
+        for (Operation *peer : peers)
+          llvm::append_range(colocatedPeers[peer], peers);
     }
   }
 }
@@ -2667,10 +2639,20 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
   auto [numInputChannels, numOutputChannels] =
       channelRequirements.lookup(logicalTile.getOperation());
 
-  auto maybeTile = findTileWithCapacity(targetCol, availability.nonCompTiles,
-                                        numInputChannels, numOutputChannels,
-                                        logicalTile.getTileType(), logicalTile,
-                                        /*withinBudgets=*/true);
+  // A mem tile whose fifos take turns with another's on a core's channel
+  // goes where that one went (countTurns).
+  std::optional<TileID> maybeTile;
+  for (Operation *partner : colocatedPeers.lookup(logicalTile))
+    if (auto at = result.find(partner);
+        !maybeTile && at != result.end() &&
+        hasAvailableChannels(at->second, numInputChannels, numOutputChannels,
+                             logicalTile))
+      maybeTile = at->second;
+  if (!maybeTile)
+    maybeTile = findTileWithCapacity(targetCol, availability.nonCompTiles,
+                                     numInputChannels, numOutputChannels,
+                                     logicalTile.getTileType(), logicalTile,
+                                     /*withinBudgets=*/true);
   if (!maybeTile)
     maybeTile = findTileWithCapacity(targetCol, availability.nonCompTiles,
                                      numInputChannels, numOutputChannels,

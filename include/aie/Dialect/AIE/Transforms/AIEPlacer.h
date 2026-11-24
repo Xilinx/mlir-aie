@@ -679,10 +679,14 @@ private:
   void recordShimEnds(TileID tile, mlir::Operation *logicalTile);
 
   // Counts once in `requirements` each group of fifos between a core and one
-  // mem tile that allocation's planTurnSharing will put on one channel.
+  // mem tile that allocation's planTurnSharing will put on one channel
+  // (planCoreTurns), and notes the mem tiles to place as one for it.
   void countTurns(
-      DeviceOp device, llvm::ArrayRef<ObjectFifoCreateOp> objectFifos,
+      DeviceOp device,
       llvm::DenseMap<mlir::Operation *, std::pair<int, int>> &requirements);
+  // Each mem tile's partners that countTurns placed with it.
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Operation *>>
+      colocatedPeers;
 
   // DMA channel direction selector.
   enum class DmaDir { In, Out };

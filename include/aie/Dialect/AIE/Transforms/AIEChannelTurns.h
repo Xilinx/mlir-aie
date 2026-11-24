@@ -89,6 +89,28 @@ private:
   bool idle = false;
 };
 
+/// The DMA channels a core spares by moving several objectFIFOs to or from one
+/// mem tile in turns on one channel (`planCoreTurns`).
+struct CoreTurnPlan {
+  int64_t spared = 0;
+  /// Mem tiles with no position yet whose fifos take turns with one another,
+  /// so each set has to be placed on one mem tile.
+  llvm::SmallVector<llvm::SmallVector<mlir::Operation *>> colocated;
+  /// Why some of the core's candidates took no turns, if any did not.
+  std::string reason;
+};
+
+/// How a core needing `need` DMA channels of one direction where its tile
+/// has `budget` spares some, as the sequential placer counts them: the
+/// fifos that can take turns (ObjectFifoCreateOp::canTakeTurns) between the
+/// core and each mem tile, two or more of them, take turns where the core's
+/// program reads a static order and one channel keeps up through their
+/// pools (CoreTurns::read, CoreTurns::keepsUp), until the core fits. Where
+/// that is not enough and `colocate` allows it, the fifos to mem tiles with
+/// no position yet take turns across them, those mem tiles placed as one.
+CoreTurnPlan planCoreTurns(CoreOp core, bool coreDrains, int64_t need,
+                           int64_t budget, bool colocate);
+
 } // namespace xilinx::AIE
 
 #endif // AIE_DIALECT_AIE_TRANSFORMS_AIECHANNELTURNS_H
