@@ -190,11 +190,15 @@ aieTargetModelGetNumBanks(AieTargetModel targetModel, int col, int row);
 /// Whether one DMA buffer descriptor of tile (col, row) on `device` holds the
 /// pattern, as aie-normalize-dma-bd-dims and the DMA lowerings take it.
 /// `sizes` and `strides` are four dimensions, outermost first, and `len` the
-/// descriptor's length, all in elements of `elementType`.
+/// descriptor's length, all in elements of `elementType`. With `iteration`,
+/// the descriptor's iteration may take the outermost dimension, as a
+/// runtime-sequence task's does; without it, as an objectfifo's walk, the
+/// pattern takes the tile's descriptor dimensions alone.
 MLIR_CAPI_EXPORTED bool aieDmaBdFits(uint32_t device, int col, int row,
                                      MlirType elementType, int64_t offset,
                                      const int64_t *sizes,
-                                     const int64_t *strides, int64_t len);
+                                     const int64_t *strides, int64_t len,
+                                     bool iteration);
 
 MLIR_CAPI_EXPORTED uint32_t aieTargetModelGetMaxChannelNumForAdjacentTile(
     AieTargetModel targetModel, int col, int row);

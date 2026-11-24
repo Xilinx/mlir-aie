@@ -193,7 +193,13 @@ class Device(Resolvable):
         return self._tm.get_dma_bd_iter_bits(col, row)
 
     def dma_bd_fits(
-        self, col: int, row: int, tap: TensorAccessPattern, dtype: type
+        self,
+        col: int,
+        row: int,
+        tap: TensorAccessPattern,
+        dtype: type,
+        *,
+        iteration: bool,
     ) -> bool:
         """Whether one DMA buffer descriptor of the tile at (`col`, `row`) holds `tap`.
 
@@ -204,16 +210,22 @@ class Device(Resolvable):
         length field. On a shim tile the tap is laid out as
         `shim_dma_single_bd_task` lays it out: coalesced, and a leading
         re-read kept in the iteration dimension. Elsewhere a tap of fewer
-        than four dimensions is padded in front with unit ones. The
-        descriptor's length is its three inner dimensions, and where that
-        is all of it, its unit dimensions go as `aie-normalize-dma-bd-dims`
-        drops them, which can move a large one into a wrap field.
+        than four dimensions is padded in front with unit ones. Where its
+        length is all of it, its unit dimensions go as
+        `aie-normalize-dma-bd-dims` drops them, which can move a large one
+        into a wrap field.
 
         Args:
             col: Column of the tile.
             row: Row of the tile.
             tap: The access pattern, in elements of `dtype`.
             dtype: The numpy element type the pattern moves.
+            iteration: Whether the descriptor's iteration may take the tap's
+                outermost dimension, as a runtime-sequence transfer's does,
+                its length the three inner ones. Without it, as an objectfifo
+                walks each object, the tap takes the tile's descriptor
+                dimensions alone (`AIETargetModel::getBDMaxDims`: three on a
+                core or shim tile, four on a memtile), its length all of them.
 
         Returns:
             bool: False for more than four dimensions (after coalescing, on a
@@ -248,7 +260,8 @@ class Device(Resolvable):
                 offset,
                 sizes,
                 strides,
-                math.prod(sizes[1:]),
+                math.prod(sizes[1:] if iteration else sizes),
+                iteration,
             )
 
     @property

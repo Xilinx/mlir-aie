@@ -106,7 +106,7 @@ def test_each_limit_fits_and_one_past_it_does_not(device, tile_type):
     col, row = tile_of(dev, tile_type)
     for name, sizes, strides, fits in limits(dev, col, row):
         tap = TensorAccessPattern((SPAN,), 0, sizes, strides)
-        assert dev.dma_bd_fits(col, row, tap, np.int32) is fits, name
+        assert dev.dma_bd_fits(col, row, tap, np.int32, iteration=True) is fits, name
         assert lowers(dev, col, row, sizes, strides) is fits, name
 
 
@@ -117,7 +117,7 @@ def test_a_linear_transfer_fits_past_the_wrap(device, tile_type):
     col, row = tile_of(dev, tile_type)
     wrap = (1 << dev.get_dma_bd_wrap_bits(col, row)) - 1
     tap = TensorAccessPattern((SPAN,), 0, [4 * wrap], [1])
-    assert dev.dma_bd_fits(col, row, tap, np.int32)
+    assert dev.dma_bd_fits(col, row, tap, np.int32, iteration=True)
     assert lowers(dev, col, row, [1, 1, 1, 4 * wrap], [0, 0, 0, 1])
 
 
@@ -133,11 +133,11 @@ def test_the_buffer_length_field_bounds_linear_and_nd_transfers(device, tile_typ
             ([1, words // 256, 2, 128], [0, 256, 128, 1]),
         ):
             tap = TensorAccessPattern((SPAN,), 0, sizes, strides)
-            fits = dev.dma_bd_fits(col, row, tap, np.int32)
+            fits = dev.dma_bd_fits(col, row, tap, np.int32, iteration=True)
             assert fits is lowers(dev, col, row, sizes, strides), (words, sizes)
     if tile_type is not AIETileType.ShimNOCTile:
         tap = TensorAccessPattern((SPAN,), 0, [1 << 17], [1])
-        assert not dev.dma_bd_fits(col, row, tap, np.int32)
+        assert not dev.dma_bd_fits(col, row, tap, np.int32, iteration=True)
 
 
 @pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
@@ -151,7 +151,7 @@ def test_a_contiguous_2d_transfer_is_linear_only_on_a_shim(device, tile_type):
     shim = tile_type is AIETileType.ShimNOCTile
     sizes, strides = [2, 1, 2, wrap + 1], [0, 0, wrap + 1, 1]
     tap = TensorAccessPattern((SPAN,), 0, [2, 2, wrap + 1], [0, wrap + 1, 1])
-    assert dev.dma_bd_fits(col, row, tap, np.int32) is shim
+    assert dev.dma_bd_fits(col, row, tap, np.int32, iteration=True) is shim
     assert lowers(dev, col, row, sizes, strides) is shim
 
 
@@ -164,7 +164,7 @@ def test_a_contiguous_2d_transfer_the_normalize_pass_flattens_fits(device, tile_
     col, row = tile_of(dev, tile_type)
     wrap = (1 << dev.get_dma_bd_wrap_bits(col, row)) - 1
     tap = TensorAccessPattern((SPAN,), 0, [2, wrap + 1], [wrap + 1, 1])
-    assert dev.dma_bd_fits(col, row, tap, np.int32)
+    assert dev.dma_bd_fits(col, row, tap, np.int32, iteration=True)
     assert lowers(dev, col, row, [1, 1, 2, wrap + 1], [0, 0, wrap + 1, 1])
 
 
@@ -176,7 +176,7 @@ def test_a_leading_re_read_stays_in_the_iteration_dimension(device):
     dev = device()
     col, row = tile_of(dev, AIETileType.ShimNOCTile)
     tap = TensorAccessPattern((16 * 512,), 0, [3, 16, 512], [0, 512, 1])
-    assert dev.dma_bd_fits(col, row, tap, np.int32)
+    assert dev.dma_bd_fits(col, row, tap, np.int32, iteration=True)
     assert lowers(dev, col, row, [3, 1, 16, 512], [0, 0, 512, 1])
 
 
@@ -190,37 +190,59 @@ def test_dropping_a_unit_dimension_can_move_one_into_a_wrap(device, tile_type):
     wrap = (1 << dev.get_dma_bd_wrap_bits(col, row)) - 1
     n = wrap + 977
     unit = TensorAccessPattern((SPAN,), 0, [1, n, 1, 512], [0, 1024, 0, 1])
-    assert not dev.dma_bd_fits(col, row, unit, np.int32)
+    assert not dev.dma_bd_fits(col, row, unit, np.int32, iteration=True)
     assert not lowers(dev, col, row, [1, n, 1, 512], [0, 1024, 0, 1])
 
 
 def test_offsets_and_element_sizes_are_whole_granules():
     dev = NPU2Col1()
     col, row = tile_of(dev, AIETileType.ShimNOCTile)
-    assert dev.dma_bd_fits(col, row, TensorAccessPattern((64,), 2, [32], [1]), bfloat16)
-    assert not dev.dma_bd_fits(
-        col, row, TensorAccessPattern((64,), 1, [32], [1]), bfloat16
-    )
-    assert not dev.dma_bd_fits(
-        col, row, TensorAccessPattern((64,), 0, [2, 3], [4, 1]), bfloat16
-    )
-    assert not dev.dma_bd_fits(
-        col, row, TensorAccessPattern((64,), 0, [2, 4], [3, 1]), bfloat16
-    )
+    for offset, sizes, strides, fits in (
+        (2, [32], [1], True),
+        (1, [32], [1], False),
+        (0, [2, 3], [4, 1], False),
+        (0, [2, 4], [3, 1], False),
+    ):
+        tap = TensorAccessPattern((64,), offset, sizes, strides)
+        assert dev.dma_bd_fits(col, row, tap, bfloat16, iteration=True) is fits
+
+
+# GEMM C's 32x32 tile, blocked 8x8 by the kernel, read out row-major.
+DEBLOCK = ([4, 8, 4, 8], [256, 8, 64, 1])
+DEBLOCK_3D = ([4, 32, 8], [8, 32, 1])
+
+
+@pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
+@pytest.mark.parametrize(
+    "tile_type", [AIETileType.MemTile, AIETileType.CoreTile], ids=lambda t: t.name
+)
+def test_an_objectfifo_walk_takes_the_tile_s_descriptor_dimensions_alone(
+    device, tile_type
+):
+    """GEMM C's four-dimensional de-block fits one descriptor where its iteration takes its outermost dimension, but as an objectfifo's walk only on a memtile, whose descriptors have four."""
+    dev = device()
+    col, row = tile_of(dev, tile_type)
+    memtile = tile_type is AIETileType.MemTile
+    for (sizes, strides), walked in ((DEBLOCK, memtile), (DEBLOCK_3D, True)):
+        tap = TensorAccessPattern((32, 32), 0, sizes, strides)
+        assert dev.dma_bd_fits(col, row, tap, bfloat16, iteration=True)
+        assert dev.dma_bd_fits(col, row, tap, bfloat16, iteration=False) is walked
 
 
 def test_a_pattern_of_five_dimensions_does_not_fit():
     dev = NPU2Col1()
     tap = TensorAccessPattern((SPAN,), 0, [2, 2, 2, 2, 4], [1000, 300, 70, 9, 1])
-    assert not dev.dma_bd_fits(0, 0, tap, np.int32)
+    assert not dev.dma_bd_fits(0, 0, tap, np.int32, iteration=True)
     # On a shim, five dimensions that coalesce to fewer fit, as a fill
     # coalesces them; elsewhere a descriptor takes them as written.
     contiguous = TensorAccessPattern((SPAN,), 0, [2, 2, 2, 2, 4], [64, 32, 16, 8, 1])
-    assert dev.dma_bd_fits(0, 0, contiguous, np.int32)
+    assert dev.dma_bd_fits(0, 0, contiguous, np.int32, iteration=True)
     col, row = tile_of(dev, AIETileType.MemTile)
-    assert not dev.dma_bd_fits(col, row, contiguous, np.int32)
+    assert not dev.dma_bd_fits(col, row, contiguous, np.int32, iteration=True)
 
 
 def test_coordinates_outside_the_device_raise():
     with pytest.raises(ValueError, match="out of range"):
-        NPU2Col1().dma_bd_fits(5, 0, TensorAccessPattern((64,), 0, [64], [1]), np.int32)
+        NPU2Col1().dma_bd_fits(
+            5, 0, TensorAccessPattern((64,), 0, [64], [1]), np.int32, iteration=True
+        )

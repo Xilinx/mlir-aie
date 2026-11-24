@@ -207,7 +207,7 @@ uint32_t aieTargetModelGetNumBanks(AieTargetModel targetModel, int col,
 
 bool aieDmaBdFits(uint32_t device, int col, int row, MlirType elementType,
                   int64_t offset, const int64_t *sizes, const int64_t *strides,
-                  int64_t len) {
+                  int64_t len, bool iteration) {
   Type elemType = unwrap(elementType);
   MLIRContext *ctx = elemType.getContext();
   ctx->getOrLoadDialect<xilinx::AIE::AIEDialect>();
@@ -243,6 +243,17 @@ bool aieDmaBdFits(uint32_t device, int col, int row, MlirType elementType,
                  tm.getDmaBdMaxLen(col, row);
     }
     dims = *normalized;
+  }
+  // An objectfifo's walk drops its leading unit dimensions and takes the rest
+  // in the tile's descriptor dimensions; only a runtime-sequence task hoists
+  // the outermost into the iteration.
+  if (!iteration) {
+    ArrayRef<xilinx::AIE::BDDimLayoutAttr> held = dims;
+    size_t most = tm.getBDMaxDims(col, row);
+    while (held.size() > most && held.front().getSize() == 1)
+      held = held.drop_front();
+    if (held.size() > most)
+      return false;
   }
   // Innermost first, the dimensions the descriptor lacks filled with units.
   xilinx::AIEX::NdDmaPattern pattern;
