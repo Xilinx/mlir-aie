@@ -366,9 +366,10 @@ struct TxnEncoder {
         foldDDRAddrOffset(foldDDRAddrOffset) {}
 
   void encode(Operation &o);
-  LogicalResult encodeConfig(DeviceOp configured, bool teardown,
+  LogicalResult encodeConfig(DeviceOp configured, DeviceOp after, bool teardown,
                              NpuConfigCache::Config &config);
-  void appendConfig(Operation *op, FlatSymbolRefAttr deviceRef, bool teardown);
+  void appendConfig(Operation *op, FlatSymbolRefAttr deviceRef,
+                    FlatSymbolRefAttr afterRef, bool teardown);
 
   DeviceOp device;
   const AIETargetModel &tm;
@@ -393,7 +394,8 @@ struct TxnEncoder {
 // Generates `configured`'s configuration ops, or with `teardown` its teardown
 // ops, as the expand-load-pdi pass would inline them, in a scratch device of
 // its own, and encodes them as a sequence's own ops are.
-LogicalResult TxnEncoder::encodeConfig(DeviceOp configured, bool teardown,
+LogicalResult TxnEncoder::encodeConfig(DeviceOp configured, DeviceOp after,
+                                       bool teardown,
                                        NpuConfigCache::Config &config) {
   MLIRContext *ctx = device.getContext();
   ctx->getOrLoadDialect<arith::ArithDialect>();
@@ -416,7 +418,10 @@ LogicalResult TxnEncoder::encodeConfig(DeviceOp configured, bool teardown,
   BlockwriteData payloads(holder, teardown ? "teardown_" : "loadpdi_");
   if (teardown
           ? failed(generateAndInsertTeardownOps(builder, configured, payloads))
-          : failed(generateAndInsertConfigOps(builder, configured, payloads)))
+          : failed(generateAndInsertConfigOps(
+                builder, configured, payloads, /*clElfDir=*/"",
+                AIEToConfigurationOutputType::Transaction,
+                /*skipCtrlPktOverlay=*/false, after)))
     return failure();
   // The locmap is kept whether or not this translation writes one: another
   // sharing the cache may.
@@ -429,14 +434,19 @@ LogicalResult TxnEncoder::encodeConfig(DeviceOp configured, bool teardown,
 }
 
 void TxnEncoder::appendConfig(Operation *op, FlatSymbolRefAttr deviceRef,
-                              bool teardown) {
+                              FlatSymbolRefAttr afterRef, bool teardown) {
   auto configured = dyn_cast_or_null<DeviceOp>(
       SymbolTable::lookupSymbolIn(device->getParentOp(), deviceRef));
+  auto after = afterRef
+                   ? dyn_cast_or_null<DeviceOp>(SymbolTable::lookupSymbolIn(
+                         device->getParentOp(), afterRef))
+                   : DeviceOp();
   const NpuConfigCache::Config *config =
       configured
-          ? configs.getOrEncode(configured, teardown,
+          ? configs.getOrEncode(configured, after, teardown,
                                 [&](NpuConfigCache::Config &c) {
-                                  return encodeConfig(configured, teardown, c);
+                                  return encodeConfig(configured, after,
+                                                      teardown, c);
                                 })
           : nullptr;
   if (!config) {
@@ -570,10 +580,12 @@ void TxnEncoder::encode(Operation &o) {
                      op->getName().getStringRef(), std::nullopt, op, tm);
       })
       .Case<NpuWriteConfigOp>([&](auto op) {
-        appendConfig(op, op.getDeviceRefAttr(), /*teardown=*/false);
+        appendConfig(op, op.getDeviceRefAttr(), op.getAfterAttr(),
+                     /*teardown=*/false);
       })
       .Case<NpuWriteTeardownOp>([&](auto op) {
-        appendConfig(op, op.getDeviceRefAttr(), /*teardown=*/true);
+        appendConfig(op, op.getDeviceRefAttr(), FlatSymbolRefAttr(),
+                     /*teardown=*/true);
       })
       .Default([&](Operation *op) {
         // Pure values (constants, the operands above) need no encoding;
@@ -590,10 +602,10 @@ void TxnEncoder::encode(Operation &o) {
 } // namespace
 
 const NpuConfigCache::Config *xilinx::AIE::NpuConfigCache::getOrEncode(
-    Operation *device, bool teardown,
+    Operation *device, Operation *after, bool teardown,
     llvm::function_ref<LogicalResult(Config &)> encode) {
   std::lock_guard<std::mutex> lock(mutex);
-  auto [it, inserted] = configs[teardown].try_emplace(device);
+  auto [it, inserted] = configs[teardown].try_emplace({device, after});
   if (inserted) {
     auto config = std::make_unique<Config>();
     if (succeeded(encode(*config)))

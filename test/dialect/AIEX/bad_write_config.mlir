@@ -122,3 +122,28 @@ module {
     }
   }
 }
+
+// -----
+
+// With `after`, the array holds that device's configuration, torn down just
+// before.
+module {
+  aie.device(npu2_1col) @empty {
+  }
+  aie.device(npu2_1col) @a {
+    %t = aie.tile(0, 2)
+  }
+  aie.device(npu2_1col) @b {
+    %t = aie.tile(0, 2)
+  }
+  aie.device(npu2_1col) @main {
+    aie.runtime_sequence() {
+      aiex.npu.load_pdi {device_ref = @empty}
+      aiex.npu.write_config @a
+      aiex.npu.write_teardown @a
+      // expected-error @+1 {{follows @b, but the write_teardown of @b does not come just before it}}
+      aiex.npu.write_config @a after @b
+      aiex.npu.write_teardown @a
+    }
+  }
+}

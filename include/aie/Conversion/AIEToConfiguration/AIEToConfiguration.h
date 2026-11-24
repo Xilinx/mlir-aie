@@ -42,13 +42,13 @@ convertTransactionBinaryToMLIR(mlir::MLIRContext *ctx,
 
 // Generate transaction binary and insert configuration operations at the
 // current insertion point, their blockwrite payloads in `blockwriteData`'s
-// device.
+// device. After `after`'s teardown, a core whose ELF is the one `after` ran
+// on its tile keeps its program memory (aiex.npu.write_config's `after`).
 mlir::LogicalResult generateAndInsertConfigOps(
     mlir::OpBuilder &builder, xilinx::AIE::DeviceOp device,
-    xilinx::AIEX::BlockwriteData &blockwriteData, llvm::StringRef clElfDir = "",
-    AIEToConfigurationOutputType outputType =
-        AIEToConfigurationOutputType::Transaction,
-    bool skipCtrlPktOverlay = false);
+    xilinx::AIEX::BlockwriteData &blockwriteData, llvm::StringRef clElfDir,
+    AIEToConfigurationOutputType outputType, bool skipCtrlPktOverlay,
+    xilinx::AIE::DeviceOp after);
 
 // Inserts, before each site in a runtime sequence, the configuration ops of
 // its device. They are generated once per device and sequence-holding device,

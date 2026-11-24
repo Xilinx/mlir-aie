@@ -2641,6 +2641,13 @@ LogicalResult AIEX::NpuWriteConfigOp::verify() {
   Operation *found = precedingReset(*this);
   if (!found)
     return emitOpError("must follow the load_pdi that resets the array");
+  // The teardown's own verifier finds its device.
+  auto teardown = dyn_cast<AIEX::NpuWriteTeardownOp>(found);
+  if (getAfterAttr() &&
+      (!teardown || teardown.getDeviceRefAttr() != getAfterAttr()))
+    return emitOpError("follows ")
+           << getAfterAttr() << ", but the write_teardown of " << getAfterAttr()
+           << " does not come just before it";
   auto reset = dyn_cast<AIEX::NpuLoadPdiOp>(found);
   if (!reset)
     return success();

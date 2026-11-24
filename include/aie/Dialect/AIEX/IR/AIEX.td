@@ -1395,14 +1395,22 @@ def AIE_NpuWriteConfigOp
     adds. A `write_teardown` may stand in for the reset, and a skipped reset is
     fine if every configuration since that PDI was loaded is torn down.
 
+    With `after`, it follows the `aiex.npu.write_teardown` of that device:
+    the array holds that configuration, torn down, whose core programs survive
+    a teardown. A core whose ELF is the same file contents on the same tile in
+    both keeps its program memory; the writes load only its data sections.
+
     Example:
     ```
       aiex.npu.load_pdi {device_ref = @empty_0}
       aiex.npu.write_config @dev
+      aiex.npu.write_teardown @dev
+      aiex.npu.write_config @next after @dev
     ```
   }];
-  let arguments = (ins FlatSymbolRefAttr:$device_ref);
-  let assemblyFormat = [{ $device_ref attr-dict }];
+  let arguments = (ins FlatSymbolRefAttr:$device_ref,
+                   OptionalAttr<FlatSymbolRefAttr>:$after);
+  let assemblyFormat = [{ $device_ref (`after` $after^)? attr-dict }];
   let hasVerifier = 1;
 }
 

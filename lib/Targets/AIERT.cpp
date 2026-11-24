@@ -12,6 +12,7 @@
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/Support/MemoryBuffer.h"
 
 extern "C" {
 #include "aie_codegen.h"
@@ -1072,7 +1073,8 @@ LogicalResult xilinx::AIE::AIERTControl::addCoreEnable(DeviceOp &targetOp) {
 
 LogicalResult xilinx::AIE::AIERTControl::addAieElf(uint8_t col, uint8_t row,
                                                    const StringRef elfPath,
-                                                   bool aieSim) {
+                                                   bool aieSim,
+                                                   bool keepProgram) {
   TRY_XAIE_API_LOGICAL_RESULT(XAie_CoreDisable, &aiert->devInst,
                               XAie_TileLoc(col, row));
   TRY_XAIE_API_LOGICAL_RESULT(XAie_DmaChannelResetAll, &aiert->devInst,
@@ -1081,9 +1083,15 @@ LogicalResult xilinx::AIE::AIERTControl::addAieElf(uint8_t col, uint8_t row,
 
   // loadSym: Load symbols from .map file. This argument is not used when
   // __AIESIM__ is not defined.
-  TRY_XAIE_API_LOGICAL_RESULT(XAie_LoadElf, &aiert->devInst,
-                              XAie_TileLoc(col, row), elfPath.str().c_str(),
-                              /*loadSym*/ aieSim);
+  if (keepProgram)
+    TRY_XAIE_API_LOGICAL_RESULT(XAie_LoadElfPartial, &aiert->devInst,
+                                XAie_TileLoc(col, row), elfPath.str().c_str(),
+                                XAIE_LOAD_ELF_BSS | XAIE_LOAD_ELF_DATA,
+                                /*loadSym*/ aieSim);
+  else
+    TRY_XAIE_API_LOGICAL_RESULT(XAie_LoadElf, &aiert->devInst,
+                                XAie_TileLoc(col, row), elfPath.str().c_str(),
+                                /*loadSym*/ aieSim);
 
   TRY_XAIE_API_LOGICAL_RESULT(XAie_DmaChannelResetAll, &aiert->devInst,
                               XAie_TileLoc(col, row),
@@ -1225,7 +1233,15 @@ LogicalResult xilinx::AIE::AIERTControl::resetPerfCounters(int col, int row) {
 
 LogicalResult xilinx::AIE::AIERTControl::addAieElfs(DeviceOp &targetOp,
                                                     const StringRef elfPath,
-                                                    bool aieSim) {
+                                                    bool aieSim,
+                                                    DeviceOp after) {
+  // Absolute, or relative to `elfPath`.
+  auto pathOf = [&](StringRef fileName) {
+    if (std::filesystem::path(fileName.str()).is_absolute())
+      return fileName.str();
+    auto ps = std::filesystem::path::preferred_separator;
+    return (llvm::Twine(elfPath) + std::string(1, ps) + fileName).str();
+  };
   for (auto tileOp : targetOp.getOps<TileOp>())
     if (tileOp.isShimNOCorPLTile()) {
       // Resets no needed with V2 kernel driver
@@ -1233,25 +1249,26 @@ LogicalResult xilinx::AIE::AIERTControl::addAieElfs(DeviceOp &targetOp,
       int col = tileOp.colIndex();
       int row = tileOp.rowIndex();
       if (auto coreOp = tileOp.getCoreOp()) {
-        std::string fileName;
-        if (auto fileAttr = coreOp.getElfFile()) {
-          fileName = fileAttr->str();
-        } else {
-          // Skip cores without elf_file (e.g., lightweight reset
-          // devices that only need DMA/lock reconfiguration).
+        // Skip cores without elf_file (e.g., lightweight reset devices that
+        // only need DMA/lock reconfiguration).
+        std::optional<StringRef> fileName = coreOp.getElfFile();
+        if (!fileName)
           continue;
+        std::string fullPath = pathOf(*fileName);
+        CoreOp previous;
+        if (after)
+          for (TileOp tile : after.getOps<TileOp>())
+            if (tile.colIndex() == col && tile.rowIndex() == row)
+              previous = tile.getCoreOp();
+        bool keepProgram = false;
+        if (std::optional<StringRef> previousName =
+                previous ? previous.getElfFile() : std::nullopt) {
+          auto mine = llvm::MemoryBuffer::getFile(fullPath);
+          auto theirs = llvm::MemoryBuffer::getFile(pathOf(*previousName));
+          keepProgram = mine && theirs &&
+                        (*mine)->getBuffer() == (*theirs)->getBuffer();
         }
-        // Check if fileName is already an absolute path.
-        // If so, use it directly. Otherwise, concatenate with elfPath.
-        std::string fullPath;
-        if (std::filesystem::path(fileName).is_absolute()) {
-          fullPath = fileName;
-        } else {
-          auto ps = std::filesystem::path::preferred_separator;
-          fullPath =
-              (llvm::Twine(elfPath) + std::string(1, ps) + fileName).str();
-        }
-        if (failed(addAieElf(col, row, fullPath, aieSim)))
+        if (failed(addAieElf(col, row, fullPath, aieSim, keepProgram)))
           return failure();
       }
     }

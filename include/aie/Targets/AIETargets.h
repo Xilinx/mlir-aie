@@ -84,15 +84,18 @@ public:
   };
 
   // `device`'s configuration, or with `teardown` its teardown, encoded by
-  // `encode` the first time it is asked for; nullptr if that failed.
+  // `encode` the first time it is asked for; nullptr if that failed. A
+  // configuration written `after` another device's teardown is its own entry.
   const Config *
-  getOrEncode(mlir::Operation *device, bool teardown,
+  getOrEncode(mlir::Operation *device, mlir::Operation *after, bool teardown,
               llvm::function_ref<mlir::LogicalResult(Config &)> encode);
 
 private:
   std::mutex mutex;
   // Indexed by whether the encoding is a teardown.
-  std::array<llvm::DenseMap<mlir::Operation *, std::unique_ptr<Config>>, 2>
+  std::array<llvm::DenseMap<std::pair<mlir::Operation *, mlir::Operation *>,
+                            std::unique_ptr<Config>>,
+             2>
       configs;
 };
 

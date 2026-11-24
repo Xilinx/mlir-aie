@@ -424,9 +424,10 @@ static LogicalResult generateTransactions(AIERTControl &ctl,
                                           DeviceOp &targetOp, bool aieSim,
                                           bool enableElfs, bool enableInit,
                                           bool enableCores,
-                                          bool skipCtrlPktOverlay = false) {
+                                          bool skipCtrlPktOverlay = false,
+                                          DeviceOp after = {}) {
   if (enableElfs && !targetOp.getOps<CoreOp>().empty() &&
-      failed(ctl.addAieElfs(targetOp, workDirPath, aieSim)))
+      failed(ctl.addAieElfs(targetOp, workDirPath, aieSim, after)))
     return failure();
   if (enableInit && failed(ctl.addInitConfig(targetOp, skipCtrlPktOverlay)))
     return failure();
@@ -811,7 +812,8 @@ insertRecordedTransaction(AIERTControl &ctl, OpBuilder &builder,
 LogicalResult xilinx::AIE::generateAndInsertConfigOps(
     OpBuilder &builder, xilinx::AIE::DeviceOp device,
     AIEX::BlockwriteData &blockwriteData, llvm::StringRef clElfDir,
-    AIE::AIEToConfigurationOutputType outputType, bool skipCtrlPktOverlay) {
+    AIE::AIEToConfigurationOutputType outputType, bool skipCtrlPktOverlay,
+    xilinx::AIE::DeviceOp after) {
   const AIETargetModel &targetModel =
       (const AIETargetModel &)device.getTargetModel();
 
@@ -830,7 +832,7 @@ LogicalResult xilinx::AIE::generateAndInsertConfigOps(
 
   bool generateElfs = true;
   if (failed(generateTransactions(ctl, clElfDir, device, aieSim, generateElfs,
-                                  true, true, skipCtrlPktOverlay)))
+                                  true, true, skipCtrlPktOverlay, after)))
     return failure();
 
   return insertRecordedTransaction(ctl, builder, outputType, blockwriteData,
@@ -1110,7 +1112,7 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
   bool ctrlPkt = outputType == AIE::AIEToConfigurationOutputType::ControlPacket;
   // Indexed by whether the site is a teardown.
   std::array<llvm::DenseMap<DeviceOp, AIEX::BlockwriteData>, 2> blockwriteData;
-  std::array<llvm::DenseMap<std::pair<Operation *, Operation *>,
+  std::array<llvm::DenseMap<std::tuple<Operation *, Operation *, Operation *>,
                             std::unique_ptr<Block>>,
              2>
       configs;
@@ -1124,7 +1126,13 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
     if (!device)
       return at->emitError("expected to be nested under an aie.device op");
     bool teardown = isa<AIEX::NpuWriteTeardownOp>(at);
-    std::unique_ptr<Block> &config = configs[teardown][{configured, device}];
+    DeviceOp after;
+    if (auto write = dyn_cast<AIEX::NpuWriteConfigOp>(at);
+        write && write.getAfterAttr())
+      after = dyn_cast_or_null<DeviceOp>(SymbolTable::lookupSymbolIn(
+          device->getParentOp(), write.getAfterAttr()));
+    std::unique_ptr<Block> &config =
+        configs[teardown][{configured, after, device}];
     if (!config) {
       AIEX::BlockwriteData &payloads =
           blockwriteData[teardown]
@@ -1138,7 +1146,7 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
                    : failed(generateAndInsertConfigOps(
                          configBuilder, configured, payloads,
                          /*clElfDir=*/"", outputType,
-                         /*skipCtrlPktOverlay=*/ctrlPkt)))
+                         /*skipCtrlPktOverlay=*/ctrlPkt, after)))
         return at->emitError(teardown ? "Failed to generate teardown operations"
                                       : "Failed to generate configuration "
                                         "operations");
@@ -1236,7 +1244,9 @@ convertAIEToConfiguration(AIE::DeviceOp device, StringRef clElfDir,
   // convert the parsed ops to MLIR
   AIEX::BlockwriteData blockwriteData(device, "config_blockwrite_data_");
   if (failed(generateAndInsertConfigOps(builder, device, blockwriteData,
-                                        clElfDir, outputType)))
+                                        clElfDir, outputType,
+                                        /*skipCtrlPktOverlay=*/false,
+                                        /*after=*/DeviceOp())))
     return failure();
 
   // If we chose the first aiex.configure as insertion point, erase it

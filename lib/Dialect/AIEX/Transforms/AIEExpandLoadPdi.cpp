@@ -159,7 +159,9 @@ static void setInsertionPointToSegmentEnd(OpBuilder &builder,
 }
 
 // Helper to transform a single load_pdi operation. Without `keepPreload` the
-// reset or overlay load is left out. With `teardown` the configuration's
+// reset or overlay load is left out, and `after` names the torn-down
+// configuration the array then holds, whose unchanged core programs stay
+// loaded (aiex.npu.write_config's `after`). With `teardown` the configuration's
 // teardown goes where it ends. A control packet configuration under teardown
 // goes in here, its writes from `configData` and its teardown's from
 // `teardownData`, in program order, since masked writes fold onto the control
@@ -167,7 +169,8 @@ static void setInsertionPointToSegmentEnd(OpBuilder &builder,
 // load_pdi is known (`ctrlPktReloads`), so a sequence's loads share them.
 static LogicalResult transformLoadPdi(
     NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned index,
-    AIEX::ExpandMode defaultMode, bool keepPreload, bool teardown,
+    AIEX::ExpandMode defaultMode, bool keepPreload, AIE::DeviceOp after,
+    bool teardown,
     AIEX::BlockwriteData *configData, AIEX::BlockwriteData *teardownData,
     SmallVectorImpl<CtrlPktReload> &ctrlPktReloads, OverlayCopies &copies) {
   OpBuilder builder(loadPdiOp);
@@ -227,7 +230,9 @@ static LogicalResult transformLoadPdi(
   Operation *beforeConfig = loadPdiOp->getPrevNode();
 
   if (!ctrlPkt) {
-    NpuWriteConfigOp::create(builder, loadPdiOp.getLoc(), deviceRefAttr);
+    NpuWriteConfigOp::create(
+        builder, loadPdiOp.getLoc(), deviceRefAttr,
+        after ? FlatSymbolRefAttr::get(after.getSymNameAttr()) : nullptr);
     if (teardown) {
       setInsertionPointToSegmentEnd(builder, loadPdiOp);
       NpuWriteTeardownOp::create(builder, loadPdiOp.getLoc(), deviceRefAttr);
@@ -244,7 +249,7 @@ static LogicalResult transformLoadPdi(
   auto outputType = AIEToConfigurationOutputType::ControlPacket;
   if (failed(xilinx::AIE::generateAndInsertConfigOps(
           builder, referencedDevice, *configData, /*clElfDir=*/"", outputType,
-          /*skipCtrlPktOverlay=*/true))) {
+          /*skipCtrlPktOverlay=*/true, after))) {
     loadPdiOp.emitError("Failed to generate configuration operations");
     return failure();
   }
@@ -424,6 +429,10 @@ struct AIEExpandLoadPdiPass
     // A load gets a reset or overlay preload unless a teardown of the same kind
     // left the array ready for it.
     SmallVector<bool> keepPreloads;
+    // Without its preload, a load follows the torn-down configuration of its
+    // sequence's load before it, if the sequence has one.
+    SmallVector<AIE::DeviceOp> afters;
+    llvm::DenseMap<Operation *, AIE::DeviceOp> lastConfigured;
     llvm::DenseMap<Operation *, std::optional<ArrayState>> arrayState;
     for (NpuLoadPdiOp loadPdiOp : loadPdiOps) {
       auto seq = loadPdiOp->getParentOfType<AIE::RuntimeSequenceOp>();
@@ -441,6 +450,9 @@ struct AIEExpandLoadPdiPass
                                    ? dev.getOverlayAttr()
                                    : FlatSymbolRefAttr{}};
       keepPreloads.push_back(!clTeardown || state != next);
+      AIE::DeviceOp &last = lastConfigured[seq];
+      afters.push_back(keepPreloads.back() ? AIE::DeviceOp() : last);
+      last = mode == AIEX::ExpandMode::none ? AIE::DeviceOp() : dev;
       state = next;
     }
 
@@ -463,8 +475,8 @@ struct AIEExpandLoadPdiPass
                         .first->second;
       }
       if (failed(transformLoadPdi(loadPdiOp, module, idx, defaultMode,
-                                  keepPreload, clTeardown, config, teardown,
-                                  ctrlPktReloads, copies))) {
+                                  keepPreload, afters[idx], clTeardown, config,
+                                  teardown, ctrlPktReloads, copies))) {
         signalPassFailure();
         return;
       }
