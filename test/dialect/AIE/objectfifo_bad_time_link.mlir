@@ -109,3 +109,20 @@ module {
     aie.objectfifo.link [@x, @y] -> [@out] ([] []) {mode = #aie.link_mode<time>}
   }
 }
+
+// -----
+
+// A dispatch's outputs take turns through one draining end, which walks one
+// layout for all of them.
+module {
+  aie.device(npu2) {
+    %s0 = aie.tile(0, 0)
+    %s1 = aie.tile(1, 0)
+    %m = aie.tile(0, 1)
+    aie.objectfifo @in(%s0, {%m}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @to_a(%m dimensionsToStream [<size = 4, stride = 1>, <size = 4, stride = 4>], {%s0}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @to_b(%m, {%s1}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    // expected-error@+1 {{a dispatch's outputs take turns through one draining end, which walks one layout, but 'to_b' streams with other dimensionsToStream}}
+    aie.objectfifo.link [@in] -> [@to_a, @to_b] ([] []) {mode = #aie.link_mode<time>}
+  }
+}

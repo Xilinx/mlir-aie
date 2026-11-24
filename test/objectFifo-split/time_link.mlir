@@ -55,3 +55,20 @@ module @merge {
     aie.objectfifo.link [@from_a, @from_b] -> [@out] ([] []) {mode = #aie.link_mode<time>}
   }
 }
+
+// -----
+
+// A dispatch's outputs stream in one layout, which its draining end walks.
+// CHECK-LABEL: module @dispatch_layout
+// CHECK:       aie.objectfifo.dma_endpoint @in__dispatch__dma(%{{.*}}) drains @in__cons__pool {dimensions = #aie<bd_dim_layout_array_array{{\[\[}}<size = 4, stride = 1>, <size = 4, stride = 4>{{\]\]}}>, dispatch = [@to_a__cons__dma, @to_b__cons__dma]
+module @dispatch_layout {
+  aie.device(npu2) {
+    %s0 = aie.tile(0, 0)
+    %s1 = aie.tile(1, 0)
+    %m = aie.tile(0, 1)
+    aie.objectfifo @in(%s0, {%m}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @to_a(%m dimensionsToStream [<size = 4, stride = 1>, <size = 4, stride = 4>], {%s0}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @to_b(%m dimensionsToStream [<size = 4, stride = 1>, <size = 4, stride = 4>], {%s1}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo.link [@in] -> [@to_a, @to_b] ([] []) {mode = #aie.link_mode<time>}
+  }
+}

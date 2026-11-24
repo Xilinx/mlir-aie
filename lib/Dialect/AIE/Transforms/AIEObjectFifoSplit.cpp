@@ -119,7 +119,10 @@ struct AIEObjectFifoSplitPass
                                             ObjectFifoRole role,
                                             ObjectFifoCreateOp from,
                                             BDDimLayoutArrayAttr dims,
-                                            std::optional<int> channelIndex) {
+                                            std::optional<int> channelIndex,
+                                            ObjectFifoCreateOp padFrom = {}) {
+    if (!padFrom)
+      padFrom = from;
     // Both ends of the fifo carry `depth * repeat_count * iter_count` objects.
     // The draining end spends `repeat_count` on descriptors, replaying each
     // object in one pass of its chain; the filling end spends it on passes.
@@ -139,10 +142,11 @@ struct AIEObjectFifoSplitPass
     }
 
     BDPadLayoutArrayArrayAttr padding;
-    std::optional<ArrayRef<BDPadLayoutAttr>> padDims = from.getPadDimensions();
+    std::optional<ArrayRef<BDPadLayoutAttr>> padDims =
+        padFrom.getPadDimensions();
     if (role == ObjectFifoRole::Drain && padDims && !padDims->empty()) {
-      SmallVector<BDPadLayoutArrayAttr> perSegment(ref.segments.size(),
-                                                   from.getPadDimensionsAttr());
+      SmallVector<BDPadLayoutArrayAttr> perSegment(
+          ref.segments.size(), padFrom.getPadDimensionsAttr());
       padding =
           BDPadLayoutArrayArrayAttr::get(builder.getContext(), perSegment);
     }
@@ -154,8 +158,9 @@ struct AIEObjectFifoSplitPass
         segments,
         channelIndex ? builder.getI32IntegerAttr(*channelIndex) : IntegerAttr(),
         dimensions, padding,
-        from.getPadValue() ? builder.getI32IntegerAttr(from.getPadValue())
-                           : IntegerAttr(),
+        padFrom.getPadValue()
+            ? builder.getI32IntegerAttr(padFrom.getPadValue())
+            : IntegerAttr(),
         iterCount ? builder.getI32IntegerAttr(*iterCount) : IntegerAttr(),
         /*packet=*/PacketInfoAttr(),
         builder.getStringAttr(from.name().getValue()), /*dispatch=*/ArrayAttr(),
@@ -582,6 +587,10 @@ AIEObjectFifoSplitPass::timeLinkEndpointFor(ObjectFifoLinkOp link, PoolRef ref,
   if (!endpoint) {
     ObjectFifoCreateOp owner = link.isMerge() ? link.getOutputObjectFifos()[0]
                                               : link.getInputObjectFifos()[0];
+    // A dispatch's outputs stream in one layout (ObjectFifoLinkOp::verify),
+    // which its draining end walks.
+    ObjectFifoCreateOp layout =
+        link.isMerge() ? owner : link.getOutputObjectFifos()[0];
     endpoint = createDmaEndpoint(
         linkLocation(link),
         (owner.name().getValue() +
@@ -589,7 +598,9 @@ AIEObjectFifoSplitPass::timeLinkEndpointFor(ObjectFifoLinkOp link, PoolRef ref,
             .str(),
         ref.pool.getTile(), ref,
         link.isMerge() ? ObjectFifoRole::Fill : ObjectFifoRole::Drain, owner,
-        BDDimLayoutArrayAttr(), channel);
+        link.isMerge() ? BDDimLayoutArrayAttr()
+                       : layout.getDimensionsToStreamAttr(),
+        channel, layout);
   }
   return endpoint;
 }

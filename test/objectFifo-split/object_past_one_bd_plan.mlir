@@ -11,9 +11,9 @@
 // a core tile) moves as a chain of BDs wherever the split's endpoint chains
 // it, and the plan the placers take from plannedDmaEnd counts the same chain:
 // on an end with no link, on a link carrying a packet header, and on both
-// sides of a repeating link, a merge and a dispatch. A merge's fill and a
-// dispatch's drain are one end made from the link's first output or input,
-// with no dimensions, so its plan is that end's.
+// sides of a repeating link, a merge and a dispatch. A merge's fill is one
+// end made from the link's first output, with no dimensions, so its plan is
+// that end's.
 
 // A mem tile producer with no link: two objects, each two BDs, so its pool is
 // not walked whole.
@@ -139,21 +139,5 @@ module @merge_dims {
     aie.objectfifo @b(%shim1, {%mem}, 1 : i32) : !aie.objectfifo<memref<262144xbf16>>
     aie.objectfifo @ab(%mem, {%shim0}, 1 : i32) : !aie.objectfifo<memref<262144xbf16>>
     aie.objectfifo.link [@a, @b] -> [@ab]([] []) {mode = #aie.link_mode<time>}
-  }
-}
-
-// -----
-
-// CHECK-LABEL: module @dispatch_dims
-// CHECK: aie.objectfifo.dma_endpoint @in__dispatch__dma(%{{.*}}) drains @in__cons__pool
-module @dispatch_dims {
-  aie.device(npu2) {
-    %shim0 = aie.tile(0, 0)
-    %shim1 = aie.tile(1, 0)
-    %mem = aie.tile(0, 1)
-    aie.objectfifo @in(%shim0, {%mem}, 1 : i32) : !aie.objectfifo<memref<262144xbf16>>
-    aie.objectfifo @x(%mem dimensionsToStream [<size = 2, stride = 131072>, <size = 131072, stride = 1>], {%shim0}, 1 : i32) : !aie.objectfifo<memref<262144xbf16>>
-    aie.objectfifo @y(%mem, {%shim1}, 1 : i32) : !aie.objectfifo<memref<262144xbf16>>
-    aie.objectfifo.link [@in] -> [@x, @y]([] []) {mode = #aie.link_mode<time>}
   }
 }

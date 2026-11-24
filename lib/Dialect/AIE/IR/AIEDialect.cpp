@@ -2610,13 +2610,17 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
                llvm::is_contained(merge.getInputObjectFifos(), *this);
       });
   // A merge's fill and a dispatch's drain are one end the split makes from
-  // the link's first output or input, with no dimensions.
+  // the link's first output or input; the merge's walks no dimensions, the
+  // dispatch's its outputs' one layout.
   bool shared = link && (drains ? link.isDispatch() : link.isMerge());
   ObjectFifoCreateOp maker = !shared ? *this
                              : drains ? link.getInputObjectFifos().front()
                                       : link.getOutputObjectFifos().front();
-  bool laysOut = !shared && (drains ? !getDimensionsToStream().empty()
-                                    : from && !from.getValue().empty());
+  bool laysOut = drains ? !(shared ? link.getOutputObjectFifos().front()
+                                   : *this)
+                               .getDimensionsToStream()
+                               .empty()
+                        : !shared && from && !from.getValue().empty();
   bool chains =
       device.getTargetModel().hasProperty(AIETargetModel::UsesSemaphoreLocks) &&
       ordered(maker, drains) && !(drains && mergeInput) && !laysOut &&
@@ -2960,6 +2964,19 @@ LogicalResult ObjectFifoLinkOp::verify() {
                              "but '")
                  << out.name().getValue() << "' has "
                  << out.getConsumerTiles().size();
+      ObjectFifoCreateOp first = outs.front();
+      for (ObjectFifoCreateOp out : outs)
+        if (out.getDimensionsToStream() != first.getDimensionsToStream() ||
+            out.getPadDimensions().value_or(ArrayRef<BDPadLayoutAttr>()) !=
+                first.getPadDimensions().value_or(
+                    ArrayRef<BDPadLayoutAttr>()) ||
+            out.getPadValue() != first.getPadValue())
+          return emitOpError("a dispatch's outputs take turns through one "
+                             "draining end, which walks one layout, but '")
+                 << out.name().getValue()
+                 << "' streams with other dimensionsToStream, padDimensions "
+                    "or padValue than '"
+                 << first.name().getValue() << "'";
     }
     if (isMerge()) {
       PacketInfoAttr pinned;
