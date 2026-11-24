@@ -1404,10 +1404,8 @@ LogicalResult ObjectFifoCoreEndpointOp::verify() {
   if (int64_t parts = getNumParts(); parts != 1) {
     auto [offset, size] = getExtent();
     MemRefType elemType = pool.getElemType();
-    if (parts < 1 || getCorePushAttr())
-      return emitOpError("takes `parts` only with no core_push, and at least "
-                         "one: parts = ")
-             << parts;
+    if (parts < 1)
+      return emitOpError("takes at least one part: parts = ") << parts;
     if (elemType.getRank() != 1 || !elemType.getLayout().isIdentity() ||
         elemType.getElementTypeBitWidth() % CHAR_BIT || size % parts)
       return emitOpError(drains() ? "drains" : "fills")

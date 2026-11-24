@@ -3359,7 +3359,9 @@ def AIE_ObjectFifoCoreEndpointOp
     holds already takes nothing), and its release of the last piece releases
     its consume lock, so the locks count whole objects however many pieces
     fill one; the core reaches each piece through a `memref.view` at its byte
-    offset. A draining endpoint with `parts` is the mirror: the consumer of an
+    offset. With `core_push`, the release of an object's last piece pushes its
+    descriptors, as a whole object's release does. A draining endpoint with
+    `parts` is the mirror: the consumer of an
     asymmetric fifo taking a `parts`th of the producer's objects at once reads
     each object in pieces, its first piece's acquire taking the consume lock
     and its last piece's release releasing the produce lock.

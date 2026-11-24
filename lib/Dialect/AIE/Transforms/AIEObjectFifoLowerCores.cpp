@@ -209,9 +209,12 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
   /// Push the descriptor of each object this release frees, for a pool
   /// whose sending channel the core drives. Nothing else starts those
   /// descriptors, so an object the core does not push is never sent.
+  /// With `when`, the pushes happen only where it holds, and the slot moves
+  /// on only then, its update kept outside the branch so mem2reg promotes it.
   void emitSendPushes(PatternRewriter &rewriter, Location loc, CoreOp core,
                       ObjectFifoCoreEndpointOp endpoint, ObjectFifoPoolOp pool,
-                      int size, bool assumeQueueSpace) const {
+                      int size, bool assumeQueueSpace,
+                      Value when = Value()) const {
     ObjectFifoCorePushAttr push = endpoint.getCorePushAttr();
     if (!push || endpoint.drains())
       return;
@@ -244,23 +247,33 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
     Value current =
         memref::LoadOp::create(rewriter, loc, slot.getResult(), ValueRange{});
     Value depthValue = arith::ConstantIndexOp::create(rewriter, loc, depth);
-    // Each buffer's tags, one a sending segment, pushed in turn.
-    size_t each = tags.size() / depth;
-    for (int step = 0; step < size; ++step) {
-      Value offset = arith::ConstantIndexOp::create(rewriter, loc, step);
-      Value raw = arith::AddIOp::create(rewriter, loc, current, offset);
-      Value which = arith::RemUIOp::create(rewriter, loc, raw, depthValue);
-      for (size_t sender = 0; sender < each; ++sender) {
-        SmallVector<int32_t> ofSender;
-        for (int buffer = 0; buffer < depth; ++buffer)
-          ofSender.push_back(tags[buffer * each + sender]);
-        emitPushSwitch(rewriter, loc, which, ofSender, channel,
-                       pool.getRepeatCount().value_or(1) - 1, waitForRoom);
+    {
+      OpBuilder::InsertionGuard guard(rewriter);
+      if (when) {
+        auto pushing =
+            scf::IfOp::create(rewriter, loc, when, /*withElseRegion=*/false);
+        rewriter.setInsertionPointToStart(&pushing.getThenRegion().front());
+      }
+      // Each buffer's tags, one a sending segment, pushed in turn.
+      size_t each = tags.size() / depth;
+      for (int step = 0; step < size; ++step) {
+        Value offset = arith::ConstantIndexOp::create(rewriter, loc, step);
+        Value raw = arith::AddIOp::create(rewriter, loc, current, offset);
+        Value which = arith::RemUIOp::create(rewriter, loc, raw, depthValue);
+        for (size_t sender = 0; sender < each; ++sender) {
+          SmallVector<int32_t> ofSender;
+          for (int buffer = 0; buffer < depth; ++buffer)
+            ofSender.push_back(tags[buffer * each + sender]);
+          emitPushSwitch(rewriter, loc, which, ofSender, channel,
+                         pool.getRepeatCount().value_or(1) - 1, waitForRoom);
+        }
       }
     }
     Value taken = arith::ConstantIndexOp::create(rewriter, loc, size);
     Value raw = arith::AddIOp::create(rewriter, loc, current, taken);
     Value next = arith::RemUIOp::create(rewriter, loc, raw, depthValue);
+    if (when)
+      next = arith::SelectOp::create(rewriter, loc, when, next, current);
     memref::StoreOp::create(rewriter, loc, next, slot.getResult(),
                             ValueRange{});
   }
@@ -270,6 +283,7 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
   /// release does, and moves the rotation on.
   LogicalResult releasePiece(ObjectFifoReleaseOp releaseOp,
                              ObjectFifoCoreEndpointOp endpoint,
+                             ObjectFifoPoolOp pool, CoreOp core,
                              std::pair<Operation *, Operation *> key,
                              int64_t parts, PatternRewriter &rewriter) const {
     Location loc = releaseOp.getLoc();
@@ -312,6 +326,8 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
         emitRotateObjects(rewriter, loc, slots->second, 1);
       }
     }
+    emitSendPushes(rewriter, loc, core, endpoint, pool, 1,
+                   releaseOp.getAssumeQueueSpace(), last);
     Value wrapped = arith::SelectOp::create(rewriter, loc, last, zero, next);
     memref::StoreOp::create(rewriter, loc, wrapped, part.getResult(),
                             ValueRange{});
@@ -367,7 +383,8 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
     Location loc = releaseOp.getLoc();
 
     if (int64_t parts = endpoint.getNumParts(); parts > 1) {
-      return releasePiece(releaseOp, endpoint, key, parts, rewriter);
+      return releasePiece(releaseOp, endpoint, pool, core, key, parts,
+                          rewriter);
     }
 
     if (!ctx.usesSemaphoreLocks) {

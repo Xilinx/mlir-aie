@@ -37,16 +37,16 @@ module @two_pieces_at_once {
 
 // -----
 
-// A filler in pieces pushes no descriptors.
+// An endpoint takes at least one part.
 
-module @pushed_pieces {
+module @no_parts {
   aie.device(npu2_1col) {
     %t = aie.tile(0, 2)
     aie.objectfifo.pool @p(%t) {depth = 2 : i32} : memref<8xi32> {
       aie.objectfifo.segment @s {offset = 0 : i32, size = 8 : i32}
     }
-    // expected-error@+1 {{takes `parts` only with no core_push}}
-    aie.objectfifo.core_endpoint @w(%t) fills @p {parts = 4 : i64, core_push = #aie.core_push<channel = 0, bd_tags = [0, 1]>}
+    // expected-error@+1 {{takes at least one part: parts = 0}}
+    aie.objectfifo.core_endpoint @w(%t) fills @p {parts = 0 : i64}
   }
 }
 
