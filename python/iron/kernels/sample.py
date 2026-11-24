@@ -41,6 +41,7 @@ from itertools import accumulate
 import numpy as np
 from aie.iron.kernel import ExternalFunction
 from aie.utils.compile.jit.markers import In, InOut, Out
+from aie.utils.compile.jit.operator import Unresolvable
 from ml_dtypes import bfloat16
 
 from ._common import (
@@ -105,14 +106,14 @@ def _non_negative(owner: str, **values) -> None:
 def _check_slice(owner: str, slice_size: int, k_max: int) -> None:
     _positive(owner, slice_size=slice_size, k_max=k_max)
     if slice_size < k_max:
-        raise ValueError(f"{owner}: a slice must hold at least k_max logits")
+        raise Unresolvable(f"{owner}: a slice must hold at least k_max logits")
     if k_max > K_MAX_LIMIT:
-        raise ValueError(
+        raise Unresolvable(
             f"{owner}: k_max {k_max} is above {K_MAX_LIMIT}, the largest "
             "verified on hardware"
         )
     if slice_size >= 1 << 24:
-        raise ValueError(f"{owner}: slice_size must be below 2**24")
+        raise Unresolvable(f"{owner}: slice_size must be below 2**24")
 
 
 def select_row_words(max_ranges: int = 0, probability_rule: bool = False) -> int:
@@ -224,14 +225,14 @@ def sample_select(
     _non_negative("sample_select", base=base, max_ranges=max_ranges)
     valid = slice_size if valid is None else valid
     if not k_max <= valid <= slice_size:
-        raise ValueError(
+        raise Unresolvable(
             f"sample_select: valid ({valid}) must be from k_max ({k_max}) to "
             f"slice_size ({slice_size})"
         )
     if slice_size % chunk:
-        raise ValueError("sample_select: chunk must divide slice_size")
+        raise Unresolvable("sample_select: chunk must divide slice_size")
     if chunk % 2:
-        raise ValueError("sample_select: chunk must be even (4-byte DMA)")
+        raise Unresolvable("sample_select: chunk must be even (4-byte DMA)")
     row_words = select_row_words(max_ranges, probability_rule)
     summary_shape = (summary_words(slice_size, k_max),)
     arg_types = [
@@ -322,24 +323,25 @@ def sample_combine(
         The kernel.
 
     Raises:
-        ValueError: When a size is out of range, or ``probability_rule`` is
+        Unresolvable: When a size is out of range, or ``probability_rule`` is
             given with a ``last_slice``.
+        ValueError: When a count is not a positive integer.
     """
     last = slice_size if last_slice is None else last_slice
     _check_slice("sample_combine", slice_size, k_max)
     _positive("sample_combine", columns=columns, last_slice=last)
     # A tie's index in its column must stay below SAMPLE_SLICE, its sentinel.
     if not k_max <= last <= slice_size:
-        raise ValueError(
+        raise Unresolvable(
             "sample_combine: last_slice must hold k_max to slice_size logits"
         )
     if columns * slice_size >= 1 << 31:
-        raise ValueError("sample_combine: a token must fit int32")
+        raise Unresolvable("sample_combine: a token must fit int32")
     if probability_rule:
         # The core strides by a whole column, so the last's restricted
         # summary must sit where a full column's would.
         if last != slice_size:
-            raise ValueError("sample_combine: probability_rule needs equal slices")
+            raise Unresolvable("sample_combine: probability_rule needs equal slices")
         summaries_shape = (columns * rule_column_words(slice_size, k_max),)
     else:
         summaries_shape = (

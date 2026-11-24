@@ -200,7 +200,7 @@ class Operator:
         """Check the parameters on their own; raise ``ValueError``. Runs at construction."""
 
     def compatible(self) -> None:
-        """Check the parameters against the resolved tunables; raise ``ValueError``.
+        """Check the parameters against the resolved tunables; raise ``Unresolvable``.
 
         Runs on the copy ``resolved`` returns.
         """

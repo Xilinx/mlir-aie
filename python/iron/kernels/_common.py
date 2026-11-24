@@ -21,6 +21,7 @@ from aie.helpers.taplib import TensorAccessPattern
 from aie.iron.kernel import ExternalFunction
 from aie.utils import get_current_device
 from aie.utils.compile.jit.markers import In, InOut, Out
+from aie.utils.compile.jit.operator import Unresolvable
 from aie.utils.compile.utils import AIE_API_PREFIX_FLAGS, resolve_target_arch
 from aie.utils.verify import Tolerance
 
@@ -607,9 +608,9 @@ def _conv_act_dtype_info(
 def _require_fixed_tile_size(
     factory_name: str, tile_size: int, expected: int = 1024
 ) -> None:
-    """Raise ValueError when ``tile_size`` does not match a hard-coded C++ loop bound."""
+    """Raise Unresolvable when ``tile_size`` does not match a hard-coded C++ loop bound."""
     if tile_size != expected:
-        raise ValueError(
+        raise Unresolvable(
             f"{factory_name}() tile_size must be {expected} to match the "
             f"hard-coded C++ loop bound, got {tile_size}."
         )
@@ -626,7 +627,7 @@ def _require_vector_alignment(
     if elems <= 0:
         raise ValueError(f"{factory_name}() {param} must be positive, got {elems}.")
     if elems % per_iter:
-        raise ValueError(
+        raise Unresolvable(
             f"{factory_name}() {param}={elems} is not a multiple of the "
             f"kernel's {per_iter}-element vector step; the tail iteration "
             f"would run past the tile."
