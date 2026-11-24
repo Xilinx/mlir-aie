@@ -190,7 +190,9 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 asymmetric transfer granularity. When set, the producer sends obj_type-sized
                 transfers and the consumer receives consumer_obj_type-sized transfers.
                 Either element count must be an integer multiple of the other.
-                Defaults to None.
+                Where the ends share memory and the consumer takes several of the
+                producer's objects, the producer fills each of the consumer's in
+                place, one piece per acquire and release. Defaults to None.
             release_strategy (str | None, optional): What a release on the producer
                 handle starts. ``"cycle_buffers"``, the default, leaves the sending
                 DMA to walk the pool's buffers on its own. ``"push_queue"`` has the

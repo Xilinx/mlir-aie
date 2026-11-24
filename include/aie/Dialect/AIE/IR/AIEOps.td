@@ -2952,8 +2952,17 @@ def AIE_ObjectFifoCreateOp
     /// keeps what its largest acquire needs plus one, and an out-of-order
     /// fifo's at least its depth, a depth given per end included.
     int dmaDepth(std::optional<unsigned> consumer);
-    /// Objects in the one pool of a fifo whose ends share a memory module.
+    /// Objects in the one pool of a fifo whose ends share a memory module; a
+    /// producer filling in pieces (`fillParts`) counts its own in the
+    /// consumer's.
     int sharedDepth();
+    /// The producer's objects in each of the consumer's, where the consumer
+    /// takes a whole number above one of them (`consumerElemType`), both
+    /// plain rank-1 memrefs of one element type, the fifo repeating,
+    /// reshaping and initializing nothing and having one consumer: such a
+    /// producer may fill each consumer object in place, a run at a time
+    /// (`aie.objectfifo.core_endpoint`'s `parts`). 1 otherwise.
+    int64_t fillParts();
     /// The DMA end the fifo gets on its producer's tile (`consumer` empty) or
     /// consumer `consumer`'s, unless that end takes no BD ids of the tile's:
     /// a shim's, a stream port's, or a merge's or dispatch's but the one end
@@ -3334,6 +3343,16 @@ def AIE_ObjectFifoCoreEndpointOp
     `memref.subview` of the run its segments span, so a core can take one side
     of a join or distribute.
 
+    A filling endpoint with `parts` fills each object of its run in that many
+    equal pieces, one of its own objects at a time and in order: the producer
+    of an asymmetric fifo whose consumer takes `parts` of its objects at once
+    (`consumerElemType`), its two ends sharing the pool in place. Its acquire
+    of an object's first piece takes the object's produce lock (a piece it
+    holds already takes nothing), and its release of the last piece releases
+    its consume lock, so the locks count whole objects however many pieces
+    fill one; the core reaches each piece through a `memref.view` at its byte
+    offset.
+
     Example:
     ```
       aie.objectfifo.core_endpoint @reader(%tile) drains @pool
@@ -3343,7 +3362,8 @@ def AIE_ObjectFifoCoreEndpointOp
   let arguments = (ins SymbolNameAttr:$sym_name, Index:$tile,
       ObjectFifoRole:$role, FlatSymbolRefAttr:$pool,
       OptionalAttr<FlatSymbolRefArrayAttr>:$segments,
-      OptionalAttr<ObjectFifoCorePushAttr>:$core_push);
+      OptionalAttr<ObjectFifoCorePushAttr>:$core_push,
+      OptionalAttr<I64Attr>:$parts);
 
   let assemblyFormat = [{
     $sym_name `(` $tile `)` $role $pool attr-dict
@@ -3365,8 +3385,12 @@ def AIE_ObjectFifoCoreEndpointOp
     std::pair<int64_t, int64_t> getExtent();
 
     /// The memref a core acquires through this endpoint: the pool's own type
-    /// where it covers the whole object, and a view into it otherwise.
+    /// where it covers the whole object, and a view into it otherwise; with
+    /// `parts`, one piece of the run.
     mlir::MemRefType getAccessType();
+
+    /// The pieces each object of its run is filled in (`parts`), 1 by default.
+    int64_t getNumParts() { return getParts().value_or(1); }
   }];
 }
 

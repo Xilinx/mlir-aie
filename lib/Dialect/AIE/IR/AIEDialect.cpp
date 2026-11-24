@@ -1312,6 +1312,23 @@ LogicalResult ObjectFifoCoreEndpointOp::verify() {
       return emitOpError("core_push requires nonnegative BD tags");
   }
 
+  if (int64_t parts = getNumParts(); parts != 1) {
+    auto [offset, size] = getExtent();
+    MemRefType elemType = pool.getElemType();
+    if (parts < 1 || drains() || getCorePushAttr())
+      return emitOpError("takes `parts` only as a filler with no core_push, "
+                         "and at least one: parts = ")
+             << parts;
+    if (elemType.getRank() != 1 || !elemType.getLayout().isIdentity() ||
+        elemType.getElementTypeBitWidth() % CHAR_BIT || size % parts)
+      return emitOpError("fills its run of ")
+             << size << " elements in " << parts
+             << " pieces, which needs a rank-1 run of whole bytes that the "
+                "pieces divide";
+    if (!getTargetModel(*this).hasProperty(AIETargetModel::UsesSemaphoreLocks))
+      return emitOpError("fills in pieces, which only counting locks hold");
+  }
+
   // The core sees one memref, so the segments it selects have to be a single
   // run of the object, or, of readers' segments, each the whole object.
   int64_t next = -1;
@@ -1338,6 +1355,11 @@ std::pair<int64_t, int64_t> ObjectFifoCoreEndpointOp::getExtent() {
 MemRefType ObjectFifoCoreEndpointOp::getAccessType() {
   MemRefType elemType = getPoolOp().getElemType();
   auto [offset, size] = getExtent();
+  if (int64_t parts = getNumParts(); parts > 1) {
+    return MemRefType::get({size / parts}, elemType.getElementType(),
+                           MemRefLayoutAttrInterface{},
+                           elemType.getMemorySpace());
+  }
   if (offset == 0 && size == elemType.getNumElements()) {
     return elemType;
   }
@@ -2307,8 +2329,14 @@ std::optional<StringRef> ObjectFifoCreateOp::dmaReason() {
     return "it repeats objects (`repeat_count`)";
   if (usesStream())
     return "an end is a Core stream port";
-  if (getConsumerElemType())
+  if (getConsumerElemType() && fillParts() == 1)
     return "its consumer takes a different element type";
+  // Locks count whole objects; a binary lock cannot wait out a filler's pieces.
+  if (fillParts() > 1 &&
+      !(*this)->getParentOfType<DeviceOp>().getTargetModel().hasProperty(
+          AIETargetModel::UsesSemaphoreLocks))
+    return "its producer fills its consumer's objects in pieces, which only "
+           "counting locks hold";
   if (getConsumerTiles().size() > 1 && !getAllocate())
     return "it has more than one consumer";
   if (!getDimensionsToStream().empty())
@@ -2693,11 +2721,33 @@ int ObjectFifoCreateOp::sharedDepth() {
   auto depths = dyn_cast<ArrayAttr>(getElemNumber());
   if (!depths)
     return size();
-  // The one pool holds what each end keeps, a spread end its acquires' share.
-  int depth = dmaDepth(std::nullopt);
+  // The one pool holds what each end keeps, a spread end its acquires' share;
+  // a producer filling in pieces keeps its objects in the consumer's.
+  int64_t parts = fillParts();
+  int depth = (dmaDepth(std::nullopt) + parts - 1) / parts;
   for (unsigned consumer = 0, e = depths.size() - 1; consumer < e; ++consumer)
     depth = std::max(depth, dmaDepth(consumer));
   return depth;
+}
+
+int64_t ObjectFifoCreateOp::fillParts() {
+  std::optional<Type> consumer = getConsumerElemType();
+  if (!consumer || getRepeatCount() || getInitValues() || usesStream() ||
+      getConsumerTiles().size() != 1 || !getDimensionsToStream().empty())
+    return 1;
+  for (BDDimLayoutArrayAttr dims : getDimensionsFromStreamPerConsumer())
+    if (!dims.empty())
+      return 1;
+  auto produced = cast<MemRefType>(
+      cast<AIEObjectFifoType>(getElemType()).getElementType());
+  auto taken =
+      cast<MemRefType>(cast<AIEObjectFifoType>(*consumer).getElementType());
+  if (produced.getRank() != 1 || taken.getRank() != 1 ||
+      !produced.getLayout().isIdentity() || !taken.getLayout().isIdentity() ||
+      produced.getElementType() != taken.getElementType())
+    return 1;
+  int64_t piece = produced.getNumElements(), whole = taken.getNumElements();
+  return whole > piece && whole % piece == 0 ? whole / piece : 1;
 }
 
 //===----------------------------------------------------------------------===//

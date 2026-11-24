@@ -148,6 +148,9 @@ struct LoweringContext {
       objectSlots{};
   DenseMap<std::pair<Operation *, Operation *>, Value> soleObject{};
   DenseMap<std::pair<Operation *, Operation *>, memref::AllocaOp> heldCount{};
+  /// Where an endpoint fills each object in pieces (`parts`), the piece it
+  /// fills next, in [0, parts).
+  DenseMap<std::pair<Operation *, Operation *>, memref::AllocaOp> partIndex{};
   /// The slot a core-pushed endpoint releases next, where the core pushes the
   /// descriptor of each object it releases.
   DenseMap<std::pair<Operation *, Operation *>, memref::AllocaOp> sendSlot{};
@@ -259,6 +262,60 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
                             ValueRange{});
   }
 
+  /// Release the piece an endpoint filling objects in `parts` pieces holds:
+  /// the last piece of an object releases the object, as a whole object's
+  /// release does, and moves the rotation on.
+  LogicalResult releasePiece(ObjectFifoReleaseOp releaseOp,
+                             ObjectFifoCoreEndpointOp endpoint,
+                             std::pair<Operation *, Operation *> key,
+                             int64_t parts, PatternRewriter &rewriter) const {
+    Location loc = releaseOp.getLoc();
+    if (releaseOp.getSize() != 1) {
+      releaseOp->emitOpError("releases ")
+          << releaseOp.getSize()
+          << " objects of a fifo whose producer fills its consumer's objects "
+             "in pieces, one at a time";
+      ctx.sawError = true;
+      return failure();
+    }
+    memref::AllocaOp part = ctx.partIndex.lookup(key);
+    memref::AllocaOp held = ctx.heldCount.lookup(key);
+    assert(part && held && "piece and held counters exist for every filler "
+                           "in pieces");
+    Value at =
+        memref::LoadOp::create(rewriter, loc, part.getResult(), ValueRange{});
+    Value zero =
+        arith::ConstantOp::create(rewriter, loc, rewriter.getI32IntegerAttr(0));
+    Value one =
+        arith::ConstantOp::create(rewriter, loc, rewriter.getI32IntegerAttr(1));
+    Value next = arith::AddIOp::create(rewriter, loc, at, one);
+    Value all = arith::ConstantOp::create(
+        rewriter, loc, rewriter.getI32IntegerAttr(static_cast<int32_t>(parts)));
+    Value last = arith::CmpIOp::create(rewriter, loc, arith::CmpIPredicate::eq,
+                                       next, all);
+    auto whole = scf::IfOp::create(rewriter, loc, last,
+                                   /*withElseRegion=*/false);
+    {
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointToStart(&whole.getThenRegion().front());
+      for (FlatSymbolRefAttr name :
+           segmentLocksFor(endpoint, LockAction::Release)) {
+        UseLockOp::create(rewriter, loc, ctx.lockOf(name), LockAction::Release,
+                          one);
+      }
+      auto slots = ctx.objectSlots.find(key);
+      if (slots != ctx.objectSlots.end()) {
+        emitRotateObjects(rewriter, loc, slots->second, 1);
+      }
+    }
+    Value wrapped = arith::SelectOp::create(rewriter, loc, last, zero, next);
+    memref::StoreOp::create(rewriter, loc, wrapped, part.getResult(),
+                            ValueRange{});
+    memref::StoreOp::create(rewriter, loc, zero, held.getResult(),
+                            ValueRange{});
+    return success();
+  }
+
   /// Push the descriptor `tags[which]` names, selected at runtime. The switch
   /// folds to one push once the enclosing loops unroll.
   void emitPushSwitch(PatternRewriter &rewriter, Location loc, Value which,
@@ -304,6 +361,10 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
     int count = releaseOp.relNumber() * pool.getRepeatCount().value_or(1);
     rewriter.setInsertionPointAfter(releaseOp);
     Location loc = releaseOp.getLoc();
+
+    if (int64_t parts = endpoint.getNumParts(); parts > 1) {
+      return releasePiece(releaseOp, endpoint, key, parts, rewriter);
+    }
 
     if (!ctx.usesSemaphoreLocks) {
       // The rotation counter is created by the matching acquire, so a release
@@ -377,6 +438,10 @@ struct LowerAcquire : OpRewritePattern<ObjectFifoAcquireOp> {
     rewriter.setInsertionPointAfter(acquireOp);
     Location loc = acquireOp.getLoc();
 
+    if (int64_t parts = endpoint.getNumParts(); parts > 1) {
+      return acquirePiece(acquireOp, endpoint, key, wanted, rewriter);
+    }
+
     if (!ctx.usesSemaphoreLocks) {
       // Each object has its own rotating binary lock; while the loops are
       // rolled the offset of the held locks is unknown, so acquire the whole
@@ -418,6 +483,76 @@ struct LowerAcquire : OpRewritePattern<ObjectFifoAcquireOp> {
     memref::StoreOp::create(rewriter, loc, next, held.getResult(),
                             ValueRange{});
     return replaceWithObjects(acquireOp, key, rewriter);
+  }
+
+  /// Acquire the next piece of an object an endpoint fills in pieces: the
+  /// first piece of each object waits for the object, as a whole object's
+  /// acquire does, and a piece already held is not taken again. The core
+  /// reaches the piece through a view of the object's bytes at its offset.
+  LogicalResult acquirePiece(ObjectFifoAcquireOp acquireOp,
+                             ObjectFifoCoreEndpointOp endpoint,
+                             std::pair<Operation *, Operation *> key,
+                             int wanted, PatternRewriter &rewriter) const {
+    Location loc = acquireOp.getLoc();
+    if (wanted != 1) {
+      acquireOp->emitOpError("acquires ")
+          << wanted
+          << " objects of a fifo whose producer fills its consumer's objects "
+             "in pieces, one at a time";
+      ctx.sawError = true;
+      return failure();
+    }
+    memref::AllocaOp part = ctx.partIndex.lookup(key);
+    memref::AllocaOp held = ctx.heldCount.lookup(key);
+    assert(part && held && "piece and held counters exist for every filler "
+                           "in pieces");
+    Value at =
+        memref::LoadOp::create(rewriter, loc, part.getResult(), ValueRange{});
+    Value holding =
+        memref::LoadOp::create(rewriter, loc, held.getResult(), ValueRange{});
+    Value zero =
+        arith::ConstantOp::create(rewriter, loc, rewriter.getI32IntegerAttr(0));
+    Value one =
+        arith::ConstantOp::create(rewriter, loc, rewriter.getI32IntegerAttr(1));
+    Value first = arith::AndIOp::create(
+        rewriter, loc,
+        arith::CmpIOp::create(rewriter, loc, arith::CmpIPredicate::eq, at,
+                              zero),
+        arith::CmpIOp::create(rewriter, loc, arith::CmpIPredicate::eq, holding,
+                              zero));
+    auto whole = scf::IfOp::create(rewriter, loc, first,
+                                   /*withElseRegion=*/false);
+    {
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointToStart(&whole.getThenRegion().front());
+      for (FlatSymbolRefAttr name :
+           segmentLocksFor(endpoint, LockAction::AcquireGreaterEqual)) {
+        UseLockOp::create(rewriter, loc, ctx.lockOf(name),
+                          LockAction::AcquireGreaterEqual, one);
+      }
+    }
+    memref::StoreOp::create(rewriter, loc, one, held.getResult(), ValueRange{});
+    // trackObjects tracks only where an acquire's object is used.
+    if (acquireOp->use_empty())
+      return success();
+    MemRefType piece = endpoint.getAccessType();
+    int64_t bytes =
+        piece.getNumElements() * piece.getElementTypeBitWidth() / CHAR_BIT;
+    Value object = ctx.soleObject.lookup(key);
+    if (!object)
+      object = memref::LoadOp::create(
+          rewriter, loc, ctx.objectSlots.lookup(key).front().getResult(),
+          ValueRange{});
+    Value index =
+        arith::IndexCastOp::create(rewriter, loc, rewriter.getIndexType(), at);
+    Value shift = arith::MulIOp::create(
+        rewriter, loc, index,
+        arith::ConstantIndexOp::create(rewriter, loc, bytes));
+    Value view = memref::ViewOp::create(rewriter, loc, piece, object, shift,
+                                        ValueRange{});
+    for (Value result : acquireOp.getObjects())
+      rewriter.replaceAllUsesWith(result, view);
+    return success();
   }
 
   /// Hand back the objects at the front of the rotation, one per result.
@@ -474,7 +609,35 @@ struct AIEObjectFifoLowerCoresPass
     // own run of each object.
     MemRefType accessType = endpoint.getAccessType();
     auto [offset, size] = endpoint.getExtent();
-    if (accessType != pool.getElemType() && offset != 0) {
+    if (endpoint.getNumParts() > 1) {
+      // Filled in pieces at offsets known only as it runs: each object of
+      // the run is its bytes, a buffer aliasing it, which a view at a
+      // piece's byte offset reads (memref.view takes bytes).
+      MemRefType elemType = pool.getElemType();
+      int64_t width = elemType.getElementTypeBitWidth() / CHAR_BIT;
+      auto bytesType = MemRefType::get(
+          {size * width}, IntegerType::get(builder.getContext(), 8),
+          MemRefLayoutAttrInterface{}, elemType.getMemorySpace());
+      buffers.clear();
+      for (BufferLike like : pool.getBufferOps()) {
+        auto base = dyn_cast<BufferOp>(like.getOperation());
+        if (!base || !base.hasName()) {
+          endpoint.emitOpError("fills in pieces a pool buffer that is not a "
+                               "named aie.buffer, so no alias names its bytes");
+          ctx.sawError = true;
+          return;
+        }
+        OpBuilder after(base);
+        after.setInsertionPointAfter(base);
+        auto made = BufferOp::create(
+            after, base.getLoc(), bytesType, base.getTile(),
+            after.getStringAttr(base.name().getValue() + "__bytes" +
+                                std::to_string(offset)));
+        made.setAliasOfAttr(FlatSymbolRefAttr::get(base.name()));
+        made.setAliasOffsetAttr(after.getI32IntegerAttr(offset * width));
+        buffers.push_back(made.getBuffer());
+      }
+    } else if (accessType != pool.getElemType() && offset != 0) {
       // A run past the first element is a buffer of its own, at the pool
       // buffer's address plus the run's, so a kernel's pointer reaches it.
       buffers.clear();
@@ -604,6 +767,10 @@ struct AIEObjectFifoLowerCoresPass
     }
     coreOp.walk([&](ObjectFifoAcquireOp a) {
       record(ctx.heldCount, a.getObjFifoName(), /*rotating=*/false);
+      auto endpoint = ctx.endpointOf(coreOp, a.getObjFifoName());
+      if (endpoint && endpoint.getNumParts() > 1) {
+        record(ctx.partIndex, a.getObjFifoName(), /*rotating=*/false);
+      }
     });
     coreOp.walk([&](ObjectFifoReleaseOp r) {
       record(ctx.heldCount, r.getObjFifoName(), /*rotating=*/false);
@@ -628,7 +795,9 @@ struct AIEObjectFifoLowerCoresPass
             return;
           }
           auto endpoint = ctx.endpointOf(op, name);
-          if (!endpoint) {
+          // A piecewise endpoint's piece and object are found as it runs:
+          // unrolling by its depth folds neither.
+          if (!endpoint || endpoint.getNumParts() > 1) {
             return;
           }
           touched = true;

@@ -105,11 +105,13 @@ struct AIEObjectFifoSplitPass
 
   ObjectFifoCoreEndpointOp createCoreEndpoint(Location loc, StringRef name,
                                               Value tile, PoolRef ref,
-                                              ObjectFifoRole role) {
+                                              ObjectFifoRole role,
+                                              int64_t parts = 1) {
     return ObjectFifoCoreEndpointOp::create(
         builder, loc, name, tile, role, ref.pool.getSymName(),
         selectedSegmentNames(ref),
-        /*core_push=*/ObjectFifoCorePushAttr());
+        /*core_push=*/ObjectFifoCorePushAttr(),
+        parts > 1 ? builder.getI64IntegerAttr(parts) : IntegerAttr());
   }
 
   ObjectFifoDmaEndpointOp createDmaEndpoint(Location loc, StringRef name,
@@ -710,10 +712,13 @@ void AIEObjectFifoSplitPass::runOnOperation() {
           tile = alloc->getDelegateTile();
         }
         // Both ends address the one pool, so it needs the deeper end's depth
-        // even when init_values fill only the producer's share of it.
+        // even when init_values fill only the producer's share of it. A
+        // producer filling its consumer's objects in pieces fills objects of
+        // the consumer's type.
+        MemRefType poolType = fifo.fillParts() > 1 ? consElemType : elemType;
         ref = PoolRef{createPool(loc, (fifoName + "__pool").str(), tile,
-                                 fifo.sharedDepth(), elemType, fifo,
-                                 {{0, elemType.getNumElements()}},
+                                 fifo.sharedDepth(), poolType, fifo,
+                                 {{0, poolType.getNumElements()}},
                                  /*holdsInitialContents=*/true,
                                  fifo.getRepeatCount()),
                       {0}};
@@ -723,7 +728,7 @@ void AIEObjectFifoSplitPass::runOnOperation() {
                         ObjectFifoPort::Produce)) {
         auto name = (fifoName + "__prod").str();
         createCoreEndpoint(loc, name, fifo.getProducerTile(), ref,
-                           ObjectFifoRole::Fill);
+                           ObjectFifoRole::Fill, fifo.fillParts());
         retargetCoreAccesses(fifo, ObjectFifoPort::Produce,
                              fifo.getProducerTile(), name);
       }
