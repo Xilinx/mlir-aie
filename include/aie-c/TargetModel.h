@@ -159,8 +159,10 @@ MLIR_CAPI_EXPORTED uint32_t aieTargetModelGetNumBDs(AieTargetModel targetModel,
                                                     int col, int row);
 
 /// The half-open range [*first, *last) of buffer descriptor ids that channel
-/// `channel` of the tile at (`col`, `row`) can submit.
-MLIR_CAPI_EXPORTED void
+/// `channel` of the tile at (`col`, `row`) can submit. Returns false, leaving
+/// both unset, when (`col`, `row`) is no tile of the device or `channel` is
+/// past the tile's DMA channels in both directions.
+MLIR_CAPI_EXPORTED bool
 aieTargetModelGetBdIdRangeForChannel(AieTargetModel targetModel, int col,
                                      int row, int channel, uint32_t *first,
                                      uint32_t *last);

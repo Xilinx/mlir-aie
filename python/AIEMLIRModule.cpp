@@ -382,12 +382,23 @@ NB_MODULE(_aie, m) {
           "get_bd_id_range_for_channel",
           [](PyAieTargetModel &self, int col, int row, int channel) {
             uint32_t first, last;
-            aieTargetModelGetBdIdRangeForChannel(self.get(), col, row, channel,
-                                                 &first, &last);
-            return nb::make_tuple(first, last);
+            if (aieTargetModelGetBdIdRangeForChannel(self.get(), col, row,
+                                                     channel, &first, &last))
+              return nb::make_tuple(first, last);
+            std::string tile = "(" + std::to_string(col) + ", " +
+                               std::to_string(row) + ")";
+            if (col < 0 || col >= aieTargetModelColumns(self.get()) ||
+                row < 0 || row >= aieTargetModelRows(self.get()))
+              throw nb::value_error(
+                  (tile + " is not a tile of this device").c_str());
+            throw nb::value_error(("tile " + tile + " has no DMA channel " +
+                                   std::to_string(channel))
+                                      .c_str());
           },
           "The half-open range (first, last) of buffer descriptor ids that "
-          "channel `channel` of the tile at (col, row) can submit.")
+          "channel `channel` of the tile at (col, row) can submit. Raises "
+          "ValueError for a tile outside the device or a channel past the "
+          "tile's DMA channels.")
       .def("get_max_lock_value",
            [](PyAieTargetModel &self) {
              return aieTargetModelGetMaxLockValue(self.get());

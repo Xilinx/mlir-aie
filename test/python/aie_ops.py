@@ -501,6 +501,11 @@ test_target_model_program_memory()
 # CHECK-LABEL: test_target_model_bd_ranges_and_vector_alignment
 # CHECK: npu2 memtile channel 0 (0, 24)
 # CHECK: npu2 memtile channel 1 (24, 48)
+# CHECK: is not a tile of this device
+# CHECK: is not a tile of this device
+# CHECK: tile (0, 1) has no DMA channel 6
+# CHECK: tile (0, 2) has no DMA channel 2
+# CHECK: tile (0, 2) has no DMA channel -1
 # CHECK: npu1 vector alignment 256 bits
 # CHECK: npu2 vector alignment 512 bits
 def test_target_model_bd_ranges_and_vector_alignment():
@@ -511,6 +516,12 @@ def test_target_model_bd_ranges_and_vector_alignment():
             f"npu2 memtile channel {channel} "
             f"{tm.get_bd_id_range_for_channel(0, 1, channel)}"
         )
+    bad = [(tm.columns(), 0, 0), (0, tm.rows(), 0), (0, 1, 6), (0, 2, 2), (0, 2, -1)]
+    for col, row, channel in bad:
+        try:
+            tm.get_bd_id_range_for_channel(col, row, channel)
+        except ValueError as e:
+            print(e)
     for d in [AIEDevice.npu1, AIEDevice.npu2]:
         tm = get_target_model(d)
         print(

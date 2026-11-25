@@ -171,11 +171,18 @@ uint32_t aieTargetModelGetNumBDs(AieTargetModel targetModel, int col, int row) {
   return unwrap(targetModel).getNumBDs(col, row);
 }
 
-void aieTargetModelGetBdIdRangeForChannel(AieTargetModel targetModel, int col,
+bool aieTargetModelGetBdIdRangeForChannel(AieTargetModel targetModel, int col,
                                           int row, int channel, uint32_t *first,
                                           uint32_t *last) {
-  std::tie(*first, *last) =
-      unwrap(targetModel).getBdIdRangeForChannel(col, row, channel);
+  const xilinx::AIE::AIETargetModel &tm = unwrap(targetModel);
+  using xilinx::AIE::DMAChannelDir;
+  if (!tm.isValidTile({col, row}) || channel < 0 ||
+      static_cast<uint32_t>(channel) >=
+          std::max(tm.getNumDMAChannels(col, row, DMAChannelDir::MM2S),
+                   tm.getNumDMAChannels(col, row, DMAChannelDir::S2MM)))
+    return false;
+  std::tie(*first, *last) = tm.getBdIdRangeForChannel(col, row, channel);
+  return true;
 }
 
 uint32_t aieTargetModelGetMaxLockValue(AieTargetModel targetModel) {
