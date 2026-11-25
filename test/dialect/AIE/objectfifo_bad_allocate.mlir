@@ -133,9 +133,10 @@ aie.device(npu2_1col) {
 
 // -----
 
-// Two links reading one fifo on its producer's tile would each take its pool
-// in place, and the producer fills one pool: allocated, it is refused.
-// CHECK: allocates a fifo 2 links read, which the producer cannot fill in place for all of them
+// Two links reading one fifo on its producer's tile, both their pools the
+// fifo's, would each take its pool in place, and the producer fills one pool:
+// allocated, it is refused.
+// CHECK: allocates a fifo 2 links read whose pools it owns, which the producer cannot fill in place for all of them
 
 aie.device(npu2_1col) {
    %t = aie.tile(0, 2)
@@ -178,4 +179,45 @@ aie.device(npu2_1col) {
      aie.objectfifo.release @l(Consume, 1)
      aie.end
    }
+}
+
+// -----
+
+// So do two on different tiles: a forward on a mem tile, its pool the fifo's,
+// beside the distribute on the producer's.
+// CHECK: allocates a fifo 2 links read whose pools it owns, which the producer cannot fill in place for all of them
+
+aie.device(npu2_1col) {
+  %t = aie.tile(0, 2)
+  %m = aie.tile(0, 1)
+  %a = aie.tile(0, 3)
+  %b = aie.tile(0, 4)
+  %c = aie.tile(0, 5)
+  aie.objectfifo @l(%t, {%t, %m}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+  aie.objectfifo @o0(%t, {%a}, 2 : i32) : !aie.objectfifo<memref<8xi32>>
+  aie.objectfifo @o1(%t, {%b}, 2 : i32) : !aie.objectfifo<memref<8xi32>>
+  aie.objectfifo @f(%m, {%c}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+  aie.objectfifo.link [@l] -> [@o0, @o1] ([] [0, 8])
+  aie.objectfifo.link [@l] -> [@f] ([] [])
+  aie.objectfifo.allocate @l (%t)
+  aie.core(%t) {
+    %0 = aie.objectfifo.acquire @l(Produce, 1) : memref<16xi32>
+    aie.objectfifo.release @l(Produce, 1)
+    aie.end
+  }
+  aie.core(%a) {
+    %0 = aie.objectfifo.acquire @o0(Consume, 1) : memref<8xi32>
+    aie.objectfifo.release @o0(Consume, 1)
+    aie.end
+  }
+  aie.core(%b) {
+    %0 = aie.objectfifo.acquire @o1(Consume, 1) : memref<8xi32>
+    aie.objectfifo.release @o1(Consume, 1)
+    aie.end
+  }
+  aie.core(%c) {
+    %0 = aie.objectfifo.acquire @f(Consume, 1) : memref<16xi32>
+    aie.objectfifo.release @f(Consume, 1)
+    aie.end
+  }
 }

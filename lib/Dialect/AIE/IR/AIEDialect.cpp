@@ -2470,17 +2470,18 @@ std::optional<unsigned> ObjectFifoCreateOp::linkedInPlace() {
       !atOnePosition(alloc->getDelegateTile(), getProducerTile()) ||
       dmaReason() || linkPoolMisfit() != LinkPoolMisfit::None)
     return std::nullopt;
-  // One link only: each link a fifo owns would take its pool in place, and
-  // the producer fills one pool.
+  // One link whose pool the fifo owns only: each would take that pool in
+  // place, and the producer fills one pool. A link owning its own pool (a
+  // join's, its output's) reads the fifo as any other reader does.
   std::optional<unsigned> distributeAt;
   int links = 0;
   for (unsigned consumer = 0, e = getConsumerTiles().size(); consumer < e;
        ++consumer) {
     ObjectFifoLinkOp link = getConsumerLink(consumer);
-    if (!link)
+    if (!link || link.getPoolOwner() != *this)
       continue;
     ++links;
-    if (link.isDistribute() && link.getPoolOwner() == *this &&
+    if (link.isDistribute() &&
         atOnePosition(getConsumerTiles()[consumer], getProducerTile()) &&
         !link.getRepeatCount())
       distributeAt = consumer;
@@ -3177,11 +3178,13 @@ LogicalResult ObjectFifoAllocateOp::verify() {
     unsigned links = 0;
     for (unsigned consumer = 0, e = objFifo.getConsumerTiles().size();
          consumer < e; ++consumer)
-      links += static_cast<bool>(objFifo.getConsumerLink(consumer));
+      if (ObjectFifoLinkOp link = objFifo.getConsumerLink(consumer))
+        links += link.getPoolOwner() == objFifo;
     if (links > 1)
       return emitError("allocates a fifo ")
-             << links << " links read, which the producer cannot fill in "
-             << "place for all of them; one distribute may read it in place";
+             << links << " links read whose pools it owns, which the producer "
+             << "cannot fill in place for all of them; one distribute may "
+             << "read it in place";
     return emitError("can only be used in 1-to-1 object FIFOs");
   }
   // A linked fifo that shares memory keeps its objects in the link's one
