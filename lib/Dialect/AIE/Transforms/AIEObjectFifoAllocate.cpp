@@ -101,6 +101,18 @@ struct AIEObjectFifoAllocatePass
   llvm::SetVector<Operation *> bdPlanned;
   /// Pools planTurnSharing walked whole (some walks are undone later).
   llvm::SetVector<Operation *> turnWalked;
+  /// Why planTurnSharing gave ends of a tile and direction no turns, a pair
+  /// that met each reason first, for the channel shortage it then reports.
+  std::map<std::pair<Operation *, DMAChannelDir>,
+           SmallVector<std::tuple<std::string, Operation *, Operation *>>>
+      turnRefusals;
+  void noteTurnRefusal(TileLike tile, DMAChannelDir dir, StringRef reason,
+                       Operation *a, Operation *b) {
+    auto &refusals = turnRefusals[{tile.getOperation(), dir}];
+    if (llvm::none_of(refusals,
+                      [&](auto &seen) { return std::get<0>(seen) == reason; }))
+      refusals.push_back({reason.str(), a, b});
+  }
   /// hostMovesFirst's answer, by fifo: the runtime sequences it walks never
   /// change once this pass starts.
   DenseMap<StringAttr, bool> hostMovesFirstCache;
@@ -1274,6 +1286,13 @@ struct AIEObjectFifoAllocatePass
           if (Operation *owner = channels.getDMAChannelOwner(tile, dir, i))
             noteChannelOwner(diag, owner, i);
         noteChannelOwner(diag, endpoint.getOperation());
+        if (auto refused = turnRefusals.find({tile.getOperation(), dir});
+            refused != turnRefusals.end())
+          for (auto &[why, a, b] : refused->second)
+            diag.attachNote(a->getLoc())
+                << "@" << cast<ObjectFifoDmaEndpointOp>(a).getSymName()
+                << " and @" << cast<ObjectFifoDmaEndpointOp>(b).getSymName()
+                << " take no turns on one channel: " << why;
         return failure();
       }
       channelAssignments[endpoint.getOperation()] = channel;
@@ -1780,6 +1799,8 @@ struct AIEObjectFifoAllocatePass
           LLVM_DEBUG(llvm::dbgs()
                      << "  " << a.getSymName() << " + " << b.getSymName()
                      << ": senders on different tiles\n");
+          noteTurnRefusal(exhausted, dir, "their peers are on different tiles",
+                          a, b);
           continue;
         }
         CoreTurns turns;
@@ -1918,6 +1939,7 @@ struct AIEObjectFifoAllocatePass
         if (!reason.empty()) {
           LLVM_DEBUG(llvm::dbgs() << "  " << a.getSymName() << " + "
                                   << b.getSymName() << ": " << reason << "\n");
+          noteTurnRefusal(exhausted, dir, reason, a, b);
           continue;
         }
         takeTurns(group, turns.turns());
@@ -2581,6 +2603,7 @@ struct AIEObjectFifoAllocatePass
     channelSharers.clear();
     bdPlanned.clear();
     turnWalked.clear();
+    turnRefusals.clear();
     hostMovesFirstCache.clear();
     bufferPlacements.clear();
     channelAssignments.clear();
