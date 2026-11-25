@@ -775,9 +775,14 @@ private:
   // neighbours have the room together.
   llvm::DenseMap<mlir::Operation *, int64_t> memTileBytes;
   llvm::DenseMap<TileID, int64_t> memTileBytesUsed;
-  void buildMemTileBytes(DeviceOp device,
-                         llvm::ArrayRef<ObjectFifoCreateOp> objectFifos);
+  // Likewise the locks each unplaced LTO's pools (two a segment) and lock ops
+  // take, and those each tile holds; a pool's locks stay on its own tile.
+  llvm::DenseMap<mlir::Operation *, int64_t> tileLocks;
+  llvm::DenseMap<TileID, int64_t> tileLocksUsed;
+  void buildTileFootprints(DeviceOp device,
+                           llvm::ArrayRef<ObjectFifoCreateOp> objectFifos);
   bool fitsMemTileBytes(mlir::Operation *logicalTile, TileID tile) const;
+  bool fitsTileLocks(mlir::Operation *logicalTile, TileID tile) const;
   // Records the streams, BDs and named DMA channels `logicalTile` takes on
   // `tile`.
   void recordStreamAndBdUsage(mlir::Operation *logicalTile, TileID tile);

@@ -253,7 +253,7 @@ LogicalResult SequentialPlacer::place(DeviceOp device) {
   }
   countTurns(device, channelRequirements);
   buildStreamDemand(objectFifos);
-  buildMemTileBytes(device, objectFifos);
+  buildTileFootprints(device, objectFifos);
   columnStreamsUsed.clear();
   columnIncomingFifos.clear();
   broadcastFanoutUsed.clear();
@@ -921,7 +921,8 @@ SequentialPlacer::findUnconstrainedCoreCandidate(
         continue;
       if (pass < 2 &&
           (inputs.isReservedForOther(logicalTile.getOperation(), candidate) ||
-           !leavesPeerRoom(candidate)))
+           !leavesPeerRoom(candidate) ||
+           !fitsTileLocks(logicalTile.getOperation(), candidate)))
         continue;
       if (pass == 0 && (!fitsColumnStreams(candidate) ||
                         raisesStreamCuts(logicalTile, candidate)))
@@ -2901,7 +2902,8 @@ std::optional<TileID> SequentialPlacer::findTileWithCapacity(
       continue;
     if (withinBudgets && (!fitsStreamAndBdBudgets(logicalTile, tile) ||
                           raisesStreamCuts(logicalTile, tile) ||
-                          !fitsMemTileBytes(logicalTile, tile)))
+                          !fitsMemTileBytes(logicalTile, tile) ||
+                          !fitsTileLocks(logicalTile, tile)))
       continue;
     if (apartByName &&
         namedClash(logicalTile, overlayTilesAt.lookup(tile)).has_value())
@@ -3579,24 +3581,37 @@ void SequentialPlacer::addPlacedStreams(Operation *logicalTile) {
     }
 }
 
-void SequentialPlacer::buildMemTileBytes(
+void SequentialPlacer::buildTileFootprints(
     DeviceOp device, ArrayRef<ObjectFifoCreateOp> objectFifos) {
   memTileBytes.clear();
   memTileBytesUsed.clear();
-  // A mem tile op whose position is known already holds what is on it.
-  auto charge = [&](Operation *op, int64_t bytes) {
+  tileLocks.clear();
+  tileLocksUsed.clear();
+  // A tile op whose position is known already holds what is on it.
+  auto charge = [&](Operation *op, int64_t bytes, int64_t locks) {
     auto tile = dyn_cast_or_null<TileLike>(op);
-    if (!tile || tile.getTileType() != AIETileType::MemTile)
+    if (!tile)
       return;
     std::optional<int> col = tile.tryGetCol(), row = tile.tryGetRow();
-    if (col && row)
-      memTileBytesUsed[{*col, *row}] += bytes;
-    else
-      memTileBytes[op] += bytes;
+    bool memTile = tile.getTileType() == AIETileType::MemTile;
+    if (col && row) {
+      if (memTile)
+        memTileBytesUsed[{*col, *row}] += bytes;
+      tileLocksUsed[{*col, *row}] += locks;
+    } else {
+      if (memTile)
+        memTileBytes[op] += bytes;
+      tileLocks[op] += locks;
+    }
   };
   for (BufferOp buffer : device.getOps<BufferOp>())
-    charge(buffer.getTile().getDefiningOp(), buffer.getAllocationSize());
-  // A pool counts once on its tile, however many ends walk it.
+    charge(buffer.getTile().getDefiningOp(), buffer.getAllocationSize(), 0);
+  // Barriers and other locks a design declares.
+  for (LockOp lock : device.getOps<LockOp>())
+    charge(lock.getTile().getDefiningOp(), 0, 1);
+  // A pool counts once on its tile, however many ends walk it: its objects,
+  // and two locks a segment, a link's pool one a piece and one a reader of
+  // the input it is filled in place by (linkedInPlace) at most.
   llvm::DenseSet<std::pair<Operation *, Operation *>> counted;
   for (ObjectFifoCreateOp fifo : objectFifos) {
     SmallVector<std::pair<std::optional<unsigned>, Value>> ends{
@@ -3605,11 +3620,30 @@ void SequentialPlacer::buildMemTileBytes(
       ends.push_back({static_cast<unsigned>(index), consumer});
     for (auto [index, tile] : ends) {
       std::optional<PlannedDmaEnd> end = fifo.plannedDmaEnd(index);
-      if (end && end->pool &&
-          counted.insert({tile.getDefiningOp(), end->pool}).second)
-        charge(tile.getDefiningOp(), end->depth * end->objectBytes);
+      if (!end || !end->pool ||
+          !counted.insert({tile.getDefiningOp(), end->pool}).second)
+        continue;
+      int64_t segments = 1;
+      if (auto link = dyn_cast<ObjectFifoLinkOp>(end->pool)) {
+        ObjectFifoCreateOp owner = link.getPoolOwner();
+        segments = link.getPoolSegments().size() +
+                   (owner.linkedInPlace()
+                        ? static_cast<int64_t>(owner.getConsumerTiles().size()) -
+                              1
+                        : 0);
+      }
+      charge(tile.getDefiningOp(), end->depth * end->objectBytes,
+             fifo.getDisableSynchronization() ? 0 : 2 * segments);
     }
   }
+}
+
+bool SequentialPlacer::fitsTileLocks(Operation *logicalTile,
+                                     TileID tile) const {
+  int64_t need = tileLocks.lookup(logicalTile);
+  return !need ||
+         tileLocksUsed.lookup(tile) + need <=
+             static_cast<int64_t>(targetModel->getNumLocks(tile.col, tile.row));
 }
 
 bool SequentialPlacer::fitsMemTileBytes(Operation *logicalTile,
@@ -3630,6 +3664,7 @@ void SequentialPlacer::recordStreamAndBdUsage(Operation *logicalTile,
                                               TileID tile) {
   if (targetModel->getTileType(tile.col, tile.row) == AIETileType::MemTile)
     memTileBytesUsed[tile] += memTileBytes.lookup(logicalTile);
+  tileLocksUsed[tile] += tileLocks.lookup(logicalTile);
   broadcastFanoutUsed[tile] += broadcastFanout.lookup(logicalTile);
   overlayTilesAt[tile].push_back(logicalTile);
   for (const PinnedChannels::End &end : pinnedEnds.lookup(logicalTile))
