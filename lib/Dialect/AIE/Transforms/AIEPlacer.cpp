@@ -2971,11 +2971,13 @@ LogicalResult SequentialPlacer::placeColocated(
   // spare; one placed already decides the tile.
   SmallVector<std::pair<LogicalTileOp, std::pair<int, int>>> toPlace;
   std::optional<TileID> tile;
+  Operation *pinnedBy = nullptr;
   int sparedIn = set.sparedIn, sparedOut = set.sparedOut;
   int unionIn = 0, unionOut = 0;
   for (Operation *peer : set.peers) {
     if (auto at = result.find(peer); at != result.end()) {
       tile = at->second;
+      pinnedBy = peer;
       continue;
     }
     auto [in, out] = channelRequirements.lookup(peer);
@@ -3001,11 +3003,19 @@ LogicalResult SequentialPlacer::placeColocated(
                               << " other mem tile(s) on a core's DMA channel, "
                                  "so they are placed as one, which needs "
                               << unionIn << " input/" << unionOut
-                              << " output DMA channels; no mem tile has them "
-                                 "free";
+                              << " output DMA channels; ";
+    if (pinnedBy) {
+      TileID at = result.lookup(pinnedBy);
+      diag << "the mem tile (" << at.col << ", " << at.row
+           << ") one of them is placed on already has them not free";
+    } else {
+      diag << "no mem tile has them free";
+    }
     for (Operation *peer : set.peers)
       if (peer != first)
-        diag.attachNote(peer->getLoc()) << "a mem tile placed with it";
+        diag.attachNote(peer->getLoc())
+            << (peer == pinnedBy ? "a mem tile placed with it, which pins it"
+                                 : "a mem tile placed with it");
     for (CoreOp core : set.cores)
       diag.attachNote(core.getLoc())
           << "the core whose channel they take turns on";
