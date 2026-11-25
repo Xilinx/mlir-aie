@@ -17,6 +17,9 @@ add_mlir_library(AIERT
   ADDITIONAL_HEADER_DIRS
   ${CMAKE_CURRENT_SRC_DIR}/../../../include/aie/Targets
 
+  LINK_COMPONENTS
+  Object
+
   DEPENDS
   MLIRAIEAttrDefsIncGen
   MLIRAIEEnumsIncGen

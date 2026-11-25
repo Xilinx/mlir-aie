@@ -12,6 +12,8 @@
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/Object/ELF.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 
 extern "C" {
@@ -1231,6 +1233,36 @@ LogicalResult xilinx::AIE::AIERTControl::resetPerfCounters(int col, int row) {
   return success();
 }
 
+// What a full load writes to a core's program memory, by address: each
+// loadable segment below `programMemorySize`, its memory size in whole words
+// read from the file, as aie-codegen's ELF loader writes it. None where the
+// file is no such ELF.
+static std::optional<SmallVector<std::pair<uint32_t, StringRef>>>
+programWrites(StringRef elf, uint32_t programMemorySize) {
+  auto file = llvm::object::ELF32LEFile::create(elf);
+  if (!file) {
+    llvm::consumeError(file.takeError());
+    return std::nullopt;
+  }
+  auto headers = file->program_headers();
+  if (!headers) {
+    llvm::consumeError(headers.takeError());
+    return std::nullopt;
+  }
+  SmallVector<std::pair<uint32_t, StringRef>> writes;
+  for (const auto &header : *headers) {
+    // <elf.h>, through aie_codegen.h, makes PT_LOAD a macro.
+    if (header.p_type != PT_LOAD ||
+        header.p_paddr >= programMemorySize)
+      continue;
+    uint64_t bytes = llvm::alignTo(header.p_memsz, 4);
+    if (header.p_offset + bytes > elf.size())
+      return std::nullopt;
+    writes.push_back({header.p_paddr, elf.substr(header.p_offset, bytes)});
+  }
+  return writes;
+}
+
 LogicalResult xilinx::AIE::AIERTControl::addAieElfs(DeviceOp &targetOp,
                                                     const StringRef elfPath,
                                                     bool aieSim,
@@ -1260,13 +1292,19 @@ LogicalResult xilinx::AIE::AIERTControl::addAieElfs(DeviceOp &targetOp,
           for (TileOp tile : after.getOps<TileOp>())
             if (tile.colIndex() == col && tile.rowIndex() == row)
               previous = tile.getCoreOp();
+        // The rest of the file, its symbol table naming the neighbours'
+        // buffers among it, may differ.
         bool keepProgram = false;
         if (std::optional<StringRef> previousName =
                 previous ? previous.getElfFile() : std::nullopt) {
           auto mine = llvm::MemoryBuffer::getFile(fullPath);
           auto theirs = llvm::MemoryBuffer::getFile(pathOf(*previousName));
-          keepProgram = mine && theirs &&
-                        (*mine)->getBuffer() == (*theirs)->getBuffer();
+          uint32_t size = targetModel.getProgramMemorySize();
+          if (mine && theirs) {
+            auto myWrites = programWrites((*mine)->getBuffer(), size);
+            auto theirWrites = programWrites((*theirs)->getBuffer(), size);
+            keepProgram = myWrites && theirWrites && *myWrites == *theirWrites;
+          }
         }
         if (failed(addAieElf(col, row, fullPath, aieSim, keepProgram)))
           return failure();
