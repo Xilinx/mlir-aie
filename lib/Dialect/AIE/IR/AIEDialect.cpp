@@ -1283,8 +1283,9 @@ xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
 // elements. Past the product of their sizes, the outermost runs on along its
 // stride (one at least, as the lowerings step a stride of 0) where it is the
 // tile's last dimension, which has no wrap, or where every dimension is of
-// size one (walkChain). A walk deeper than the tile is chained, its pieces
-// covering it (verifyWalkCovers).
+// size one (walkChain); elsewhere the dimension after the last given one
+// steps by one. A walk deeper than the tile is chained, its pieces covering it
+// (verifyWalkCovers).
 static int64_t walkReach(const AIETargetModel &target, AIETileType type,
                          ArrayRef<BDDimLayoutAttr> dims, int64_t length) {
   int64_t inner = 1;
@@ -1292,9 +1293,11 @@ static int64_t walkReach(const AIETargetModel &target, AIETileType type,
     inner *= dim.getSize();
   bool ones = llvm::all_of(
       dims, [](BDDimLayoutAttr dim) { return dim.getSize() == 1; });
-  if (inner * dims.front().getSize() >= length ||
-      (dims.size() != target.getBDMaxDims(type) && !ones))
+  int64_t walked = inner * dims.front().getSize();
+  if (walked >= length)
     return getDimsMaxIdx(dims);
+  if (dims.size() != target.getBDMaxDims(type) && !ones)
+    return getDimsMaxIdx(dims) + llvm::divideCeil(length, walked) - 1;
   return getDimsMaxIdx(dims.drop_front()) +
          (llvm::divideCeil(length, inner) - 1) *
              std::max<int64_t>(dims.front().getStride(), 1);
