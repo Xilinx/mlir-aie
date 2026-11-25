@@ -457,6 +457,18 @@ std::string AIEX::scratchpadCommandName(AIE::RuntimeSequenceOp seq) {
   return (device.getSymName() + ":" + seq.getSymName()).str();
 }
 
+bool AIEX::emitsParameterSyncPreamble(AIE::CoreOp core) {
+  if (BoolAttr attr = core.getEmitParameterSyncPreambleAttr())
+    return attr.getValue();
+  return core.getBody()
+      .walk([&](Operation *op) {
+        return isa<ReadScratchpadParameterOp, WaitScratchpadParametersOp>(op)
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 void AIEX::emitScratchpadParamsFile(ModuleOp moduleOp, llvm::raw_ostream &os) {
   SmallVector<AIEX::ScratchpadParameterOp> allParams;
   moduleOp.walk([&](AIEX::ScratchpadParameterOp p) { allParams.push_back(p); });

@@ -199,6 +199,11 @@ LogicalResult checkResidentsSurvive(AIE::RuntimeSequenceOp seq,
 // `device:sequence`, the name a host runs `seq` by.
 std::string scratchpadCommandName(AIE::RuntimeSequenceOp seq);
 
+// Whether `core` waits on a lock of its own for the host's scratchpad
+// parameters (aiex-lower-scratchpad-parameters): as its
+// `emit_parameter_sync_preamble` says, else where it reads or waits for them.
+bool emitsParameterSyncPreamble(AIE::CoreOp core);
+
 // Write params.txt for every `aiex.scratchpad_parameter` in `moduleOp`, one
 // entry per line: `<num_parameters> <num_slots>`, then per parameter `<name>
 // <state_table_idx> <type> <kind> <min> <max>`; `<num_joint_bounds>`, then per

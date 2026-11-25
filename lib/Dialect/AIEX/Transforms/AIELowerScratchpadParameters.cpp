@@ -42,21 +42,6 @@ namespace xilinx::AIEX {
 
 namespace {
 
-/// Returns true iff this core needs a parameter-sync lock. Reads the explicit
-/// attribute if present; otherwise defaults to true iff the core body reads a
-/// scratchpad parameter or waits for them.
-static bool shouldEmitParameterSyncPreamble(CoreOp coreOp) {
-  if (auto attr = coreOp.getEmitParameterSyncPreambleAttr()) {
-    return attr.getValue();
-  }
-  WalkResult found = coreOp.getBody().walk([&](Operation *op) {
-    return isa<ReadScratchpadParameterOp, WaitScratchpadParametersOp>(op)
-               ? WalkResult::interrupt()
-               : WalkResult::advance();
-  });
-  return found.wasInterrupted();
-}
-
 /// A DMA with runtime offset `o` and length `l` touches elements
 /// [offset + o, last + o + lengthStep * l].
 struct TransferExtent {
@@ -493,7 +478,7 @@ struct AIELowerScratchpadParametersPass
     }
   }
 
-  // For each core in `device` with shouldEmitParameterSyncPreamble()==true,
+  // For each core in `device` with emitsParameterSyncPreamble()==true,
   // create an aie.lock (no lockID; AIEAssignLockIDs will assign one later) and
   // acquire it: in place of each aiex.wait_scratchpad_parameters if the core
   // has any, else once at the top of the core body. Appends the lock values
@@ -504,7 +489,7 @@ struct AIELowerScratchpadParametersPass
   LogicalResult emitCorePreambles(DeviceOp device, OpBuilder &builder,
                                   SmallVector<Value> &syncLocks) {
     WalkResult result = device.walk([&](CoreOp coreOp) {
-      if (!shouldEmitParameterSyncPreamble(coreOp)) {
+      if (!emitsParameterSyncPreamble(coreOp)) {
         return coreOp.walk([](WaitScratchpadParametersOp wait) {
           wait.emitOpError("waits in a core with emit_parameter_sync_preamble "
                            "= false, which gets no lock to wait on");

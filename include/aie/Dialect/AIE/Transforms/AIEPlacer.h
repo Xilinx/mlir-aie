@@ -152,11 +152,18 @@ public:
     // (ObjectFifoCreateOp::linkedInPlace), or null: one broadcast from the
     // pool serves every such reader out of its reach.
     llvm::SmallVector<mlir::Operation *, 4> pools;
+    // Per edge, the locks first's and second's DMA ends take on their own
+    // tiles where the two share no memory, and the fifo ends (consumer index,
+    // -1 the producer) the edges carry: the placer charges their pools as it
+    // places them (SequentialPlacer::recordPlacement).
+    llvm::SmallVector<std::pair<int64_t, int64_t>, 4> locksApart;
+    llvm::DenseSet<std::pair<mlir::Operation *, int>> carriedEnds;
     llvm::DenseMap<mlir::Operation *, llvm::SmallVector<unsigned, 2>>
         tileToEdges;
 
     void addEdge(TileLike first, TileLike second,
-                 mlir::Operation *pool = nullptr);
+                 mlir::Operation *pool = nullptr,
+                 std::pair<int64_t, int64_t> locks = {0, 0});
 
     // Whether `edge`'s ends, at `first` and `second`, share the memory its
     // objects sit in: second must reach a pool on first's tile; other
@@ -803,14 +810,23 @@ private:
   // neighbours have the room together.
   llvm::DenseMap<mlir::Operation *, int64_t> memTileBytes;
   llvm::DenseMap<TileID, int64_t> memTileBytesUsed;
-  // Likewise the locks each unplaced LTO's pools (two a segment) and lock ops
-  // take, and those each tile holds; a pool's locks stay on its own tile.
+  // Likewise the locks each unplaced LTO's pools, lock ops and parameter
+  // sync take, and those each tile holds. Only a segment a DMA walks pins its
+  // locks to the pool's tile, as LockPlan places them. A fifo between compute
+  // peers counts as the placer puts them: apart, each end's pool and locks
+  // on its own tile (Adjacency::locksApart).
   llvm::DenseMap<mlir::Operation *, int64_t> tileLocks;
   llvm::DenseMap<TileID, int64_t> tileLocksUsed;
   void buildTileFootprints(DeviceOp device,
-                           llvm::ArrayRef<ObjectFifoCreateOp> objectFifos);
+                           llvm::ArrayRef<ObjectFifoCreateOp> objectFifos,
+                           const Adjacency &computePeers);
   bool fitsMemTileBytes(mlir::Operation *logicalTile, TileID tile) const;
-  bool fitsTileLocks(mlir::Operation *logicalTile, TileID tile) const;
+  // `peerLocks`: the locks `logicalTile`'s fifos with compute peers apart
+  // from `tile` take there (peerLocksAt).
+  bool fitsTileLocks(mlir::Operation *logicalTile, TileID tile,
+                     int64_t peerLocks = 0) const;
+  int64_t peerLocksAt(mlir::Operation *logicalTile, TileID tile,
+                      const Adjacency &computePeers) const;
   // Records the streams, BDs and named DMA channels `logicalTile` takes on
   // `tile`.
   void recordStreamAndBdUsage(mlir::Operation *logicalTile, TileID tile);
