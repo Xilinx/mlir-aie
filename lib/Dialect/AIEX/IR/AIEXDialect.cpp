@@ -2010,19 +2010,25 @@ static LogicalResult verifyTransferCoversWholeObjects(
         std::vector<AIE::ObjectFifoCreateOp> &many = link.isJoin() ? ins : outs;
         segments = {segments[llvm::find(many, fifo) - many.begin()]};
       }
-      SmallVector<int64_t> segmentBytes;
-      for (auto [offset, size] : segments) {
-        std::optional<int64_t> bytes = llvm::checkedMul(size, width);
-        if (!bytes)
-          break;
-        segmentBytes.push_back(*bytes);
-      }
       int64_t copies = llvm::is_contained(outs, fifo)
                            ? link.getRepeatCount().value_or(1)
                            : 1;
       std::optional<BdChain> chain;
-      if (segmentBytes.size() == segments.size())
-        chain = BdChain::get(segmentBytes, copies);
+      if (link.walksStream() && llvm::is_contained(outs, fifo)) {
+        // A stream walk's draining BDs each move one of its output's objects.
+        if (std::optional<int64_t> bytes = objectBytesOf(fifo.getElemType()))
+          chain = BdChain::get({*bytes}, copies);
+      } else {
+        SmallVector<int64_t> segmentBytes;
+        for (auto [offset, size] : segments) {
+          std::optional<int64_t> bytes = llvm::checkedMul(size, width);
+          if (!bytes)
+            break;
+          segmentBytes.push_back(*bytes);
+        }
+        if (segmentBytes.size() == segments.size())
+          chain = BdChain::get(segmentBytes, copies);
+      }
       if (chain && !llvm::is_contained(chains, *chain))
         chains.push_back(*chain);
     }
