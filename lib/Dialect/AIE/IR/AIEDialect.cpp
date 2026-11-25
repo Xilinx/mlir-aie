@@ -3730,17 +3730,44 @@ LogicalResult ObjectFifoLinkOp::verify() {
     if (!walksStream()) {
       int64_t object = elementsOf(getLinkedElemType(getPoolOwner()));
       auto emit = [&] { return emitOpError(); };
-      for (ObjectFifoCreateOp out : getOutputObjectFifos())
+      for (ObjectFifoCreateOp out : getOutputObjectFifos()) {
+        ArrayRef<BDDimLayoutAttr> dims = out.getDimensionsToStream();
+        bool padded = !out.getPadDimensions()
+                           .value_or(ArrayRef<BDPadLayoutAttr>())
+                           .empty();
+        // Past one input object, a walk is over the stream, whose outputs each
+        // move its inner dimensions: one that is not names why.
+        if (!isTime() && !padded && !dims.empty() &&
+            getDimsMaxIdx(dims) >= object) {
+          int64_t inner = 1;
+          for (BDDimLayoutAttr dim : dims.drop_front())
+            inner *= dim.getSize();
+          int64_t declared = cast<AIEObjectFifoType>(out.getElemType())
+                                 .getElementType()
+                                 .getNumElements();
+          if (dims.size() < 2 || dims.front().getSize() < 2)
+            return emitOpError()
+                   << "@" << out.name().getValue()
+                   << "'s walk reaches past one " << object
+                   << "-element input object, but a walk over the stream "
+                      "needs an outer dimension of two or more outputs";
+          return emitOpError()
+                 << "@" << out.name().getValue() << "'s walk reaches past one "
+                 << object
+                 << "-element input object, so it walks the stream, each "
+                    "output moving its inner dimensions' "
+                 << inner << " elements, but @" << out.name().getValue()
+                 << "'s object holds " << declared << "; declare it as "
+                 << inner << " elements";
+        }
         if (failed(verifyWalkCovers(
-                emit, out.name().getValue(), out.getDimensionsToStream(),
-                !out.getPadDimensions()
-                     .value_or(ArrayRef<BDPadLayoutAttr>())
-                     .empty(),
-                object,
+                emit, out.name().getValue(), dims, padded, object,
                 isTime() ? "" : "; to send part of each input object, walk "
                                 "the stream (an outer dimension stepping "
-                                "whole input objects)")))
+                                "whole input objects) into output objects "
+                                "of that part's size")))
           return failure();
+      }
       for (ObjectFifoCreateOp in : getInputObjectFifos())
         if (std::optional<unsigned> end = getInputEnd(in))
           if (failed(verifyWalkCovers(

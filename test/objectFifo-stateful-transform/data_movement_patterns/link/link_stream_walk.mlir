@@ -94,3 +94,37 @@ module @subsample {
 // CHECK:         aie.use_lock(%{{.*}}, AcquireGreaterEqual, %c2_i32{{.*}})
 // CHECK:         aie.dma_bd(%[[BUF]] : memref<40xi32> offset = 32 len = 8 sizes = [2, 4] strides = [1, 2])
 // CHECK:         aie.use_lock(%[[FREE]], Release, %c2_i32{{.*}})
+
+// -----
+
+// Part of each object: MHA's split decode drains half the rows of each 8x64
+// output tile (its duplicate rows dropped) with one output an object, no row
+// dimension. Each output's walk [2, 2, 8, 8] / [32, 8, 64, 1] reads 256
+// distinct elements of its object (8c < 32 and j < 8 keep 32a + 8c + 64i + j
+// apart), the output object is that part, and each object is released once
+// its part has left.
+module @part_of_each_object {
+  aie.device(npu2) {
+    %core = aie.tile(0, 2)
+    %mem = aie.tile(0, 1)
+    %shim = aie.tile(0, 0)
+    aie.objectfifo @tile(%core, {%mem}, 2 : i32) : !aie.objectfifo<memref<512xbf16>>
+    aie.objectfifo @unique(%mem dimensionsToStream [<size = 2, stride = 512>, <size = 2, stride = 32>, <size = 2, stride = 8>, <size = 8, stride = 64>, <size = 8, stride = 1>], {%shim}, 2 : i32) : !aie.objectfifo<memref<256xbf16>>
+    aie.objectfifo.link [@tile] -> [@unique] ([] [])
+    %c = aie.core(%core) {
+      %0 = aie.objectfifo.acquire @tile (Produce, 1) : memref<512xbf16>
+      aie.objectfifo.release @tile (Produce, 1)
+      aie.end
+    }
+  }
+}
+
+// CHECK-LABEL: module @part_of_each_object
+// CHECK-DAG:   %[[BUF:.*]] = aie.buffer(%{{.*}}) {sym_name = "tile__cons__buf0"} : memref<1024xbf16>
+// CHECK:       aie.memtile_dma
+// CHECK:         aie.dma_bd(%[[BUF]] : memref<1024xbf16> offset = 0 len = 512) {iteration = #aie.bd_iteration<size = 2, stride = 512, current = 0>}
+// CHECK:         aie.dma_start(MM2S, 0, ^[[OUT:.*]], ^
+// CHECK:       ^[[OUT]]:
+// CHECK:         aie.dma_bd(%[[BUF]] : memref<1024xbf16> offset = 0 len = 256 sizes = [2, 2, 8, 8] strides = [32, 8, 64, 1])
+// CHECK:         aie.dma_bd(%[[BUF]] : memref<1024xbf16> offset = 512 len = 256 sizes = [2, 2, 8, 8] strides = [32, 8, 64, 1])
+// CHECK:         aie.next_bd ^[[OUT]]
