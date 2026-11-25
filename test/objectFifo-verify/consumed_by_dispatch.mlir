@@ -64,6 +64,11 @@
 // CHECK-LABEL: module @raw_neighbour_lock
 // CHECK: aie.route_endpoint @in__prod__dma({{.*}}) DMA {consumed_by = [#aie.consumed_by<output = @out__cons__dma, input_bytes = 4, output_bytes = 1>], fifoName = "in"}
 
+// @wide programs a BD on the barrier's tile with aiex.npu.writebd, whose lock
+// fields may release the barrier unseen: no proof within a dispatch.
+// CHECK-LABEL: module @writebd_on_barrier_tile
+// CHECK: aie.route_endpoint @in__prod__dma({{.*}}) DMA {consumed_by = [#aie.consumed_by<output = @out__cons__dma, input_bytes = 4, output_bytes = 1>], fifoName = "in"}
+
 module @two_row_counts {
   aie.device(npu2_1col) {
     %shim = aie.tile(0, 0)
@@ -714,6 +719,84 @@ module @raw_neighbour_lock {
       } {issue_token = true}
       aiex.dma_start_task(%to0)
       aiex.dma_start_task(%ti0)
+      aiex.dma_await_task(%ti0)
+    }
+  }
+}
+
+// -----
+
+module @writebd_on_barrier_tile {
+  aie.device(npu2_1col) {
+    %shim = aie.tile(0, 0)
+    %core = aie.tile(0, 2)
+    aie.objectfifo @in(%shim, {%core}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @out(%core, {%shim}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    %rtp = aie.buffer(%core) {sym_name = "rtp"} : memref<1xi32>
+    %barrier = aie.lock(%core)
+    aie.core(%core) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c4 = arith.constant 4 : index
+      %wait = arith.constant 1 : i32
+      %give = arith.constant 1 : i32
+      scf.while : () -> () {
+        %true = arith.constant true
+        scf.condition(%true)
+      } do {
+        aie.use_lock(%barrier, Acquire, %wait)
+        %n = memref.load %rtp[%c0] : memref<1xi32>
+        aie.use_lock(%barrier, Release, %give)
+        %rows = arith.index_cast %n : i32 to index
+        %h = aie.objectfifo.acquire @in(Consume, 1) : memref<16xi32>
+        aie.objectfifo.release @in(Consume, 1)
+        scf.for %j = %c0 to %rows step %c1 {
+          %o = aie.objectfifo.acquire @out(Produce, 1) : memref<16xi32>
+          scf.for %k = %c0 to %c4 step %c1 {
+            %i = aie.objectfifo.acquire @in(Consume, 1) : memref<16xi32>
+            aie.objectfifo.release @in(Consume, 1)
+          }
+          aie.objectfifo.release @out(Produce, 1)
+        }
+        scf.yield
+      }
+      aie.end
+    }
+    aie.runtime_sequence @wide(%a: memref<528xi32>, %b: memref<128xi32>) {
+      %rows = arith.constant 8 : i32
+      %go = arith.constant 1 : i32
+      aiex.npu.rtp_write(@rtp, 0, %rows) : i32
+      aiex.set_lock(%barrier, %go)
+      %ti0 = aiex.dma_configure_task_for @in {
+        aie.dma_bd(%a : memref<528xi32> offset = 0 len = 528)
+        aie.end
+      } {issue_token = true}
+      %to0 = aiex.dma_configure_task_for @out {
+        aie.dma_bd(%b : memref<128xi32> offset = 0 len = 128)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%to0)
+      aiex.dma_start_task(%ti0)
+      aiex.dma_await_task(%to0)
+      aiex.dma_await_task(%ti0)
+      aiex.npu.writebd {bd_id = 0 : i32, buffer_length = 16 : i32, buffer_offset = 0 : i32, column = 0 : i32, row = 2 : i32, d0_size = 0 : i32, d0_stride = 0 : i32, d0_zero_after = 0 : i32, d0_zero_before = 0 : i32, d1_size = 0 : i32, d1_stride = 0 : i32, d1_zero_after = 0 : i32, d1_zero_before = 0 : i32, d2_size = 0 : i32, d2_stride = 0 : i32, d2_zero_after = 0 : i32, d2_zero_before = 0 : i32, enable_packet = 0 : i32, iteration_current = 0 : i32, iteration_size = 0 : i32, iteration_stride = 0 : i32, lock_acq_enable = 0 : i32, lock_acq_id = 0 : i32, lock_acq_val = 0 : i32, lock_rel_id = 0 : i32, lock_rel_val = 1 : i32, next_bd = 0 : i32, out_of_order_id = 0 : i32, packet_id = 0 : i32, packet_type = 0 : i32, use_next_bd = 0 : i32, valid_bd = 1 : i32}
+    }
+    aie.runtime_sequence @narrow(%a: memref<144xi32>, %b: memref<32xi32>) {
+      %rows = arith.constant 2 : i32
+      %go = arith.constant 1 : i32
+      aiex.npu.rtp_write(@rtp, 0, %rows) : i32
+      aiex.set_lock(%barrier, %go)
+      %ti0 = aiex.dma_configure_task_for @in {
+        aie.dma_bd(%a : memref<144xi32> offset = 0 len = 144)
+        aie.end
+      } {issue_token = true}
+      %to0 = aiex.dma_configure_task_for @out {
+        aie.dma_bd(%b : memref<32xi32> offset = 0 len = 32)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%to0)
+      aiex.dma_start_task(%ti0)
+      aiex.dma_await_task(%to0)
       aiex.dma_await_task(%ti0)
     }
   }

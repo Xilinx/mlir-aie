@@ -270,20 +270,10 @@ tripCount(scf::ForOp forOp, DeviceOp device, RuntimeSequenceOp scope = {},
   return *value > *lower ? (*value - *lower + *step - 1) / *step : 0;
 }
 
-/// The ratio (in, out) such that a core, once it has released r objects of
-/// `out`, has taken at least r * in / out objects of `in`, at every point.
-///
-/// Each region of the core is summarized by two sets of (taken, released)
-/// pairs: for a ratio k, the smallest taken - k * released over `end` bounds
-/// that value where the region ends, and over `low` at every point inside it,
-/// on every path. A branch may take either arm and a loop whose trip count
-/// `tripCount` cannot tell may run any number of times, so the ratio holds
-/// whatever decides them. Unknown when a branch's arms, or the passes of a
-/// loop whose count is unknown, leave different objects held, or when `in` or
-/// `out` is used under any other region.
 /// Whether a runtime sequence of `device` writes `tile`'s memory raw: a
 /// write32, maskwrite32 or blockwrite by its column and row, an address that
-/// may land there, or a buffer on it, or a task pushed onto its channels.
+/// may land there, or a buffer on it, a BD a writebd programs there, or a task
+/// pushed onto its channels.
 static bool writesTileOf(DeviceOp device, TileOp tile) {
   const AIETargetModel &tm = device.getTargetModel();
   auto reaches = [&](FlatSymbolRefAttr named, std::optional<int32_t> col,
@@ -317,6 +307,9 @@ static bool writesTileOf(DeviceOp device, TileOp tile) {
                         return reaches(w.getBufferAttr(), w.getColumn(),
                                        w.getRow(), w.getAddress());
                       })
+                      .Case([&](AIEX::NpuWriteBdOp w) {
+                        return reaches({}, w.getColumn(), w.getRow(), {});
+                      })
                       .Case([&](AIEX::NpuPushQueueOp push) {
                         return reaches({}, push.getColumn(), push.getRow(), {});
                       })
@@ -328,6 +321,17 @@ static bool writesTileOf(DeviceOp device, TileOp tile) {
   return false;
 }
 
+/// The ratio (in, out) such that a core, once it has released r objects of
+/// `out`, has taken at least r * in / out objects of `in`, at every point.
+///
+/// Each region of the core is summarized by two sets of (taken, released)
+/// pairs: for a ratio k, the smallest taken - k * released over `end` bounds
+/// that value where the region ends, and over `low` at every point inside it,
+/// on every path. A branch may take either arm and a loop whose trip count
+/// `tripCount` cannot tell may run any number of times, so the ratio holds
+/// whatever decides them. Unknown when a branch's arms, or the passes of a
+/// loop whose count is unknown, leave different objects held, or when `in` or
+/// `out` is used under any other region.
 class TakeRatio {
 public:
   TakeRatio(DeviceOp device, StringRef in, StringRef out)
