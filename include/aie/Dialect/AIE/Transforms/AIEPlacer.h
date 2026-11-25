@@ -148,10 +148,21 @@ public:
   // coords.
   struct Adjacency {
     llvm::SmallVector<std::pair<TileLike, TileLike>, 4> edges;
+    // Per edge, the fifo whose pool on first's tile second reads in place
+    // (ObjectFifoCreateOp::linkedInPlace), or null: one broadcast from the
+    // pool serves every such reader out of its reach.
+    llvm::SmallVector<mlir::Operation *, 4> pools;
     llvm::DenseMap<mlir::Operation *, llvm::SmallVector<unsigned, 2>>
         tileToEdges;
 
-    void addEdge(TileLike first, TileLike second);
+    void addEdge(TileLike first, TileLike second,
+                 mlir::Operation *pool = nullptr);
+
+    // Whether `edge`'s ends, at `first` and `second`, share the memory its
+    // objects sit in: second must reach a pool on first's tile; other
+    // compute peers share either one's.
+    bool shares(const AIETargetModel &target, unsigned edge, TileID first,
+                TileID second) const;
 
     // Convenience for IR walkers: skip if either Value isn't a TileLike.
     void addEdgeFromValues(mlir::Value a, mlir::Value b);
@@ -563,7 +574,8 @@ protected:
 
 // Invoke `fn(peer, thisIsFirst)` for each edge in `adjacency` that
 // mentions `op`. `peer` is the OTHER endpoint of the edge; `thisIsFirst`
-// is true when `op` is `edge.first`.
+// is true when `op` is `edge.first`. A callback taking a third argument also
+// gets the edge's index.
 template <typename F>
 inline void forEachPeer(mlir::Operation *op, const Placer::Adjacency &adjacency,
                         F &&fn) {
@@ -574,7 +586,10 @@ inline void forEachPeer(mlir::Operation *op, const Placer::Adjacency &adjacency,
     auto [first, second] = adjacency.edges[idx];
     bool thisIsFirst = first.getOperation() == op;
     TileLike peer = thisIsFirst ? second : first;
-    fn(peer, thisIsFirst);
+    if constexpr (std::is_invocable_v<F &, TileLike, bool, unsigned>)
+      fn(peer, thisIsFirst, idx);
+    else
+      fn(peer, thisIsFirst);
   }
 }
 
@@ -764,6 +779,10 @@ private:
   PinnedChannelUse pinsAt;
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<PinnedChannels::End>>
       pinnedEnds;
+  // Fifos filling a distribute's pool in place whose broadcast is counted on
+  // the producer's tile: for a reader placed out of the pool's reach, before
+  // placement or as the placer puts it there.
+  llvm::DenseSet<mlir::Operation *> broadcastsCounted;
 
   // True if `tile`'s stream ports and BDs still fit `logicalTile`'s demand on
   // top of what earlier placements use.
@@ -991,8 +1010,10 @@ private:
   // Compute-peer in/out edge counts for `op`, looked up from a prebuilt
   // `computePeerAdjacency`. Returns {0, 0} if `op` has no entry. Producer
   // is edges[idx].first, consumer is .second (per buildComputePeerAdjacency).
-  static std::pair<int, int> totalComputePeers(mlir::Operation *op,
-                                               const Adjacency &adjacency);
+  // A pool's readers are one sending peer of its producer, none where its
+  // broadcast is already counted (broadcastsCounted).
+  std::pair<int, int> totalComputePeers(mlir::Operation *op,
+                                        const Adjacency &adjacency) const;
 
   // Diagnostic peer notes. `labelPeer(thisIsFirst)` names the peer endpoint
   // role; the attached note reads "<label> peer placed at (col, row)".

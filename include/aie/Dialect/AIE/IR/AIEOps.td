@@ -2915,6 +2915,16 @@ def AIE_ObjectFifoCreateOp
     /// whole-object segment of its own there, in place where it reaches the
     /// pool, else through one broadcast. Nothing otherwise.
     std::optional<unsigned> linkedInPlace();
+    /// Whether consumer `consumer` drains in place a pool its readers share,
+    /// where `positions` puts the tiles: a fifo of several consumers whose
+    /// aie.objectfifo.allocate keeps its pool on the delegate, or filling its
+    /// distribute's pool in place (linkedInPlace), serves each consumer whose
+    /// core reaches the pool there, but the distribute; the rest drain it
+    /// through one broadcast. False for any other fifo, nothing while a tile
+    /// it needs is unplaced. By default, where the tiles are placed.
+    std::optional<bool> drainsInPlace(unsigned consumer);
+    std::optional<bool> drainsInPlace(unsigned consumer,
+                                      TilePositions positions);
     /// Why the fifo's objects cannot be its link's pool's, should it share
     /// memory with the link; LinkPoolMisfit documents each reason.
     LinkPoolMisfit linkPoolMisfit();

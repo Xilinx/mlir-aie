@@ -449,21 +449,12 @@ struct AIEObjectFifoSplitPass
   };
   DenseMap<Operation *, LinkedInPlace> linkedInPlace;
 
-  /// Each consumer of `fifo`, allocated on its producer's tile, that reaches
-  /// the pool there and drains it in place; never `skip`, a link's.
-  SmallVector<bool> drainsInPlace(ObjectFifoCreateOp fifo,
-                                  std::optional<unsigned> skip) {
-    SmallVector<bool> inPlace(fifo.getConsumerTiles().size(), false);
-    TileID producer = fifo.getProducerTileOp().getTileID();
-    TileID delegate = fifo.getAllocate()->getDelegateTileOp().getTileID();
-    for (auto [i, consumer] : llvm::enumerate(fifo.getConsumerTiles()))
-      inPlace[i] =
-          i != skip &&
-          ObjectFifoCreateOp::allocatedHome(
-              device.getTargetModel(), producer,
-              cast<TileOp>(consumer.getDefiningOp()).getTileID(), delegate,
-              std::nullopt) &&
-          hasCoreAccess(device, consumer, fifo, ObjectFifoPort::Consume);
+  /// Each consumer of `fifo` that drains its shared pool in place
+  /// (ObjectFifoCreateOp::drainsInPlace).
+  static SmallVector<bool> drainsInPlace(ObjectFifoCreateOp fifo) {
+    SmallVector<bool> inPlace;
+    for (unsigned i = 0, e = fifo.getConsumerTiles().size(); i < e; ++i)
+      inPlace.push_back(fifo.drainsInPlace(i).value_or(false));
     return inPlace;
   }
 
@@ -541,7 +532,7 @@ LogicalResult AIEObjectFifoSplitPass::createLinkPools() {
     SmallVector<bool> inPlace;
     int32_t readers = 0;
     if (linkedAt) {
-      inPlace = drainsInPlace(owner, linkedAt);
+      inPlace = drainsInPlace(owner);
       int sharers = llvm::count(inPlace, true);
       readers = sharers + (sharers + 1 < static_cast<int>(inPlace.size()));
       extents.insert(extents.begin(), readers, {0, elemType.getNumElements()});
@@ -703,7 +694,11 @@ void AIEObjectFifoSplitPass::runOnOperation() {
   }
 
 #ifndef NDEBUG
+  DenseSet<Operation *> movedByDma;
   for (ObjectFifoCreateOp fifo : fifos) {
+    auto shared = AIETargetModel::SharedMemory::None;
+    if (fifo.placedDmaReason(shared))
+      movedByDma.insert(fifo);
     plannedEnds[{fifo, -1}] = fifo.plannedDmaEnd(std::nullopt);
     for (unsigned consumer = 0, e = fifo.getConsumerTiles().size();
          consumer < e; ++consumer)
@@ -819,7 +814,7 @@ void AIEObjectFifoSplitPass::runOnOperation() {
       inPlace = inLink->second.inPlace;
     else if (fifo.getAllocate() && fifo.getConsumerTiles().size() > 1 &&
              !fifo.getLink())
-      inPlace = drainsInPlace(fifo, std::nullopt);
+      inPlace = drainsInPlace(fifo);
     int sharers = llvm::count(inPlace, true);
     bool broadcast = sharers + static_cast<bool>(linkedAt) <
                      static_cast<int>(inPlace.size());
@@ -1031,6 +1026,13 @@ void AIEObjectFifoSplitPass::runOnOperation() {
     assert((endpoint.getTileLike().isShimTile() ||
             planned.lookup(endpoint) == 1) &&
            "an endpoint the split made is not planned exactly once");
+  // And each end planned for a fifo it moves by DMA is one it made.
+  DenseSet<std::pair<Operation *, int>> made;
+  for (auto [fifo, consumer, endpoint] : dmaEnds)
+    made.insert({fifo, consumer ? static_cast<int>(*consumer) : -1});
+  for (auto &[end, plan] : plannedEnds)
+    assert((!plan || !movedByDma.contains(end.first) || made.contains(end)) &&
+           "plannedDmaEnd plans an end the split did not make");
 #endif
 
   SmallVector<Operation *> toErase;

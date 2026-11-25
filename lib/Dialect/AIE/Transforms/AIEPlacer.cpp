@@ -39,15 +39,24 @@ using namespace xilinx::AIE;
 static std::optional<TileID> resolvePeerPosition(TileLike peer,
                                                  const PlacementResult &placed);
 
-void Placer::Adjacency::addEdge(TileLike first, TileLike second) {
+void Placer::Adjacency::addEdge(TileLike first, TileLike second,
+                                Operation *pool) {
   if (!first || !second)
     return;
   unsigned idx = edges.size();
   edges.push_back({first, second});
+  pools.push_back(pool);
   if (mlir::isa<LogicalTileOp>(first.getOperation()))
     tileToEdges[first.getOperation()].push_back(idx);
   if (mlir::isa<LogicalTileOp>(second.getOperation()))
     tileToEdges[second.getOperation()].push_back(idx);
+}
+
+bool Placer::Adjacency::shares(const AIETargetModel &target, unsigned edge,
+                               TileID first, TileID second) const {
+  return pools[edge] ? ObjectFifoCreateOp::delegateReaches(target, first,
+                                                           first, second)
+                     : isSharedComputeMemory(target, first, second);
 }
 
 void Placer::Adjacency::addEdgeFromValues(Value a, Value b) {
@@ -1110,6 +1119,7 @@ SequentialPlacer::buildChannelRequirements(
   pinnedRule = PinnedChannels(*targetModel, packetSwitched);
   pinsAt = PinnedChannelUse(pinnedRule);
   pinnedEnds.clear();
+  broadcastsCounted.clear();
   llvm::DenseSet<unsigned> counted;
   auto drawsChannel = [&](ObjectFifoCreateOp fifo,
                           std::optional<unsigned> consumer, Operation *tile) {
@@ -1154,35 +1164,32 @@ SequentialPlacer::buildChannelRequirements(
 
     // Check if ANY consumer is a different tile type (needs DMA channel)
     bool producerNeedsDMA = false;
-    // A reader of a fifo filling its distribute's pool in place need not land
-    // in reach of it (buildBufferAdjacency): one whose place does not already
-    // put it there reads through the broadcast, counted as DMA.
     std::optional<unsigned> linkedAt = ofOp.linkedInPlace();
-    auto readsInPlace = [&](Operation *reader) {
-      std::optional<TileID> from = positionOf(producerOp);
-      std::optional<TileID> at = positionOf(reader);
-      return from && at &&
-             ObjectFifoCreateOp::delegateReaches(*targetModel, *from, *from,
-                                                 *at);
-    };
 
     for (auto [consumerIndex, consumerTile] :
          llvm::enumerate(ofOp.getConsumerTiles())) {
       auto *consumerOp = consumerTile.getDefiningOp();
       auto consumerLogicalTile = dyn_cast_or_null<LogicalTileOp>(consumerOp);
 
+      // A reader of a fifo filling its distribute's pool in place need not
+      // land in reach of it (buildBufferAdjacency): one placed out of reach
+      // reads through the broadcast, counted as DMA here; one unplaced is a
+      // compute peer its place decides (buildComputePeerAdjacency).
+      if (linkedAt && (consumerIndex == *linkedAt ||
+                       ofOp.drainsInPlace(consumerIndex).value_or(true)))
+        continue;
+
       // Skip a core-to-core fifo neighbor memory may carry instead of DMA: a
       // compute peer (buildComputePeerAdjacency), one end placed or both
-      // not. One that moves by DMA wherever it sits (dmaReason) is counted
-      // here.
+      // not. One that moves by DMA wherever it sits (dmaReason), or a reader
+      // out of a pool's reach (above), is counted here.
       auto producerLike = dyn_cast_or_null<TileLike>(producerOp);
       auto consumerLike = dyn_cast_or_null<TileLike>(consumerOp);
       if (producerLike && consumerLike &&
           (producerLogicalTile || consumerLogicalTile) &&
           producerLike.getTileType() == AIETileType::CoreTile &&
           consumerLike.getTileType() == AIETileType::CoreTile &&
-          !ofOp.dmaReason() &&
-          (!linkedAt || consumerIndex == *linkedAt || readsInPlace(consumerOp)))
+          !ofOp.dmaReason() && !linkedAt)
         continue;
 
       // Linked consumers and shared channels are counted separately.
@@ -1198,9 +1205,12 @@ SequentialPlacer::buildChannelRequirements(
     // producer IS the link tile of an outgoing linked dest fifo, or it shares
     // an already-counted shared channel).
     if (producerNeedsDMA && producerOp && !skipProducerSide &&
-        dmaEnd(ofOp, std::nullopt, producerOp) &&
-        drawsChannel(ofOp, std::nullopt, producerOp))
-      channelRequirements[producerOp].second++; // output++
+        dmaEnd(ofOp, std::nullopt, producerOp)) {
+      if (linkedAt)
+        broadcastsCounted.insert(ofOp);
+      if (drawsChannel(ofOp, std::nullopt, producerOp))
+        channelRequirements[producerOp].second++; // output++
+    }
   }
 
   // For linked ObjectFifos, count channels based on the link structure
@@ -1415,7 +1425,11 @@ Placer::buildComputePeerAdjacency(ArrayRef<ObjectFifoCreateOp> objectFifos) {
     // Only a fifo neighbor memory may carry is a compute peer.
     if (ofOp.dmaReason())
       continue;
-    for (Value consumerVal : ofOp.getConsumerTiles()) {
+    // A reader of a fifo filling its distribute's pool in place reads the
+    // pool there in reach, else the broadcast; one known out of reach is
+    // counted as DMA (buildChannelRequirements).
+    std::optional<unsigned> linkedAt = ofOp.linkedInPlace();
+    for (auto [index, consumerVal] : llvm::enumerate(ofOp.getConsumerTiles())) {
       auto consumer = dyn_cast_or_null<TileLike>(consumerVal.getDefiningOp());
       if (!consumer || consumer.getTileType() != AIETileType::CoreTile)
         continue;
@@ -1426,7 +1440,10 @@ Placer::buildComputePeerAdjacency(ArrayRef<ObjectFifoCreateOp> objectFifos) {
           (!isa<LogicalTileOp>(producer.getOperation()) &&
            !isa<LogicalTileOp>(consumer.getOperation())))
         continue;
-      adjacency.addEdge(producer, consumer);
+      bool reader = linkedAt && index != *linkedAt;
+      if (reader && !ofOp.drainsInPlace(index).value_or(true))
+        continue;
+      adjacency.addEdge(producer, consumer, reader ? ofOp : nullptr);
     }
   }
   return adjacency;
@@ -1487,29 +1504,41 @@ void SequentialPlacer::recordPlacement(LogicalTileOp logicalTile, TileID tile,
     availability.removeTile(tile, AIETileType::CoreTile);
     ctx.reserveNeighborSlots(logicalTile.getOperation(), tile);
     // A placed compute peer this core is not beside moves the fifo by DMA,
-    // on a channel of its own tile.
+    // on a channel of its own tile; a pool's first reader out of its reach
+    // takes its broadcast.
+    const Adjacency &peers = ctx.computePeerAdjacency;
     forEachPeer(
-        logicalTile.getOperation(), ctx.computePeerAdjacency,
-        [&](TileLike peer, bool thisIsFirst) {
+        logicalTile.getOperation(), peers,
+        [&](TileLike peer, bool thisIsFirst, unsigned edge) {
           auto placed = dyn_cast<TileOp>(peer.getOperation());
-          if (placed &&
-              !isSharedComputeMemory(*targetModel, placed.getTileID(), tile))
-            updateChannelUsage(placed.getTileID(),
-                               thisIsFirst ? DmaDir::In : DmaDir::Out, 1);
+          if (!placed)
+            return;
+          TileID at = placed.getTileID();
+          if (thisIsFirst ? peers.shares(*targetModel, edge, tile, at)
+                          : peers.shares(*targetModel, edge, at, tile))
+            return;
+          if (!thisIsFirst && peers.pools[edge] &&
+              !broadcastsCounted.insert(peers.pools[edge]).second)
+            return;
+          updateChannelUsage(at, thisIsFirst ? DmaDir::In : DmaDir::Out, 1);
         });
   }
 }
 
 std::pair<int, int>
-SequentialPlacer::totalComputePeers(Operation *op, const Adjacency &adjacency) {
+SequentialPlacer::totalComputePeers(Operation *op,
+                                    const Adjacency &adjacency) const {
   int in = 0, out = 0;
+  llvm::SmallPtrSet<Operation *, 2> pools;
   // Compute-peer convention: edge.first is the producer (OUT for `op`),
   // edge.second is the consumer (IN for `op`).
-  forEachPeer(op, adjacency, [&](TileLike /*peer*/, bool thisIsFirst) {
-    if (thisIsFirst)
-      ++out;
-    else
+  forEachPeer(op, adjacency, [&](TileLike, bool thisIsFirst, unsigned edge) {
+    Operation *pool = adjacency.pools[edge];
+    if (!thisIsFirst)
       ++in;
+    else if (!pool || (!broadcastsCounted.contains(pool) &&
+                       pools.insert(pool).second))
+      ++out;
   });
   return {in, out};
 }
@@ -1526,19 +1555,29 @@ bool SequentialPlacer::satisfiesComputePeer(
   // channel validator emits the right error later.)
   if (!computePeerAdjacency.hasEdges(logicalTile.getOperation()))
     return true;
+  const Adjacency &peers = computePeerAdjacency;
 
   // Self side: count placed peers that would land non-neighbor of
-  // candidate, and reject if the count exceeds the slack budget.
+  // candidate, and reject if the count exceeds the slack budget. A pool's
+  // readers are one sending peer, apart if any reader is.
   int selfNonNeighborIn = 0, selfNonNeighborOut = 0;
   int selfNeighborIn = 0, selfNeighborOut = 0;
-  forEachPeer(logicalTile.getOperation(), computePeerAdjacency,
-              [&](TileLike peer, bool thisIsFirst) {
+  llvm::SmallDenseMap<Operation *, bool, 2> poolApart;
+  forEachPeer(logicalTile.getOperation(), peers,
+              [&](TileLike peer, bool thisIsFirst, unsigned edge) {
                 auto peerPos = resolvePeerPosition(peer, result);
                 if (!peerPos)
                   return;
                 bool isNeighbor =
-                    isSharedComputeMemory(*targetModel, candidate, *peerPos);
+                    thisIsFirst
+                        ? peers.shares(*targetModel, edge, candidate, *peerPos)
+                        : peers.shares(*targetModel, edge, *peerPos, candidate);
                 bool thisIsConsumer = !thisIsFirst;
+                if (Operation *pool = peers.pools[edge]; pool && thisIsFirst) {
+                  if (!broadcastsCounted.contains(pool))
+                    poolApart[pool] |= !isNeighbor;
+                  return;
+                }
                 if (isNeighbor) {
                   if (thisIsConsumer)
                     ++selfNeighborIn;
@@ -1551,8 +1590,10 @@ bool SequentialPlacer::satisfiesComputePeer(
                     ++selfNonNeighborOut;
                 }
               });
+  for (auto [pool, apart] : poolApart)
+    ++(apart ? selfNonNeighborOut : selfNeighborOut);
   auto [selfTotalIn, selfTotalOut] =
-      totalComputePeers(logicalTile.getOperation(), computePeerAdjacency);
+      totalComputePeers(logicalTile.getOperation(), peers);
   int selfNeedIn = needNeighborIn.lookup(logicalTile.getOperation());
   int selfNeedOut = needNeighborOut.lookup(logicalTile.getOperation());
   int selfSlackIn = selfTotalIn - selfNeedIn;
@@ -1587,8 +1628,8 @@ bool SequentialPlacer::satisfiesComputePeer(
   // `result` plus this candidate, then check p's slack.
   bool symmetricOk = true;
   forEachPeer(
-      logicalTile.getOperation(), computePeerAdjacency,
-      [&](TileLike peer, bool thisIsFirst) {
+      logicalTile.getOperation(), peers,
+      [&](TileLike peer, bool thisIsFirst, unsigned edge) {
         if (!symmetricOk)
           return;
         auto peerLTO = dyn_cast_or_null<LogicalTileOp>(peer.getOperation());
@@ -1596,10 +1637,16 @@ bool SequentialPlacer::satisfiesComputePeer(
         if (!peerPos)
           return;
         // A placed core keeps no neighbor budget: apart from it, the fifo
-        // takes one more DMA channel of its tile, which must be free.
+        // takes one more DMA channel of its tile, which must be free, but a
+        // pool's broadcast counted already.
         if (!peerLTO) {
           auto [maxIn, maxOut] = getDMACapacity(*targetModel, *peerPos);
-          if (!isSharedComputeMemory(*targetModel, *peerPos, candidate) &&
+          bool apart =
+              thisIsFirst
+                  ? !peers.shares(*targetModel, edge, candidate, *peerPos)
+                  : !peers.shares(*targetModel, edge, *peerPos, candidate) &&
+                        !broadcastsCounted.contains(peers.pools[edge]);
+          if (apart &&
               (thisIsFirst
                    ? availability.inputChannelsUsed.lookup(*peerPos) >= maxIn
                    : availability.outputChannelsUsed.lookup(*peerPos) >=
@@ -1615,15 +1662,17 @@ bool SequentialPlacer::satisfiesComputePeer(
                               ? needNeighborOut.lookup(peerLTO.getOperation())
                               : needNeighborIn.lookup(peerLTO.getOperation());
         auto [peerTotalIn, peerTotalOut] =
-            totalComputePeers(peerLTO.getOperation(), computePeerAdjacency);
+            totalComputePeers(peerLTO.getOperation(), peers);
         int peerTotalDir = logicalIsPeerOut ? peerTotalOut : peerTotalIn;
         int peerSlackDir = peerTotalDir - peerNeedDir;
 
-        // Count peer's currently placed non-neighbor peers in this direction.
+        // Count peer's currently placed non-neighbor peers in this direction,
+        // the edge being decided scored at candidate.
         int peerNonNeighborDir = 0;
+        llvm::SmallDenseMap<Operation *, bool, 2> peerPoolApart;
         forEachPeer(
-            peerLTO.getOperation(), computePeerAdjacency,
-            [&](TileLike peerPeer, bool peerLTOIsFirst) {
+            peerLTO.getOperation(), peers,
+            [&](TileLike peerPeer, bool peerLTOIsFirst, unsigned peerEdge) {
               // peerLTO is the consumer of this edge when it sits on
               // edge.second (compute-peer convention is producer=first,
               // consumer=second). logicalIsPeerOut selects peer's OUT
@@ -1631,19 +1680,26 @@ bool SequentialPlacer::satisfiesComputePeer(
               bool peerIsConsumerHere = !peerLTOIsFirst;
               if (logicalIsPeerOut == peerIsConsumerHere)
                 return;
-              if (peerPeer.getOperation() == logicalTile.getOperation()) {
-                // For the edge currently being decided, score candidate
-                // against peerPos.
-                if (!isSharedComputeMemory(*targetModel, *peerPos, candidate))
-                  ++peerNonNeighborDir;
-                return;
-              }
-              auto pp = resolvePeerPosition(peerPeer, result);
+              std::optional<TileID> pp =
+                  peerPeer.getOperation() == logicalTile.getOperation()
+                      ? std::optional<TileID>(candidate)
+                      : resolvePeerPosition(peerPeer, result);
               if (!pp)
                 return;
-              if (!isSharedComputeMemory(*targetModel, *peerPos, *pp))
-                ++peerNonNeighborDir;
+              bool apart =
+                  peerLTOIsFirst
+                      ? !peers.shares(*targetModel, peerEdge, *peerPos, *pp)
+                      : !peers.shares(*targetModel, peerEdge, *pp, *peerPos);
+              if (Operation *pool = peers.pools[peerEdge];
+                  pool && peerLTOIsFirst) {
+                if (!broadcastsCounted.contains(pool))
+                  peerPoolApart[pool] |= apart;
+                return;
+              }
+              peerNonNeighborDir += apart;
             });
+        peerNonNeighborDir += llvm::count_if(
+            peerPoolApart, [](const auto &entry) { return entry.second; });
         if (peerNonNeighborDir > peerSlackDir)
           symmetricOk = false;
       });

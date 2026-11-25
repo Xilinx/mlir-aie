@@ -2757,6 +2757,30 @@ ObjectFifoLinkOp ObjectFifoCreateOp::getConsumerLink(unsigned consumer) {
   return {};
 }
 
+std::optional<bool> ObjectFifoCreateOp::drainsInPlace(unsigned consumer) {
+  return drainsInPlace(consumer, placedAt);
+}
+
+std::optional<bool>
+ObjectFifoCreateOp::drainsInPlace(unsigned consumer, TilePositions positions) {
+  std::optional<unsigned> linkedAt = linkedInPlace();
+  std::optional<ObjectFifoAllocateOp> alloc = getAllocate();
+  if (!alloc || getConsumerTiles().size() < 2 || consumer == linkedAt ||
+      (!linkedAt && getLink()))
+    return false;
+  Value reader = getConsumerTiles()[consumer];
+  if (!hasCoreAccess((*this)->getParentOfType<DeviceOp>(), reader, *this,
+                     ObjectFifoPort::Consume))
+    return false;
+  std::optional<TileID> producer = positions(getProducerTile());
+  std::optional<TileID> at = positions(reader);
+  std::optional<TileID> delegate = positions(alloc->getDelegateTile());
+  if (!producer || !at || !delegate)
+    return std::nullopt;
+  return allocatedHome(getTargetModel(*this), *producer, *at, *delegate,
+                       std::nullopt);
+}
+
 std::optional<PlannedDmaEnd>
 ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer) {
   return plannedDmaEnd(consumer, placedAt);
@@ -2769,9 +2793,20 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
   Value tile = drains ? getProducerTile() : getConsumerTiles()[*consumer];
   auto tileLike = cast<TileLike>(tile.getDefiningOp());
   std::optional<unsigned> linkedAt = linkedInPlace();
+  // Readers in reach of a pool they share drain it in place; the broadcast
+  // drains it to the rest, if any. Unplaced, a reader may be either.
+  auto inPlace = [&](unsigned reader) {
+    return drainsInPlace(reader, positions).value_or(false);
+  };
+  bool sharesPool = linkedAt || (getAllocate() &&
+                                 getConsumerTiles().size() > 1 && !getLink());
+  auto readers = llvm::seq<unsigned>(0, getConsumerTiles().size());
   if (tileLike.isShimTile() ||
       (drains ? streamsFromProducer() : streamsToConsumer(*consumer)) ||
-      (consumer && consumer == linkedAt))
+      (consumer && (consumer == linkedAt || inPlace(*consumer))) ||
+      (drains && sharesPool && llvm::all_of(readers, [&](unsigned reader) {
+         return reader == linkedAt || inPlace(reader);
+       })))
     return std::nullopt;
   auto device = (*this)->getParentOfType<DeviceOp>();
   int64_t maxLock = device.getTargetModel().getMaxLockValue();
@@ -2858,6 +2893,11 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
   }
   if (!link) {
     int depth = dmaDepth(consumer);
+    // The broadcast's pool also keeps what its readers in place hold.
+    if (drains && sharesPool)
+      for (unsigned reader : readers)
+        if (drainsInPlace(reader, positions).value_or(true))
+          depth = std::max(depth, dmaDepth(reader));
     MemRefType type =
         cast<AIEObjectFifoType>(drains ? getElemType()
                                        : getConsumerElemTypeOrDefault())
