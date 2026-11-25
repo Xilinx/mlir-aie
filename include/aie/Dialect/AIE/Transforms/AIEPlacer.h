@@ -378,7 +378,8 @@ public:
   // design with every fifo between two tiles moved by DMA. Placing a fifo on
   // shared memory instead keeps every proof the DMA-moved copy has, so these
   // never promise a turn allocation refuses. Empty when the copy cannot be
-  // made or does not verify, and `unproven` then says why.
+  // placed or does not verify, or another device writes into this one
+  // (AIEX::configuredFromOutside), and `unproven` then says why.
   static llvm::DenseMap<mlir::StringAttr,
                         llvm::SmallVector<ShimTransferSpans::Gate>>
   provenShimGates(DeviceOp device, std::string *unproven = nullptr);

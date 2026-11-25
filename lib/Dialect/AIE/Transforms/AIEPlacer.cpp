@@ -16,7 +16,6 @@
 #include "aie/Dialect/AIEX/Utils/DmaDecomposition.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
-#include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
@@ -2468,20 +2467,17 @@ Placer::provenShimGates(DeviceOp device, std::string *unproven) {
                   "memory there";
     return {};
   }
-  // A context of its own: the passes below cannot run nested in this one's.
-  // The whole module comes along, as the device's ops may name anything at
+  // A clone of the whole module, as the device's ops may name anything at
   // module scope (a scratchpad parameter, another device, a resident's
-  // global) and the passes verify the copy; the parse skips reverifying IR
-  // this context already verified once.
+  // global) and the passes verify the copy.
   ModuleOp module = device->getParentOfType<ModuleOp>();
-  std::string text;
-  llvm::raw_string_ostream os(text);
-  (module ? module.getOperation() : device.getOperation())
-      ->print(os, OpPrintingFlags().printGenericOpForm());
-  MLIRContext context(device.getContext()->getDialectRegistry(),
-                      MLIRContext::Threading::DISABLED);
+  MLIRContext *context = device.getContext();
+  OwningOpRef<ModuleOp> copy =
+      module ? module.clone() : ModuleOp::create(device.getLoc());
+  if (!module)
+    copy->push_back(device->clone());
   std::string first;
-  ScopedDiagnosticHandler quiet(&context, [&](Diagnostic &diagnostic) {
+  ScopedDiagnosticHandler quiet(context, [&](Diagnostic &diagnostic) {
     if (first.empty() && diagnostic.getSeverity() == DiagnosticSeverity::Error)
       first = diagnostic.str();
     return success();
@@ -2491,10 +2487,6 @@ Placer::provenShimGates(DeviceOp device, std::string *unproven) {
       *unproven = (why + (first.empty() ? "" : ": " + first)).str();
     return DenseMap<StringAttr, SmallVector<ShimTransferSpans::Gate>>();
   };
-  OwningOpRef<ModuleOp> copy = parseSourceString<ModuleOp>(
-      text, ParserConfig(&context, /*verifyAfterParse=*/false));
-  if (!copy)
-    return none("the copy proving them does not parse");
   // The copy's devices are the module's, in order.
   SmallVector<DeviceOp> originals =
       module ? llvm::to_vector(module.getOps<DeviceOp>())
@@ -2549,37 +2541,21 @@ Placer::provenShimGates(DeviceOp device, std::string *unproven) {
       continue;
     ObjectFifoTransportAttr transport = fifo.getTransportAttr();
     fifo.setTransportAttr(ObjectFifoTransportAttr::get(
-        &context, ObjectFifoTransportMode::DMA,
+        context, ObjectFifoTransportMode::DMA,
         transport ? transport.getPacket() : PacketInfoAttr(),
         transport && transport.getOutOfOrder()));
   }
   for (auto allocate : llvm::to_vector(clone.getOps<ObjectFifoAllocateOp>()))
     allocate.erase();
 
-  PassManager pm(&context, DeviceOp::getOperationName());
+  PassManager pm(context, DeviceOp::getOperationName());
   pm.addPass(createAIEObjectFifoSplitPass());
   pm.addPass(createAIEObjectFifoVerifyPass());
   if (failed(pm.run(clone)))
     return none("the copy proving them does not verify");
-  DenseMap<StringAttr, SmallVector<ShimTransferSpans::Gate>> gates;
-  MLIRContext *ctx = device.getContext();
-  for (auto &[fifo, proven] :
-       ShimTransferSpans::provenGates(clone, ShimTransferSpans::keyOf))
-    for (const ShimTransferSpans::Gate &gate : proven) {
-      ConsumedByAttr proof = gate.proof;
-      // The copy's symbols, in this context.
-      auto here = [&](FlatSymbolRefAttr symbol) {
-        return symbol ? FlatSymbolRefAttr::get(ctx, symbol.getValue())
-                      : FlatSymbolRefAttr();
-      };
-      gates[StringAttr::get(ctx, fifo.getValue())].push_back(
-          {StringAttr::get(ctx, gate.input.getValue()),
-           ConsumedByAttr::get(ctx, here(proof.getOutput()),
-                               proof.getInputBytes(), proof.getOutputBytes(),
-                               proof.getGranuleBytes(), here(proof.getDevice()),
-                               here(proof.getSequence()))});
-    }
-  return gates;
+  // The copy shares this context, so its gates' keys and proofs are this
+  // module's.
+  return ShimTransferSpans::provenGates(clone, ShimTransferSpans::keyOf);
 }
 
 Placer::Adjacency Placer::buildFlowAdjacency(ArrayRef<FlowOp> flows,
