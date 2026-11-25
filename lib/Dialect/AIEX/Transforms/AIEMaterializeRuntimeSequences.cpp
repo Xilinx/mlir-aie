@@ -273,7 +273,8 @@ static LogicalResult copyReferencedSSAValues(
              << "Referenced value is not defined by an operation";
     }
     if (llvm::find(referencedOpsToClone, definingOp) !=
-        referencedOpsToClone.end()) {
+            referencedOpsToClone.end() ||
+        definingOp->getParentOfType<AIE::DeviceOp>() == callerDevice) {
       continue;
     }
 
@@ -368,6 +369,18 @@ static LogicalResult copyReferencedSSAValues(
       }
     }
 
+    // A lock is its tile and id, so the caller keeps one for every callee
+    // that names it; each callee's PDI sets its initial value.
+    if (auto lockOp = dyn_cast<AIE::LockOp>(definingOp);
+        lockOp && lockOp.getLockID() && !clonedDefs.contains(definingOp)) {
+      Value tile = argMap.lookupOrDefault(lockOp.getTile());
+      callerDevice.walk([&](AIE::LockOp held) {
+        if (held.getTile() != tile || held.getLockID() != lockOp.getLockID())
+          return WalkResult::advance();
+        clonedDefs[definingOp] = held;
+        return WalkResult::interrupt();
+      });
+    }
     Operation *clonedOp = getOrClone(rewriter, definingOp, argMap, clonedDefs,
                                      clonedSSAInsertPoint, allSymbolNames);
     rewriter.replaceOpUsesWithIf(
@@ -714,11 +727,12 @@ verifyRunOpsInConfigureOp(ConfigureOp configureOp, AIE::DeviceOp referencedDev,
                          : AIE::TileOp();
         if (!tile || !lock.getLockID())
           continue;
-        for (AIE::LockOp own : caller.getOps<AIE::LockOp>()) {
+        WalkResult owned = caller.walk([&](AIE::LockOp own) {
           auto ownTile = own.getTile().getDefiningOp<AIE::TileOp>();
-          if (!ownTile || ownTile.getTileID() != tile.getTileID() ||
+          if (own == lock || !ownTile ||
+              ownTile.getTileID() != tile.getTileID() ||
               own.getLockID() != lock.getLockID())
-            continue;
+            return WalkResult::advance();
           InFlightDiagnostic diag =
               runOp.emitOpError("clones lock ")
               << name(lock) << " (id " << *lock.getLockID() << ") onto tile ("
@@ -728,7 +742,9 @@ verifyRunOpsInConfigureOp(ConfigureOp configureOp, AIE::DeviceOp referencedDev,
           diag.attachNote(own.getLoc()) << "the caller's lock";
           diag.attachNote(lock.getLoc()) << "the lock it clones";
           return WalkResult::interrupt();
-        }
+        });
+        if (owned.wasInterrupted())
+          return WalkResult::interrupt();
       }
       return WalkResult::advance();
     });
