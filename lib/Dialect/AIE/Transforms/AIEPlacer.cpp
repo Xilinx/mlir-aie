@@ -3675,6 +3675,10 @@ void SequentialPlacer::buildTileFootprints(
     for (auto [index, consumer] : llvm::enumerate(fifo.getConsumerTiles()))
       ends.push_back({static_cast<unsigned>(index), consumer});
     for (auto [index, tile] : ends) {
+      // A resident fifo's producer pool is its resident buffer, charged
+      // above, and takes no locks.
+      if (!index && fifo.getResidentAttr())
+        continue;
       std::optional<PlannedDmaEnd> end = fifo.plannedDmaEnd(index);
       if (!end || !end->pool ||
           !counted.insert({tile.getDefiningOp(), end->pool}).second)
