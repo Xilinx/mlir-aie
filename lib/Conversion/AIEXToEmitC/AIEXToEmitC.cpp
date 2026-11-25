@@ -253,6 +253,10 @@ private:
           countOp(b, loc, count);
         })
         .Case<AIEX::NpuLoadPdiOp>([&](auto pdi) {
+          if (failed(pdi.verifyEmittable())) {
+            ok = false;
+            return;
+          }
           Value address = emitc::ConstantOp::create(
               b, loc, emitc::OpaqueType::get(b.getContext(), "uint64_t"),
               emitc::OpaqueAttr::get(b.getContext(),

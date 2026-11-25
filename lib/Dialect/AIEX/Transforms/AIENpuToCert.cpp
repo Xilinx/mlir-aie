@@ -1250,6 +1250,8 @@ struct AIENpuToCertPass
     size_t next = 0;
     while (next < loads.size()) {
       AIEX::NpuLoadPdiOp load = loads[next++];
+      if (failed(load.verifyEmittable()))
+        return failure();
       std::optional<StringRef> deviceRef = load.getDeviceRef();
       if (!deviceRef)
         continue;

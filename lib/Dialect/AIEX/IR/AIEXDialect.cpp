@@ -2586,6 +2586,10 @@ LogicalResult AIEX::ConfigureOp::verify() {
         << AIE::stringifyAIEDevice(referencedDev.getDevice()) << "'";
     return failure();
   }
+  if (getExpandMode() == AIEX::ExpandMode::configured)
+    return emitOpError("cannot take expand_mode `configured`, which only "
+                       "aie-expand-load-pdi leaves on a load_pdi it expanded "
+                       "into control packets");
   return success();
 }
 
@@ -2691,6 +2695,15 @@ bool AIEX::NpuLoadPdiOp::loadsSamePdi(NpuLoadPdiOp other) {
   return getDeviceRefAttr() == other.getDeviceRefAttr() &&
          getId() == other.getId() && getSize() == other.getSize() &&
          getAddress() == other.getAddress();
+}
+
+LogicalResult AIEX::NpuLoadPdiOp::verifyEmittable() {
+  if (getExpandMode() != AIEX::ExpandMode::configured)
+    return success();
+  return emitOpError("only marks where control packets configured ")
+         << getDeviceRefAttr()
+         << " and loads nothing; aie-assign-runtime-sequence-bd-ids reads and "
+            "erases it, so run that pass before lowering the sequence";
 }
 
 LogicalResult AIEX::NpuWriteConfigOp::verify() {

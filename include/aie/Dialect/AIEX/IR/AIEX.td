@@ -1365,6 +1365,9 @@ def AIE_NpuLoadPdiOp
   let hasCanonicalizeMethod = 1;
   let extraClassDeclaration = [{
     bool loadsSamePdi(NpuLoadPdiOp other);
+    // Fails on a `configured` marker, which loads nothing and so has no
+    // lowering.
+    ::mlir::LogicalResult verifyEmittable();
   }];
 }
 

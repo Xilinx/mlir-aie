@@ -543,6 +543,10 @@ void TxnEncoder::encode(Operation &o) {
                      op->getName().getStringRef(), addr, op, tm);
       })
       .Case<NpuLoadPdiOp>([&](auto op) {
+        if (failed(op.verifyEmittable())) {
+          result = failure();
+          return;
+        }
         count++;
         uint32_t before = byteOffset();
         appendLoadPdi(instructions, op);
