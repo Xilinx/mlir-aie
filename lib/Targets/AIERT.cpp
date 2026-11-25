@@ -494,6 +494,12 @@ static LogicalResult configureBdInBlock(const AIE::AIETargetModel &targetModel,
                                      elementWidthIn32bWords);
       }
       stride = stride > 0 ? stride : 1;
+      // The tile's last dimension has no wrap field, the length bounding it,
+      // but aie-rt checks every wrap against the field's width.
+      AIE::AIETileType type = targetModel.getTileType(col, row);
+      uint16_t maxWrap = (1u << targetModel.getDmaBdWrapBits(type)) - 1;
+      if (j + 1 == static_cast<int>(targetModel.getBDMaxDims(type)))
+        size = std::min(size, maxWrap);
       // Assume AIE-ML architecture (ie use AieMlDimDesc instead of AieDimDesc);
       // asserted in AIETranslateToCDODirect).
       dmaTileBdTensor.Dim[j].AieMlDimDesc = {stride, size};

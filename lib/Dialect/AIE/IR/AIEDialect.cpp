@@ -1247,8 +1247,12 @@ xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
     int64_t size = dim.getSize(), held = steps(kept, at);
     if (size <= held)
       continue;
+    // Each part must stay whole 32-bit words: the innermost's size and the
+    // outer part's stride, which the lowerings count in words.
+    bool innermost = at + 1 == kept.size();
     for (int64_t part = std::min(held, size - 1); part > 1; --part) {
-      if (size % part)
+      if (size % part || (dim.getStride() * part * bits) % 32 ||
+          (innermost && (part * bits) % 32))
         continue;
       SmallVector<BDDimLayoutAttr> split(kept.begin(), kept.begin() + at);
       split.push_back(
@@ -7021,7 +7025,11 @@ LogicalResult DMABDOp::verify() {
     uint64_t maxSize = wrapBits > 0 ? (1ULL << wrapBits) - 1 : 0;
     uint64_t maxStride = stepBits > 0 ? (1ULL << stepBits) : 0;
 
-    for (BDDimLayoutAttr dim : *dims) {
+    // The innermost wrap counts 32-bit words, which the lowerings scale its
+    // size to; where the walk fills every field, the outermost has no wrap,
+    // the length bounding it (walkChain counts alike).
+    int64_t bits = getBufferElementTypeWidthInBytes() * 8;
+    for (auto [at, dim] : llvm::enumerate(*dims)) {
       if (0 == dim.getStride() && dim.getSize() != 1)
         return emitOpError()
                << "Invalid step size; must be a positive integer.";
@@ -7029,8 +7037,15 @@ LogicalResult DMABDOp::verify() {
         return emitOpError() << "Step size " << std::to_string(dim.getStride())
                              << " exceeds memref size "
                              << std::to_string(buffer.getNumElements());
-      if (!skipSizeCheck && dim.getSize() > maxSize)
+      bool innermost = at + 1 == dims->size();
+      bool unwrapped = at == 0 && dims->size() == maxNDims;
+      if (!skipSizeCheck && !unwrapped && !innermost &&
+          dim.getSize() > static_cast<int64_t>(maxSize))
         return emitOpError() << "Size may not exceed " << maxSize << ".";
+      if (!skipSizeCheck && !unwrapped && innermost &&
+          dim.getSize() * bits / 32 > static_cast<int64_t>(maxSize))
+        return emitOpError() << "Innermost size may not exceed " << maxSize
+                             << " 32-bit words.";
       if (dim.getStride() > maxStride)
         return emitOpError() << "Stride may not exceed " << maxStride << ".";
     }
