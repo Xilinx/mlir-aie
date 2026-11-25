@@ -1127,6 +1127,16 @@ SequentialPlacer::buildChannelRequirements(
                                      : fifo.plannedDmaEnd(consumer).has_value();
   };
 
+  // Where a tile op sits, once it names its coordinates.
+  auto positionOf = [](Operation *op) -> std::optional<TileID> {
+    auto like = dyn_cast_or_null<TileLike>(op);
+    std::optional<int> col = like ? like.tryGetCol() : std::nullopt;
+    std::optional<int> row = like ? like.tryGetRow() : std::nullopt;
+    if (!col || !row)
+      return std::nullopt;
+    return TileID{*col, *row};
+  };
+
   // Count channels for every ObjectFifo, omitting only the link-tile side of
   // linked fifos. The off-link-tile endpoint still needs DMA: a shim that
   // produces a linked source fifo consumes an MM2S channel; a core that
@@ -1142,6 +1152,17 @@ SequentialPlacer::buildChannelRequirements(
 
     // Check if ANY consumer is a different tile type (needs DMA channel)
     bool producerNeedsDMA = false;
+    // A reader of a fifo filling its distribute's pool in place need not land
+    // in reach of it (buildBufferAdjacency): one whose place does not already
+    // put it there reads through the broadcast, counted as DMA.
+    std::optional<unsigned> linkedAt = ofOp.linkedInPlace();
+    auto readsInPlace = [&](Operation *reader) {
+      std::optional<TileID> from = positionOf(producerOp);
+      std::optional<TileID> at = positionOf(reader);
+      return from && at &&
+             ObjectFifoCreateOp::delegateReaches(*targetModel, *from, *from,
+                                                 *at);
+    };
 
     for (auto [consumerIndex, consumerTile] :
          llvm::enumerate(ofOp.getConsumerTiles())) {
@@ -1158,7 +1179,8 @@ SequentialPlacer::buildChannelRequirements(
           (producerLogicalTile || consumerLogicalTile) &&
           producerLike.getTileType() == AIETileType::CoreTile &&
           consumerLike.getTileType() == AIETileType::CoreTile &&
-          !ofOp.dmaReason())
+          !ofOp.dmaReason() &&
+          (!linkedAt || consumerIndex == *linkedAt || readsInPlace(consumerOp)))
         continue;
 
       // Linked consumers and shared channels are counted separately.
@@ -1195,13 +1217,6 @@ SequentialPlacer::buildChannelRequirements(
     // none; kept beyond, it also takes the core's channel the other way,
     // which the per-fifo loop leaves to a core peer. The core's tile op may be
     // another at the link's position (IRON gives each worker and link one).
-    auto positionOf = [](Operation *tile) -> std::optional<TileID> {
-      auto like = cast<TileLike>(tile);
-      std::optional<int> col = like.tryGetCol(), row = like.tryGetRow();
-      if (!col || !row)
-        return std::nullopt;
-      return TileID{*col, *row};
-    };
     std::optional<TileID> linkAt = positionOf(linkTileOp);
     auto atLink = [&](Value tile) {
       return tile.getDefiningOp() == linkTileOp ||
@@ -1333,8 +1348,14 @@ Placer::Adjacency SequentialPlacer::buildBufferAdjacency(
     ObjectFifoCreateOp fifo = alloc.getObjectFifo();
     if (!delegate || !fifo || delegate.getTileType() != AIETileType::CoreTile)
       continue;
+    // Filling a distribute's pool in place (linkedInPlace), only the producer
+    // and the distribute share it: another reader drains it in place where it
+    // lands in reach, else through the broadcast, counted as DMA.
     SmallVector<Value> ends{fifo.getProducerTile()};
-    llvm::append_range(ends, fifo.getConsumerTiles());
+    if (std::optional<unsigned> linkedAt = fifo.linkedInPlace())
+      ends.push_back(fifo.getConsumerTiles()[*linkedAt]);
+    else
+      llvm::append_range(ends, fifo.getConsumerTiles());
     for (Value end : ends) {
       auto tile = dyn_cast_or_null<TileLike>(end.getDefiningOp());
       if (tile && tile.getTileType() == AIETileType::CoreTile &&
