@@ -698,6 +698,42 @@ verifyRunOpsInConfigureOp(ConfigureOp configureOp, AIE::DeviceOp referencedDev,
                << "argument " << i << " type mismatch: expected " << expected
                << " but got " << actual;
     }
+
+    // A lock the run clones onto a tile where the caller locks the same id
+    // would be two locks, two initial values, in the caller's array.
+    auto caller = configureOp->getParentOfType<AIE::DeviceOp>();
+    auto name = [](AIE::LockOp lock) {
+      StringAttr symbol = lock.getSymNameAttr();
+      return symbol ? ("@" + symbol.getValue()).str()
+                    : std::string("(unnamed)");
+    };
+    WalkResult clash = runtimeSeq.walk([&](Operation *op) {
+      for (Value operand : op->getOperands()) {
+        auto lock = operand.getDefiningOp<AIE::LockOp>();
+        auto tile = lock ? lock.getTile().getDefiningOp<AIE::TileOp>()
+                         : AIE::TileOp();
+        if (!tile || !lock.getLockID())
+          continue;
+        for (AIE::LockOp own : caller.getOps<AIE::LockOp>()) {
+          auto ownTile = own.getTile().getDefiningOp<AIE::TileOp>();
+          if (!ownTile || ownTile.getTileID() != tile.getTileID() ||
+              own.getLockID() != lock.getLockID())
+            continue;
+          InFlightDiagnostic diag =
+              runOp.emitOpError("clones lock ")
+              << name(lock) << " (id " << *lock.getLockID() << ") onto tile ("
+              << tile.getCol() << ", " << tile.getRow()
+              << "), where the caller holds its own lock " << name(own)
+              << " with that id";
+          diag.attachNote(own.getLoc()) << "the caller's lock";
+          diag.attachNote(lock.getLoc()) << "the lock it clones";
+          return WalkResult::interrupt();
+        }
+      }
+      return WalkResult::advance();
+    });
+    if (clash.wasInterrupted())
+      return failure();
   }
   return success();
 }
