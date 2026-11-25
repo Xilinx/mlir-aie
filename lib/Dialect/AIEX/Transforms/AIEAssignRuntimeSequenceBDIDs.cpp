@@ -131,16 +131,21 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                  llvm::DenseMap<AIE::TileID, SmallVector<uint32_t>>>
       staticBdIds;
 
-  // Mark every BD id a static DMA already took on `tile`, so this allocator
-  // doesn't hand the same id to a runtime-sequence task.
-  void seedFromStaticBds(AIE::DeviceOp device, AIE::TileOp tile,
-                         BdIdGenerator &gen) {
+  const llvm::DenseMap<AIE::TileID, SmallVector<uint32_t>> &
+  staticBdIdsOf(AIE::DeviceOp device) {
     auto [it, inserted] = staticBdIds.try_emplace(device);
     if (inserted)
       for (AIE::DmaBody program : device.getOps<AIE::DmaBody>())
         llvm::append_range(it->second[program.getTileID()],
                            AIE::getAssignedBdIds(program));
-    for (uint32_t id : it->second.lookup(tile.getTileID()))
+    return it->second;
+  }
+
+  // Mark every BD id a static DMA already took on `tile`, so this allocator
+  // doesn't hand the same id to a runtime-sequence task.
+  void seedFromStaticBds(AIE::DeviceOp device, AIE::TileOp tile,
+                         BdIdGenerator &gen) {
+    for (uint32_t id : staticBdIdsOf(device).lookup(tile.getTileID()))
       if (!gen.bdIdAlreadyAssigned(id))
         gen.assignBdId(id);
   }
@@ -248,16 +253,14 @@ struct AIEAssignRuntimeSequenceBDIDsPass
 
   // A PDI load reconfigures the array, so the tasks configured so far no
   // longer hold ids and allocation restarts around the new static BDs.
-  void noteLoadPdi(NpuLoadPdiOp load) {
+  LogicalResult noteLoadPdi(NpuLoadPdiOp load) {
     loadedDevice = loadedBy(load);
-    // Control packets configured this device over the array as it was: no
-    // reset, so nothing in flight is unloaded.
-    if (load.getExpandMode() == AIEX::ExpandMode::configured) {
-      opaqueLoad = {};
-      return;
-    }
     opaqueLoad = loadedDevice ? NpuLoadPdiOp() : load;
     resetChannels.clear();
+    // Control packets configured this device over the array as it was: no
+    // reset, so nothing in flight is unloaded.
+    if (load.getExpandMode() == AIEX::ExpandMode::configured)
+      return loadedDevice ? claimStaticBds(load) : success();
     for (auto &[tile, tasks] : liveByTile)
       for (DMAConfigureTaskOp task : tasks)
         unloaded.insert(task);
@@ -266,6 +269,50 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     pendingAwaitReleases.clear();
     freedInFlight.clear();
     loadState = {};
+    return success();
+  }
+
+  // The control packets after a `configured` marker program its device's
+  // static BDs where it stands, as a scoped reservation takes its ids. Tiles
+  // without a generator yet seed them when one is made.
+  LogicalResult claimStaticBds(NpuLoadPdiOp load) {
+    for (const auto &[tileId, ids] : staticBdIdsOf(loadedDevice)) {
+      auto gen = gens.find(tileId);
+      if (gen == gens.end())
+        continue;
+      for (uint32_t id : ids) {
+        if (!gen->second.bdIdAlreadyAssigned(id)) {
+          checkReallocation(tileId, id, load.getLoc());
+          gen->second.assignBdId(id);
+          continue;
+        }
+        DMAConfigureTaskOp task;
+        for (DMAConfigureTaskOp live : liveByTile.lookup(tileId))
+          if (!releasedTasks.contains(live))
+            live.walk([&](AIE::DMABDOp bd) {
+              if (bd.getBdId() == id)
+                task = live;
+            });
+        const HeldBy *copy = copyHolding(tileId, static_cast<int32_t>(id));
+        if (!task && !copy)
+          continue;
+        InFlightDiagnostic diag =
+            load.emitOpError("configures ")
+            << load.getDeviceRefAttr()
+            << " with control packets, whose static DMAs take buffer "
+               "descriptor id "
+            << id << " on tile (" << tileId.col << "," << tileId.row
+            << ") while an earlier transfer may still hold it; await or free "
+               "that transfer before the configuration.";
+        if (task)
+          diag.attachNote(task.getLoc()) << "the task holding it is here";
+        if (copy)
+          diag.attachNote(copy->copy->getLoc())
+              << "the copy holding it is here";
+        return diag;
+      }
+    }
+    return success();
   }
 
   // Reject control flow the static path cannot lower. Constant-trip scf.for is
@@ -433,7 +480,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                  "(see programming_guide/section-2/section-2d/DMATasks.md).";
           return WalkResult::interrupt();
         }
-        checkReallocation(tile, bd_op.getBdId().value(), bd_op.getLoc());
+        checkReallocation(tile.getTileID(), bd_op.getBdId().value(),
+                          bd_op.getLoc());
         gen.assignBdId(bd_op.getBdId().value());
       }
       return WalkResult::advance();
@@ -576,7 +624,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         }
         return WalkResult::interrupt();
       }
-      checkReallocation(tile, *next_id, bd_op.getLoc());
+      checkReallocation(tile.getTileID(), *next_id, bd_op.getLoc());
       bd_op.setBdId(next_id);
       roundState.assignedHere.push_back(bd_op);
       return WalkResult::advance();
@@ -809,7 +857,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     loadState.holdsByChannel[key].push_back({order, tileId, id});
     loadState.holdsOn[{tileId, id}][order] = {copy, issuesToken};
     if (!gen.bdIdAlreadyAssigned(id)) {
-      checkReallocation(tile, id, copy.getLoc());
+      checkReallocation(tileId, id, copy.getLoc());
       gen.assignBdId(id);
       loadState.copyOwned.insert({tileId, id});
       return success();
@@ -1697,10 +1745,10 @@ struct AIEAssignRuntimeSequenceBDIDsPass
   }
 
   // Warn where the hazard actually bites: reusing the id, not releasing it.
-  void checkReallocation(AIE::TileOp tile, uint32_t id, Location at) {
+  void checkReallocation(AIE::TileID tile, uint32_t id, Location at) {
     if (!warnUnsafeBdReuse)
       return;
-    auto tileIt = freedInFlight.find({tile.getCol(), tile.getRow()});
+    auto tileIt = freedInFlight.find({tile.col, tile.row});
     if (tileIt == freedInFlight.end())
       return;
     auto idIt = tileIt->second.find(id);
@@ -1712,13 +1760,13 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         provenFinished.contains(released.configure))
       return;
     auto [entry, inserted] = unsafeReuses.try_emplace(
-        at, UnsafeReuse{id, tile.getCol(), tile.getRow(), {}});
+        at, UnsafeReuse{id, tile.col, tile.row, {}});
     UnsafeReuse &reuse = entry->second;
     if (inserted)
       explainUnproven(released.configure, reuse.why, reuse.notes);
     if (!llvm::is_contained(reuse.freeLocs, released.freeOp->getLoc()))
       reuse.freeLocs.push_back(released.freeOp->getLoc());
-    reuse.tiles.insert({tile.getCol(), tile.getRow()});
+    reuse.tiles.insert({tile.col, tile.row});
     reuse.count++;
   }
 
@@ -2228,7 +2276,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         } else if (auto release = dyn_cast<ReleaseBdIdsOp>(op)) {
           closeReservation(release);
         } else if (auto load = dyn_cast<NpuLoadPdiOp>(op)) {
-          noteLoadPdi(load);
+          if (failed(noteLoadPdi(load)))
+            return WalkResult::interrupt();
         } else if (auto reset = dyn_cast<DmaChannelResetOp>(op)) {
           resetChannels.insert(DmaQueueModel::keyOf(
               reset.getTileOp(), reset.getDirection(), reset.getChannel()));
