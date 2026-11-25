@@ -17,6 +17,7 @@
 #include "aie/Dialect/AIE/Transforms/AIEShimSharing.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SortedVectorMap.h"
 
@@ -413,6 +414,14 @@ public:
     // cannot get when they share it.
     int shortfall(llvm::ArrayRef<mlir::Operation *> onTile, TileID tile) const;
 
+    // The aiex.reserve_bd_ids of `shim`'s sequences.
+    llvm::ArrayRef<mlir::Operation *>
+    reservations(mlir::Operation *shim) const {
+      auto it = reservationsOf.find(shim);
+      return it == reservationsOf.end() ? llvm::ArrayRef<mlir::Operation *>()
+                                        : llvm::ArrayRef(it->second);
+    }
+
   private:
     struct Task {
       mlir::Operation *owner;
@@ -432,6 +441,8 @@ public:
     llvm::SmallVector<llvm::SmallVector<std::pair<unsigned, bool>>> sequences;
     llvm::DenseMap<mlir::Operation *, StaticBds> statics;
     llvm::DenseMap<mlir::Operation *, Peak> peaks;
+    llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Operation *>>
+        reservationsOf;
     llvm::DenseMap<TileID, mlir::Operation *> placed;
     const AIETargetModel *targetModel = nullptr;
     // Each shim in `peaks` by index: its tasks, and per sequence the places
@@ -769,14 +780,16 @@ private:
 
   // targetCol == nullopt means no routing anchor is known, so candidates are
   // ranked by DMA load rather than by distance to a column. `withinBudgets`
-  // also requires fitsStreamAndBdBudgets; `apartByName` requires that no
-  // tile op there names a channel `logicalTile` names (namedClash).
+  // also requires fitsStreamBudgets and keepsRuntimeBdIds; `apartByName`
+  // requires that no tile op there names a channel `logicalTile` names
+  // (namedClash); `needsRuntimeBdIds`, that the runtime BD ids fit beside
+  // those a sequence reserves there, which no fallback may take.
   std::optional<TileID>
   findTileWithCapacity(std::optional<int> targetCol,
                        llvm::ArrayRef<TileID> tiles, int requiredInputChannels,
                        int requiredOutputChannels, AIETileType requestedType,
                        mlir::Operation *logicalTile, bool withinBudgets,
-                       bool apartByName = true);
+                       bool apartByName = true, bool needsRuntimeBdIds = true);
 
   // Diagnosis for a failed findTileWithCapacity() call. `findTileWithCapacity`
   // scans every tile of `requestedType` on the device -- `targetCol` orders
@@ -836,9 +849,17 @@ private:
   // placement or as the placer puts it there.
   llvm::DenseSet<mlir::Operation *> broadcastsCounted;
 
-  // True if `tile`'s stream ports and BDs still fit `logicalTile`'s demand on
-  // top of what earlier placements use.
-  bool fitsStreamAndBdBudgets(mlir::Operation *logicalTile, TileID tile) const;
+  // True if `tile`'s stream ports still fit `logicalTile`'s demand on top of
+  // what earlier placements use.
+  bool fitsStreamBudgets(mlir::Operation *logicalTile, TileID tile) const;
+  // True if the runtime BD ids `logicalTile`'s tasks take still fit `tile`
+  // beside those of the shims already there.
+  bool keepsRuntimeBdIds(mlir::Operation *logicalTile, TileID tile) const;
+  // The shim tile ops placed at `tile`, whose runtime tasks hold BD ids there.
+  llvm::SetVector<mlir::Operation *> shimsHoldingBdIds(TileID tile) const;
+  // Whether a sequence reserves BD ids at `tile` (aiex.reserve_bd_ids): those
+  // no other task may take, unlike ids a task holds only for a while.
+  bool holdsReservedBdIds(TileID tile) const;
   // The bytes each unplaced mem tile LTO's pools and buffers take, and those
   // each mem tile holds already: buffers pinned there, earlier
   // configurations' residents, pools of ends placed there, and the LTOs

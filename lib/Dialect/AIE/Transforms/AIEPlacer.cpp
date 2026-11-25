@@ -2827,6 +2827,7 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
           pinsAt.heldAt(tile, pinnedEnds.lookup(logicalTile));
       if ((colConstraint && col != *colConstraint) || !held ||
           namedClash(logicalTile, overlayTilesAt.lookup(tile)) ||
+          (holdsReservedBdIds(tile) && !keepsRuntimeBdIds(logicalTile, tile)) ||
           !fitsSharingShim(tile, logicalTile,
                            {numInputChannels - held->first,
                             numOutputChannels - held->second}))
@@ -2839,6 +2840,26 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
     }
   }
   if (!maybeTile) {
+    // Channels to spare, but not the BD ids its runtime tasks take beside
+    // those a sequence reserves there.
+    if (std::optional<TileID> short_ = findTileWithCapacity(
+            targetCol, availability.nonCompTiles, numInputChannels,
+            numOutputChannels, logicalTile.getTileType(), logicalTile,
+            /*withinBudgets=*/false, /*apartByName=*/true,
+            /*needsRuntimeBdIds=*/false)) {
+      InFlightDiagnostic diag =
+          logicalTile.emitError()
+          << "no " << stringifyAIETileType(logicalTile.getTileType())
+          << " with DMA channels to spare has the buffer descriptor ids its "
+             "runtime tasks need beside those held there; the nearest is ("
+          << short_->col << ", " << short_->row << ")";
+      for (Operation *shim : shimsHoldingBdIds(*short_))
+        for (Operation *reserve : runtimeBdIds.reservations(shim))
+          diag.attachNote(reserve->getLoc())
+              << "its sequence holds these ids there for the buffer "
+                 "descriptors it programs itself";
+      return diag;
+    }
     if (std::optional<TileID> named = findTileWithCapacity(
             targetCol, availability.nonCompTiles, numInputChannels,
             numOutputChannels, logicalTile.getTileType(), logicalTile,
@@ -3075,7 +3096,7 @@ std::optional<TileID> SequentialPlacer::findTileWithCapacity(
     std::optional<int> targetCol, llvm::ArrayRef<TileID> tiles,
     int requiredInputChannels, int requiredOutputChannels,
     AIETileType requestedType, Operation *logicalTile, bool withinBudgets,
-    bool apartByName) {
+    bool apartByName, bool needsRuntimeBdIds) {
   // Choose a physical tile by lexicographic minimum of
   //   (|col - targetCol| + broadcast pressure, current load, col, row).
   // A memtile's extra broadcast destinations penalize sharing its bandwidth,
@@ -3105,10 +3126,14 @@ std::optional<TileID> SequentialPlacer::findTileWithCapacity(
     // capacity.
     if (!mergeLogicalTiles && assignedNonCoreTiles.contains(tile))
       continue;
-    if (withinBudgets && (!fitsStreamAndBdBudgets(logicalTile, tile) ||
+    if (withinBudgets && (!fitsStreamBudgets(logicalTile, tile) ||
+                          !keepsRuntimeBdIds(logicalTile, tile) ||
                           raisesStreamCuts(logicalTile, tile) ||
                           !fitsMemTileBytes(logicalTile, tile) ||
                           !fitsTileLocks(logicalTile, tile)))
+      continue;
+    if (needsRuntimeBdIds && holdsReservedBdIds(tile) &&
+        !keepsRuntimeBdIds(logicalTile, tile))
       continue;
     if (apartByName &&
         namedClash(logicalTile, overlayTilesAt.lookup(tile)).has_value())
@@ -3510,6 +3535,7 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
       Task task{shim, {}, 1};
       for (int32_t id : reserve.getIds())
         task.bdIds.push_back(static_cast<uint32_t>(id));
+      reservationsOf[shim].push_back(reserve);
       if (AIEX::ReleaseBdIdsOp release = reserve.getRelease())
         reservationOf[release] = tasks.size();
       events.push_back({tasks.size(), true});
@@ -3720,8 +3746,8 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
   return missing;
 }
 
-bool SequentialPlacer::fitsStreamAndBdBudgets(Operation *logicalTile,
-                                              TileID tile) const {
+bool SequentialPlacer::fitsStreamBudgets(Operation *logicalTile,
+                                         TileID tile) const {
   // Only the ports this LTO adds to: a tile a fallback already overfilled
   // stays open to LTOs that use none of its streams.
   StreamDemand demand = streamDemand.lookup(logicalTile);
@@ -3741,7 +3767,27 @@ bool SequentialPlacer::fitsStreamAndBdBudgets(Operation *logicalTile,
        streams.southOut > static_cast<int>(tm.getNumDestSwitchboxConnections(
                               tile.col, tile.row, WireBundle::South))))
     return false;
+  return true;
+}
 
+llvm::SetVector<Operation *>
+SequentialPlacer::shimsHoldingBdIds(TileID tile) const {
+  llvm::SetVector<Operation *> shims;
+  for (Operation *shim : availability.runtimeBdTiles.lookup(tile))
+    shims.insert(shim);
+  for (Operation *shim : overlayTilesAt.lookup(tile))
+    shims.insert(shim);
+  return shims;
+}
+
+bool SequentialPlacer::holdsReservedBdIds(TileID tile) const {
+  return llvm::any_of(shimsHoldingBdIds(tile), [&](Operation *shim) {
+    return !runtimeBdIds.reservations(shim).empty();
+  });
+}
+
+bool SequentialPlacer::keepsRuntimeBdIds(Operation *logicalTile,
+                                         TileID tile) const {
   if (!runtimeBdIds.uses(logicalTile))
     return true;
   // Only the ids this LTO adds to: a tile a fallback already overfilled stays
