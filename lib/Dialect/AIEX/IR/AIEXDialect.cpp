@@ -1761,13 +1761,26 @@ LogicalResult AIEX::ReserveBdIdsOp::verify() {
   return success();
 }
 
-// Reservations and releases of one tile and ids nest, as brackets do.
+// Reservations and releases of one tile and ids nest, as brackets do. A tile
+// is its coordinates where it has them and its ids a set, as BD assignment
+// holds them.
 static int bracketOf(Operation *op, Value tile, ArrayRef<int32_t> ids) {
+  auto same = [&](Value other, ArrayRef<int32_t> otherIds) {
+    auto a = cast<AIE::TileLike>(tile.getDefiningOp());
+    auto b = cast<AIE::TileLike>(other.getDefiningOp());
+    std::optional<int> ac = a.tryGetCol(), ar = a.tryGetRow();
+    std::optional<int> bc = b.tryGetCol(), br = b.tryGetRow();
+    bool sameTile = tile == other || (ac && ar && ac == bc && ar == br);
+    SmallVector<int32_t> mine(ids), theirs(otherIds);
+    llvm::sort(mine);
+    llvm::sort(theirs);
+    return sameTile && mine == theirs;
+  };
   if (auto reserve = dyn_cast<AIEX::ReserveBdIdsOp>(op);
-      reserve && reserve.getTile() == tile && reserve.getIds() == ids)
+      reserve && same(reserve.getTile(), reserve.getIds()))
     return 1;
   if (auto release = dyn_cast<AIEX::ReleaseBdIdsOp>(op);
-      release && release.getTile() == tile && release.getIds() == ids)
+      release && same(release.getTile(), release.getIds()))
     return -1;
   return 0;
 }

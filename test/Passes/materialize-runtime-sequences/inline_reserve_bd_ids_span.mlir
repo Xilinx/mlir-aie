@@ -31,11 +31,13 @@
 // The gather's task takes 3, past its reservation; the next sequence's takes
 // 1, past its own 0 alone; the add's, after both spans, takes 0.
 // IDS-LABEL: aie.runtime_sequence @main_seq
-// IDS-NOT:   aiex.reserve_bd_ids
+// IDS-NOT:   aiex.{{(reserve|release)}}_bd_ids
 // IDS:       aie.dma_bd({{.*}}) {bd_id = 3 : i32}
+// IDS-NOT:   aiex.{{(reserve|release)}}_bd_ids
 // IDS:       aie.dma_bd({{.*}}) {bd_id = 1 : i32}
+// IDS-NOT:   aiex.{{(reserve|release)}}_bd_ids
 // IDS:       aie.dma_bd({{.*}}) {bd_id = 0 : i32}
-// IDS-NOT:   aiex.release_bd_ids
+// IDS-NOT:   aiex.{{(reserve|release)}}_bd_ids
 // IDS-LABEL: aie.runtime_sequence @gather
 
 module {
