@@ -355,6 +355,16 @@ static LogicalResult copyReferencedSSAValues(
               DenseI32ArrayAttr::get(existingTile->getContext(), sorted));
         }
         clonedDefs[definingOp] = existingTile.getOperation();
+        // The locks and buffers cloned onto it go after it. A tile has no
+        // operands, so it may move up to the insertion point.
+        Block *block = clonedSSAInsertPoint.getBlock();
+        Block::iterator point = clonedSSAInsertPoint.getPoint();
+        if (existingTile->getBlock() == block && point != block->end() &&
+            !existingTile->isBeforeInBlock(&*point)) {
+          rewriter.moveOpBefore(existingTile, block, point);
+          clonedSSAInsertPoint = mlir::OpBuilder::InsertPoint(
+              block, std::next(Block::iterator(existingTile)));
+        }
       }
     }
 
