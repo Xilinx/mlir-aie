@@ -1188,16 +1188,16 @@ xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
         return chain;
       }
     }
-    int64_t maxStep = int64_t(1) << target.getDmaBdStepBits(type);
-    SmallVector<BDDimLayoutAttr> strided{
-        BDDimLayoutAttr::get(context, length, stride)};
-    if (stride > 1 && bits == 32 && stride <= maxStep && fits(strided, length))
-      return WalkChain{{0}, strided, ""};
     std::string why;
-    llvm::raw_string_ostream(why)
-        << "its dimensions are all of size one, so it moves its " << length
-        << " elements " << (stride <= 1 ? "in order" : "a stride apart")
-        << ", which one descriptor on its tile cannot";
+    if (stride > 1)
+      llvm::raw_string_ostream(why)
+          << "its dimensions are all of size one, so it moves its " << length
+          << " elements " << stride << " apart, to index "
+          << (length - 1) * stride << " of " << length;
+    else
+      llvm::raw_string_ostream(why)
+          << "its dimensions are all of size one, so it moves its " << length
+          << " elements in order, which one descriptor on its tile cannot";
     return WalkChain{{}, {}, why};
   }
   if (fits(dims, length))
@@ -1317,7 +1317,8 @@ static bool needsChain(const AIETargetModel &target, AIETileType type,
 
 // A walk moving one whole `object` at a time covers it: one descriptor would
 // run its outer dimension on past the walk, and a chain of them
-// (ObjectFifoDmaEndpointOp::getSegmentChain) moves only what it walks.
+// (ObjectFifoDmaEndpointOp::getSegmentChain) moves only what it walks. One of
+// size-one dimensions moves the object in order or is refused (walkChain).
 static LogicalResult
 verifyWalkCovers(function_ref<InFlightDiagnostic()> emitError, StringRef fifo,
                  ArrayRef<BDDimLayoutAttr> dims, bool padded, int64_t object,
@@ -1325,7 +1326,7 @@ verifyWalkCovers(function_ref<InFlightDiagnostic()> emitError, StringRef fifo,
   int64_t walked = 1;
   for (BDDimLayoutAttr dim : dims)
     walked *= dim.getSize();
-  if (dims.empty() || padded || walked == object)
+  if (dims.empty() || padded || walked == object || walked == 1)
     return success();
   return emitError() << "@" << fifo << "'s walk covers " << walked
                      << " elements, but each transfer moves a whole " << object

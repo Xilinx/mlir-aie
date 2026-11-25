@@ -19,7 +19,15 @@ from ml_dtypes import bfloat16
 from aie.dialects._aie_enum_gen import AIETileType
 from aie.dialects.aie import objectfifo_walk_bds
 from aie.helpers.taplib import TensorAccessPattern
-from aie.ir import BF16Type, Context, IntegerAttr, Location, MLIRError, Module
+from aie.ir import (
+    BF16Type,
+    Context,
+    IntegerAttr,
+    IntegerType,
+    Location,
+    MLIRError,
+    Module,
+)
 from aie.iron.device import NPU1Col1, NPU2Col1
 from aie.passmanager import PassManager
 
@@ -213,12 +221,14 @@ DEBLOCK = ([4, 8, 4, 8], [256, 8, 64, 1])
 DEBLOCK_3D = ([4, 32, 8], [8, 32, 1])
 
 
-def fifo_bds(dev, tile_type, sizes, strides, length=None, in_order=False):
-    """The descriptors an objectfifo from a tile of `tile_type` moving each object (`length` elements, else the walk's) by the pattern, or in order where `sizes` is empty, takes on that tile, as aie-objectFifo-stateful-transform lowers it one object deep; None where it does not lower. With `in_order`, a walk the lowering moves in order counts too."""
+def fifo_bds(
+    dev, tile_type, sizes, strides, length=None, in_order=False, dtype="bf16"
+):
+    """The descriptors an objectfifo from a tile of `tile_type` moving each object (`length` `dtype` elements, else the walk's) by the pattern, or in order where `sizes` is empty, takes on that tile, as aie-objectFifo-stateful-transform lowers it one object deep; None where it does not lower. With `in_order`, a walk the lowering moves in order counts too."""
     col, row = tile_of(dev, tile_type)
     core = tile_of(dev, AIETileType.CoreTile)
     reader = (core[0], core[1] + 2)
-    obj = f"memref<{length or int(np.prod(sizes))}xbf16>"
+    obj = f"memref<{length or int(np.prod(sizes))}x{dtype}>"
     walk = ", ".join(f"<size = {n}, stride = {s}>" for n, s in zip(sizes, strides))
     walks = f"dimensionsToStream [{walk}]" if sizes else ""
     if tile_type is AIETileType.CoreTile:
@@ -343,7 +353,7 @@ def test_a_memtile_walk_holds_its_outermost_dimension_in_d3(device):
 
 @pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
 def test_a_walk_of_unit_dimensions_moves_its_object_as_the_lowering_does(device):
-    """Four dimensions of one size on a core, one past its descriptor's, move a bf16 object in order at a stride of 0 or 1: one descriptor, as the lowering builds it. At a stride of 2 bf16 elements no descriptor steps them: refused (-2), as the lowering refuses the walk."""
+    """Four dimensions of one size on a core, one past its descriptor's, move a bf16 object in order at a stride of 0 or 1: one descriptor, as the lowering builds it. At a stride of 2 they would move its elements 2 apart, past the object, for 32-bit elements as for bf16: refused (-2), as the lowering refuses the walk."""
     dev = device()
     col, row = tile_of(dev, AIETileType.CoreTile)
     for stride in (0, 1):
@@ -357,14 +367,19 @@ def test_a_walk_of_unit_dimensions_moves_its_object_as_the_lowering_does(device)
     # A TensorAccessPattern keeps no stride on a dimension of one size, so the
     # stride of 2 is asked of the binding directly.
     sizes, strides = [1, 1, 1, 1], [2, 0, 0, 0]
-    with Context(), Location.unknown():
-        assert (
-            objectfifo_walk_bds(
-                dev.resolve().value, col, row, BF16Type.get(), sizes, strides, 16
-            )
-            == -2
+    for dtype in ("bf16", "i32"):
+        with Context(), Location.unknown():
+            element = BF16Type.get() if dtype == "bf16" else IntegerType.get_signless(32)
+            assert (
+                objectfifo_walk_bds(
+                    dev.resolve().value, col, row, element, sizes, strides, 16
+                )
+                == -2
+            ), dtype
+        bds = fifo_bds(
+            dev, AIETileType.CoreTile, sizes, strides, length=16, dtype=dtype
         )
-    assert fifo_bds(dev, AIETileType.CoreTile, sizes, strides, length=16) is None
+        assert bds is None, dtype
 
 
 @pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])

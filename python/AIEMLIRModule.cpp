@@ -222,7 +222,7 @@ NB_MODULE(_aie, m) {
       "descriptor's limits, -1 where it needs a chain and the tile's locks are "
       "binary, or -2 where its innermost dimension alone is past one "
       "descriptor's length, or its dimensions are all of size one at a stride "
-      "no descriptor steps.");
+      "past 1, which moves the object's elements past its end.");
 
   nb::class_<PyAieTargetModel>(m, "AIETargetModel")
       .def(

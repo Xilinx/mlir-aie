@@ -62,3 +62,28 @@ module @bf16_stride1_deep {
     }
   }
 }
+
+// -----
+
+// A mem tile's walk of dimensions of one size covers its object in order, as
+// on a core: the link takes it, and it lowers as one linear descriptor.
+
+// CHECK-LABEL: module @memtile_link_in_order
+// CHECK:         aie.memtile_dma
+// CHECK-COUNT-2: aie.dma_bd(%in__cons__buf0 : memref<16xi32> offset = 0 len = 16) {bd_id
+// CHECK-NOT:     sizes
+module @memtile_link_in_order {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    %mem = aie.tile(0, 1)
+    %core = aie.tile(0, 2)
+    aie.objectfifo @in(%shim, {%mem}, 1 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @of(%mem dimensionsToStream [<size = 1, stride = 1>, <size = 1, stride = 0>, <size = 1, stride = 0>, <size = 1, stride = 0>], {%core}, 1 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo.link [@in] -> [@of]([] [])
+    aie.core(%core) {
+      %0 = aie.objectfifo.acquire @of(Consume, 1) : memref<16xi32>
+      aie.objectfifo.release @of(Consume, 1)
+      aie.end
+    }
+  }
+}
