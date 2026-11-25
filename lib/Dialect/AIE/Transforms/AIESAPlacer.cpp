@@ -453,6 +453,7 @@ void SAPlacer::addFifoContribution(size_t fifoIdx, int sign) {
   // otherwise each end off a shim keeps its own, except a link output's
   // producer, whose objects are the link input's consumer pool.
   bool prodCharged = false;
+  bool broadcastCharged = false;
   bool prodNeedsDMA = false;
   // The producer's pool, or a shared one, holds the initial objects; a
   // consumer's starts empty.
@@ -510,6 +511,17 @@ void SAPlacer::addFifoContribution(size_t fifoIdx, int sign) {
       addLocks(consPos, fb.consumerLinkSegments[ci], plan->depth, true);
     }
     bool sharedPool = isSharedMem && !prodLinked && !consLinked;
+    // Its distribute's pool, filled in place, holds each other consumer's
+    // segment on the producer's tile: one each drained in place, one for the
+    // broadcast to those off it; it keeps no pool of its own.
+    if (fb.linkedInPlace && ci != *fb.linkedInPlace && !consLinked) {
+      const std::optional<PlannedDmaEnd> &plan =
+          fb.consumerLinkPlans[*fb.linkedInPlace];
+      if (isSharedMem || !broadcastCharged)
+        addLocks(prodPos, 1, plan ? plan->depth : fb.sharedDepth, true);
+      broadcastCharged |= !isSharedMem;
+      sharedPool = false;
+    }
     if (prodPos == consPos && sharedPool) {
       currentMemUsage[delegatePos.value_or(prodPos)] += sign * sharedBytes;
       chargeCoreFifo(delegatePos.value_or(prodPos), sharedRaw,
@@ -545,7 +557,8 @@ void SAPlacer::addFifoContribution(size_t fifoIdx, int sign) {
       if (ci == 0)
         addLocks(bufTile, 1, fb.sharedDepth, heldLocks(fb.sharedDepth));
     } else if (!isSharedMem) {
-      if (!prodCharged && !prodLinked && !prodIsShim && !fb.linkSharedProd) {
+      if (!prodCharged && !prodLinked && !prodIsShim && !fb.linkSharedProd &&
+          !fb.linkedInPlace) {
         currentMemUsage[prodPos] +=
             sign * fb.producerSizeBytes * fb.producerDepth;
         chargeCoreFifo(prodPos, fb.producerRawBytes, sign * fb.producerDepth);
@@ -1444,6 +1457,7 @@ SAPlacer::lockGroups() const {
       add(endUsers(*prodPos, fb.producerCore, types.producer),
           fb.producerLinkSegments, plan->depth);
     bool prodPool = false;
+    bool broadcast = false;
     for (size_t ci = 0; ci < fb.consumerTiles.size(); ++ci) {
       std::optional<TileID> consPos = positionOf(fb.consumerTiles[ci]);
       if (!consPos)
@@ -1453,9 +1467,23 @@ SAPlacer::lockGroups() const {
         add(endUsers(*consPos, fb.consumerCore[ci], types.consumers[ci]),
             fb.consumerLinkSegments[ci], plan->depth);
       using SharedMemory = AIETargetModel::SharedMemory;
-      if (!fb.forcesDMA && ObjectFifoCreateOp::sharedMemoryOf(
-                               *targetModel, *prodPos, *consPos, delegatePos,
-                               positionOf(fb.linkTile)) != SharedMemory::None) {
+      bool inPlace = !fb.forcesDMA &&
+                     ObjectFifoCreateOp::sharedMemoryOf(
+                         *targetModel, *prodPos, *consPos, delegatePos,
+                         positionOf(fb.linkTile)) != SharedMemory::None;
+      // A segment each of its distribute's pool, filled in place: drained in
+      // place, or one for the broadcast to those off it.
+      if (fb.linkedInPlace && ci != *fb.linkedInPlace && !consLinked) {
+        const std::optional<PlannedDmaEnd> &plan =
+            fb.consumerLinkPlans[*fb.linkedInPlace];
+        if (inPlace || !broadcast)
+          add(endUsers(*prodPos, fb.producerCore, types.producer), 1,
+              plan ? plan->depth : fb.sharedDepth);
+        broadcast |= !inPlace;
+        if (inPlace)
+          continue;
+      }
+      if (inPlace) {
         if (prodLinked || consLinked || ci != 0 || !heldLocks(fb.sharedDepth))
           continue;
         SmallVector<std::pair<TileID, bool>, 2> users;
@@ -1467,7 +1495,7 @@ SAPlacer::lockGroups() const {
         continue;
       }
       if (!prodPool && !prodLinked && !isShimEndType(types.producer) &&
-          !fb.linkSharedProd && fb.producerEnd) {
+          !fb.linkSharedProd && !fb.linkedInPlace && fb.producerEnd) {
         prodPool = true;
         if (heldLocks(fb.producerDepth))
           add(endUsers(*prodPos, fb.producerCore, types.producer), 1,
@@ -2786,6 +2814,7 @@ void SAPlacer::buildFifoBufferInfo(DeviceOp device,
     // A link output's producer objects are the link input's consumer pool.
     fb.linkSharedProd =
         link && llvm::is_contained(link->getOutputObjectFifos(), ofOp);
+    fb.linkedInPlace = ofOp.linkedInPlace();
     fb.unsynchronized = ofOp.getDisableSynchronization();
     fb.initObjects = ofOp.initialObjects();
     fb.rearmed = poolLocks.rearms().contains(ofOp.getSymName());
@@ -2843,13 +2872,9 @@ void SAPlacer::buildFifoBufferInfo(DeviceOp device,
           llvm::any_of(link.getOutputObjectFifos(), unsynchronized))
         return 0;
       // A pool its owner fills in place for a distribute (linkedInPlace)
-      // leads with a reader segment for each of the owner's other consumers
-      // at most: one each in place, one for the broadcast to the rest.
-      ObjectFifoCreateOp owner = link.getPoolOwner();
-      int readers = owner.linkedInPlace()
-                        ? static_cast<int>(owner.getConsumerTiles().size()) - 1
-                        : 0;
-      return static_cast<int>(link.getPoolSegments().size()) + readers;
+      // also leads with its reader segments, which depend on where the
+      // readers are: each fifo's contribution counts them as placed.
+      return static_cast<int>(link.getPoolSegments().size());
     };
     for (const std::optional<PlannedDmaEnd> &plan : fb.consumerLinkPlans)
       fb.consumerLinkSegments.push_back(linkSegments(plan));

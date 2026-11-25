@@ -1399,6 +1399,10 @@ private:
     bool allocateFallsBackToDMA = false;
     bool fitsLinkPool = true;
     bool linkSharedProd = false;
+    // ObjectFifoCreateOp::linkedInPlace(): the consumer whose distribute's
+    // pool the producer fills in place, each other consumer a whole-object
+    // segment of it (in place, or one broadcast for those off it).
+    std::optional<unsigned> linkedInPlace;
     // PoolLocks::needsLocks' facts for the pools the split makes, and which
     // ends' cores use the fifo.
     bool unsynchronized = false;
