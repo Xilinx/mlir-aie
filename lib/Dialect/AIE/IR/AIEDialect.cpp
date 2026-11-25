@@ -1154,10 +1154,24 @@ xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
                        ArrayRef<BDDimLayoutAttr> dims, Type element,
                        int64_t length) {
   size_t most = target.getBDMaxDims(type);
-  auto fits = [&](size_t depth, int64_t elements) {
-    return depth <= most &&
+  int64_t maxWrap = (int64_t(1) << target.getDmaBdWrapBits(type)) - 1;
+  int64_t bits = element.isIntOrFloat() ? element.getIntOrFloatBitWidth() : 32;
+  // The steps a dimension at `at` of `walk` holds: its wrap field's, the
+  // innermost's counted in 32-bit words; none bound the tile's last
+  // dimension, which the length does, where the walk fills every field.
+  auto steps = [&](ArrayRef<BDDimLayoutAttr> walk, size_t at) {
+    if (walk.size() == most && at == 0)
+      return std::numeric_limits<int64_t>::max();
+    return at + 1 == walk.size() ? maxWrap * 32 / bits : maxWrap;
+  };
+  auto fits = [&](ArrayRef<BDDimLayoutAttr> walk, int64_t elements) {
+    for (auto [at, dim] : llvm::enumerate(walk))
+      if (dim.getSize() > steps(walk, at))
+        return false;
+    return walk.size() <= most &&
            descriptorChain(target, type, elements, element).second == 1;
   };
+  MLIRContext *context = element.getContext();
   if (!dims.empty() && length > 1 &&
       llvm::all_of(dims, [](BDDimLayoutAttr dim) {
         return dim.getSize() == 1;
@@ -1168,22 +1182,17 @@ xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
       if (count == 1)
         return WalkChain{{0}, {}, ""};
       if (length % piece == 0) {
-        WalkChain chain{
-            {}, {BDDimLayoutAttr::get(element.getContext(), piece, 1)}, ""};
+        WalkChain chain{{}, {BDDimLayoutAttr::get(context, piece, 1)}, ""};
         for (int64_t k = 0; k < count; ++k)
           chain.offsets.push_back(k * piece);
         return chain;
       }
     }
-    int64_t maxWrap = (int64_t(1) << target.getDmaBdWrapBits(type)) - 1;
     int64_t maxStep = int64_t(1) << target.getDmaBdStepBits(type);
-    if (stride > 1 && element.isIntOrFloat() &&
-        element.getIntOrFloatBitWidth() == 32 && length <= maxWrap &&
-        stride <= maxStep && fits(1, length))
-      return WalkChain{
-          {0},
-          {BDDimLayoutAttr::get(element.getContext(), length, stride)},
-          ""};
+    SmallVector<BDDimLayoutAttr> strided{
+        BDDimLayoutAttr::get(context, length, stride)};
+    if (stride > 1 && bits == 32 && stride <= maxStep && fits(strided, length))
+      return WalkChain{{0}, strided, ""};
     std::string why;
     llvm::raw_string_ostream(why)
         << "its dimensions are all of size one, so it moves its " << length
@@ -1191,18 +1200,35 @@ xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
         << ", which one descriptor on its tile cannot";
     return WalkChain{{}, {}, why};
   }
-  if (fits(dims.size(), length))
+  if (fits(dims, length))
     return std::nullopt;
   SmallVector<BDDimLayoutAttr> kept;
   for (BDDimLayoutAttr dim : dims)
     if (dim.getSize() != 1)
       kept.push_back(dim);
-  for (size_t outer = 0; outer < kept.size(); ++outer) {
+  // A walk in order over its whole length is a linear transfer: one BD, or
+  // equal pieces of one past its length.
+  int64_t walked = 1;
+  for (BDDimLayoutAttr dim : kept)
+    walked *= dim.getSize();
+  if (walked == length && isContiguousBDTransfer(kept)) {
+    auto [piece, count] = descriptorChain(target, type, length, element);
+    if (count == 1)
+      return WalkChain{{0}, {}, ""};
+    if (length % piece == 0) {
+      WalkChain chain{{}, {BDDimLayoutAttr::get(context, piece, 1)}, ""};
+      for (int64_t k = 0; k < count; ++k)
+        chain.offsets.push_back(k * piece);
+      return chain;
+    }
+  }
+  std::optional<WalkChain> peeled;
+  for (size_t outer = 0; outer < kept.size() && !peeled; ++outer) {
     ArrayRef<BDDimLayoutAttr> inner = ArrayRef(kept).drop_front(outer);
     int64_t elements = 1;
     for (BDDimLayoutAttr dim : inner)
       elements *= dim.getSize();
-    if (!fits(inner.size(), outer ? elements : length))
+    if (!fits(inner, outer ? elements : length))
       continue;
     SmallVector<int64_t> offsets{0};
     for (BDDimLayoutAttr dim : ArrayRef(kept).take_front(outer)) {
@@ -1212,8 +1238,43 @@ xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
           next.push_back(base + i * dim.getStride());
       offsets = std::move(next);
     }
-    return WalkChain{offsets, SmallVector<BDDimLayoutAttr>(inner), ""};
+    peeled = WalkChain{offsets, SmallVector<BDDimLayoutAttr>(inner), ""};
   }
+  // A dimension past its field, outermost first, splits in two, its inner
+  // part the most steps of it the field holds, for the chain to peel: the
+  // fewer descriptors of that or of peeling as it stands.
+  for (auto [at, dim] : llvm::enumerate(kept)) {
+    int64_t size = dim.getSize(), held = steps(kept, at);
+    if (size <= held)
+      continue;
+    for (int64_t part = std::min(held, size - 1); part > 1; --part) {
+      if (size % part)
+        continue;
+      SmallVector<BDDimLayoutAttr> split(kept.begin(), kept.begin() + at);
+      split.push_back(
+          BDDimLayoutAttr::get(context, size / part, dim.getStride() * part));
+      split.push_back(BDDimLayoutAttr::get(context, part, dim.getStride()));
+      split.append(kept.begin() + at + 1, kept.end());
+      std::optional<WalkChain> chain =
+          walkChain(target, type, split, element, length);
+      if (!chain)
+        chain = WalkChain{{0}, split, ""};
+      if (chain->offsets.empty())
+        continue;
+      if (!peeled || chain->offsets.size() < peeled->offsets.size())
+        peeled = chain;
+      break;
+    }
+    if (peeled)
+      return peeled;
+    std::string why;
+    llvm::raw_string_ostream(why)
+        << "its dimension of " << size << " steps is past one descriptor's "
+        << held << ", and no split of it into two fits";
+    return WalkChain{{}, {}, why};
+  }
+  if (peeled)
+    return peeled;
   return WalkChain{{}, {}, "its innermost dimension alone is past one "
                            "descriptor's length"};
 }
@@ -1587,14 +1648,17 @@ ObjectFifoDmaEndpointOp::getSegmentChain(size_t position) {
     if (!chain || chain->offsets.empty())
       return whole;
     auto &[offsets, inner, why] = *chain;
-    auto innerAttr = BDDimLayoutArrayAttr::get(getContext(), inner);
+    int64_t elements = 1;
+    for (BDDimLayoutAttr dim : inner)
+      elements *= dim.getSize();
+    // A piece walking in order is a linear transfer of its elements.
+    auto innerAttr = isContiguousBDTransfer(inner)
+                         ? BDDimLayoutArrayAttr()
+                         : BDDimLayoutArrayAttr::get(getContext(), inner);
     if (offsets.size() == 1)
       return {{0, size, innerAttr}};
     if (getUnchainedReason(position))
       return whole;
-    int64_t elements = 1;
-    for (BDDimLayoutAttr dim : inner)
-      elements *= dim.getSize();
     SmallVector<SegmentPiece> pieces;
     for (int64_t offset : offsets)
       pieces.push_back({offset, elements, innerAttr});

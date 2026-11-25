@@ -88,14 +88,16 @@ module @short_chain {
 
 // -----
 
-// Peeling outer dimensions leaves no BD's walk short enough.
-module @innermost_too_long {
+// A dimension of 1031 steps, a prime past a mem tile's 1023 (the walk's
+// depth leaves it a wrapped field), which no split in two fits and no
+// peeling leaves.
+module @prime_past_wrap {
   aie.device(npu2) {
     %shim = aie.tile(0, 0)
     %mem = aie.tile(0, 1)
-    aie.objectfifo @in(%shim, {%mem}, 1 : i32) : !aie.objectfifo<memref<262144xbf16>>
-    // expected-error@+1 {{which no chain of buffer descriptors on its tile walks: its innermost dimension alone is past one descriptor's length}}
-    aie.objectfifo @out(%mem dimensionsToStream [<size = 262144, stride = 1>], {%shim}, 1 : i32) : !aie.objectfifo<memref<262144xbf16>>
+    aie.objectfifo @in(%shim, {%mem}, 1 : i32) : !aie.objectfifo<memref<2062xi32>>
+    // expected-error@+1 {{which no chain of buffer descriptors on its tile walks: its dimension of 1031 steps is past one descriptor's 1023, and no split of it into two fits}}
+    aie.objectfifo @out(%mem dimensionsToStream [<size = 2, stride = 1>, <size = 1031, stride = 2>], {%shim}, 1 : i32) : !aie.objectfifo<memref<2062xi32>>
     aie.objectfifo.link [@in] -> [@out] ([] [])
   }
 }

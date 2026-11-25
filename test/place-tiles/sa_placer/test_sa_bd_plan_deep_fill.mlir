@@ -9,8 +9,9 @@
 // RUN: FileCheck %s --input-file=%t
 // RUN: FileCheck %s --check-prefix=ERR --input-file=%t.err
 
-// A mem tile forwards objects it receives by a five-dimensional walk, one
-// more than its BDs take, so each object is a chain of two BDs on the fill's
+// A mem tile forwards objects it receives by a five-dimensional walk (its
+// two outer dimensions transposed, so not in order), one more than its BDs
+// take, so each object is a chain of two BDs on the fill's
 // pinned S2MM channel 0. A hand DMA program on the tile holds the other BD
 // ids of channel 0's half. A pool walked whole would need one BD, but its
 // fill's walk would not fit it, so the placer plans and allocation spends
@@ -28,7 +29,7 @@ module @two_left {
     %mt = aie.logical_tile<MemTile>(1, 1)
     %nb = aie.logical_tile<MemTile>(2, 1)
     %hb = aie.buffer(%nb) {sym_name = "hand"} : memref<16xi32>
-    aie.objectfifo @in(%sh, {%mt dimensionsFromStream [<size = 2, stride = 512>, <size = 2, stride = 256>, <size = 4, stride = 64>, <size = 8, stride = 8>, <size = 8, stride = 1>]}, 2 : i32) {cons_ports = [#aie.end_port<DMA : 0>]} : !aie.objectfifo<memref<1024xi32>>
+    aie.objectfifo @in(%sh, {%mt dimensionsFromStream [<size = 2, stride = 256>, <size = 2, stride = 512>, <size = 4, stride = 64>, <size = 8, stride = 8>, <size = 8, stride = 1>]}, 2 : i32) {cons_ports = [#aie.end_port<DMA : 0>]} : !aie.objectfifo<memref<1024xi32>>
     aie.objectfifo @out(%mt, {%sh}, 2 : i32) {prod_port = #aie.end_port<DMA : 1>} : !aie.objectfifo<memref<1024xi32>>
     aie.objectfifo.link [@in] -> [@out] ([] [])
     %md = aie.memtile_dma(%mt) {
@@ -67,17 +68,17 @@ module @two_left {
 // CHECK-LABEL: module @four_left
 // CHECK:       aie.dma_start(S2MM, 0, ^[[F:bb[0-9]+]], ^{{bb[0-9]+}})
 // CHECK:       ^[[F]]:
-// CHECK:         aie.dma_bd(%in__cons__buf0 : memref<1024xi32> offset = 0 len = 512 sizes = [2, 4, 8, 8] strides = [256, 64, 8, 1]) {bd_id = 20 : i32, next_bd_id = 21 : i32}
-// CHECK:         aie.dma_bd(%in__cons__buf0 : memref<1024xi32> offset = 512 len = 512 sizes = [2, 4, 8, 8] strides = [256, 64, 8, 1]) {bd_id = 21 : i32, next_bd_id = 22 : i32}
-// CHECK:         aie.dma_bd(%in__cons__buf1 : memref<1024xi32> offset = 0 len = 512 sizes = [2, 4, 8, 8] strides = [256, 64, 8, 1]) {bd_id = 22 : i32, next_bd_id = 23 : i32}
-// CHECK:         aie.dma_bd(%in__cons__buf1 : memref<1024xi32> offset = 512 len = 512 sizes = [2, 4, 8, 8] strides = [256, 64, 8, 1]) {bd_id = 23 : i32, next_bd_id = 20 : i32}
+// CHECK:         aie.dma_bd(%in__cons__buf0 : memref<1024xi32> offset = 0 len = 512 sizes = [2, 4, 8, 8] strides = [512, 64, 8, 1]) {bd_id = 20 : i32, next_bd_id = 21 : i32}
+// CHECK:         aie.dma_bd(%in__cons__buf0 : memref<1024xi32> offset = 256 len = 512 sizes = [2, 4, 8, 8] strides = [512, 64, 8, 1]) {bd_id = 21 : i32, next_bd_id = 22 : i32}
+// CHECK:         aie.dma_bd(%in__cons__buf1 : memref<1024xi32> offset = 0 len = 512 sizes = [2, 4, 8, 8] strides = [512, 64, 8, 1]) {bd_id = 22 : i32, next_bd_id = 23 : i32}
+// CHECK:         aie.dma_bd(%in__cons__buf1 : memref<1024xi32> offset = 256 len = 512 sizes = [2, 4, 8, 8] strides = [512, 64, 8, 1]) {bd_id = 23 : i32, next_bd_id = 20 : i32}
 module @four_left {
   aie.device(npu2) {
     %sh = aie.logical_tile<ShimNOCTile>(?, ?)
     %mt = aie.logical_tile<MemTile>(1, 1)
     %nb = aie.logical_tile<MemTile>(2, 1)
     %hb = aie.buffer(%nb) {sym_name = "hand"} : memref<16xi32>
-    aie.objectfifo @in(%sh, {%mt dimensionsFromStream [<size = 2, stride = 512>, <size = 2, stride = 256>, <size = 4, stride = 64>, <size = 8, stride = 8>, <size = 8, stride = 1>]}, 2 : i32) {cons_ports = [#aie.end_port<DMA : 0>]} : !aie.objectfifo<memref<1024xi32>>
+    aie.objectfifo @in(%sh, {%mt dimensionsFromStream [<size = 2, stride = 256>, <size = 2, stride = 512>, <size = 4, stride = 64>, <size = 8, stride = 8>, <size = 8, stride = 1>]}, 2 : i32) {cons_ports = [#aie.end_port<DMA : 0>]} : !aie.objectfifo<memref<1024xi32>>
     aie.objectfifo @out(%mt, {%sh}, 2 : i32) {prod_port = #aie.end_port<DMA : 1>} : !aie.objectfifo<memref<1024xi32>>
     aie.objectfifo.link [@in] -> [@out] ([] [])
     %md = aie.memtile_dma(%mt) {

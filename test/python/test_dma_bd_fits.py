@@ -368,8 +368,8 @@ def test_a_walk_of_unit_dimensions_moves_its_object_as_the_lowering_does(device)
 
 
 @pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
-def test_a_walk_whose_pieces_pass_a_descriptor_s_wrap_takes_no_chain(device):
-    """A core walk chained into pieces whose own dimensions pass the wrap moves as no chain of descriptors: refused, as the lowering refuses it."""
+def test_a_walk_whose_pieces_pass_a_descriptor_s_wrap_splits_the_dimension(device):
+    """A core walk whose dimension of wrap + 1 steps no descriptor field holds splits it in two, outermost first, and chains what is then too deep: four descriptors, as the lowering builds them."""
     dev = device()
     col, row = tile_of(dev, AIETileType.CoreTile)
     wrap = (1 << dev.get_dma_bd_wrap_bits(col, row)) - 1
@@ -377,9 +377,9 @@ def test_a_walk_whose_pieces_pass_a_descriptor_s_wrap_takes_no_chain(device):
     sizes = [2, 2, wrap + 1, 2]
     strides = [4 * (wrap + 1), 2, 4, 1]
     tap = TensorAccessPattern((int(np.prod(sizes)),), 0, sizes, strides)
-    with pytest.raises(ValueError, match="past a descriptor's limits"):
-        dev.objectfifo_walk_bds(col, row, tap, bfloat16, length=int(np.prod(sizes)))
-    assert fifo_bds(dev, AIETileType.CoreTile, sizes, strides) is None
+    bds = dev.objectfifo_walk_bds(col, row, tap, bfloat16, length=int(np.prod(sizes)))
+    assert bds == 4
+    assert fifo_bds(dev, AIETileType.CoreTile, sizes, strides) == bds
 
 
 def test_a_pattern_of_five_dimensions_does_not_fit():
