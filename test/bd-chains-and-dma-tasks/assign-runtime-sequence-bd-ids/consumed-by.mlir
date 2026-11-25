@@ -491,3 +491,97 @@ module {
     }
   }
 }
+
+// -----
+
+// Loaded as control packets (aie-expand-load-pdi's ctrl-pkt mode), the array
+// loads only the overlay's PDI, and a load_pdi of @main in `configured` mode
+// (3) marks where the control packets configure @main. Its proof holds there:
+// the free is safe and no reuse warns. The marker emits nothing and goes.
+module {
+  aie.device(npu2) @overlay {
+    %t = aie.tile(0, 0)
+  }
+  aie.device(npu2) @main {
+    %t = aie.tile(0, 0)
+    aie.shim_dma_allocation @in(%t, MM2S, 0) {consumed_by = [#aie.consumed_by<output = @out, input_bytes = 1, output_bytes = 1>]}
+    aie.shim_dma_allocation @out(%t, S2MM, 0)
+    aie.runtime_sequence @seq(%a: memref<512xi32>, %c: memref<512xi32>) {
+      aiex.npu.load_pdi {device_ref = @overlay}
+      aiex.npu.load_pdi {device_ref = @main, expand_mode = 3 : i32}
+      %in0 = aiex.dma_configure_task(%t, MM2S, 0) {
+        aie.dma_bd(%a : memref<512xi32> offset = 0 len = 64)
+        aie.end
+      } {alloc = @in}
+      aiex.dma_start_task(%in0)
+      %out0 = aiex.dma_configure_task(%t, S2MM, 0) {
+        aie.dma_bd(%c : memref<512xi32> offset = 0 len = 64)
+        aie.end
+      } {alloc = @out, issue_token = true}
+      aiex.dma_start_task(%out0)
+      aiex.dma_await_task(%out0)
+      aiex.dma_free_task(%in0)
+      %in1 = aiex.dma_configure_task(%t, MM2S, 0) {
+        aie.dma_bd(%a : memref<512xi32> offset = 64 len = 64)
+        aie.end
+      } {alloc = @in}
+      aiex.dma_start_task(%in1)
+      %out1 = aiex.dma_configure_task(%t, S2MM, 0) {
+        aie.dma_bd(%c : memref<512xi32> offset = 64 len = 64)
+        aie.end
+      } {alloc = @out, issue_token = true}
+      aiex.dma_start_task(%out1)
+      aiex.dma_await_task(%out1)
+      aiex.dma_free_task(%in1)
+    }
+  }
+}
+
+// -----
+
+// The control packets configure @b instead: @main's proof does not hold, and
+// the reuse still warns.
+module {
+  aie.device(npu2) @overlay {
+    %t = aie.tile(0, 0)
+  }
+  aie.device(npu2) @b {
+    %t = aie.tile(0, 0)
+  }
+  aie.device(npu2) @main {
+    %t = aie.tile(0, 0)
+    aie.shim_dma_allocation @in(%t, MM2S, 0) {consumed_by = [#aie.consumed_by<output = @out, input_bytes = 1, output_bytes = 1>]}
+    aie.shim_dma_allocation @out(%t, S2MM, 0)
+    aie.runtime_sequence @seq(%a: memref<512xi32>, %c: memref<512xi32>) {
+      aiex.npu.load_pdi {device_ref = @overlay}
+      aiex.npu.load_pdi {device_ref = @b, expand_mode = 3 : i32}
+      %in0 = aiex.dma_configure_task(%t, MM2S, 0) {
+        aie.dma_bd(%a : memref<512xi32> offset = 0 len = 64)
+        aie.end
+      } {alloc = @in}
+      aiex.dma_start_task(%in0)
+      %out0 = aiex.dma_configure_task(%t, S2MM, 0) {
+        aie.dma_bd(%c : memref<512xi32> offset = 0 len = 64)
+        aie.end
+      } {alloc = @out, issue_token = true}
+      aiex.dma_start_task(%out0)
+      aiex.dma_await_task(%out0)
+      // expected-note@+1 {{released here}}
+      aiex.dma_free_task(%in0)
+      %in1 = aiex.dma_configure_task(%t, MM2S, 0) {
+        // expected-warning@+2 {{reuses buffer descriptor ID 0}}
+        // expected-note@+1 {{not proven finished: through @out, the proof describes the array of @main, which is not the one loaded}}
+        aie.dma_bd(%a : memref<512xi32> offset = 64 len = 64)
+        aie.end
+      } {alloc = @in}
+      aiex.dma_start_task(%in1)
+      %out1 = aiex.dma_configure_task(%t, S2MM, 0) {
+        aie.dma_bd(%c : memref<512xi32> offset = 64 len = 64)
+        aie.end
+      } {alloc = @out, issue_token = true}
+      aiex.dma_start_task(%out1)
+      aiex.dma_await_task(%out1)
+      aiex.dma_free_task(%in1)
+    }
+  }
+}

@@ -190,6 +190,7 @@ module {
 
 // CHECK-LABEL: aie.runtime_sequence(%arg0: memref<16xi32>)
 // CHECK:       aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay,
+// CHECK-NEXT:  aiex.npu.load_pdi {device_ref = @cfg, expand_mode = 3 : i32}
 // CHECK:       aiex.control_packet {address = 2355844 : ui32, data = array<i32: 52363521>
 // CHECK:       aiex.control_packet {address = 1705528 : ui32, data = array<i32: 1>
 // CHECK-NEXT:  aiex.npu.sync
@@ -199,11 +200,12 @@ module {
 // CHECK-NEXT:  aiex.control_packet {address = 2355844 : ui32, data = array<i32: 0>
 // CHECK-NEXT:  aiex.control_packet {address = 1705528 : ui32, data = array<i32: 3>
 // CHECK-NEXT:  aiex.control_packet {address = 1705528 : ui32, data = array<i32: 0>
+// CHECK-NEXT:  aiex.npu.load_pdi {device_ref = @cfg, expand_mode = 3 : i32}
 // CHECK-NEXT:  aiex.control_packet {address = 2355204 : ui32, data = array<i32: -2147483642>
-// CHECK-NOT:   aiex.npu.load_pdi
+// CHECK-NOT:   aiex.npu.load_pdi {{.*}}expand_mode = 0
 // CHECK:       aiex.npu.sync
 // CHECK-NEXT:  aiex.control_packet {address = 2355204 : ui32, data = array<i32: 0>
-// CHECK-NOT:   aiex.npu.load_pdi
+// CHECK-NOT:   aiex.npu.load_pdi {{.*}}expand_mode = 0
 // CHECK:       {{^    }}}
 
 // INIT-LABEL: aie.device(npu2_1col) @ctrl_pkt_overlay
@@ -211,7 +213,7 @@ module {
 // INIT-NEXT:    aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay, expand_mode = 0 : i32}
 // INIT-NEXT:  }
 // INIT:       aie.runtime_sequence(%arg0: memref<16xi32>)
-// INIT-NOT:   aiex.npu.load_pdi
+// INIT-NOT:   aiex.npu.load_pdi {{.*}}expand_mode = 0
 // INIT:       {{^    }}}
 
 module {

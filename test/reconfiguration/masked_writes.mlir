@@ -14,18 +14,24 @@
 //
 // Each configuration follows an overlay load, which reprograms the array, so
 // each packet holds its own connection's bits, though the two are adjacent.
+// A load_pdi of each configuration in `configured` mode (3), which loads
+// nothing, marks where its control packets configure it.
 // CHECK:      aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay,
+// CHECK-NEXT: aiex.npu.load_pdi {device_ref = @mux_1, expand_mode = 3 : i32}
 // CHECK-NEXT: aiex.control_packet {address = 126976 : ui32, data = array<i32: 16384>
 // CHECK-NEXT: aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay_copy,
+// CHECK-NEXT: aiex.npu.load_pdi {device_ref = @mux_0, expand_mode = 3 : i32}
 // CHECK-NEXT: aiex.control_packet {address = 126976 : ui32, data = array<i32: 1024>
 //
 // Under teardown, only the first configuration loads the overlay, and the
 // teardown leaves the shim mux set, so the second packet keeps the first
 // connection's bits.
 // TEARDOWN:      aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay,
+// TEARDOWN-NEXT: aiex.npu.load_pdi {device_ref = @mux_1, expand_mode = 3 : i32}
 // TEARDOWN-NEXT: aiex.control_packet {address = 126976 : ui32, data = array<i32: 16384>
+// TEARDOWN-NEXT: aiex.npu.load_pdi {device_ref = @mux_0, expand_mode = 3 : i32}
 // TEARDOWN-NEXT: aiex.control_packet {address = 126976 : ui32, data = array<i32: 17408>
-// TEARDOWN-NOT:  aiex.npu.load_pdi
+// TEARDOWN-NOT:  aiex.npu.load_pdi {{.*}}expand_mode = 0
 
 module {
   aie.device(npu2_1col) @ctrl_pkt_overlay {

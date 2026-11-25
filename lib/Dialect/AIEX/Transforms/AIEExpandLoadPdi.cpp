@@ -167,6 +167,22 @@ static void setInsertionPointToSegmentEnd(OpBuilder &builder,
 // `teardownData`, in program order, since masked writes fold onto the control
 // packets before them. Without teardown, control packets go in once every
 // load_pdi is known (`ctrlPktReloads`), so a sequence's loads share them.
+// Leaves, after `before` (or first in the block), a load_pdi of `load`'s
+// device in `configured` mode: the control packets after it configure that
+// device, which aie-assign-runtime-sequence-bd-ids reads and erases.
+static void markConfigured(NpuLoadPdiOp load, Operation *before) {
+  OpBuilder builder(load);
+  if (before)
+    builder.setInsertionPointAfter(before);
+  else
+    builder.setInsertionPointToStart(load->getBlock());
+  NpuLoadPdiOp::create(
+      builder, load.getLoc(), load.getDeviceRefAttr(), /*id=*/nullptr,
+      /*size=*/nullptr, /*address=*/nullptr,
+      AIEX::ExpandModeAttr::get(load.getContext(),
+                                AIEX::ExpandMode::configured));
+}
+
 static LogicalResult transformLoadPdi(
     NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned index,
     AIEX::ExpandMode defaultMode, bool keepPreload, AIE::DeviceOp after,
@@ -183,7 +199,7 @@ static LogicalResult transformLoadPdi(
 
   // Per-op annotation takes precedence; fall back to pass default
   AIEX::ExpandMode mode = loadPdiOp.getExpandMode().value_or(defaultMode);
-  if (mode == AIEX::ExpandMode::none)
+  if (mode == AIEX::ExpandMode::none || mode == AIEX::ExpandMode::configured)
     return success();
   bool ctrlPkt = (mode == AIEX::ExpandMode::ctrlpkt);
 
@@ -261,8 +277,11 @@ static LogicalResult transformLoadPdi(
     return failure();
 
   // Erase the load_pdi before inserting the teardown, so the teardown's masked
-  // writes fold onto the configuration's writes instead of stopping at it.
+  // writes fold onto the configuration's writes instead of stopping at it. In
+  // its place, ahead of the control packets, BD assignment finds what they
+  // configure.
   Location loc = loadPdiOp.getLoc();
+  markConfigured(loadPdiOp, beforeConfig);
   setInsertionPointToSegmentEnd(builder, loadPdiOp);
   loadPdiOp.erase();
   if (failed(xilinx::AIE::generateAndInsertTeardownOps(
@@ -347,9 +366,12 @@ struct AIEExpandLoadPdiPass
         clCtrlPkt ? AIEX::ExpandMode::ctrlpkt : AIEX::ExpandMode::write32;
 
     auto expandMode = [&](NpuLoadPdiOp loadPdiOp) {
-      return loadPdiOp.getDeviceRefAttr()
-                 ? loadPdiOp.getExpandMode().value_or(defaultMode)
-                 : AIEX::ExpandMode::none;
+      AIEX::ExpandMode mode =
+          loadPdiOp.getDeviceRefAttr()
+              ? loadPdiOp.getExpandMode().value_or(defaultMode)
+              : AIEX::ExpandMode::none;
+      return mode == AIEX::ExpandMode::configured ? AIEX::ExpandMode::none
+                                                  : mode;
     };
     // Per enclosing runtime sequence, the parity of the FIRST and LAST of its
     // empty-device resets and of its overlay loads, plus the device type, and
@@ -498,6 +520,7 @@ struct AIEExpandLoadPdiPass
         signalPassFailure();
         return;
       }
+      markConfigured(reload.load, reload.preload);
       reload.load.erase();
     }
 

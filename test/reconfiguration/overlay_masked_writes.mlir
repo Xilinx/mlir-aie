@@ -6,15 +6,21 @@
 
 // The overlay and application occupy different fields of shim register 0x1f000.
 // A full-word control packet must keep the overlay's 0x400 field set.
+// Each configuration's control packets follow a load_pdi of it in
+// `configured` mode (3), which loads nothing and marks it for BD assignment.
 // CHECK:      aiex.npu.load_pdi {device_ref = @transport,
+// CHECK-NEXT: aiex.npu.load_pdi {device_ref = @application, expand_mode = 3 : i32}
 // CHECK-NEXT: aiex.control_packet {address = 126976 : ui32, data = array<i32: 17408>
 // CHECK-NEXT: aiex.npu.load_pdi {device_ref = @transport_copy,
+// CHECK-NEXT: aiex.npu.load_pdi {device_ref = @application, expand_mode = 3 : i32}
 // CHECK-NEXT: aiex.control_packet {address = 126976 : ui32, data = array<i32: 17408>
 
 // TEARDOWN:      aiex.npu.load_pdi {device_ref = @transport,
+// TEARDOWN-NEXT: aiex.npu.load_pdi {device_ref = @application, expand_mode = 3 : i32}
 // TEARDOWN-NEXT: aiex.control_packet {address = 126976 : ui32, data = array<i32: 17408>
+// TEARDOWN-NEXT: aiex.npu.load_pdi {device_ref = @application, expand_mode = 3 : i32}
 // TEARDOWN-NEXT: aiex.control_packet {address = 126976 : ui32, data = array<i32: 17408>
-// TEARDOWN-NOT:  aiex.npu.load_pdi
+// TEARDOWN-NOT:  aiex.npu.load_pdi {{.*}}expand_mode = 0
 
 module {
   aie.device(npu2_1col) @transport {

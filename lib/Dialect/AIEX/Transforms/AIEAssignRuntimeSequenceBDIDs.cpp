@@ -250,6 +250,12 @@ struct AIEAssignRuntimeSequenceBDIDsPass
   // longer hold ids and allocation restarts around the new static BDs.
   void noteLoadPdi(NpuLoadPdiOp load) {
     loadedDevice = loadedBy(load);
+    // Control packets configured this device over the array as it was: no
+    // reset, so nothing in flight is unloaded.
+    if (load.getExpandMode() == AIEX::ExpandMode::configured) {
+      opaqueLoad = {};
+      return;
+    }
     opaqueLoad = loadedDevice ? NpuLoadPdiOp() : load;
     resetChannels.clear();
     for (auto &[tile, tasks] : liveByTile)
@@ -2135,7 +2141,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
 
     // Each tile's generator seeds from its sequence's as it is made, after a
     // PDI load too, and aie-lower-dynamic-bd-pool withholds them from its
-    // pools; they emit nothing, so they go once every id is handed out.
+    // pools; they emit nothing, so they go once every id is handed out, as do
+    // the load_pdi ops that only mark a configuration control packets wrote.
     SmallVector<Operation *> reserved;
     WalkResult wr = device.walk([&](AIE::RuntimeSequenceOp seq) -> WalkResult {
       if (failed(checkForeignTail(seq)))
@@ -2155,6 +2162,9 @@ struct AIEAssignRuntimeSequenceBDIDsPass
             isa<DMAConfigureTaskOp, DMAConfigureTaskForOp, DMAStartBdChainOp,
                 DMAStartTaskOp, DMAAwaitTaskOp, DMAFreeTaskOp>(op);
         if (isa<ReserveBdIdsOp, ReleaseBdIdsOp>(op))
+          reserved.push_back(op);
+        if (auto load = dyn_cast<NpuLoadPdiOp>(op);
+            load && load.getExpandMode() == AIEX::ExpandMode::configured)
           reserved.push_back(op);
         if (auto reserve = dyn_cast<ReserveBdIdsOp>(op))
           if (auto tile = dyn_cast_or_null<AIE::TileOp>(

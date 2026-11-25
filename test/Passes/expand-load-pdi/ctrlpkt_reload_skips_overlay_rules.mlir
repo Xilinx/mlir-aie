@@ -10,9 +10,11 @@
 // South:1 of tile (0,2) carries the overlay's rule in slot 0 and the design's
 // in slot 1. A control-packet reload writes slot 1 alone: rewriting slot 0 or
 // the slave port's configuration would drop the control packets the reload
-// itself travels by.
+// itself travels by. A load_pdi of @design in `configured` mode (3) marks
+// where the control packets configure it, for BD assignment.
 
 // CHECK:      aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay
+// CHECK-NEXT: aiex.npu.load_pdi {device_ref = @design, expand_mode = 3 : i32}
 // CHECK-NEXT: aiex.control_packet {address = 2355204 : ui32
 // CHECK-NEXT: aiex.control_packet {address = 2355812 : ui32
 // CHECK-NEXT: aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay_copy
