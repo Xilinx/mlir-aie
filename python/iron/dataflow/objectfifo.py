@@ -273,6 +273,14 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         self._delegate_tile = tile
 
     @property
+    def links(self) -> list["ObjectFifoLink"]:
+        """The links this fifo's ends are bound to so far, its producer's first; an end bound to anything else, or not yet, is left out."""
+        ends = [self._prod, *self._cons] if self._prod else self._cons
+        return [
+            end.endpoint for end in ends if isinstance(end.endpoint, ObjectFifoLink)
+        ]
+
+    @property
     def from_stream_per_cons(self) -> TensorAccessPattern | None:
         """How each consumer's DMA writes the stream into its object, unless ``cons()`` overrides it; None for a linear walk."""
         return self._from_stream_per_cons
