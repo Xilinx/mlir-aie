@@ -683,6 +683,11 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
     }
     return feed;
   };
+  // The groups so far, and the descriptors each one's chain takes on the
+  // core, by its first fifo.
+  SmallVector<SmallVector<ObjectFifoCreateOp>> groups;
+  DenseMap<Operation *, int64_t> chainOf;
+  int64_t joinedChain = 0;
   auto takeTurns = [&](ArrayRef<ObjectFifoCreateOp> fifos) {
     SmallVector<StringAttr> names;
     SmallVector<int64_t> depths;
@@ -743,15 +748,56 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
         bdIds = target.getNumBDsForChannel(0, row, 0);
     SmallVector<bool> walk;
     plan.reason = turnChainRefusal(pools, turns.turns(), bdIds, walk);
-    return plan.reason.empty();
+    if (!plan.reason.empty())
+      return false;
+    // The core's own ends chain the same turns over their pools, on the BD
+    // ids its channels share less those its other DMA ends take.
+    SmallVector<TurnPool> own;
+    for (ObjectFifoCreateOp fifo : fifos) {
+      std::optional<PlannedDmaEnd> end = fifo.plannedDmaEnd(
+          coreDrains ? std::optional<unsigned>(0) : std::nullopt);
+      if (!end) {
+        plan.reason = "a core end's pool is not one the split plans";
+        return false;
+      }
+      own.push_back({end->bds, end->depth, end->contiguousObjects > 0, false});
+    }
+    int64_t coreIds = target.getNumBDs(AIETileType::CoreTile);
+    for (ArrayRef<ObjectFifoCreateOp> group : groups)
+      if (group.size() > 1 && !llvm::is_contained(fifos, group.front()))
+        coreIds -= chainOf.lookup(group.front());
+    for (ObjectFifoCreateOp other : device.getOps<ObjectFifoCreateOp>()) {
+      if (llvm::is_contained(fifos, other) ||
+          llvm::any_of(groups, [&](ArrayRef<ObjectFifoCreateOp> group) {
+            return group.size() > 1 && llvm::is_contained(group, other);
+          }))
+        continue;
+      if (other.getProducerTile() == core.getTile())
+        if (std::optional<PlannedDmaEnd> end =
+                other.plannedDmaEnd(std::nullopt))
+          coreIds -= end->bds;
+      for (auto [i, consumer] : llvm::enumerate(other.getConsumerTiles()))
+        if (consumer == core.getTile())
+          if (std::optional<PlannedDmaEnd> end = other.plannedDmaEnd(i))
+            coreIds -= end->bds;
+    }
+    plan.reason = turnChainRefusal(own, turns.turns(), coreIds, walk);
+    if (!plan.reason.empty()) {
+      plan.reason = "on the core: " + plan.reason;
+      return false;
+    }
+    SmallVector<std::pair<int64_t, int64_t>> counts;
+    for (auto [i, pool] : llvm::enumerate(own))
+      counts.push_back({llvm::count(turns.turns(), i),
+                        pool.contiguous ? 0 : pool.descriptors});
+    joinedChain =
+        turnPasses(counts) * static_cast<int64_t>(turns.turns().size());
+    return true;
   };
   // As allocation's planTurnSharing does, the first pair of groups in order
   // that can take turns joins, one at a time, while the core still needs
   // channels: first groups to one mem tile, then, with `colocate`, groups to
   // mem tiles with no position yet, those mem tiles then placed as one.
-  SmallVector<SmallVector<ObjectFifoCreateOp>> groups;
-  for (ObjectFifoCreateOp fifo : candidates)
-    groups.push_back({fifo});
   auto join = [&](function_ref<bool(ObjectFifoCreateOp, ObjectFifoCreateOp)>
                       mayShare) {
     for (bool joined = true; joined && need - plan.spared > budget;) {
@@ -764,6 +810,7 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
           llvm::append_range(both, groups[j]);
           if (!takeTurns(both))
             continue;
+          chainOf[both.front()] = joinedChain;
           groups[i] = std::move(both);
           groups.erase(groups.begin() + j);
           ++plan.spared;
@@ -771,13 +818,58 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
         }
     }
   };
-  join([&](ObjectFifoCreateOp a, ObjectFifoCreateOp b) {
+  auto samePeer = [&](ObjectFifoCreateOp a, ObjectFifoCreateOp b) {
     return peerOf[a] == peerOf[b];
-  });
-  if (colocate)
-    join([&](ObjectFifoCreateOp a, ObjectFifoCreateOp b) {
-      return !peerOf[a].second && !peerOf[b].second;
-    });
+  };
+  auto unplaced = [&](ObjectFifoCreateOp a, ObjectFifoCreateOp b) {
+    return colocate && !peerOf[a].second && !peerOf[b].second;
+  };
+  // Grows the groups with candidates `first` joined first, where they can be.
+  auto grow = [&](std::optional<std::pair<size_t, size_t>> first) {
+    groups.clear();
+    chainOf.clear();
+    for (ObjectFifoCreateOp fifo : candidates)
+      groups.push_back({fifo});
+    plan.spared = 0;
+    if (first) {
+      auto [i, j] = *first;
+      SmallVector<ObjectFifoCreateOp> both{candidates[i], candidates[j]};
+      if (!(samePeer(both[0], both[1]) || unplaced(both[0], both[1])) ||
+          !takeTurns(both))
+        return;
+      chainOf[both.front()] = joinedChain;
+      groups[i] = std::move(both);
+      groups.erase(groups.begin() + j);
+      ++plan.spared;
+    }
+    join(samePeer);
+    join(unplaced);
+  };
+  grow(std::nullopt);
+  // A greedy first pair can leave the rest unable to pair (f with b first,
+  // then a and e cannot, where b with a and f with e spare two), so where the
+  // core is still short, each other first pair is tried, up to a bound,
+  // keeping the groups that spare the most.
+  constexpr size_t firstPairs = 32;
+  std::string reason = plan.reason;
+  SmallVector<SmallVector<ObjectFifoCreateOp>> best = groups;
+  int64_t mostSpared = plan.spared;
+  size_t tried = 0;
+  for (size_t i = 0; i < candidates.size() && need - mostSpared > budget &&
+                     tried < firstPairs;
+       ++i)
+    for (size_t j = i + 1; j < candidates.size() &&
+                           need - mostSpared > budget && tried < firstPairs;
+         ++j, ++tried) {
+      grow(std::make_pair(i, j));
+      if (plan.spared > mostSpared) {
+        best = groups;
+        mostSpared = plan.spared;
+      }
+    }
+  groups = std::move(best);
+  plan.spared = mostSpared;
+  plan.reason = reason;
   for (ArrayRef<ObjectFifoCreateOp> group : groups) {
     ColocatedPeers colocated;
     for (ObjectFifoCreateOp fifo : group)

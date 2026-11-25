@@ -102,6 +102,16 @@ struct AIEObjectFifoAllocatePass
   llvm::SetVector<Operation *> bdPlanned;
   /// Pools planTurnSharing walked whole (some walks are undone later).
   llvm::SetVector<Operation *> turnWalked;
+  /// Per tile and direction, the pairs planTurnSharing's turns have led with,
+  /// each once, and how many joins followed: where the turns after one leave
+  /// the tile short, they are undone and the next pair leads, as
+  /// planCoreTurns searches, until the pair that joined most is settled on.
+  struct TurnSearch {
+    SmallVector<std::pair<Operation *, Operation *>> led;
+    SmallVector<int> joins;
+    std::optional<std::pair<Operation *, Operation *>> settled;
+  };
+  std::map<std::pair<Operation *, DMAChannelDir>, TurnSearch> turnSearches;
   /// Why planTurnSharing gave ends of a tile and direction no turns, a pair
   /// that met each reason first, for the channel shortage it then reports.
   std::map<std::pair<Operation *, DMAChannelDir>,
@@ -1779,10 +1789,25 @@ struct AIEObjectFifoAllocatePass
       SmallVector<ObjectFifoDmaEndpointOp> group = turnEndpoints(end);
       return group.empty() ? SmallVector<ObjectFifoDmaEndpointOp>{end} : group;
     };
+    constexpr size_t firstPairBound = 32;
+    TurnSearch &search = turnSearches[{exhausted.getOperation(), dir}];
+    bool fresh = llvm::none_of(candidates, [](ObjectFifoDmaEndpointOp end) {
+      return end.getTurns().has_value();
+    });
+    // The first pair, while no candidate takes turns: one not led with yet,
+    // or the one settled on.
+    auto leads = [&](Operation *a, Operation *b) {
+      std::pair<Operation *, Operation *> pair{a, b};
+      return !fresh || (search.settled ? *search.settled == pair
+                                       : !llvm::is_contained(search.led, pair));
+    };
+    auto best = [&] {
+      return search.led[llvm::max_element(search.joins) - search.joins.begin()];
+    };
     for (auto [i, a] : llvm::enumerate(candidates)) {
       for (ObjectFifoDmaEndpointOp b : llvm::drop_begin(candidates, i + 1)) {
         SmallVector<ObjectFifoDmaEndpointOp> group = groupOf(a);
-        if (llvm::is_contained(group, b))
+        if (llvm::is_contained(group, b) || !leads(a, b))
           continue;
         llvm::append_range(group, groupOf(b));
         SmallVector<ObjectFifoCoreEndpointOp> cores;
@@ -1947,6 +1972,28 @@ struct AIEObjectFifoAllocatePass
                 bdIds)
           reason = "unrolled to whole passes over their pools, the turns take "
                    "more buffer descriptors than the channel has";
+        // The core's own ends chain the same turns over their pools, on the
+        // BD ids its channels share less those its other ends take.
+        std::optional<int> coreCol = exhausted.tryGetCol(),
+                           coreRow = exhausted.tryGetRow();
+        if (reason.empty() && coreCol && coreRow) {
+          int64_t coreIds = device.getTargetModel().getNumBDsForChannel(
+              *coreCol, *coreRow, 0);
+          for (auto end : device.getOps<ObjectFifoDmaEndpointOp>())
+            if (sameTile(end.getTile(), exhausted->getResult(0)) &&
+                !llvm::is_contained(group, end))
+              coreIds -= end.getNumBDs();
+          SmallVector<TurnPool> own;
+          for (ObjectFifoDmaEndpointOp end : group) {
+            ObjectFifoPoolOp pool = end.getPoolOp();
+            own.push_back({pool.getContiguous() ? 0 : end.getNumDescriptors(),
+                           pool.getDepth(), pool.getContiguous(), false});
+          }
+          SmallVector<bool> ownWalk;
+          reason = turnChainRefusal(own, turns.turns(), coreIds, ownWalk);
+          if (!reason.empty())
+            reason = "on the core: " + reason;
+        }
         if (!reason.empty())
           for (ObjectFifoPoolOp pool : walked)
             pool.setContiguous(false);
@@ -1958,11 +2005,48 @@ struct AIEObjectFifoAllocatePass
         }
         takeTurns(group, turns.turns());
         takeTurns(peers, turns.turns());
+        if (fresh && !search.settled) {
+          search.led.push_back({a.getOperation(), b.getOperation()});
+          search.joins.push_back(1);
+        } else if (!search.settled) {
+          ++search.joins.back();
+        }
         turnRefusals.erase({exhausted.getOperation(), dir});
         return true;
       }
     }
-    return false;
+    // No pair left to lead with: the one that joined most leads again, once
+    // allocation is planned anew.
+    if (fresh && !search.settled && !search.led.empty()) {
+      search.settled = best();
+      return true;
+    }
+    if (fresh || search.settled)
+      return false;
+    // Stuck after turns another first pair might not have led to: undo them,
+    // their peers' and the pools they walked whole, for the next to lead, or,
+    // every first pair tried, for the one that joined most.
+    size_t pairs = candidates.size() * (candidates.size() - 1) / 2;
+    if (search.led.size() >= std::min(pairs, firstPairBound)) {
+      search.settled = best();
+      if (*search.settled == search.led.back())
+        return false;
+    }
+    LLVM_DEBUG(llvm::dbgs() << "  stuck: undoing the turns that followed "
+                            << search.led.size() << " first pair(s)\n");
+    for (ObjectFifoDmaEndpointOp end : candidates) {
+      SmallVector<ObjectFifoDmaEndpointOp> ends = turnEndpoints(end);
+      for (ObjectFifoDmaEndpointOp turned : turnEndpoints(end))
+        if (ObjectFifoDmaEndpointOp peer = cachedCircuitPeer(turned))
+          ends.push_back(peer);
+      for (ObjectFifoDmaEndpointOp turned : ends) {
+        turned.removeTurnsAttr();
+        channelSharers.erase(turned);
+        if (turnWalked.remove(turned.getPoolOp()))
+          turned.getPoolOp().setContiguous(false);
+      }
+    }
+    return true;
   }
 
   /// A route reaching or leaving a shared shim channel carries a packet
@@ -2618,6 +2702,7 @@ struct AIEObjectFifoAllocatePass
     channelSharers.clear();
     bdPlanned.clear();
     turnWalked.clear();
+    turnSearches.clear();
     turnRefusals.clear();
     hostMovesFirstCache.clear();
     bufferPlacements.clear();
