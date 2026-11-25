@@ -12,6 +12,7 @@ test/python/npu/test_iron_jit_e2e.py (requires a host runtime backend).
 """
 
 import builtins
+import functools
 import importlib
 import json
 import os
@@ -922,6 +923,49 @@ def test_walk_survives_objects_with_refusing_getattr():
     h1 = _compute_recipe_hash(ns["gen"], {}, (), ())
     h2 = _compute_recipe_hash(ns["gen"], {}, (), ())
     assert h1 == h2
+
+
+class _Memoized:
+    """A design input holding a field and a cached_property derived from it."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    @functools.cached_property
+    def doubled(self):
+        return 2 * self.rows
+
+
+class _MemoOnly:
+    """A design input whose only state, once read, is a memo."""
+
+    @functools.cached_property
+    def width(self):
+        return 16
+
+
+def test_reading_a_memo_keeps_a_designs_key():
+    """A cached_property's memo, there only once read, is no part of the key.
+
+    IRON's Operator._derived_under_bound and Copy's template are such memos;
+    keyed, one design got two compile keys depending on whether anything had
+    read them yet. The field the memo derives from still keys the design.
+    """
+    held = _Memoized(4)
+    ns = {"__name__": "memo_mod", "held": held}
+    exec("def gen(a, b, N=None):\n    return held.rows\n", ns)
+    before = _compute_recipe_hash(ns["gen"], {}, (), ())
+    assert held.doubled == 8 and "doubled" in vars(held)
+    assert _compute_recipe_hash(ns["gen"], {}, (), ()) == before
+    held.rows = 5
+    assert _compute_recipe_hash(ns["gen"], {}, (), ()) != before
+    # An instance holding nothing but a memo keys as one holding nothing.
+    alone = _MemoOnly()
+    ns = {"__name__": "memo_only_mod", "alone": alone}
+    exec("def gen(a, b, N=None):\n    return alone.width\n", ns)
+    before = _compute_recipe_hash(ns["gen"], {}, (), ())
+    assert alone.width == 16 and "width" in vars(alone)
+    assert _compute_recipe_hash(ns["gen"], {}, (), ()) == before
 
 
 def test_cache_key_covers_state_of_modules_reached_through_containers(tmp_path):

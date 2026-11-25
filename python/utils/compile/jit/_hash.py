@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import dis
 import hashlib
+import inspect
 import json
 import logging
 import marshal
@@ -61,7 +62,7 @@ import sysconfig
 import threading
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from functools import cache, partial
+from functools import cache, cached_property, partial
 from pathlib import Path
 from types import CodeType, FunctionType, MethodType, ModuleType
 from typing import Any, Callable, Mapping
@@ -520,6 +521,15 @@ def _python_identity(
                 state = object.__getattribute__(value, "__dict__")
             except AttributeError:
                 state = None
+            # A cached_property's memo is derived from the rest and is there
+            # only once read, so keying it would key the access history.
+            state = {
+                attr: member
+                for attr, member in (state or {}).items()
+                if not isinstance(
+                    inspect.getattr_static(type(value), attr, None), cached_property
+                )
+            }
             if not state:
                 return binding
             if id(value) in frozen:
@@ -534,7 +544,9 @@ def _python_identity(
                     return f"{binding}=<cycle>"
                 if depth >= _MAX_KEY_DEPTH:
                     raise _too_deep(where)
-                digests[id(value)] = d = _instance_digest(value, binding, where, depth)
+                digests[id(value)] = d = _instance_digest(
+                    value, state, binding, where, depth
+                )
             if snapshot is not None:
                 snapshot[id(value)] = f"{binding}={d}"
                 if obj_snapshot is not None:
@@ -635,13 +647,14 @@ def _python_identity(
         finally:
             active.discard(id(value))
 
-    def _instance_digest(value, binding: str, where: str, depth: int) -> str:
+    def _instance_digest(
+        value, state: dict, binding: str, where: str, depth: int
+    ) -> str:
         """Digest the state a file-backed instance holds, attribute by attribute."""
         active.add(id(value))
         try:
             h = hashlib.sha256()
             h.update(binding.encode())
-            state = value.__dict__
             for attr in sorted(state):
                 member = describe(state[attr], f"{where}.{attr}", depth + 1)
                 h.update(f".{attr}={member}\0".encode())
