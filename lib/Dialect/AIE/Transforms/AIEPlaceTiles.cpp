@@ -481,6 +481,14 @@ struct AIEPlaceTilesPass
     if (failed(applyPartialConversion(device, target, std::move(patterns))))
       return failure();
 
+    // Locks only cores use, counted on a free core tile, need it declared:
+    // aie-objectfifo-allocate takes locks only on the device's tiles.
+    if (sequentialPlacer) {
+      OpBuilder builder(device.getContext());
+      for (TileID at : sequentialPlacer->lockedPositions())
+        TileOp::getOrCreate(builder, device, at.col, at.row, device.getLoc());
+    }
+
     // Generate objectfifo.allocate ops right after their respective objectfifo
     auto &allocs = placer->getAllocates();
     if (!allocs.empty()) {

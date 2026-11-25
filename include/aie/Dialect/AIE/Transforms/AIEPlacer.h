@@ -153,17 +153,20 @@ public:
     // pool serves every such reader out of its reach.
     llvm::SmallVector<mlir::Operation *, 4> pools;
     // Per edge, the locks first's and second's DMA ends take on their own
-    // tiles where the two share no memory, and the fifo ends (consumer index,
-    // -1 the producer) the edges carry: the placer charges their pools as it
-    // places them (SequentialPlacer::recordPlacement).
+    // tiles where the two share no memory, and the locks of the pair only
+    // their cores use where they do; and the fifo ends (consumer index, -1
+    // the producer) the edges carry: the placer charges their pools as it
+    // places them (SequentialPlacer::locksPlacing).
     llvm::SmallVector<std::pair<int64_t, int64_t>, 4> locksApart;
+    llvm::SmallVector<int64_t, 4> locksShared;
     llvm::DenseSet<std::pair<mlir::Operation *, int>> carriedEnds;
     llvm::DenseMap<mlir::Operation *, llvm::SmallVector<unsigned, 2>>
         tileToEdges;
 
     void addEdge(TileLike first, TileLike second,
                  mlir::Operation *pool = nullptr,
-                 std::pair<int64_t, int64_t> locks = {0, 0});
+                 std::pair<int64_t, int64_t> apart = {0, 0},
+                 int64_t shared = 0);
 
     // Whether `edge`'s ends, at `first` and `second`, share the memory its
     // objects sit in: second must reach a pool on first's tile; other
@@ -679,6 +682,17 @@ public:
 
   llvm::StringRef getName() const override { return "sequential_placer"; }
 
+  // The positions placement counted locks on; aie-place-tiles declares
+  // those the device has no tile op at, for aie-objectfifo-allocate to take.
+  llvm::SmallVector<TileID> lockedPositions() const {
+    llvm::SmallVector<TileID> positions;
+    for (auto [at, locks] : tileLocksUsed)
+      if (locks > 0)
+        positions.push_back(at);
+    llvm::sort(positions);
+    return positions;
+  }
+
   // The bytes buffers resident in configurations placed before keep on each
   // tile, which this one must leave them; AIEPlaceTiles reserves them in it
   // only once every configuration is placed.
@@ -811,22 +825,40 @@ private:
   llvm::DenseMap<mlir::Operation *, int64_t> memTileBytes;
   llvm::DenseMap<TileID, int64_t> memTileBytesUsed;
   // Likewise the locks each unplaced LTO's pools, lock ops and parameter
-  // sync take, and those each tile holds. Only a segment a DMA walks pins its
-  // locks to the pool's tile, as LockPlan places them. A fifo between compute
-  // peers counts as the placer puts them: apart, each end's pool and locks
-  // on its own tile (Adjacency::locksApart).
+  // sync take, and those each tile holds. As LockPlan places them, only a
+  // segment a DMA walks pins its locks to its pool's tile; a pair of locks
+  // only cores use (a core's fifo in its own memory, two cores' in reach of
+  // each other) takes a core tile each of them reaches, declared or not: a
+  // free one the count relies on is declared once placement is done
+  // (lockedPositions), as LockPlan takes locks only on declared tiles. A fifo
+  // between compute peers counts as the placer puts them (locksPlacing).
   llvm::DenseMap<mlir::Operation *, int64_t> tileLocks;
   llvm::DenseMap<TileID, int64_t> tileLocksUsed;
+  // The core-only pairs each core LTO's fifos in its own memory take, and
+  // the positions the device has a tile op at, placed or physical.
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int64_t, 2>>
+      selfPairLocks;
+  llvm::DenseSet<TileID> declaredTiles;
   void buildTileFootprints(DeviceOp device,
                            llvm::ArrayRef<ObjectFifoCreateOp> objectFifos,
                            const Adjacency &computePeers);
   bool fitsMemTileBytes(mlir::Operation *logicalTile, TileID tile) const;
-  // `peerLocks`: the locks `logicalTile`'s fifos with compute peers apart
-  // from `tile` take there (peerLocksAt).
-  bool fitsTileLocks(mlir::Operation *logicalTile, TileID tile,
-                     int64_t peerLocks = 0) const;
-  int64_t peerLocksAt(mlir::Operation *logicalTile, TileID tile,
-                      const Adjacency &computePeers) const;
+  bool fitsTileLocks(mlir::Operation *logicalTile, TileID tile) const;
+  // The tile a pair of `locks` only the cores on `users` use takes, given
+  // `used`: the first user's when it has room, else the core tile every
+  // user reaches with the most, a declared one before a free one. Nothing
+  // when none has room.
+  std::optional<TileID> lockPairHome(llvm::ArrayRef<TileID> users,
+                                     int64_t locks,
+                                     const llvm::DenseMap<TileID, int64_t> &used)
+      const;
+  // Each tile's locks with core `logicalTile` placed on `tile`, `own` more of
+  // its own there: its fifos with placed compute peers apart take each end's
+  // pool on its tile, those in reach and those in its own memory a pair
+  // homed by lockPairHome. And whether every tile still fits them.
+  std::pair<bool, llvm::DenseMap<TileID, int64_t>>
+  locksPlacing(mlir::Operation *logicalTile, TileID tile, int64_t own,
+               const Adjacency &computePeers) const;
   // Charges `need` of `used` on `tile`, what it has no room for on its
   // spill neighbours, least used first, as aie-objectfifo-allocate spills
   // a mem tile's buffers.
@@ -940,6 +972,7 @@ private:
     bool sawConstraintMatch = false;
     bool allConstraintMatchesFailedAdjacency = true;
     bool computePeerWasCause = false;
+    bool locksWereCause = false;
     // The first candidate passing every other check where a pin of the LTO
     // clashes with one placed there.
     std::optional<TileID> pinClash;
