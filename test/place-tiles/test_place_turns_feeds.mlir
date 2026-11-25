@@ -143,3 +143,81 @@ module @host_waits {
     }
   }
 }
+
+// -----
+
+// @deep_walk: @a and @b's pools, 5 and 7 deep, unroll their turns to 70
+// descriptors, past a mem tile channel's; @a's pool could be walked whole,
+// but @b's drain walks dimensions, and @a's 5 objects do not divide among
+// the 7 passes.
+module @deep_walk {
+  aie.device(npu2) {
+    %s0 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %s1 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %s2 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %m = aie.logical_tile<MemTile>(?, ?)
+    // expected-error@+3 {{requires 3 input/0 output DMA channels}}
+    // expected-note@+2 {{placer selected this tile}}
+    // expected-note@+1 {{its objectFIFOs take no turns on one DMA channel: a contiguous pool's objects do not divide among its turns}}
+    %core = aie.logical_tile<CoreTile>(?, ?)
+    aie.objectfifo @a_in(%s0, {%m}, 5 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo @a(%m, {%core}, 5 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo.link [@a_in] -> [@a] ([] [])
+    aie.objectfifo @b_in(%s1, {%m}, 7 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo @b(%m dimensionsToStream [<size = 8, stride = 8>, <size = 8, stride = 1>], {%core}, 7 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo.link [@b_in] -> [@b] ([] [])
+    aie.objectfifo @c(%s2, {%core}, 2 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.core(%core) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c4 = arith.constant 4 : index
+      scf.for %i = %c0 to %c4 step %c1 {
+        %0 = aie.objectfifo.acquire @a(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @a(Consume, 1)
+        %1 = aie.objectfifo.acquire @b(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @b(Consume, 1)
+        %2 = aie.objectfifo.acquire @c(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @c(Consume, 1)
+      }
+      aie.end
+    }
+  }
+}
+
+// -----
+
+// @deep_walk2: both drains walk dimensions, so neither pool can be walked
+// whole, and the 70 descriptors stay past the channel's.
+module @deep_walk2 {
+  aie.device(npu2) {
+    %s0 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %s1 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %s2 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %m = aie.logical_tile<MemTile>(?, ?)
+    // expected-error@+3 {{requires 3 input/0 output DMA channels}}
+    // expected-note@+2 {{placer selected this tile}}
+    // expected-note@+1 {{its objectFIFOs take no turns on one DMA channel: unrolled to whole passes over their pools, the turns take more buffer descriptors than the channel has}}
+    %core = aie.logical_tile<CoreTile>(?, ?)
+    aie.objectfifo @a_in(%s0, {%m}, 5 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo @a(%m dimensionsToStream [<size = 8, stride = 8>, <size = 8, stride = 1>], {%core}, 5 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo.link [@a_in] -> [@a] ([] [])
+    aie.objectfifo @b_in(%s1, {%m}, 7 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo @b(%m dimensionsToStream [<size = 8, stride = 8>, <size = 8, stride = 1>], {%core}, 7 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo.link [@b_in] -> [@b] ([] [])
+    aie.objectfifo @c(%s2, {%core}, 2 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.core(%core) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c4 = arith.constant 4 : index
+      scf.for %i = %c0 to %c4 step %c1 {
+        %0 = aie.objectfifo.acquire @a(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @a(Consume, 1)
+        %1 = aie.objectfifo.acquire @b(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @b(Consume, 1)
+        %2 = aie.objectfifo.acquire @c(Consume, 1) : memref<64xi32>
+        aie.objectfifo.release @c(Consume, 1)
+      }
+      aie.end
+    }
+  }
+}

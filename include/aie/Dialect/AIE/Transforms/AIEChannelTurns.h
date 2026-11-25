@@ -128,6 +128,30 @@ std::string turnFeedRefusal(
 /// on anything.
 bool hostMovesFirst(DeviceOp device, mlir::StringAttr fifo);
 
+/// A peer's pool, as a chain of turns over it walks it.
+struct TurnPool {
+  /// The descriptors one pass over the pool takes, walked object by object.
+  int64_t descriptors = 0;
+  int64_t depth = 0;
+  /// Walked whole already: one descriptor a turn, each over its share of
+  /// the objects.
+  bool contiguous = false;
+  /// Whether one descriptor a side may walk it whole
+  /// (ObjectFifoPoolOp::canWalkWhole).
+  bool walkable = false;
+};
+
+/// Why one channel cannot move `turns` (indices into `pools`) within its
+/// `bdIds` buffer descriptors, or an empty string. The chain unrolls to
+/// whole passes over every pool (turnPasses). Where that is past `bdIds`, or
+/// a pool walked whole does not divide among its turns, every pool that may
+/// be is walked whole (`walk`); then each pool walked whole must divide
+/// among its turns, and the chain fit `bdIds`. Allocation's turns and the
+/// placer's count of them both ask this.
+std::string turnChainRefusal(llvm::ArrayRef<TurnPool> pools,
+                             llvm::ArrayRef<unsigned> turns, int64_t bdIds,
+                             llvm::SmallVectorImpl<bool> &walk);
+
 /// Mem tiles with no position yet whose fifos take turns with one another,
 /// so they have to be placed on one mem tile.
 struct ColocatedPeers {

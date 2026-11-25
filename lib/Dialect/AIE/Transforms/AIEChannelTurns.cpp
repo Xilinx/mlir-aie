@@ -526,6 +526,42 @@ std::string xilinx::AIE::turnFeedRefusal(
   return "";
 }
 
+std::string xilinx::AIE::turnChainRefusal(ArrayRef<TurnPool> pools,
+                                          ArrayRef<unsigned> turns,
+                                          int64_t bdIds,
+                                          SmallVectorImpl<bool> &walk) {
+  walk.assign(pools.size(), false);
+  auto whole = [&](size_t i) { return pools[i].contiguous || walk[i]; };
+  auto passes = [&] {
+    SmallVector<std::pair<int64_t, int64_t>> counts;
+    for (auto [i, pool] : llvm::enumerate(pools))
+      counts.push_back(
+          {llvm::count(turns, i), whole(i) ? 0 : pool.descriptors});
+    return turnPasses(counts);
+  };
+  // A pool walked whole takes a descriptor per turn of each unrolled pass,
+  // each stepping over the others' objects, which must divide its objects.
+  auto divides = [&] {
+    int64_t unrolled = passes();
+    for (auto [i, pool] : llvm::enumerate(pools))
+      if (whole(i) && pool.depth % (llvm::count(turns, i) * unrolled))
+        return false;
+    return true;
+  };
+  auto overflows = [&] {
+    return passes() * static_cast<int64_t>(turns.size()) > bdIds;
+  };
+  if (overflows() || !divides())
+    for (auto [i, pool] : llvm::enumerate(pools))
+      walk[i] = !pool.contiguous && pool.walkable;
+  if (!divides())
+    return "a contiguous pool's objects do not divide among its turns";
+  if (overflows())
+    return "unrolled to whole passes over their pools, the turns take more "
+           "buffer descriptors than the channel has";
+  return "";
+}
+
 bool xilinx::AIE::hostMovesFirst(DeviceOp device, StringAttr fifo) {
   SymbolTableCollection symbols;
   for (auto seq : device.getOps<RuntimeSequenceOp>()) {
@@ -685,6 +721,28 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
           reason = "the core at the peers' far end has no program";
           return failure();
         });
+    if (!plan.reason.empty())
+      return false;
+    // The peers' pools as the split plans them (plannedDmaEnd), on a mem tile
+    // channel's BD ids.
+    SmallVector<TurnPool> pools;
+    for (ObjectFifoCreateOp fifo : fifos) {
+      std::optional<PlannedDmaEnd> end = fifo.plannedDmaEnd(
+          coreDrains ? std::nullopt : std::optional<unsigned>(0));
+      if (!end) {
+        plan.reason = "a peer's pool is not one the split plans";
+        return false;
+      }
+      pools.push_back({end->bds, end->depth, end->contiguousObjects > 0,
+                       end->walkable});
+    }
+    const AIETargetModel &target = device.getTargetModel();
+    int64_t bdIds = 0;
+    for (int row = 0; row < target.rows() && !bdIds; ++row)
+      if (target.isMemTile(0, row))
+        bdIds = target.getNumBDsForChannel(0, row, 0);
+    SmallVector<bool> walk;
+    plan.reason = turnChainRefusal(pools, turns.turns(), bdIds, walk);
     return plan.reason.empty();
   };
   // As allocation's planTurnSharing does, the first pair of groups in order

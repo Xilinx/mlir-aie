@@ -27,6 +27,7 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/FormatVariadic.h"
 
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -1869,73 +1870,84 @@ struct AIEObjectFifoAllocatePass
                 return farTurns.read(ends, why);
               });
         // Over plain pools the chain unrolls to whole passes over each; past
-        // the peers' channel BDs, walking them whole takes one a turn.
-        bool overflows = false;
-        if (reason.empty()) {
-          SmallVector<std::pair<int64_t, int64_t>> counts =
-              turnCounts(peers, turns.turns());
-          TileLike tile = peers.front().getTileLike();
-          std::optional<int> col = tile.tryGetCol(), row = tile.tryGetRow();
-          overflows =
-              col && row &&
-              turnPasses(counts) * static_cast<int64_t>(turns.turns().size()) >
-                  device.getTargetModel().getNumBDsForChannel(*col, *row, 0);
+        // the peers' channel BDs, or where a pool walked whole does not
+        // divide among its turns, walking them whole takes one a turn
+        // (turnChainRefusal). A pool whose other end already takes turns may
+        // be walked whole too, where those turns still line up.
+        TileLike peerTile = peers.front().getTileLike();
+        std::optional<int> col = peerTile.tryGetCol(),
+                           row = peerTile.tryGetRow();
+        int64_t bdIds =
+            col && row
+                ? device.getTargetModel().getNumBDsForChannel(*col, *row, 0)
+                : std::numeric_limits<int64_t>::max();
+        auto othersOf = [&](ObjectFifoPoolOp pool) {
+          SmallVector<ObjectFifoDmaEndpointOp> others;
+          for (auto end : device.getOps<ObjectFifoDmaEndpointOp>())
+            if (end.getPoolOp() == pool && end.getTurns() &&
+                !llvm::is_contained(peers, end))
+              others.push_back(end);
+          return others;
+        };
+        SmallVector<TurnPool> pools;
+        for (ObjectFifoDmaEndpointOp peer : peers) {
+          ObjectFifoPoolOp pool = peer.getPoolOp();
+          SmallVector<ObjectFifoDmaEndpointOp> ignored(peers);
+          llvm::append_range(ignored, othersOf(pool));
+          pools.push_back({pool.getContiguous() ? 0 : peer.getNumDescriptors(),
+                           pool.getDepth(), pool.getContiguous(),
+                           canWalkWhole(pool, ignored)});
         }
-        // Beside a pool walked whole, the others' descriptors must come round
-        // each pass, which walking them whole as well lines up.
-        // A pool whose other end already takes turns may be walked whole too,
-        // where those turns still line up.
+        SmallVector<bool> walk;
+        if (reason.empty())
+          reason = turnChainRefusal(pools, turns.turns(), bdIds, walk);
         SmallVector<ObjectFifoPoolOp> walked;
-        if (reason.empty() &&
-            (overflows || !contiguousWalkersFit(peers, turns.turns())))
-          for (ObjectFifoDmaEndpointOp peer : peers) {
-            ObjectFifoPoolOp pool = peer.getPoolOp();
-            SmallVector<ObjectFifoDmaEndpointOp> others;
-            for (auto end : device.getOps<ObjectFifoDmaEndpointOp>())
-              if (end.getPoolOp() == pool && end.getTurns() &&
-                  !llvm::is_contained(peers, end))
-                others.push_back(end);
-            SmallVector<ObjectFifoDmaEndpointOp> ignored(peers);
-            llvm::append_range(ignored, others);
-            if (!canWalkWhole(pool, ignored)) {
-              LLVM_DEBUG(llvm::dbgs() << "  " << pool.getSymName()
-                                      << " cannot be walked whole\n");
-              continue;
-            }
-            pool.setContiguous(true);
-            bool linedUp =
-                llvm::all_of(others, [&](ObjectFifoDmaEndpointOp end) {
-                  SmallVector<ObjectFifoDmaEndpointOp> ends =
-                      turnEndpoints(end);
-                  SmallVector<unsigned> order;
-                  for (auto name :
-                       end.getTurnsAttr().getAsRange<FlatSymbolRefAttr>())
-                    order.push_back(
-                        llvm::find_if(ends,
-                                      [&](ObjectFifoDmaEndpointOp e) {
-                                        return e.getSymNameAttr() ==
-                                               name.getAttr();
-                                      }) -
-                        ends.begin());
-                  return contiguousWalkersFit(ends, order);
-                });
-            LLVM_DEBUG(
-                llvm::dbgs()
-                << "  " << pool.getSymName() << " walked whole"
-                << (linedUp ? "" : ", but its other turns would not line up")
-                << "\n");
-            if (linedUp) {
-              walked.push_back(pool);
-              turnWalked.insert(pool);
-            } else
-              pool.setContiguous(false);
-          }
-        if (reason.empty() && (!contiguousWalkersFit(group, turns.turns()) ||
-                               !contiguousWalkersFit(peers, turns.turns()))) {
-          reason = "a contiguous pool's objects do not divide among its turns";
-          for (ObjectFifoPoolOp pool : walked)
+        for (auto [peer, whole] : llvm::zip(peers, walk)) {
+          if (!reason.empty() || !whole ||
+              llvm::is_contained(walked, peer.getPoolOp()))
+            continue;
+          ObjectFifoPoolOp pool = peer.getPoolOp();
+          SmallVector<ObjectFifoDmaEndpointOp> others = othersOf(pool);
+          pool.setContiguous(true);
+          bool linedUp =
+              llvm::all_of(others, [&](ObjectFifoDmaEndpointOp end) {
+                SmallVector<ObjectFifoDmaEndpointOp> ends = turnEndpoints(end);
+                SmallVector<unsigned> order;
+                for (auto name :
+                     end.getTurnsAttr().getAsRange<FlatSymbolRefAttr>())
+                  order.push_back(
+                      llvm::find_if(ends,
+                                    [&](ObjectFifoDmaEndpointOp e) {
+                                      return e.getSymNameAttr() ==
+                                             name.getAttr();
+                                    }) -
+                      ends.begin());
+                return contiguousWalkersFit(ends, order);
+              });
+          LLVM_DEBUG(llvm::dbgs()
+                     << "  " << pool.getSymName() << " walked whole"
+                     << (linedUp ? "" : ", but its other turns would not "
+                                        "line up")
+                     << "\n");
+          if (linedUp) {
+            walked.push_back(pool);
+            turnWalked.insert(pool);
+          } else
             pool.setContiguous(false);
         }
+        // What was walked whole, its other turns lined up.
+        if (reason.empty() && (!contiguousWalkersFit(group, turns.turns()) ||
+                               !contiguousWalkersFit(peers, turns.turns())))
+          reason = "a contiguous pool's objects do not divide among its turns";
+        if (reason.empty() &&
+            turnPasses(turnCounts(peers, turns.turns())) *
+                    static_cast<int64_t>(turns.turns().size()) >
+                bdIds)
+          reason = "unrolled to whole passes over their pools, the turns take "
+                   "more buffer descriptors than the channel has";
+        if (!reason.empty())
+          for (ObjectFifoPoolOp pool : walked)
+            pool.setContiguous(false);
         if (!reason.empty()) {
           LLVM_DEBUG(llvm::dbgs() << "  " << a.getSymName() << " + "
                                   << b.getSymName() << ": " << reason << "\n");
