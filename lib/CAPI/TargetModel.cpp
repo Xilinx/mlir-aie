@@ -326,6 +326,9 @@ int64_t aieObjectFifoWalkBDs(uint32_t device, int col, int row,
   ArrayRef<xilinx::AIE::BDDimLayoutAttr> inner = chain ? chain->inner : dims;
   if (offsets.size() > 1 && !chains)
     return -1;
+  // In order, each descriptor within its length (walkChain checked it).
+  if (chain && inner.empty())
+    return static_cast<int64_t>(offsets.size());
   if (inner.size() > xilinx::AIEX::kNdDmaDims)
     return 0;
   // Each descriptor's walk padded in front with unit dimensions: a piece's

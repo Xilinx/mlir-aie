@@ -576,10 +576,11 @@ std::pair<int64_t, int64_t> descriptorChain(const AIETargetModel &target,
                                             mlir::Type element);
 
 // A walk split into a chain of descriptors (walkChain): where each starts,
-// and the dimensions each walks.
+// and the dimensions each walks; with no offsets, why none walks it.
 struct WalkChain {
   llvm::SmallVector<int64_t> offsets;
   llvm::SmallVector<BDDimLayoutAttr> inner;
+  std::string why;
 };
 
 // The descriptors a walk by `dims` (outermost first) moving `length`
@@ -587,8 +588,10 @@ struct WalkChain {
 // too deep or too long: one per index of the fewest outer dimensions that
 // leave the rest one descriptor's, each starting at that index's offset and
 // walking the rest. Dimensions of one size go first. None when one descriptor
-// walks it as written; no offsets when even the innermost dimension alone is
-// past one descriptor's length.
+// walks it as written; no offsets when none can. A walk of only dimensions of
+// one size moves its `length` elements along its outermost's stride at any
+// depth: in order at a stride of 0 or 1 (the lowerings step a stride of 0 as
+// 1), else in one dimension of `length` steps, for 32-bit elements only.
 std::optional<WalkChain> walkChain(const AIETargetModel &target,
                                    AIETileType type,
                                    llvm::ArrayRef<BDDimLayoutAttr> dims,

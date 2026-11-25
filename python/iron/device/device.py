@@ -309,8 +309,9 @@ class Device(Resolvable):
         Raises:
             ValueError: The coordinates are outside the device, or no chain
                 of descriptors walks `tap`: a piece past a descriptor's
-                limits, a chain on a tile whose locks are binary, or an
-                innermost dimension alone past one descriptor's length.
+                limits, a chain on a tile whose locks are binary, an
+                innermost dimension alone past one descriptor's length, or
+                dimensions all of size one at a stride no descriptor steps.
         """
         self._validate_coordinates(col, row)
         context = Device._bd_context
@@ -335,8 +336,10 @@ class Device(Resolvable):
             )
         if bds == -2:
             raise ValueError(
-                f"{tap}'s innermost dimension alone is past one descriptor's "
-                f"length on tile ({col}, {row})"
+                f"no chain of tile ({col}, {row})'s descriptors walks {tap}: its "
+                f"innermost dimension alone is past one descriptor's length, or "
+                f"its dimensions are all of size one at a stride no descriptor "
+                f"steps"
             )
         if bds == 0:
             raise ValueError(

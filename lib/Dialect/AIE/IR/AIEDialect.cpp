@@ -1158,6 +1158,39 @@ xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
     return depth <= most &&
            descriptorChain(target, type, elements, element).second == 1;
   };
+  if (!dims.empty() && length > 1 &&
+      llvm::all_of(dims, [](BDDimLayoutAttr dim) {
+        return dim.getSize() == 1;
+      })) {
+    int64_t stride = dims.front().getStride();
+    if (stride <= 1) {
+      auto [piece, count] = descriptorChain(target, type, length, element);
+      if (count == 1)
+        return WalkChain{{0}, {}, ""};
+      if (length % piece == 0) {
+        WalkChain chain{
+            {}, {BDDimLayoutAttr::get(element.getContext(), piece, 1)}, ""};
+        for (int64_t k = 0; k < count; ++k)
+          chain.offsets.push_back(k * piece);
+        return chain;
+      }
+    }
+    int64_t maxWrap = (int64_t(1) << target.getDmaBdWrapBits(type)) - 1;
+    int64_t maxStep = int64_t(1) << target.getDmaBdStepBits(type);
+    if (stride > 1 && element.isIntOrFloat() &&
+        element.getIntOrFloatBitWidth() == 32 && length <= maxWrap &&
+        stride <= maxStep && fits(1, length))
+      return WalkChain{
+          {0},
+          {BDDimLayoutAttr::get(element.getContext(), length, stride)},
+          ""};
+    std::string why;
+    llvm::raw_string_ostream(why)
+        << "its dimensions are all of size one, so it moves its " << length
+        << " elements " << (stride <= 1 ? "in order" : "a stride apart")
+        << ", which one descriptor on its tile cannot";
+    return WalkChain{{}, {}, why};
+  }
   if (fits(dims.size(), length))
     return std::nullopt;
   SmallVector<BDDimLayoutAttr> kept;
@@ -1179,9 +1212,31 @@ xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
           next.push_back(base + i * dim.getStride());
       offsets = std::move(next);
     }
-    return WalkChain{offsets, SmallVector<BDDimLayoutAttr>(inner)};
+    return WalkChain{offsets, SmallVector<BDDimLayoutAttr>(inner), ""};
   }
-  return WalkChain{};
+  return WalkChain{{}, {}, "its innermost dimension alone is past one "
+                           "descriptor's length"};
+}
+
+// The furthest index a descriptor walking `dims` reaches as it moves `length`
+// elements. Past the product of their sizes, the outermost runs on along its
+// stride (one at least, as the lowerings step a stride of 0) where it is the
+// tile's last dimension, which has no wrap, or where every dimension is of
+// size one (walkChain). A walk deeper than the tile is chained, its pieces
+// covering it (verifyWalkCovers).
+static int64_t walkReach(const AIETargetModel &target, AIETileType type,
+                         ArrayRef<BDDimLayoutAttr> dims, int64_t length) {
+  int64_t inner = 1;
+  for (BDDimLayoutAttr dim : dims.drop_front())
+    inner *= dim.getSize();
+  bool ones = llvm::all_of(
+      dims, [](BDDimLayoutAttr dim) { return dim.getSize() == 1; });
+  if (inner * dims.front().getSize() >= length ||
+      (dims.size() != target.getBDMaxDims(type) && !ones))
+    return getDimsMaxIdx(dims);
+  return getDimsMaxIdx(dims.drop_front()) +
+         (llvm::divideCeil(length, inner) - 1) *
+             std::max<int64_t>(dims.front().getStride(), 1);
 }
 
 // Whether one descriptor on a tile of `type` cannot move `length` `element`s
@@ -1531,7 +1586,7 @@ ObjectFifoDmaEndpointOp::getSegmentChain(size_t position) {
                            type.getElementType(), size);
     if (!chain || chain->offsets.empty())
       return whole;
-    auto [offsets, inner] = *chain;
+    auto &[offsets, inner, why] = *chain;
     auto innerAttr = BDDimLayoutArrayAttr::get(getContext(), inner);
     if (offsets.size() == 1)
       return {{0, size, innerAttr}};
@@ -1795,7 +1850,9 @@ LogicalResult ObjectFifoDmaEndpointOp::verify() {
              << position << " have different ranks";
     }
     if (dims && !dims.empty() &&
-        getDimsMaxIdx(dims) >= selected[position].getSize()) {
+        walkReach(getTargetModel(*this), getTileLike().getTileType(),
+                  dims.getValue(), selected[position].getSize()) >=
+            selected[position].getSize()) {
       return emitOpError("dimensions entry ")
              << position << " exceeds selected segment '"
              << selected[position].getSymName() << "' of size "
@@ -1824,8 +1881,8 @@ LogicalResult ObjectFifoDmaEndpointOp::verify() {
                << selected[position].getSymName() << "' in "
                << dims.getValue().size()
                << " dimensions, which no chain of buffer descriptors on its "
-                  "tile walks: its innermost dimension alone is past one "
-                  "descriptor's length";
+                  "tile walks: "
+               << chain->why;
       // Moved whole where one descriptor cannot walk it.
       if (chain && pieces.size() == 1 && pieces.front().dimensions == dims)
         return emitOpError("walks selected segment '")
