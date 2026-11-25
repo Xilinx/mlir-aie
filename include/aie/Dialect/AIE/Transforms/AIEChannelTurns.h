@@ -146,15 +146,15 @@ struct CoreTurnPlan {
 };
 
 /// How a core needing `need` DMA channels of one direction where its tile
-/// has `budget` spares some, as the sequential placer counts them: the
-/// fifos that can take turns (ObjectFifoCreateOp::canTakeTurns) between the
-/// core and each mem tile, two or more of them, take turns where the core's
-/// program reads a static order and one channel keeps up through their
-/// pools (CoreTurns::read, CoreTurns::keepsUp), until the core fits. Where
-/// that is not enough and `colocate` allows it, the fifos to as many mem
-/// tiles with no position yet as the core still needs take turns across
-/// them, those mem tiles placed as one. Every group's peers must lead where
-/// allocation's turns let them (turnFeedRefusal).
+/// has `budget` spares some, as the sequential placer counts them. As
+/// allocation's turn sharing does, groups of the fifos that can take turns
+/// (ObjectFifoCreateOp::canTakeTurns) join a pair at a time, the first pair
+/// in order whose fifos the core's program reads in a static order, one
+/// channel keeps up with through their pools (CoreTurns::read,
+/// CoreTurns::keepsUp), and whose peers lead where allocation's turns let
+/// them (turnFeedRefusal), until the core fits: first groups to one mem
+/// tile, then, where `colocate` allows it, groups to mem tiles with no
+/// position yet, those mem tiles placed as one.
 CoreTurnPlan planCoreTurns(CoreOp core, bool coreDrains, int64_t need,
                            int64_t budget, bool colocate);
 

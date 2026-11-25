@@ -573,10 +573,10 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
                                         int64_t need, int64_t budget,
                                         bool colocate) {
   CoreTurnPlan plan;
-  // Peers with coordinates are one mem tile however many ops name it.
-  llvm::MapVector<std::pair<Operation *, std::optional<TileID>>,
-                  SmallVector<ObjectFifoCreateOp>>
-      byTile;
+  // Each candidate and its peer's mem tile: coordinates where it has them, so
+  // that every op naming one mem tile is one peer, else the logical op.
+  SmallVector<ObjectFifoCreateOp> candidates;
+  DenseMap<Operation *, std::pair<Operation *, std::optional<TileID>>> peerOf;
   for (ObjectFifoCreateOp fifo :
        core->getParentOfType<DeviceOp>().getOps<ObjectFifoCreateOp>()) {
     if (!fifo.canTakeTurns())
@@ -589,10 +589,10 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
     if (mine != core.getTile() || !peer || !peer.isMemTile())
       continue;
     std::optional<int> col = peer.tryGetCol(), row = peer.tryGetRow();
-    if (col && row)
-      byTile[{nullptr, TileID{*col, *row}}].push_back(fifo);
-    else
-      byTile[{peer, std::nullopt}].push_back(fifo);
+    candidates.push_back(fifo);
+    peerOf[fifo] = col && row ? std::make_pair(nullptr, TileID{*col, *row})
+                              : std::make_pair(peer.getOperation(),
+                                               std::optional<TileID>());
   }
   // A peer, the fifo's end on the mem tile, leads through its link to the one
   // fifo across, and on through mem tiles' links to a core or the shim.
@@ -687,35 +687,49 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
         });
     return plan.reason.empty();
   };
-  llvm::DenseMap<Operation *, int64_t> loose;
-  for (auto &[peer, fifos] : byTile) {
-    if (fifos.size() < 2 || need - plan.spared <= budget || !takeTurns(fifos))
-      continue;
-    plan.spared += static_cast<int64_t>(fifos.size()) - 1;
-    if (!peer.second)
-      loose[peer.first] = static_cast<int64_t>(fifos.size()) - 1;
-  }
-  if (!colocate)
-    return plan;
-  // The fifos to mem tiles with no position yet take turns across them, as
-  // many mem tiles as the core still needs channels from, placed as one.
-  SmallVector<ObjectFifoCreateOp> merged;
-  ColocatedPeers colocated;
-  int64_t looseOfMerged = 0, credit = 0;
-  for (auto &[peer, fifos] : byTile) {
-    if (need - plan.spared - credit <= budget)
-      break;
-    if (peer.second)
-      continue;
-    llvm::append_range(merged, fifos);
-    colocated.peers.push_back(peer.first);
-    looseOfMerged += loose.lookup(peer.first);
-    credit = static_cast<int64_t>(merged.size()) - 1 - looseOfMerged;
-  }
-  if (colocated.peers.size() > 1 && credit > 0 && takeTurns(merged)) {
-    plan.spared += credit;
-    colocated.turned = static_cast<int64_t>(merged.size());
-    plan.colocated.push_back(std::move(colocated));
+  // As allocation's planTurnSharing does, the first pair of groups in order
+  // that can take turns joins, one at a time, while the core still needs
+  // channels: first groups to one mem tile, then, with `colocate`, groups to
+  // mem tiles with no position yet, those mem tiles then placed as one.
+  SmallVector<SmallVector<ObjectFifoCreateOp>> groups;
+  for (ObjectFifoCreateOp fifo : candidates)
+    groups.push_back({fifo});
+  auto join = [&](function_ref<bool(ObjectFifoCreateOp, ObjectFifoCreateOp)>
+                      mayShare) {
+    for (bool joined = true; joined && need - plan.spared > budget;) {
+      joined = false;
+      for (size_t i = 0; i < groups.size() && !joined; ++i)
+        for (size_t j = i + 1; j < groups.size() && !joined; ++j) {
+          if (!mayShare(groups[i].front(), groups[j].front()))
+            continue;
+          SmallVector<ObjectFifoCreateOp> both(groups[i]);
+          llvm::append_range(both, groups[j]);
+          if (!takeTurns(both))
+            continue;
+          groups[i] = std::move(both);
+          groups.erase(groups.begin() + j);
+          ++plan.spared;
+          joined = true;
+        }
+    }
+  };
+  join([&](ObjectFifoCreateOp a, ObjectFifoCreateOp b) {
+    return peerOf[a] == peerOf[b];
+  });
+  if (colocate)
+    join([&](ObjectFifoCreateOp a, ObjectFifoCreateOp b) {
+      return !peerOf[a].second && !peerOf[b].second;
+    });
+  for (ArrayRef<ObjectFifoCreateOp> group : groups) {
+    ColocatedPeers colocated;
+    for (ObjectFifoCreateOp fifo : group)
+      if (Operation *peer = peerOf[fifo].first;
+          peer && !llvm::is_contained(colocated.peers, peer))
+        colocated.peers.push_back(peer);
+    if (colocated.peers.size() > 1) {
+      colocated.turned = static_cast<int64_t>(group.size());
+      plan.colocated.push_back(std::move(colocated));
+    }
   }
   return plan;
 }
