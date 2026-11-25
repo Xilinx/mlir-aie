@@ -66,6 +66,64 @@ module @core_alone {
 
 // -----
 
+// The same core at (1, 2): its fifth pair takes (1, 3), in its own column,
+// not the free tile west of it in column 0, which would widen the columns the
+// device takes.
+
+// CHECK-LABEL: module @core_alone_in_column_1
+// CHECK:       %tile_1_3 = aie.tile(1, 3)
+// CHECK-COUNT-2: aie.lock(%tile_1_3)
+// CHECK-NOT:   aie.tile(0, 2)
+
+module @core_alone_in_column_1 {
+  aie.device(npu2) {
+    %s = aie.tile(1, 0)
+    %t = aie.tile(1, 2)
+    aie.objectfifo @in0(%s, {%t}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @out0(%t, {%s}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @in1(%s, {%t}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @out1(%t, {%s}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @own0(%t, {%t}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @own1(%t, {%t}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @own2(%t, {%t}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @own3(%t, {%t}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @own4(%t, {%t}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.core(%t) {
+      %a0 = aie.objectfifo.acquire @in0(Consume, 1) : memref<16xi32>
+      aie.objectfifo.release @in0(Consume, 1)
+      %b0 = aie.objectfifo.acquire @out0(Produce, 1) : memref<16xi32>
+      aie.objectfifo.release @out0(Produce, 1)
+      %a1 = aie.objectfifo.acquire @in1(Consume, 1) : memref<16xi32>
+      aie.objectfifo.release @in1(Consume, 1)
+      %b1 = aie.objectfifo.acquire @out1(Produce, 1) : memref<16xi32>
+      aie.objectfifo.release @out1(Produce, 1)
+      %p0 = aie.objectfifo.acquire @own0(Produce, 1) : memref<16xi32>
+      aie.objectfifo.release @own0(Produce, 1)
+      %c0 = aie.objectfifo.acquire @own0(Consume, 1) : memref<16xi32>
+      aie.objectfifo.release @own0(Consume, 1)
+      %p1 = aie.objectfifo.acquire @own1(Produce, 1) : memref<16xi32>
+      aie.objectfifo.release @own1(Produce, 1)
+      %c1 = aie.objectfifo.acquire @own1(Consume, 1) : memref<16xi32>
+      aie.objectfifo.release @own1(Consume, 1)
+      %p2 = aie.objectfifo.acquire @own2(Produce, 1) : memref<16xi32>
+      aie.objectfifo.release @own2(Produce, 1)
+      %c2 = aie.objectfifo.acquire @own2(Consume, 1) : memref<16xi32>
+      aie.objectfifo.release @own2(Consume, 1)
+      %p3 = aie.objectfifo.acquire @own3(Produce, 1) : memref<16xi32>
+      aie.objectfifo.release @own3(Produce, 1)
+      %c3 = aie.objectfifo.acquire @own3(Consume, 1) : memref<16xi32>
+      aie.objectfifo.release @own3(Consume, 1)
+      %p4 = aie.objectfifo.acquire @own4(Produce, 1) : memref<16xi32>
+      aie.objectfifo.release @own4(Produce, 1)
+      %c4 = aie.objectfifo.acquire @own4(Consume, 1) : memref<16xi32>
+      aie.objectfifo.release @own4(Consume, 1)
+      aie.end
+    }
+  }
+}
+
+// -----
+
 // Four RoPEs on one unpinned core: 12 locks its packet transport pins, a
 // barrier and three pairs of fifos in its own memory, 19 in all. It lands at
 // (0, 2) and two of its pairs take the free tile north of it.

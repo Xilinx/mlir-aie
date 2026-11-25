@@ -130,6 +130,11 @@ public:
 
   virtual llvm::StringRef getName() const = 0;
 
+  // The free core tiles placement counted locks only cores use on, which
+  // aie-place-tiles declares: aie-objectfifo-allocate takes locks only on
+  // the device's tiles.
+  virtual llvm::SmallVector<TileID> lockedPositions() const { return {}; }
+
   std::optional<TileID> getPlacement(mlir::Operation *logicalTile) const {
     auto it = result.find(logicalTile);
     if (it != result.end())
@@ -682,12 +687,10 @@ public:
 
   llvm::StringRef getName() const override { return "sequential_placer"; }
 
-  // The positions placement counted locks on; aie-place-tiles declares
-  // those the device has no tile op at, for aie-objectfifo-allocate to take.
-  llvm::SmallVector<TileID> lockedPositions() const {
+  llvm::SmallVector<TileID> lockedPositions() const override {
     llvm::SmallVector<TileID> positions;
     for (auto [at, locks] : tileLocksUsed)
-      if (locks > 0)
+      if (locks > 0 && !declaredTiles.contains(at))
         positions.push_back(at);
     llvm::sort(positions);
     return positions;
@@ -832,6 +835,8 @@ private:
   // free one the count relies on is declared once placement is done
   // (lockedPositions), as LockPlan takes locks only on declared tiles. A fifo
   // between compute peers counts as the placer puts them (locksPlacing).
+  // Homing is greedy, so a tile's count bounds its locks from below only
+  // summed with the other tiles the same cores reach.
   llvm::DenseMap<mlir::Operation *, int64_t> tileLocks;
   llvm::DenseMap<TileID, int64_t> tileLocksUsed;
   // The core-only pairs each core LTO's fifos in its own memory take, and
@@ -844,10 +849,13 @@ private:
                            const Adjacency &computePeers);
   bool fitsMemTileBytes(mlir::Operation *logicalTile, TileID tile) const;
   bool fitsTileLocks(mlir::Operation *logicalTile, TileID tile) const;
+  // The core tiles every core on `users` reaches the memory of, the first
+  // user's own first.
+  llvm::SmallVector<TileID> lockPairReach(llvm::ArrayRef<TileID> users) const;
   // The tile a pair of `locks` only the cores on `users` use takes, given
-  // `used`: the first user's when it has room, else the core tile every
-  // user reaches with the most, a declared one before a free one. Nothing
-  // when none has room.
+  // `used`: the first user's when it has room, else the one in
+  // lockPairReach with the most, a declared one before a free one and one in
+  // the first user's column before another. Nothing when none has room.
   std::optional<TileID> lockPairHome(llvm::ArrayRef<TileID> users,
                                      int64_t locks,
                                      const llvm::DenseMap<TileID, int64_t> &used)
@@ -855,10 +863,16 @@ private:
   // Each tile's locks with core `logicalTile` placed on `tile`, `own` more of
   // its own there: its fifos with placed compute peers apart take each end's
   // pool on its tile, those in reach and those in its own memory a pair
-  // homed by lockPairHome. And whether every tile still fits them.
-  std::pair<bool, llvm::DenseMap<TileID, int64_t>>
-  locksPlacing(mlir::Operation *logicalTile, TileID tile, int64_t own,
-               const Adjacency &computePeers) const;
+  // homed by lockPairHome. `fits` where every tile holds them so; `mayFit`
+  // unless a true lower bound fails: the locks pinned to a tile past it, or
+  // pairs past the room left on all the tiles their cores reach.
+  struct LockCount {
+    bool fits = true;
+    bool mayFit = true;
+    llvm::DenseMap<TileID, int64_t> used;
+  };
+  LockCount locksPlacing(mlir::Operation *logicalTile, TileID tile,
+                         int64_t own, const Adjacency &computePeers) const;
   // Charges `need` of `used` on `tile`, what it has no room for on its
   // spill neighbours, least used first, as aie-objectfifo-allocate spills
   // a mem tile's buffers.
@@ -1292,6 +1306,9 @@ public:
   llvm::StringRef getName() const override { return "sa_placer"; }
   int getFinalCost() const { return finalCost; }
   int getFinalLockGroups() const { return finalLockGroups; }
+  llvm::SmallVector<TileID> lockedPositions() const override {
+    return lockTiles;
+  }
   int getFinalLockPenalty() const { return finalLockPenalty; }
   bool getFinalLockStopped() const { return finalLockStopped; }
 
@@ -1638,6 +1655,13 @@ private:
   void initializeSAState();
   void runSAMainLoop();
   mlir::LogicalResult finalizePlacement(DeviceOp device);
+  /// Where LockPlan finds no room for the lock groups on the tiles in use,
+  /// adds free core tiles their first users reach, each one's own column
+  /// first, while each lowers the lock penalty (lockTiles).
+  void homeLocksOnFreeTiles();
+  // Free core tiles taken for locks only cores use, which aie-place-tiles
+  // declares.
+  llvm::SmallVector<TileID> lockTiles;
 
   // Cost and resource methods
   void initResourceTracking();

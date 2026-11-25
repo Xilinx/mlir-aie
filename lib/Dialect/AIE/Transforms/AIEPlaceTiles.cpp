@@ -483,11 +483,9 @@ struct AIEPlaceTilesPass
 
     // Locks only cores use, counted on a free core tile, need it declared:
     // aie-objectfifo-allocate takes locks only on the device's tiles.
-    if (sequentialPlacer) {
-      OpBuilder builder(device.getContext());
-      for (TileID at : sequentialPlacer->lockedPositions())
-        TileOp::getOrCreate(builder, device, at.col, at.row, device.getLoc());
-    }
+    OpBuilder builder(device.getContext());
+    for (TileID at : placer->lockedPositions())
+      TileOp::getOrCreate(builder, device, at.col, at.row, device.getLoc());
 
     // Generate objectfifo.allocate ops right after their respective objectfifo
     auto &allocs = placer->getAllocates();
@@ -504,7 +502,6 @@ struct AIEPlaceTilesPass
           continue;
 
         // Insert right after the objectfifo op
-        OpBuilder builder(ofOp->getContext());
         builder.setInsertionPointAfter(ofOp);
 
         TileOp delegateTile =

@@ -3404,6 +3404,40 @@ void SAPlacer::printPlacementStats(int64_t elapsedMs) const {
 // Post-SA finalization
 //===----------------------------------------------------------------------===//
 
+void SAPlacer::homeLocksOnFreeTiles() {
+  bool stopped = false;
+  int penalty = computeLockPenalty(&stopped);
+  if (!penalty || stopped)
+    return;
+  llvm::DenseSet<TileID> occupied(placedTiles.begin(), placedTiles.end());
+  for (auto &[op, at] : currentPlacement)
+    occupied.insert(at);
+  // A free tile in a group's first user's column before one in another,
+  // which widens the columns the device takes.
+  llvm::SetVector<TileID> ownColumn, otherColumns;
+  for (auto &[locks, users] : lockGroups()) {
+    if (users.empty() || users.front().second)
+      continue;
+    TileID first = users.front().first;
+    for (TileID at : lockReach.find(first)->second)
+      if (targetModel->getTileType(at.col, at.row) == AIETileType::CoreTile &&
+          !occupied.contains(at))
+        (at.col == first.col ? ownColumn : otherColumns).insert(at);
+  }
+  for (TileID at : llvm::concat<const TileID>(ownColumn, otherColumns)) {
+    placedTiles.push_back(at);
+    int now = computeLockPenalty(&stopped);
+    if (stopped || now >= penalty) {
+      placedTiles.pop_back();
+      continue;
+    }
+    lockTiles.push_back(at);
+    penalty = now;
+    if (!penalty)
+      return;
+  }
+}
+
 LogicalResult SAPlacer::finalizePlacement(DeviceOp device) {
   // Restore best placement found during SA. Skip if SA loop didn't run
   // (bestOverallCost stays at INT_MAX when runSAMainLoop returns early).
@@ -3424,6 +3458,7 @@ LogicalResult SAPlacer::finalizePlacement(DeviceOp device) {
 
   // Generate allocates (state is fresh from initResourceTracking)
   generateAllocates();
+  homeLocksOnFreeTiles();
   finalLockGroups = lockGroups().size();
   finalLockPenalty = computeLockPenalty(&finalLockStopped);
 

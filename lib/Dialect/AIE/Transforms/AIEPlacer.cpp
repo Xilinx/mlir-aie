@@ -525,6 +525,16 @@ LogicalResult SequentialPlacer::place(DeviceOp device) {
         return failure();
       if (failed(enforceAdjacency(logicalTile, tile, sharedMemKind)))
         return failure();
+      // A pin outranks the greedy lock count, not its true lower bound.
+      if (logicalTile.getTileType() == AIETileType::CoreTile &&
+          !locksPlacing(logicalTile, tile,
+                        tileLocks.lookup(logicalTile.getOperation()),
+                        computePeerAdjacency)
+               .mayFit)
+        return logicalTile.emitError()
+               << "tile (" << tile.col << ", " << tile.row
+               << ") and the tiles its cores reach have too few locks left "
+                  "for it (lock capacity unsatisfiable)";
       if (failed(validateAndUpdateChannelUsage(
               logicalTile, tile, channelRequirements, PlacementOrigin::Pinned)))
         return failure();
@@ -962,7 +972,7 @@ SequentialPlacer::findUnconstrainedCoreCandidate(
       if (!locksPlacing(logicalTile.getOperation(), candidate,
                         tileLocks.lookup(logicalTile.getOperation()),
                         inputs.computePeerAdjacency)
-               .first) {
+               .fits) {
         result.locksWereCause = true;
         continue;
       }
@@ -1545,7 +1555,7 @@ void SequentialPlacer::recordPlacement(LogicalTileOp logicalTile, TileID tile,
     // Its pinned locks are charged already (recordStreamAndBdUsage); those of
     // its fifos with placed compute peers and in its own memory are here.
     const Adjacency &peers = ctx.computePeerAdjacency;
-    tileLocksUsed = locksPlacing(logicalTile, tile, 0, peers).second;
+    tileLocksUsed = locksPlacing(logicalTile, tile, 0, peers).used;
     // A placed compute peer this core is not beside moves the fifo by DMA,
     // on a channel of a physical peer's tile; a pool's first reader out of
     // its reach takes its broadcast.
@@ -3840,6 +3850,24 @@ bool SequentialPlacer::fitsMemTileBytes(Operation *logicalTile,
   return need <= room;
 }
 
+SmallVector<TileID>
+SequentialPlacer::lockPairReach(ArrayRef<TileID> users) const {
+  auto reachedByAll = [&](TileID at) {
+    return llvm::all_of(users, [&](TileID user) {
+      return user == at || LockPlan::reaches(*targetModel, user, at,
+                                             /*localOnly=*/false);
+    });
+  };
+  SmallVector<TileID> reach;
+  if (reachedByAll(users.front()))
+    reach.push_back(users.front());
+  forEachMemAffinityNeighbor(*targetModel, users.front(), [&](TileID at) {
+    if (reachedByAll(at))
+      reach.push_back(at);
+  });
+  return reach;
+}
+
 std::optional<TileID> SequentialPlacer::lockPairHome(
     ArrayRef<TileID> users, int64_t locks,
     const DenseMap<TileID, int64_t> &used) const {
@@ -3847,29 +3875,28 @@ std::optional<TileID> SequentialPlacer::lockPairHome(
     return static_cast<int64_t>(targetModel->getNumLocks(at.col, at.row)) -
            used.lookup(at);
   };
-  auto reachedByAll = [&](TileID at) {
-    return llvm::all_of(users, [&](TileID user) {
-      return user == at || LockPlan::reaches(*targetModel, user, at,
-                                             /*localOnly=*/false);
-    });
-  };
-  if (reachedByAll(users.front()) && room(users.front()) >= locks)
+  SmallVector<TileID> reach = lockPairReach(users);
+  if (!reach.empty() && reach.front() == users.front() &&
+      room(users.front()) >= locks)
     return users.front();
+  // A free tile in another column widens the columns the device takes.
   std::optional<TileID> best;
   auto rank = [&](TileID at) {
-    return std::make_pair(declaredTiles.contains(at), room(at));
+    return std::make_tuple(declaredTiles.contains(at),
+                           at.col == users.front().col, room(at));
   };
-  forEachMemAffinityNeighbor(*targetModel, users.front(), [&](TileID at) {
-    if (reachedByAll(at) && room(at) >= locks && (!best || rank(at) > rank(*best)))
+  for (TileID at : reach)
+    if (room(at) >= locks && (!best || rank(at) > rank(*best)))
       best = at;
-  });
   return best;
 }
 
-std::pair<bool, DenseMap<TileID, int64_t>>
+SequentialPlacer::LockCount
 SequentialPlacer::locksPlacing(Operation *logicalTile, TileID tile, int64_t own,
                                const Adjacency &computePeers) const {
-  DenseMap<TileID, int64_t> used = tileLocksUsed;
+  LockCount count;
+  DenseMap<TileID, int64_t> &used = count.used;
+  used = tileLocksUsed;
   used[tile] += own;
   SmallVector<std::pair<SmallVector<TileID, 2>, int64_t>> pairs;
   for (int64_t locks : selfPairLocks.lookup(logicalTile))
@@ -3892,18 +3919,36 @@ SequentialPlacer::locksPlacing(Operation *logicalTile, TileID tile, int64_t own,
                 used[second] += computePeers.locksApart[edge].second;
                 charged.push_back(*at);
               });
-  bool fit = llvm::all_of(charged, [&](TileID at) {
-    return used.lookup(at) <=
-           static_cast<int64_t>(targetModel->getNumLocks(at.col, at.row));
-  });
+  auto room = [&](TileID at) {
+    return static_cast<int64_t>(targetModel->getNumLocks(at.col, at.row)) -
+           used.lookup(at);
+  };
+  count.fits = count.mayFit =
+      llvm::all_of(charged, [&](TileID at) { return room(at) >= 0; });
+  llvm::SetVector<TileID> reached;
+  int64_t paired = 0;
+  for (auto &[users, locks] : pairs) {
+    SmallVector<TileID> reach = lockPairReach(users);
+    int64_t roomInReach = 0;
+    for (TileID at : reach)
+      roomInReach += std::max<int64_t>(0, room(at));
+    count.mayFit &= roomInReach >= locks;
+    reached.insert(reach.begin(), reach.end());
+    paired += locks;
+  }
+  int64_t roomReached = 0;
+  for (TileID at : reached)
+    roomReached += std::max<int64_t>(0, room(at));
+  count.mayFit &= roomReached >= paired;
   for (auto &[users, locks] : pairs) {
     if (!locks)
       continue;
     std::optional<TileID> home = lockPairHome(users, locks, used);
-    fit &= home.has_value();
+    count.fits &= home.has_value();
     used[home.value_or(users.front())] += locks;
   }
-  return {fit, std::move(used)};
+  count.fits &= count.mayFit;
+  return count;
 }
 
 void SequentialPlacer::chargeSpilling(DenseMap<TileID, int64_t> &used,
