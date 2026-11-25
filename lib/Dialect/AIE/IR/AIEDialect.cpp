@@ -2470,14 +2470,22 @@ std::optional<unsigned> ObjectFifoCreateOp::linkedInPlace() {
       !atOnePosition(alloc->getDelegateTile(), getProducerTile()) ||
       dmaReason() || linkPoolMisfit() != LinkPoolMisfit::None)
     return std::nullopt;
+  // One link only: each link a fifo owns would take its pool in place, and
+  // the producer fills one pool.
+  std::optional<unsigned> distributeAt;
+  int links = 0;
   for (unsigned consumer = 0, e = getConsumerTiles().size(); consumer < e;
-       ++consumer)
-    if (ObjectFifoLinkOp link = getConsumerLink(consumer);
-        link && link.isDistribute() && link.getPoolOwner() == *this &&
+       ++consumer) {
+    ObjectFifoLinkOp link = getConsumerLink(consumer);
+    if (!link)
+      continue;
+    ++links;
+    if (link.isDistribute() && link.getPoolOwner() == *this &&
         atOnePosition(getConsumerTiles()[consumer], getProducerTile()) &&
         !link.getRepeatCount())
-      return consumer;
-  return std::nullopt;
+      distributeAt = consumer;
+  }
+  return links == 1 ? distributeAt : std::nullopt;
 }
 
 LinkPoolMisfit ObjectFifoCreateOp::linkPoolMisfit() {
@@ -3125,8 +3133,17 @@ LogicalResult ObjectFifoAllocateOp::verify() {
   // one only where its distribute reads it there (linkedInPlace).
   if (objFifo.getConsumerTiles().size() != 1 &&
       ((objFifo.getLink() && !objFifo.linkedInPlace()) ||
-       !atOnePosition(getDelegateTile(), objFifo.getProducerTile())))
+       !atOnePosition(getDelegateTile(), objFifo.getProducerTile()))) {
+    unsigned links = 0;
+    for (unsigned consumer = 0, e = objFifo.getConsumerTiles().size();
+         consumer < e; ++consumer)
+      links += static_cast<bool>(objFifo.getConsumerLink(consumer));
+    if (links > 1)
+      return emitError("allocates a fifo ")
+             << links << " links read, which the producer cannot fill in "
+             << "place for all of them; one distribute may read it in place";
     return emitError("can only be used in 1-to-1 object FIFOs");
+  }
   // A linked fifo that shares memory keeps its objects in the link's one
   // pool, which a core fills or drains one pool object per acquire. Whether
   // it shares depends on where its tiles are placed.

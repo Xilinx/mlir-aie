@@ -130,3 +130,52 @@ aie.device(npu2_1col) {
    aie.objectfifo.link [@l] -> [@o] ([] [])
    aie.objectfifo.allocate @l (%t)
 }
+
+// -----
+
+// Two links reading one fifo on its producer's tile would each take its pool
+// in place, and the producer fills one pool: allocated, it is refused.
+// CHECK: allocates a fifo 2 links read, which the producer cannot fill in place for all of them
+
+aie.device(npu2_1col) {
+   %t = aie.tile(0, 2)
+   %a = aie.tile(0, 3)
+   %b = aie.tile(0, 4)
+   %c = aie.tile(0, 5)
+
+   aie.objectfifo @l (%t, {%t, %t}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+   aie.objectfifo @o0 (%t, {%a}, 2 : i32) : !aie.objectfifo<memref<8xi32>>
+   aie.objectfifo @o1 (%t, {%b}, 2 : i32) : !aie.objectfifo<memref<8xi32>>
+   aie.objectfifo @f (%t, {%c}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+   aie.objectfifo.link [@l] -> [@o0, @o1] ([] [0, 8])
+   aie.objectfifo.link [@l] -> [@f] ([] [])
+   aie.objectfifo.allocate @l (%t)
+}
+
+// -----
+
+// The same with the producer's core reading its own end too is refused by
+// the fifo verifier first: the core reads only one of its ends on the tile.
+// CHECK: lists core tile (0, 2) as consumers 0 and 2; its core reads only the first of those ends
+
+aie.device(npu2_1col) {
+   %t = aie.tile(0, 2)
+   %a = aie.tile(0, 3)
+   %b = aie.tile(0, 4)
+   %c = aie.tile(0, 5)
+
+   aie.objectfifo @l (%t, {%t, %t, %t}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+   aie.objectfifo @o0 (%t, {%a}, 2 : i32) : !aie.objectfifo<memref<8xi32>>
+   aie.objectfifo @o1 (%t, {%b}, 2 : i32) : !aie.objectfifo<memref<8xi32>>
+   aie.objectfifo @f (%t, {%c}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+   aie.objectfifo.link [@l] -> [@o0, @o1] ([] [0, 8])
+   aie.objectfifo.link [@l] -> [@f] ([] [])
+   aie.objectfifo.allocate @l (%t)
+   aie.core(%t) {
+     %0 = aie.objectfifo.acquire @l(Produce, 1) : memref<16xi32>
+     aie.objectfifo.release @l(Produce, 1)
+     %1 = aie.objectfifo.acquire @l(Consume, 1) : memref<16xi32>
+     aie.objectfifo.release @l(Consume, 1)
+     aie.end
+   }
+}
