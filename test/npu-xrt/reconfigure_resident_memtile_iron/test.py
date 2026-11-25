@@ -9,7 +9,8 @@
 # resident ObjectFifo into a core, which adds them to each call's inputs. No
 # shim fill in the second configuration: the memtile sends the weights again
 # each call. The weights survive a teardown between the two, and on npu2 a
-# resetting load too, a PDI load's or an expanded load's preload.
+# resetting load too, a PDI load's or an expanded load's preload, and either
+# loaded as control packets (load_pdi_to_ctrl_pkt), torn down or not.
 
 import aie.iron as iron
 import numpy as np
@@ -125,6 +126,7 @@ def resident_design(
     *,
     expand_load_pdis: CompileTime[bool],
     teardown: CompileTime[bool],
+    control_packets: CompileTime[bool],
 ):
     weights = Resident(Weights, name="weights")
     fill, fill_sequence = fill_configuration(weights)
@@ -148,15 +150,22 @@ def resident_design(
         expand_load_pdis=expand_load_pdis,
         reconfig_teardown=teardown,
         reconfig_init_entry=teardown,
+        load_pdi_to_ctrl_pkt=control_packets,
     ).resolve_program()
 
 
 @pytest.mark.parametrize(
-    "expand_load_pdis,teardown",
-    [(True, True), (True, False), (False, False)],
-    ids=["teardown", "preload", "pdi_load"],
+    "expand_load_pdis,teardown,control_packets",
+    [
+        (True, True, False),
+        (True, False, False),
+        (False, False, False),
+        (False, True, True),
+        (False, False, True),
+    ],
+    ids=["teardown", "preload", "pdi_load", "ctrl_pkt_teardown", "ctrl_pkt"],
 )
-def test_resident_weights_reach_each_call(expand_load_pdis, teardown):
+def test_resident_weights_reach_each_call(expand_load_pdis, teardown, control_packets):
     rng = np.random.default_rng(7)
     weights = rng.integers(-1000, 1000, N, dtype=np.int32)
     ins = rng.integers(-1000, 1000, CALLS * N, dtype=np.int32)
@@ -172,6 +181,7 @@ def test_resident_weights_reach_each_call(expand_load_pdis, teardown):
         outputs,
         expand_load_pdis=expand_load_pdis,
         teardown=teardown,
+        control_packets=control_packets,
     )
 
     np.testing.assert_array_equal(echo.numpy(), weights)
