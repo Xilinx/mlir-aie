@@ -22,6 +22,7 @@ Coverage:
 - Trace on the full-ELF path, and a TraceConfig reused across both paths
 - A Program composing several device configurations compiles to a full ELF
   without asking, and its kernel is reused from the in-process cache
+- The same Program loading its configurations as control packets
 """
 
 import os
@@ -291,8 +292,8 @@ def add_configuration(name, value):
 _generations = []
 
 
-def reconfigure_add_program(data: InOut):
-    _generations.append(data)
+def reconfigure_add_module(load_pdi_to_ctrl_pkt: bool | None = None):
+    """Two configurations, one adding 2 to the first chunk, one 3 to the next."""
     add_two, add_two_sequence = add_configuration("add_two", 2)
     add_three, add_three_sequence = add_configuration("add_three", 3)
 
@@ -304,10 +305,24 @@ def reconfigure_add_program(data: InOut):
 
     entry = Runtime(coordinator, [Whole])
     main = DeviceConfiguration("main", NPU2Col1(), runtimes=[entry])
-    return Program.compose([main, add_two, add_three], entry=entry).resolve_program()
+    return Program.compose(
+        [main, add_two, add_three],
+        entry=entry,
+        load_pdi_to_ctrl_pkt=load_pdi_to_ctrl_pkt,
+    ).resolve_program()
+
+
+def reconfigure_add_program(data: InOut):
+    _generations.append(data)
+    return reconfigure_add_module()
+
+
+def reconfigure_add_by_ctrl_pkt_program(data: InOut):
+    return reconfigure_add_module(load_pdi_to_ctrl_pkt=True)
 
 
 reconfigure_add = iron.jit(reconfigure_add_program)
+reconfigure_add_by_ctrl_pkt = iron.jit(reconfigure_add_by_ctrl_pkt_program)
 
 
 def test_composed_program_compiles_to_full_elf_once():
@@ -325,6 +340,18 @@ def test_composed_program_compiles_to_full_elf_once():
         kernels.append(list(reconfigure_add._kernel_cache.values()))
     assert len(kernels[1]) == 1 and kernels[1][0] is kernels[0][0]
     assert kernels[0][0].elf_path is not None
+
+
+def test_composed_program_loads_its_configurations_as_control_packets():
+    """With load_pdi_to_ctrl_pkt, each configuration is loaded as control
+    packets a DMA streams, and the result is the reload's."""
+    expected = np.arange(16, dtype=np.int32)
+    expected[0:4] += 2
+    expected[4:8] += 3
+    data = iron.arange(16, dtype=np.int32, device="npu")
+    reconfigure_add_by_ctrl_pkt(data)
+    data.to("cpu")
+    np.testing.assert_array_equal(data.numpy(), expected)
 
 
 def test_composed_program_served_from_cache_without_generating():
