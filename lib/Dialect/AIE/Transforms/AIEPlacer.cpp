@@ -1087,6 +1087,10 @@ LogicalResult SequentialPlacer::validateAndUpdateChannelUsage(
       diag.attachNote() << "placer selected this tile; to fix, pin this LTO "
                            "to a tile with more spare DMA capacity, or reduce "
                            "the LTO's DMA fanin (e.g. via memtile staging)";
+    if (auto refused = turnRefusalOf.find(logicalTile);
+        refused != turnRefusalOf.end())
+      diag.attachNote() << "its objectFIFOs take no turns on one DMA channel: "
+                        << refused->second;
     return failure();
   }
 
@@ -1317,6 +1321,7 @@ void SequentialPlacer::countTurns(
     llvm::DenseMap<Operation *, std::pair<int, int>> &requirements) {
   colocatedSets.clear();
   colocatedSetOf.clear();
+  turnRefusalOf.clear();
   for (CoreOp core : device.getOps<CoreOp>()) {
     auto tile = dyn_cast_or_null<LogicalTileOp>(core.getTile().getDefiningOp());
     if (!tile || !requirements.count(tile))
@@ -1332,6 +1337,8 @@ void SequentialPlacer::countTurns(
       CoreTurnPlan plan =
           planCoreTurns(core, coreDrains, need, budget, mergeLogicalTiles);
       need -= static_cast<int>(plan.spared);
+      if (need > budget && !plan.reason.empty())
+        turnRefusalOf[tile] = plan.reason;
       // A mem tile in two cores' sets places them all as one.
       for (const ColocatedPeers &colocated : plan.colocated) {
         std::optional<unsigned> into;

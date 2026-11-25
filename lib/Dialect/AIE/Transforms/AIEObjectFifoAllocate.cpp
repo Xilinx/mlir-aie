@@ -1583,53 +1583,10 @@ struct AIEObjectFifoAllocatePass
     if (auto it = hostMovesFirstCache.find(fifo);
         it != hostMovesFirstCache.end())
       return it->second;
-    bool result = hostMovesFirstUncached(fifo);
+    bool result = AIE::hostMovesFirst(device, fifo);
     hostMovesFirstCache[fifo] = result;
     return result;
   }
-  bool hostMovesFirstUncached(StringAttr fifo) {
-    SymbolTableCollection symbols;
-    for (auto seq : device.getOps<RuntimeSequenceOp>()) {
-      auto names = [&](Operation *op) {
-        return fifo && AIEX::namesFifo(op, fifo.getValue(), symbols);
-      };
-      auto waits = [](Operation *op) {
-        return isa<AIEX::NpuDmaWaitOp, AIEX::DMAAwaitTaskOp, AIEX::NpuSyncOp,
-                   AIEX::NpuMaskPollOp>(op);
-      };
-      bool waited = false;
-      WalkResult walk = seq.walk<WalkOrder::PreOrder>([&](Operation *op) {
-        if (waits(op)) {
-          waited = true;
-          return WalkResult::advance();
-        }
-        Operation *transfer = op;
-        if (auto start = dyn_cast<AIEX::DMAStartTaskOp>(op))
-          transfer = start.getTask().getDefiningOp();
-        if (!transfer ||
-            !isa<AIEX::NpuDmaMemcpyNdOp, AIEX::DMAConfigureTaskForOp,
-                 AIEX::DMAStartBdChainForOp>(transfer) ||
-            isa<AIEX::DMAConfigureTaskForOp>(op) || !names(transfer))
-          return WalkResult::advance();
-        if (waited)
-          return WalkResult::interrupt();
-        for (Operation *parent = op->getParentOp(); parent != seq;
-             parent = parent->getParentOp())
-          if (parent
-                  ->walk([&](Operation *inner) {
-                    return waits(inner) ? WalkResult::interrupt()
-                                        : WalkResult::advance();
-                  })
-                  .wasInterrupted())
-            return WalkResult::interrupt();
-        return WalkResult::advance();
-      });
-      if (walk.wasInterrupted())
-        return false;
-    }
-    return true;
-  }
-
   /// The other end of the one route naming `endpoint`, when that route is a
   /// circuit between two objectFIFO DMA endpoints.
   ObjectFifoDmaEndpointOp circuitPeer(ObjectFifoDmaEndpointOp endpoint) {
@@ -1831,18 +1788,8 @@ struct AIEObjectFifoAllocatePass
           reason = "would stall";
         // The peers' chain moves the same turns, so a core working through
         // their pools, or through the pools that feed them circuit by circuit,
-        // must keep up with that order too, through all those pools' depths.
-        // A peer reached from the shim waits on the host, so the host must
-        // move it before it waits on anything; one whose feeding core the walk
-        // cannot find refuses the turns. Peers that split one pool between
-        // them, draining it or filling it, each carry a part of what the core
-        // at the pool's other end moves in one piece, so they count as one peer
-        // of that core's when every segment on their side takes these turns.
-        SmallVector<ObjectFifoCoreEndpointOp> peerCores;
-        SmallVector<int64_t> peerDepths;
-        SmallVector<unsigned> fed(peers.size(), ~0u);
-        DenseMap<Operation *, unsigned> fedByPool;
-        bool lost = false, hostWaits = false;
+        // must keep up with that order too, through all those pools' depths
+        // (turnFeedRefusal).
         auto wholePool = [&](ObjectFifoDmaEndpointOp peer) {
           bool drains = peer.drains();
           return peer.getSegments() &&
@@ -1851,93 +1798,55 @@ struct AIEObjectFifoAllocatePass
                           llvm::is_contained(peers, end);
                  });
         };
-        for (auto [i, peer] : llvm::enumerate(peers)) {
-          if (wholePool(peer)) {
-            auto segment = fedByPool.find(peer.getPoolOp());
-            if (segment != fedByPool.end()) {
-              fed[i] = segment->second;
-              continue;
-            }
-          }
-          int64_t depth = peer.getPoolOp().getDepth();
+        SmallVector<TurnFeed> feeds;
+        for (ObjectFifoDmaEndpointOp peer : peers) {
+          TurnFeed &feed = feeds.emplace_back();
+          feed.pool = peer.getPoolOp().getOperation();
+          feed.poolDepth = peer.getPoolOp().getDepth();
+          feed.segment = wholePool(peer);
+          int64_t depth = feed.poolDepth;
           ObjectFifoCoreEndpointOp core = cachedCoreEnd(peer);
           SmallPtrSet<Operation *, 8> seen;
+          bool shim = false;
           for (ObjectFifoDmaEndpointOp at = peer; !core;) {
             SmallVector<ObjectFifoDmaEndpointOp> across;
             for (ObjectFifoDmaEndpointOp end : endsOf(at.getPoolOp()))
               if (end.drains() != at.drains())
                 across.push_back(end);
-            if (!seen.insert(at).second || across.size() != 1) {
-              lost = true;
+            if (!seen.insert(at).second || across.size() != 1)
               break;
-            }
             if (byShim.contains(across.front())) {
-              hostWaits |= !hostMovesFirst(across.front().getFifoNameAttr());
+              shim = true;
+              feed.hostMovesFirst =
+                  hostMovesFirst(across.front().getFifoNameAttr());
               break;
             }
             at = across.front().drains() ? cachedCircuitPeer(across.front())
                                          : senderOf.lookup(across.front());
-            if (!at) {
-              lost = true;
+            if (!at)
               break;
-            }
             depth += at.getPoolOp().getDepth();
             core = cachedCoreEnd(at);
           }
-          if (!core)
-            continue;
-          if (llvm::is_contained(peerCores, core)) {
-            lost = true;
-            continue;
+          if (shim)
+            feed.kind = TurnFeed::Kind::Shim;
+          else if (core) {
+            feed.kind = TurnFeed::Kind::Core;
+            feed.farEnd = core;
+            feed.farTile = core.getTile();
+            feed.depth = depth;
           }
-          fed[i] = peerCores.size();
-          if (wholePool(peer))
-            fedByPool[peer.getPoolOp()] = fed[i];
-          peerCores.push_back(core);
-          peerDepths.push_back(depth);
         }
-        if (reason.empty() && lost)
-          reason = "a peer's feeding core is not known, or feeds two peers";
-        if (reason.empty() && hostWaits)
-          reason = "the host waits before it moves a peer fed by the shim";
-        // A turn on a segment past every object its pool's segments have
-        // reached asks the core for the next one; the objects the segments
-        // hold open at once must fit the pool, and every segment takes one
-        // part of each object.
-        SmallVector<unsigned> peerOrder;
-        DenseMap<unsigned, int64_t> asked;
-        SmallVector<int64_t> taken(peers.size(), 0);
-        for (unsigned turn : turns.turns()) {
-          if (fed[turn] == ~0u)
-            continue;
-          int64_t part = ++taken[turn];
-          if (part > asked[fed[turn]]) {
-            asked[fed[turn]] = part;
-            peerOrder.push_back(fed[turn]);
-          }
-          ObjectFifoPoolOp pool = peers[turn].getPoolOp();
-          int64_t fewest = part;
-          for (auto [j, other] : llvm::enumerate(peers))
-            if (other.getPoolOp() == pool)
-              fewest = std::min(fewest, taken[j]);
-          if (reason.empty() && asked[fed[turn]] - fewest > pool.getDepth())
-            reason = "a pool's segments hold more objects open than it has";
-        }
-        for (auto [i, peer] : llvm::enumerate(peers))
-          for (auto [j, other] : llvm::enumerate(peers))
-            if (reason.empty() && other.getPoolOp() == peer.getPoolOp() &&
-                taken[i] != taken[j])
-              reason = "a pool's segments take different counts of turns";
-        if (reason.empty() && !peerCores.empty()) {
-          CoreTurns peerTurns;
-          if (llvm::any_of(peerCores, [&](ObjectFifoCoreEndpointOp c) {
-                return !sameTile(c.getTile(), peerCores.front().getTile());
-              }))
-            reason = "several cores feed the peers";
-          else if (succeeded(peerTurns.read(peerCores, reason)) &&
-                   !peerTurns.keepsUp(peerOrder, peerDepths))
-            reason = "the core at the peers' far end would stall";
-        }
+        if (reason.empty())
+          reason = turnFeedRefusal(
+              feeds, turns.turns(),
+              [&](ArrayRef<Operation *> farEnds, CoreTurns &farTurns,
+                  std::string &why) {
+                SmallVector<ObjectFifoCoreEndpointOp> ends;
+                for (Operation *end : farEnds)
+                  ends.push_back(cast<ObjectFifoCoreEndpointOp>(end));
+                return farTurns.read(ends, why);
+              });
         // Over plain pools the chain unrolls to whole passes over each; past
         // the peers' channel BDs, walking them whole takes one a turn.
         bool overflows = false;

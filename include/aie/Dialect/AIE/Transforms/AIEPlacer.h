@@ -741,6 +741,8 @@ private:
   };
   llvm::SmallVector<ColocatedSet> colocatedSets;
   llvm::DenseMap<mlir::Operation *, unsigned> colocatedSetOf;
+  // Why a core still short of channels took no more turns.
+  llvm::DenseMap<mlir::Operation *, std::string> turnRefusalOf;
   // Places a ColocatedSet on the one mem tile with channels for all of it.
   mlir::LogicalResult placeColocated(
       const ColocatedSet &set, LogicalTileOp first,

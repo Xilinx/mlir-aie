@@ -11,6 +11,7 @@
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <string>
@@ -89,8 +90,44 @@ private:
   bool idle = false;
 };
 
-/// The DMA channels a core spares by moving several objectFIFOs to or from one
-/// mem tile in turns on one channel (`planCoreTurns`).
+/// Where one peer of a turn group, the end across the channel from the
+/// core, leads: through its pool and the pools past it, one route each, to
+/// the core at the far end, or to the shim, or nowhere a walk can follow.
+struct TurnFeed {
+  enum class Kind { Core, Shim, Lost };
+  Kind kind = Kind::Lost;
+  /// The peer's pool and its depth, and whether the peer is one of the
+  /// segments that split that pool between them, all in the group: those
+  /// count as one peer of the far core's.
+  const void *pool = nullptr;
+  int64_t poolDepth = 0;
+  bool segment = false;
+  /// Kind::Core: the far core's end, its tile, and the depth of every pool
+  /// from the peer to it.
+  mlir::Operation *farEnd = nullptr;
+  mlir::Value farTile;
+  int64_t depth = 0;
+  /// Kind::Shim: whether the host moves the peer before it waits on
+  /// anything.
+  bool hostMovesFirst = true;
+};
+
+/// Why the peers `feeds` of a turn group cannot move their objects in
+/// `turns`, the order of the core across from them (CoreTurns::turns,
+/// indices into `feeds`), or an empty string. The core at the peers' far end
+/// must keep up with that order through its pools; `readFarCore` reads its
+/// order over the distinct far ends it is given. The allocator's turns and
+/// the placer's count of them (planCoreTurns) both ask this.
+std::string turnFeedRefusal(
+    llvm::ArrayRef<TurnFeed> feeds, llvm::ArrayRef<unsigned> turns,
+    llvm::function_ref<mlir::LogicalResult(llvm::ArrayRef<mlir::Operation *>,
+                                           CoreTurns &, std::string &)>
+        readFarCore);
+
+/// Whether every runtime sequence of `device` moves `fifo` before it waits
+/// on anything.
+bool hostMovesFirst(DeviceOp device, mlir::StringAttr fifo);
+
 /// Mem tiles with no position yet whose fifos take turns with one another,
 /// so they have to be placed on one mem tile.
 struct ColocatedPeers {
@@ -99,6 +136,8 @@ struct ColocatedPeers {
   int64_t turned = 0;
 };
 
+/// The DMA channels a core spares by moving several objectFIFOs to or from one
+/// mem tile in turns on one channel (`planCoreTurns`).
 struct CoreTurnPlan {
   int64_t spared = 0;
   llvm::SmallVector<ColocatedPeers> colocated;
@@ -114,7 +153,8 @@ struct CoreTurnPlan {
 /// pools (CoreTurns::read, CoreTurns::keepsUp), until the core fits. Where
 /// that is not enough and `colocate` allows it, the fifos to as many mem
 /// tiles with no position yet as the core still needs take turns across
-/// them, those mem tiles placed as one.
+/// them, those mem tiles placed as one. Every group's peers must lead where
+/// allocation's turns let them (turnFeedRefusal).
 CoreTurnPlan planCoreTurns(CoreOp core, bool coreDrains, int64_t need,
                            int64_t budget, bool colocate);
 

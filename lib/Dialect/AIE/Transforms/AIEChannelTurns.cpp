@@ -7,6 +7,8 @@
 
 #include "aie/Dialect/AIE/Transforms/AIEChannelTurns.h"
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h"
+#include "aie/Dialect/AIEX/AIEUtils.h"
+#include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
@@ -435,6 +437,138 @@ bool CoreTurns::keepsUp(ArrayRef<unsigned> order,
   return false;
 }
 
+std::string xilinx::AIE::turnFeedRefusal(
+    ArrayRef<TurnFeed> feeds, ArrayRef<unsigned> turns,
+    function_ref<LogicalResult(ArrayRef<Operation *>, CoreTurns &,
+                               std::string &)>
+        readFarCore) {
+  // A peer reached from the shim waits on the host, so the host must move it
+  // before it waits on anything; one whose far core the walk cannot find, or
+  // whose far core another peer reached first, refuses the turns. Peers that
+  // split one pool between them count as one peer of their far core's.
+  SmallVector<Operation *> farEnds;
+  SmallVector<int64_t> farDepths;
+  SmallVector<unsigned> fed(feeds.size(), ~0u);
+  DenseMap<const void *, unsigned> fedByPool;
+  bool lost = false, hostWaits = false;
+  for (auto [i, feed] : llvm::enumerate(feeds)) {
+    if (auto it = fedByPool.find(feed.pool);
+        feed.segment && it != fedByPool.end()) {
+      fed[i] = it->second;
+      continue;
+    }
+    if (feed.kind == TurnFeed::Kind::Shim)
+      hostWaits |= !feed.hostMovesFirst;
+    if (feed.kind != TurnFeed::Kind::Core)
+      lost |= feed.kind == TurnFeed::Kind::Lost;
+    else if (llvm::is_contained(farEnds, feed.farEnd))
+      lost = true;
+    else {
+      fed[i] = farEnds.size();
+      if (feed.segment)
+        fedByPool[feed.pool] = fed[i];
+      farEnds.push_back(feed.farEnd);
+      farDepths.push_back(feed.depth);
+    }
+  }
+  if (lost)
+    return "a peer's feeding core is not known, or feeds two peers";
+  if (hostWaits)
+    return "the host waits before it moves a peer fed by the shim";
+  // A turn on a segment past every object its pool's segments have reached
+  // asks the far core for the next one; the objects the segments hold open at
+  // once must fit the pool, and every segment takes one part of each object.
+  SmallVector<unsigned> farOrder;
+  DenseMap<unsigned, int64_t> asked;
+  SmallVector<int64_t> taken(feeds.size(), 0);
+  for (unsigned turn : turns) {
+    if (fed[turn] == ~0u)
+      continue;
+    int64_t part = ++taken[turn];
+    if (part > asked[fed[turn]]) {
+      asked[fed[turn]] = part;
+      farOrder.push_back(fed[turn]);
+    }
+    int64_t fewest = part;
+    for (auto [j, other] : llvm::enumerate(feeds))
+      if (other.pool == feeds[turn].pool)
+        fewest = std::min(fewest, taken[j]);
+    if (asked[fed[turn]] - fewest > feeds[turn].poolDepth)
+      return "a pool's segments hold more objects open than it has";
+  }
+  for (auto [i, feed] : llvm::enumerate(feeds))
+    for (auto [j, other] : llvm::enumerate(feeds))
+      if (other.pool == feed.pool && taken[i] != taken[j])
+        return "a pool's segments take different counts of turns";
+  if (farEnds.empty())
+    return "";
+  // One core works through every far end, a tile op or its coordinates.
+  auto position = [](Value tile) {
+    auto like = cast<TileLike>(tile.getDefiningOp());
+    std::optional<int> col = like.tryGetCol(), row = like.tryGetRow();
+    Operation *op = col && row ? nullptr : like.getOperation();
+    return std::make_tuple(op, col.value_or(0), row.value_or(0));
+  };
+  std::optional<std::tuple<Operation *, int, int>> farCore;
+  for (const TurnFeed &feed : feeds)
+    if (feed.kind == TurnFeed::Kind::Core) {
+      if (!farCore)
+        farCore = position(feed.farTile);
+      else if (*farCore != position(feed.farTile))
+        return "several cores feed the peers";
+    }
+  CoreTurns farTurns;
+  std::string reason;
+  if (failed(readFarCore(farEnds, farTurns, reason)))
+    return reason;
+  if (!farTurns.keepsUp(farOrder, farDepths))
+    return "the core at the peers' far end would stall";
+  return "";
+}
+
+bool xilinx::AIE::hostMovesFirst(DeviceOp device, StringAttr fifo) {
+  SymbolTableCollection symbols;
+  for (auto seq : device.getOps<RuntimeSequenceOp>()) {
+    auto names = [&](Operation *op) {
+      return fifo && AIEX::namesFifo(op, fifo.getValue(), symbols);
+    };
+    auto waits = [](Operation *op) {
+      return isa<AIEX::NpuDmaWaitOp, AIEX::DMAAwaitTaskOp, AIEX::NpuSyncOp,
+                 AIEX::NpuMaskPollOp>(op);
+    };
+    bool waited = false;
+    WalkResult walk = seq.walk<WalkOrder::PreOrder>([&](Operation *op) {
+      if (waits(op)) {
+        waited = true;
+        return WalkResult::advance();
+      }
+      Operation *transfer = op;
+      if (auto start = dyn_cast<AIEX::DMAStartTaskOp>(op))
+        transfer = start.getTask().getDefiningOp();
+      if (!transfer ||
+          !isa<AIEX::NpuDmaMemcpyNdOp, AIEX::DMAConfigureTaskForOp,
+               AIEX::DMAStartBdChainForOp>(transfer) ||
+          isa<AIEX::DMAConfigureTaskForOp>(op) || !names(transfer))
+        return WalkResult::advance();
+      if (waited)
+        return WalkResult::interrupt();
+      for (Operation *parent = op->getParentOp(); parent != seq;
+           parent = parent->getParentOp())
+        if (parent
+                ->walk([&](Operation *inner) {
+                  return waits(inner) ? WalkResult::interrupt()
+                                      : WalkResult::advance();
+                })
+                .wasInterrupted())
+          return WalkResult::interrupt();
+      return WalkResult::advance();
+    });
+    if (walk.wasInterrupted())
+      return false;
+  }
+  return true;
+}
+
 CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
                                         int64_t need, int64_t budget,
                                         bool colocate) {
@@ -460,6 +594,59 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
     else
       byTile[{peer, std::nullopt}].push_back(fifo);
   }
+  // A peer, the fifo's end on the mem tile, leads through its link to the one
+  // fifo across, and on through mem tiles' links to a core or the shim.
+  DeviceOp device = core->getParentOfType<DeviceOp>();
+  auto feedOf = [&](ObjectFifoCreateOp fifo,
+                    ArrayRef<ObjectFifoCreateOp> group) {
+    TurnFeed feed;
+    ObjectFifoLinkOp link =
+        coreDrains ? fifo.getProducerLink() : fifo.getConsumerLink(0);
+    if (!link)
+      return feed;
+    std::vector<ObjectFifoCreateOp> side = coreDrains
+                                               ? link.getOutputObjectFifos()
+                                               : link.getInputObjectFifos();
+    feed.pool = link.getOperation();
+    feed.poolDepth = link.getPoolDepth();
+    feed.segment = side.size() > 1 && llvm::all_of(side, [&](auto other) {
+                     return llvm::is_contained(group, other);
+                   });
+    int64_t depth = feed.poolDepth;
+    SmallPtrSet<Operation *, 8> seen;
+    for (ObjectFifoLinkOp at = link; at && seen.insert(at).second;) {
+      std::vector<ObjectFifoCreateOp> across =
+          coreDrains ? at.getInputObjectFifos() : at.getOutputObjectFifos();
+      if (across.size() != 1 || across.front().packetHeader())
+        return feed;
+      ObjectFifoCreateOp next = across.front();
+      SmallVector<Value> far{next.getProducerTile()};
+      if (!coreDrains)
+        far.assign(next.getConsumerTiles().begin(),
+                   next.getConsumerTiles().end());
+      if (llvm::all_of(far, [](Value tile) {
+            return cast<TileLike>(tile.getDefiningOp()).isShimTile();
+          })) {
+        feed.kind = TurnFeed::Kind::Shim;
+        feed.hostMovesFirst = hostMovesFirst(device, next.getSymNameAttr());
+        return feed;
+      }
+      if (far.size() != 1)
+        return feed;
+      if (cast<TileLike>(far.front().getDefiningOp()).isCoreTile()) {
+        feed.kind = TurnFeed::Kind::Core;
+        feed.farEnd = next;
+        feed.farTile = far.front();
+        feed.depth = depth + next.dmaDepth(coreDrains ? std::nullopt
+                                                      : std::optional(0u));
+        return feed;
+      }
+      at = coreDrains ? next.getProducerLink() : next.getConsumerLink(0);
+      if (at)
+        depth += at.getPoolDepth();
+    }
+    return feed;
+  };
   auto takeTurns = [&](ArrayRef<ObjectFifoCreateOp> fifos) {
     SmallVector<StringAttr> names;
     SmallVector<int64_t> depths;
@@ -470,14 +657,35 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
     }
     CoreTurns turns;
     std::string why;
-    if (failed(turns.read(core, names, coreDrains, why)))
+    if (failed(turns.read(core, names, coreDrains, why))) {
       plan.reason = why;
-    else if (!turns.keepsUp(depths))
+      return false;
+    }
+    if (!turns.keepsUp(depths)) {
       plan.reason = "a channel serving them in turns stalls the core at their "
                     "depths";
-    else
-      return true;
-    return false;
+      return false;
+    }
+    SmallVector<TurnFeed> feeds;
+    for (ObjectFifoCreateOp fifo : fifos)
+      feeds.push_back(feedOf(fifo, fifos));
+    plan.reason = turnFeedRefusal(
+        feeds, turns.turns(),
+        [&](ArrayRef<Operation *> farEnds, CoreTurns &farTurns,
+            std::string &reason) {
+          SmallVector<StringAttr> farNames;
+          for (Operation *end : farEnds)
+            farNames.push_back(cast<ObjectFifoCreateOp>(end).getSymNameAttr());
+          Value tile = llvm::find_if(feeds, [](const TurnFeed &feed) {
+                         return feed.kind == TurnFeed::Kind::Core;
+                       })->farTile;
+          for (CoreOp farCore : device.getOps<CoreOp>())
+            if (farCore.getTile() == tile)
+              return farTurns.read(farCore, farNames, !coreDrains, reason);
+          reason = "the core at the peers' far end has no program";
+          return failure();
+        });
+    return plan.reason.empty();
   };
   llvm::DenseMap<Operation *, int64_t> loose;
   for (auto &[peer, fifos] : byTile) {

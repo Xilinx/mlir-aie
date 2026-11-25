@@ -173,8 +173,8 @@ enum class Unbalanced {
 Unbalanced balanceUnder(AIE::ConsumedByAttr proof, const Volume &in,
                         const Volume &out);
 
-// Whether `op`, or an op nested in it, names a route end of the objectFIFO
-// `fifo` by symbol.
+// Whether `op`, or an op nested in it, names the objectFIFO `fifo` by symbol,
+// or a route end of it once it is split.
 bool namesFifo(Operation *op, StringRef fifo, SymbolTableCollection &symbols);
 
 // One step of a runtime sequence that changes the array's configuration.

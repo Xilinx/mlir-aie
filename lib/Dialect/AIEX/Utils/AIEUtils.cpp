@@ -387,8 +387,11 @@ bool AIEX::namesFifo(Operation *op, StringRef fifo,
                      SymbolTableCollection &symbols) {
   auto uses = SymbolTable::getSymbolUses(op);
   return uses && llvm::any_of(*uses, [&](const SymbolTable::SymbolUse &use) {
-           auto end = dyn_cast_or_null<AIE::RouteEndpoint>(
-               symbols.lookupNearestSymbolFrom(op, use.getSymbolRef()));
+           Operation *named =
+               symbols.lookupNearestSymbolFrom(op, use.getSymbolRef());
+           if (auto create = dyn_cast_or_null<AIE::ObjectFifoCreateOp>(named))
+             return create.getSymName() == fifo;
+           auto end = dyn_cast_or_null<AIE::RouteEndpoint>(named);
            return end && end.getFifoName() == fifo;
          });
 }
