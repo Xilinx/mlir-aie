@@ -346,6 +346,19 @@ NB_MODULE(_aie, m) {
            [](PyAieTargetModel &self) {
              return aieTargetModelGetLocalMemorySize(self.get());
            })
+      .def(
+          "get_program_memory_size",
+          [](PyAieTargetModel &self) {
+            return aieTargetModelGetProgramMemorySize(self.get());
+          },
+          "The size in bytes of a core's program memory.")
+      .def(
+          "get_program_memory_address",
+          [](PyAieTargetModel &self) {
+            return aieTargetModelGetProgramMemoryAddress(self.get());
+          },
+          "The address of a core's program memory in its tile's address "
+          "space, where the host writes a program.")
       .def("get_default_core_stack_size",
            [](PyAieTargetModel &self) {
              return aieTargetModelGetDefaultCoreStackSize(self.get());

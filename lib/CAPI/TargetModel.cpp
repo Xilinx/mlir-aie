@@ -143,6 +143,14 @@ uint32_t aieTargetModelGetLocalMemorySize(AieTargetModel targetModel) {
   return unwrap(targetModel).getLocalMemorySize();
 }
 
+uint32_t aieTargetModelGetProgramMemorySize(AieTargetModel targetModel) {
+  return unwrap(targetModel).getProgramMemorySize();
+}
+
+uint32_t aieTargetModelGetProgramMemoryAddress(AieTargetModel targetModel) {
+  return unwrap(targetModel).getProgramMemoryAddress();
+}
+
 uint32_t aieTargetModelGetDefaultCoreStackSize(AieTargetModel targetModel) {
   return unwrap(targetModel).getDefaultCoreStackSize();
 }

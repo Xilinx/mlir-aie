@@ -136,6 +136,14 @@ aieTargetModelGetMemWestBaseAddress(AieTargetModel targetModel);
 MLIR_CAPI_EXPORTED uint32_t
 aieTargetModelGetLocalMemorySize(AieTargetModel targetModel);
 
+/// The size in bytes of a core's program memory.
+MLIR_CAPI_EXPORTED uint32_t
+aieTargetModelGetProgramMemorySize(AieTargetModel targetModel);
+
+/// The address of a core's program memory in its tile's address space.
+MLIR_CAPI_EXPORTED uint32_t
+aieTargetModelGetProgramMemoryAddress(AieTargetModel targetModel);
+
 MLIR_CAPI_EXPORTED uint32_t
 aieTargetModelGetDefaultCoreStackSize(AieTargetModel targetModel);
 

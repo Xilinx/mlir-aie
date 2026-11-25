@@ -480,6 +480,22 @@ def test_target_model_dma_limits():
 test_target_model_dma_limits()
 
 
+# CHECK-LABEL: test_target_model_program_memory
+# CHECK: npu1 program memory 0x20000 size 0x4000
+# CHECK: npu2 program memory 0x20000 size 0x4000
+def test_target_model_program_memory():
+    print("test_target_model_program_memory")
+    for d in [AIEDevice.npu1, AIEDevice.npu2]:
+        tm = get_target_model(d)
+        print(
+            f"{d} program memory {tm.get_program_memory_address():#x} "
+            f"size {tm.get_program_memory_size():#x}"
+        )
+
+
+test_target_model_program_memory()
+
+
 # CHECK-LABEL: test_target_model_shim_burst_lengths
 # CHECK: xcvc1902 [64, 128, 256]
 # CHECK: npu1 [64, 128, 256]
