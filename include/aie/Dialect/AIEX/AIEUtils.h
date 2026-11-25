@@ -177,6 +177,19 @@ Unbalanced balanceUnder(AIE::ConsumedByAttr proof, const Volume &in,
 // or a route end of it once it is split.
 bool namesFifo(Operation *op, StringRef fifo, SymbolTableCollection &symbols);
 
+// Whether a runtime sequence of a device that configures or loads `device`
+// in any of its sequences, while the array may hold it, does more than run
+// `device`'s own sequences and compute pure values. The array may hold it in
+// a configure region for it, after that region until the next configure or
+// load, and before a sequence's first configure or load (or throughout a
+// sequence with none), where an earlier dispatch may have left it. An
+// rtp_write, a write32, maskwrite32 or blockwrite, a control packet, a pushed
+// task or a transfer there reaches the device's memory where none of its own
+// sequences shows it, so nothing proven from them holds. Reads the whole
+// module: call it from a module pass, never from a pass nested on a device,
+// which aie-opt runs beside passes rewriting the other devices.
+bool configuredFromOutside(AIE::DeviceOp device);
+
 // One step of a runtime sequence that changes the array's configuration.
 struct ConfigStep {
   Operation *op;

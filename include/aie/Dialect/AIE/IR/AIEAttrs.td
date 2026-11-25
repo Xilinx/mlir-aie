@@ -280,7 +280,9 @@ def ConsumedByAttr : AttrDef<AIE_Dialect, "ConsumedBy", []> {
     output through a later segment of a join, whose drainer takes it only
     after the segments ahead of it in each object.
     `--aie-assign-runtime-sequence-bd-ids` credits that completion when an
-    await retires a transfer on `output`.
+    await retires a transfer on `output`. It assumes no other device's
+    `aiex.configure` region writes this device's memory;
+    `--aie-annotate-shim-sharing` drops the device's proofs where one does.
 
     The proof describes the array of the device holding it, or of `device`:
     `--aie-materialize-runtime-sequences` sets that on the copies it makes in

@@ -11,6 +11,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/CheckedArithmetic.h"
@@ -394,6 +395,65 @@ bool AIEX::namesFifo(Operation *op, StringRef fifo,
            auto end = dyn_cast_or_null<AIE::RouteEndpoint>(named);
            return end && end.getFifoName() == fifo;
          });
+}
+
+bool AIEX::configuredFromOutside(AIE::DeviceOp device) {
+  auto module = device->getParentOfType<ModuleOp>();
+  if (!module)
+    return false;
+  auto acts = [](Operation *op) {
+    return op
+        ->walk([](Operation *nested) {
+          return isa<RunOp>(nested) || isMemoryEffectFree(nested) ||
+                         nested->hasTrait<OpTrait::IsTerminator>()
+                     ? WalkResult::advance()
+                     : WalkResult::interrupt();
+        })
+        .wasInterrupted();
+  };
+  auto targets = [&](FlatSymbolRefAttr symbol) {
+    return SymbolTable::lookupSymbolIn(module, symbol) == device;
+  };
+  // A configure is a sequence's own op (HasParent), and resolves its device
+  // at module scope, as aie-materialize-runtime-sequences reads them.
+  for (auto other : module.getOps<AIE::DeviceOp>()) {
+    if (other == device)
+      continue;
+    bool loads = llvm::any_of(
+        other.getOps<AIE::RuntimeSequenceOp>(),
+        [&](AIE::RuntimeSequenceOp sequence) {
+          return llvm::any_of(
+              sequence.getBody().front(), [&](Operation &op) {
+                if (auto configure = dyn_cast<ConfigureOp>(op))
+                  return targets(configure.getSymbolAttr());
+                if (auto load = dyn_cast<NpuLoadPdiOp>(op))
+                  return !load.getDeviceRefAttr() ||
+                         targets(load.getDeviceRefAttr());
+                return false;
+              });
+        });
+    if (!loads)
+      continue;
+    for (auto sequence : other.getOps<AIE::RuntimeSequenceOp>()) {
+      // The array holds what the sequence last configured or loaded; before
+      // its first, or in a sequence with none, what an earlier dispatch of
+      // this device left, which may be `device`.
+      bool holds = true;
+      for (Operation &op : sequence.getBody().front()) {
+        if (auto configure = dyn_cast<ConfigureOp>(op)) {
+          holds = targets(configure.getSymbolAttr());
+          for (Operation &inside : configure.getBody().getOps())
+            if (holds && acts(&inside))
+              return true;
+        } else if (auto load = dyn_cast<NpuLoadPdiOp>(op)) {
+          holds = !load.getDeviceRefAttr() || targets(load.getDeviceRefAttr());
+        } else if (holds && acts(&op)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 LogicalResult AIEX::checkResidentsSurvive(AIE::RuntimeSequenceOp seq,

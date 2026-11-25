@@ -2462,6 +2462,12 @@ Placer::PinnedChannelUse::heldAt(TileID at,
 
 DenseMap<StringAttr, SmallVector<ShimTransferSpans::Gate>>
 Placer::provenShimGates(DeviceOp device, std::string *unproven) {
+  if (AIEX::configuredFromOutside(device)) {
+    if (unproven)
+      *unproven = "another device's sequence configures it and writes its "
+                  "memory there";
+    return {};
+  }
   // A context of its own: the passes below cannot run nested in this one's.
   // The whole module comes along, as the device's ops may name anything at
   // module scope (a scratchpad parameter, another device, a resident's

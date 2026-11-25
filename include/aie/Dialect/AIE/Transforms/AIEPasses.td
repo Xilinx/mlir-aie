@@ -678,7 +678,11 @@ def AIEObjectFifoVerify : Pass<"aie-objectfifo-verify", "DeviceOp"> {
     On a design that passes, it also records on each shim input the outputs
     whose progress proves it consumed (`#aie.consumed_by`), replacing any
     earlier proof; a design that declines this pass keeps its inputs' buffer
-    descriptor IDs apart.
+    descriptor IDs apart. A proof assumes no other device's `aiex.configure`
+    region writes this device's memory, which this pass, seeing one device,
+    cannot check; module-level passes enforce it (`aie-annotate-shim-sharing`
+    in aiecc's resource stages drops the device's proofs, `aie-place-tiles`
+    proves it no shim gate).
   }];
 
   let constructor = "xilinx::AIE::createAIEObjectFifoVerifyPass()";

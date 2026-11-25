@@ -618,6 +618,13 @@ struct AIEAnnotateShimSharingPass
             StringAttr::get(&getContext(), std::to_string(keys.size()));
       return it->second;
     };
+    // A device another sequence writes into where it configures it keeps no
+    // proof: what verify proved from its own sequences need not hold. Gone
+    // here, before allocation and BD id assignment read them.
+    for (DeviceOp device : module.getOps<DeviceOp>())
+      if (AIEX::configuredFromOutside(device))
+        device.walk(
+            [](RouteEndpointOp endpoint) { endpoint.removeConsumedByAttr(); });
     ShimTransferSpans::Gates gates;
     for (DeviceOp device : module.getOps<DeviceOp>())
       for (auto &[output, proven] : ShimTransferSpans::provenGates(
