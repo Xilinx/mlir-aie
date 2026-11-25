@@ -19,6 +19,8 @@
 
 #include "llvm/Support/MathExtras.h"
 
+#include <tuple>
+
 using namespace mlir;
 
 static inline AieTargetModel wrap(const xilinx::AIE::AIETargetModel &tm) {
@@ -151,6 +153,11 @@ uint32_t aieTargetModelGetProgramMemoryAddress(AieTargetModel targetModel) {
   return unwrap(targetModel).getProgramMemoryAddress();
 }
 
+uint32_t
+aieTargetModelGetComputeTileMaxVectorAlignBits(AieTargetModel targetModel) {
+  return unwrap(targetModel).getComputeTileMaxVectorAlignBits();
+}
+
 uint32_t aieTargetModelGetDefaultCoreStackSize(AieTargetModel targetModel) {
   return unwrap(targetModel).getDefaultCoreStackSize();
 }
@@ -162,6 +169,13 @@ uint32_t aieTargetModelGetNumLocks(AieTargetModel targetModel, int col,
 
 uint32_t aieTargetModelGetNumBDs(AieTargetModel targetModel, int col, int row) {
   return unwrap(targetModel).getNumBDs(col, row);
+}
+
+void aieTargetModelGetBdIdRangeForChannel(AieTargetModel targetModel, int col,
+                                          int row, int channel, uint32_t *first,
+                                          uint32_t *last) {
+  std::tie(*first, *last) =
+      unwrap(targetModel).getBdIdRangeForChannel(col, row, channel);
 }
 
 uint32_t aieTargetModelGetMaxLockValue(AieTargetModel targetModel) {

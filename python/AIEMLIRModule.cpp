@@ -359,6 +359,13 @@ NB_MODULE(_aie, m) {
           },
           "The address of a core's program memory in its tile's address "
           "space, where the host writes a program.")
+      .def(
+          "get_compute_tile_max_vector_align_bits",
+          [](PyAieTargetModel &self) {
+            return aieTargetModelGetComputeTileMaxVectorAlignBits(self.get());
+          },
+          "The alignment in bits a compute tile's buffer needs for a "
+          "full-width vector access.")
       .def("get_default_core_stack_size",
            [](PyAieTargetModel &self) {
              return aieTargetModelGetDefaultCoreStackSize(self.get());
@@ -371,6 +378,16 @@ NB_MODULE(_aie, m) {
            [](PyAieTargetModel &self, int col, int row) {
              return aieTargetModelGetNumBDs(self.get(), col, row);
            })
+      .def(
+          "get_bd_id_range_for_channel",
+          [](PyAieTargetModel &self, int col, int row, int channel) {
+            uint32_t first, last;
+            aieTargetModelGetBdIdRangeForChannel(self.get(), col, row, channel,
+                                                 &first, &last);
+            return nb::make_tuple(first, last);
+          },
+          "The half-open range (first, last) of buffer descriptor ids that "
+          "channel `channel` of the tile at (col, row) can submit.")
       .def("get_max_lock_value",
            [](PyAieTargetModel &self) {
              return aieTargetModelGetMaxLockValue(self.get());

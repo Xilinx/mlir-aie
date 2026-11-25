@@ -144,6 +144,11 @@ aieTargetModelGetProgramMemorySize(AieTargetModel targetModel);
 MLIR_CAPI_EXPORTED uint32_t
 aieTargetModelGetProgramMemoryAddress(AieTargetModel targetModel);
 
+/// The alignment in bits a compute tile's buffer needs for a full-width
+/// vector access.
+MLIR_CAPI_EXPORTED uint32_t
+aieTargetModelGetComputeTileMaxVectorAlignBits(AieTargetModel targetModel);
+
 MLIR_CAPI_EXPORTED uint32_t
 aieTargetModelGetDefaultCoreStackSize(AieTargetModel targetModel);
 
@@ -152,6 +157,13 @@ aieTargetModelGetNumLocks(AieTargetModel targetModel, int col, int row);
 
 MLIR_CAPI_EXPORTED uint32_t aieTargetModelGetNumBDs(AieTargetModel targetModel,
                                                     int col, int row);
+
+/// The half-open range [*first, *last) of buffer descriptor ids that channel
+/// `channel` of the tile at (`col`, `row`) can submit.
+MLIR_CAPI_EXPORTED void
+aieTargetModelGetBdIdRangeForChannel(AieTargetModel targetModel, int col,
+                                     int row, int channel, uint32_t *first,
+                                     uint32_t *last);
 
 /// Largest value a lock register holds.
 MLIR_CAPI_EXPORTED uint32_t

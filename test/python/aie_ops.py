@@ -496,6 +496,31 @@ def test_target_model_program_memory():
 test_target_model_program_memory()
 
 
+# A mem tile's channels each submit their own half of its 48 BD ids; a compute
+# tile's buffer a full-width vector access reads is aligned to its vector width.
+# CHECK-LABEL: test_target_model_bd_ranges_and_vector_alignment
+# CHECK: npu2 memtile channel 0 (0, 24)
+# CHECK: npu2 memtile channel 1 (24, 48)
+# CHECK: npu1 vector alignment 256 bits
+# CHECK: npu2 vector alignment 512 bits
+def test_target_model_bd_ranges_and_vector_alignment():
+    print("test_target_model_bd_ranges_and_vector_alignment")
+    tm = get_target_model(AIEDevice.npu2)
+    for channel in (0, 1):
+        print(
+            f"npu2 memtile channel {channel} "
+            f"{tm.get_bd_id_range_for_channel(0, 1, channel)}"
+        )
+    for d in [AIEDevice.npu1, AIEDevice.npu2]:
+        tm = get_target_model(d)
+        print(
+            f"{d} vector alignment {tm.get_compute_tile_max_vector_align_bits()} bits"
+        )
+
+
+test_target_model_bd_ranges_and_vector_alignment()
+
+
 # CHECK-LABEL: test_target_model_shim_burst_lengths
 # CHECK: xcvc1902 [64, 128, 256]
 # CHECK: npu1 [64, 128, 256]
