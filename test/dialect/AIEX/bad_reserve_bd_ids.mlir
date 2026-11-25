@@ -73,3 +73,48 @@ module {
     }
   }
 }
+
+// -----
+
+module {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    aie.runtime_sequence @released_not_a_tile() {
+      %c0 = arith.constant 0 : index
+      aiex.reserve_bd_ids(%shim) [0, 1]
+      // expected-error @+1 {{releases buffer descriptor ids of a value that is no tile}}
+      aiex.release_bd_ids(%c0) [0, 1]
+    }
+  }
+}
+
+// -----
+
+module {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    aie.runtime_sequence @reserved_not_a_tile() {
+      %c0 = arith.constant 0 : index
+      // expected-error @+1 {{reserves buffer descriptor ids of a value that is no tile}}
+      aiex.reserve_bd_ids(%c0) [0, 1]
+      aiex.release_bd_ids(%shim) [0, 1]
+    }
+  }
+}
+
+// -----
+
+module {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    aie.runtime_sequence @released_a_block_argument() {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      aiex.reserve_bd_ids(%shim) [0, 1]
+      scf.for %i = %c0 to %c1 step %c1 {
+        // expected-error @+1 {{releases buffer descriptor ids of a value that is no tile}}
+        aiex.release_bd_ids(%i) [0, 1]
+      }
+    }
+  }
+}

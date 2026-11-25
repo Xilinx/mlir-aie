@@ -1766,11 +1766,14 @@ LogicalResult AIEX::ReserveBdIdsOp::verify() {
 // holds them.
 static int bracketOf(Operation *op, Value tile, ArrayRef<int32_t> ids) {
   auto same = [&](Value other, ArrayRef<int32_t> otherIds) {
-    auto a = cast<AIE::TileLike>(tile.getDefiningOp());
-    auto b = cast<AIE::TileLike>(other.getDefiningOp());
-    std::optional<int> ac = a.tryGetCol(), ar = a.tryGetRow();
-    std::optional<int> bc = b.tryGetCol(), br = b.tryGetRow();
-    bool sameTile = tile == other || (ac && ar && ac == bc && ar == br);
+    auto a = dyn_cast_or_null<AIE::TileLike>(tile.getDefiningOp());
+    auto b = dyn_cast_or_null<AIE::TileLike>(other.getDefiningOp());
+    bool sameTile = tile == other;
+    if (a && b) {
+      std::optional<int> ac = a.tryGetCol(), ar = a.tryGetRow();
+      std::optional<int> bc = b.tryGetCol(), br = b.tryGetRow();
+      sameTile |= ac && ar && ac == bc && ar == br;
+    }
     SmallVector<int32_t> mine(ids), theirs(otherIds);
     llvm::sort(mine);
     llvm::sort(theirs);
@@ -1804,6 +1807,9 @@ AIEX::ReserveBdIdsOp AIEX::ReleaseBdIdsOp::getReservation() {
 }
 
 LogicalResult AIEX::ReleaseBdIdsOp::verify() {
+  if (!isa_and_nonnull<AIE::TileLike>(getTile().getDefiningOp()))
+    return emitOpError("releases buffer descriptor ids of a value that is no "
+                       "tile");
   if (getReservation())
     return success();
   return emitOpError("releases buffer descriptor ids no open "
