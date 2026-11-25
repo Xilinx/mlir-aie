@@ -6,6 +6,8 @@
 //===----------------------------------------------------------------------===//
 
 // RUN: aie-opt --split-input-file --verify-diagnostics --aie-place-tiles %s
+// RUN: aie-opt --split-input-file --verify-diagnostics --aie-place-tiles='placer=sa_placer sa-seed=1' %s
+// RUN: aie-opt --split-input-file --verify-diagnostics --aie-place-tiles='placer=sa_placer sa-seed=2' %s
 
 // A sequence reserves all 16 of the only shim's BD ids (aiex.reserve_bd_ids)
 // and fills a fifo from a shim with no position yet within the reservation.
@@ -13,13 +15,13 @@
 // names the reservation, where it placed it on the reserved shim and left
 // BD assignment to fail ("Too many simultaneously active buffer
 // descriptors") before. The reserving shim placed by hand, and a logical one
-// pinned to the column.
+// pinned to the column, for the sequential placer and the SA placer alike.
 
 module @placed_reservation {
   aie.device(npu2_1col) {
     %core = aie.logical_tile<CoreTile>(0, 2)
     %feed = aie.tile(0, 0)
-    // expected-error@+1 {{no ShimNOCTile with DMA channels to spare has the buffer descriptor ids its runtime tasks need}}
+    // expected-error@+1 {{the nearest is (0, 0), where ids 0..15 are reserved by @sequence}}
     %shim = aie.logical_tile<ShimNOCTile>(?, ?)
     aie.objectfifo @in(%shim, {%core}, 2 : i32) : !aie.objectfifo<memref<4096xbf16>>
     aie.core(%core) {
@@ -46,7 +48,7 @@ module @pinned_reservation {
   aie.device(npu2_1col) {
     %core = aie.logical_tile<CoreTile>(0, 2)
     %feed = aie.logical_tile<ShimNOCTile>(0, 0)
-    // expected-error@+1 {{no ShimNOCTile with DMA channels to spare has the buffer descriptor ids its runtime tasks need}}
+    // expected-error@+1 {{the nearest is (0, 0), where ids 0..15 are reserved by @sequence}}
     %shim = aie.logical_tile<ShimNOCTile>(?, ?)
     aie.objectfifo @in(%shim, {%core}, 2 : i32) : !aie.objectfifo<memref<4096xbf16>>
     aie.objectfifo @out(%core, {%feed}, 2 : i32) : !aie.objectfifo<memref<4096xbf16>>

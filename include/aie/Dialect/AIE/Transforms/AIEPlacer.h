@@ -421,6 +421,13 @@ public:
       return it == reservationsOf.end() ? llvm::ArrayRef<mlir::Operation *>()
                                         : llvm::ArrayRef(it->second);
     }
+    // The placed shim tile op at `tile` with DMAs there, if any.
+    mlir::Operation *placedAt(TileID tile) const { return placed.lookup(tile); }
+
+    // The aiex.reserve_bd_ids of `onTile` held while another of them has a
+    // task or static BDs on the tile: the reservations sharing it would break.
+    llvm::SmallVector<mlir::Operation *>
+    meeting(llvm::ArrayRef<mlir::Operation *> onTile) const;
 
   private:
     struct Task {
@@ -431,6 +438,8 @@ public:
       // An aiex.npu.dma_memcpy_nd: its one id stays held to the end of the
       // sequence.
       bool copy = false;
+      // The aiex.reserve_bd_ids holding these ids, for a reservation.
+      mlir::Operation *reserve = nullptr;
     };
     struct StaticBds {
       llvm::SmallVector<uint32_t> pinned;
@@ -473,6 +482,19 @@ protected:
   // A shim tile is also charged for the runtime BD ids its tile ops' tasks
   // lack.
   RuntimeBdIds runtimeBdIds;
+  // Whether `logicalTile` joining the shim tile ops `onTile` at `tile` takes
+  // BD ids a sequence of one of them, or of its own, reserves there
+  // (aiex.reserve_bd_ids). Unlike ids a task holds for a while, no placement
+  // may break those.
+  bool takesReservedBdIds(llvm::ArrayRef<mlir::Operation *> onTile,
+                          mlir::Operation *logicalTile, TileID tile) const;
+  // Reports that `logicalTile` cannot have the BD ids its runtime tasks need
+  // at `tile` beside `onTile`: `why`, then the ids reserved there and the
+  // sequences reserving them.
+  mlir::LogicalResult
+  emitReservedBdIds(mlir::Operation *logicalTile, TileID tile,
+                    llvm::ArrayRef<mlir::Operation *> onTile,
+                    llvm::StringRef why) const;
   // The DDR traffic of shim tile ops' ends, one group per runtime sequence
   // and direction: each end's tile op, its share of the bytes the group
   // moves (all alike when any end's are dynamic), and which pairs may be in
@@ -857,9 +879,6 @@ private:
   bool keepsRuntimeBdIds(mlir::Operation *logicalTile, TileID tile) const;
   // The shim tile ops placed at `tile`, whose runtime tasks hold BD ids there.
   llvm::SetVector<mlir::Operation *> shimsHoldingBdIds(TileID tile) const;
-  // Whether a sequence reserves BD ids at `tile` (aiex.reserve_bd_ids): those
-  // no other task may take, unlike ids a task holds only for a while.
-  bool holdsReservedBdIds(TileID tile) const;
   // The bytes each unplaced mem tile LTO's pools and buffers take, and those
   // each mem tile holds already: buffers pinned there, earlier
   // configurations' residents, pools of ends placed there, and the LTOs
@@ -1760,6 +1779,10 @@ private:
   /// Charges `pos` for the runtime BD ids the shims there lack, in
   /// runtimeBdAt.
   void chargeRuntimeBds(TileID pos);
+  /// The tile ops with runtime BD ids at `pos`, but `tile` and `leaving`.
+  llvm::SmallVector<mlir::Operation *>
+  runtimeShimsAt(TileID pos, mlir::Operation *tile,
+                 mlir::Operation *leaving = nullptr) const;
   /// Fills `bdShortfallAt` and returns the penalty it gives.
   int computeBDCountPenalty();
   int computeDelegatePenalty(

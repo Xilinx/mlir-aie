@@ -397,7 +397,8 @@ bool SAPlacer::isLegalPosition(Operation *tile, TileID pos) const {
   }
 
   return satisfiesConstraints(tile, pos) &&
-         !namedClash(tile, namedAt(tile, pos));
+         !namedClash(tile, namedAt(tile, pos)) &&
+         !takesReservedBdIds(runtimeShimsAt(pos, tile), tile, pos);
 }
 
 SmallVector<Operation *> SAPlacer::namedAt(Operation *tile, TileID pos,
@@ -1791,6 +1792,15 @@ int SAPlacer::computeTileDMAPenalty(TileID tilePos, int *bdIds) const {
   return penalty;
 }
 
+SmallVector<Operation *> SAPlacer::runtimeShimsAt(TileID pos, Operation *tile,
+                                                  Operation *leaving) const {
+  SmallVector<Operation *> here;
+  for (auto &[shim, peak] : runtimeBdIds.users())
+    if (shim != tile && shim != leaving && positionOf(shim) == pos)
+      here.push_back(shim);
+  return here;
+}
+
 void SAPlacer::chargeRuntimeBds(TileID pos) {
   if (targetModel->getTileType(pos.col, pos.row) != AIETileType::ShimNOCTile)
     return;
@@ -2349,7 +2359,11 @@ bool SAPlacer::generateMove(
         continue;
       if (!satisfiesConstraints(occupant, currentPos) ||
           namedClash(tile, namedAt(tile, targetPos, occupant)) ||
-          namedClash(occupant, namedAt(occupant, currentPos, tile)))
+          namedClash(occupant, namedAt(occupant, currentPos, tile)) ||
+          takesReservedBdIds(runtimeShimsAt(targetPos, tile, occupant), tile,
+                             targetPos) ||
+          takesReservedBdIds(runtimeShimsAt(currentPos, occupant, tile),
+                             occupant, currentPos))
         continue;
       moves.clear();
       moves.push_back({tile, targetPos});
@@ -3059,7 +3073,7 @@ LogicalResult SAPlacer::generateInitialPlacement() {
     auto placeIn = [&](ArrayRef<Operation *> ops, ArrayRef<TileID> pool,
                        size_t &next) -> LogicalResult {
       for (Operation *op : ops) {
-        std::optional<TileID> pos, named;
+        std::optional<TileID> pos, named, reserved;
         for (size_t i = 0; i < pool.size() && !pos; ++i) {
           TileID at = pool[(next + i) % pool.size()];
           if (isLegalPosition(op, at))
@@ -3067,10 +3081,24 @@ LogicalResult SAPlacer::generateInitialPlacement() {
           else if (!named && satisfiesConstraints(op, at) &&
                    namedClash(op, namedAt(op, at)))
             named = at;
+          else if (!reserved && satisfiesConstraints(op, at) &&
+                   takesReservedBdIds(runtimeShimsAt(at, op), op, at))
+            reserved = at;
         }
         if (!pos && named)
           if (auto clash = namedClash(op, namedAt(op, *named)))
             return emitNamedClash(op, *named, *clash);
+        if (!pos && reserved) {
+          std::string why;
+          llvm::raw_string_ostream(why)
+              << "no " << stringifyAIETileType(tileTypes.lookup(op))
+              << " with DMA channels to spare has the buffer descriptor ids "
+                 "its runtime tasks need beside those reserved there; the "
+                 "nearest is ("
+              << reserved->col << ", " << reserved->row << ")";
+          return emitReservedBdIds(op, *reserved, runtimeShimsAt(*reserved, op),
+                                   why);
+        }
         if (!pos)
           return cast<LogicalTileOp>(op).emitError(
               "no available physical tile for placement");
@@ -3511,6 +3539,23 @@ LogicalResult SAPlacer::finalizePlacement(DeviceOp device) {
     explainPenalties(diag);
     return failure();
   }
+  // Ids a sequence reserves are exact too. Moves keep them, but no move
+  // checks shims pinned to one tile.
+  SmallVector<Operation *> shims;
+  for (auto &[shim, peak] : runtimeBdIds.users())
+    shims.push_back(shim);
+  llvm::sort(shims,
+             [](Operation *a, Operation *b) { return a->isBeforeInBlock(b); });
+  for (Operation *shim : shims)
+    if (std::optional<TileID> pos = positionOf(shim);
+        pos && takesReservedBdIds(runtimeShimsAt(*pos, shim), shim, *pos)) {
+      std::string why;
+      llvm::raw_string_ostream(why)
+          << "the buffer descriptor ids its runtime tasks need are not free "
+             "on ("
+          << pos->col << ", " << pos->row << ")";
+      return emitReservedBdIds(shim, *pos, runtimeShimsAt(*pos, shim), why);
+    }
   if (int estimated = getResourcePenalty() - finalDelegate; estimated != 0) {
     InFlightDiagnostic diag =
         device.emitWarning("SA placer's resource estimate is over capacity "

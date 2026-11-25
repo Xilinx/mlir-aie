@@ -2289,6 +2289,57 @@ LogicalResult Placer::emitNamedClash(
   return diag;
 }
 
+bool Placer::takesReservedBdIds(ArrayRef<Operation *> onTile,
+                                Operation *logicalTile, TileID tile) const {
+  if (!runtimeBdIds.uses(logicalTile))
+    return false;
+  SmallVector<Operation *> with(onTile);
+  if (Operation *placed = runtimeBdIds.placedAt(tile))
+    with.push_back(placed);
+  with.push_back(logicalTile);
+  if (llvm::none_of(with, [&](Operation *shim) {
+        return !runtimeBdIds.reservations(shim).empty();
+      }))
+    return false;
+  int after = runtimeBdIds.shortfall(with, tile);
+  with.pop_back();
+  return after > runtimeBdIds.shortfall(with, tile);
+}
+
+LogicalResult Placer::emitReservedBdIds(Operation *logicalTile, TileID tile,
+                                        ArrayRef<Operation *> onTile,
+                                        StringRef why) const {
+  SmallVector<Operation *> with(onTile);
+  if (Operation *placed = runtimeBdIds.placedAt(tile))
+    with.push_back(placed);
+  with.push_back(logicalTile);
+  SmallVector<Operation *> reserves = runtimeBdIds.meeting(with);
+  InFlightDiagnostic diag = logicalTile->emitError() << why << ", where ";
+  llvm::interleave(
+      reserves, diag,
+      [&](Operation *reserve) {
+        SmallVector<int32_t> ids(cast<AIEX::ReserveBdIdsOp>(reserve).getIds());
+        llvm::sort(ids);
+        diag << "ids ";
+        for (size_t first = 0, last; first < ids.size(); first = last + 1) {
+          last = first;
+          while (last + 1 < ids.size() && ids[last + 1] == ids[last] + 1)
+            ++last;
+          diag << (first ? ", " : "") << ids[first];
+          if (last != first)
+            diag << ".." << ids[last];
+        }
+        auto seq = reserve->getParentOfType<RuntimeSequenceOp>();
+        diag << " are reserved by @" << seq.getSymName();
+      },
+      "; ");
+  for (Operation *reserve : reserves)
+    diag.attachNote(reserve->getLoc())
+        << "its sequence holds these ids there for the buffer descriptors it "
+           "programs itself";
+  return diag;
+}
+
 void Placer::collectOverlayUses(DeviceOp device) {
   overlayUses = shimMM2SUses(device, packetSwitched);
   auto module = device->getParentOfType<ModuleOp>();
@@ -2827,7 +2878,8 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
           pinsAt.heldAt(tile, pinnedEnds.lookup(logicalTile));
       if ((colConstraint && col != *colConstraint) || !held ||
           namedClash(logicalTile, overlayTilesAt.lookup(tile)) ||
-          (holdsReservedBdIds(tile) && !keepsRuntimeBdIds(logicalTile, tile)) ||
+          takesReservedBdIds(shimsHoldingBdIds(tile).getArrayRef(),
+                             logicalTile, tile) ||
           !fitsSharingShim(tile, logicalTile,
                            {numInputChannels - held->first,
                             numOutputChannels - held->second}))
@@ -2847,18 +2899,14 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
             numOutputChannels, logicalTile.getTileType(), logicalTile,
             /*withinBudgets=*/false, /*apartByName=*/true,
             /*needsRuntimeBdIds=*/false)) {
-      InFlightDiagnostic diag =
-          logicalTile.emitError()
+      std::string why;
+      llvm::raw_string_ostream(why)
           << "no " << stringifyAIETileType(logicalTile.getTileType())
           << " with DMA channels to spare has the buffer descriptor ids its "
-             "runtime tasks need beside those held there; the nearest is ("
+             "runtime tasks need beside those reserved there; the nearest is ("
           << short_->col << ", " << short_->row << ")";
-      for (Operation *shim : shimsHoldingBdIds(*short_))
-        for (Operation *reserve : runtimeBdIds.reservations(shim))
-          diag.attachNote(reserve->getLoc())
-              << "its sequence holds these ids there for the buffer "
-                 "descriptors it programs itself";
-      return diag;
+      return emitReservedBdIds(logicalTile, *short_,
+                               shimsHoldingBdIds(*short_).getArrayRef(), why);
     }
     if (std::optional<TileID> named = findTileWithCapacity(
             targetCol, availability.nonCompTiles, numInputChannels,
@@ -3143,8 +3191,9 @@ std::optional<TileID> SequentialPlacer::findTileWithCapacity(
                           !fitsMemTileBytes(logicalTile, tile) ||
                           !fitsTileLocks(logicalTile, tile)))
       continue;
-    if (needsRuntimeBdIds && holdsReservedBdIds(tile) &&
-        !keepsRuntimeBdIds(logicalTile, tile))
+    if (needsRuntimeBdIds &&
+        takesReservedBdIds(shimsHoldingBdIds(tile).getArrayRef(), logicalTile,
+                           tile))
       continue;
     if (apartByName &&
         namedClash(logicalTile, overlayTilesAt.lookup(tile)).has_value())
@@ -3544,6 +3593,7 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
       if (!shimCol || !shim)
         return;
       Task task{shim, {}, 1};
+      task.reserve = reserve;
       for (int32_t id : reserve.getIds())
         task.bdIds.push_back(static_cast<uint32_t>(id));
       reservationsOf[shim].push_back(reserve);
@@ -3635,6 +3685,41 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
   for (auto [sequence, events] : llvm::enumerate(sequences))
     for (auto [at, event] : llvm::enumerate(events))
       shimAt(tasks[event.first].owner).events[sequence].push_back(at);
+}
+
+SmallVector<Operation *>
+Placer::RuntimeBdIds::meeting(ArrayRef<Operation *> onTile) const {
+  llvm::SmallSetVector<Operation *, 4> met;
+  for (const auto &events : sequences) {
+    // Each task's events, from its configure to its first release or the
+    // sequence's end.
+    llvm::MapVector<unsigned, std::pair<size_t, size_t>> spans;
+    for (auto [at, event] : llvm::enumerate(events)) {
+      auto [index, configured] = event;
+      if (configured)
+        spans.try_emplace(index, at, events.size());
+      else if (auto span = spans.find(index); span != spans.end())
+        span->second.second = std::min(span->second.second, at);
+    }
+    for (auto &[r, held] : spans) {
+      const Task &reservation = tasks[r];
+      if (!reservation.reserve ||
+          !llvm::is_contained(onTile, reservation.owner))
+        continue;
+      bool meets = llvm::any_of(onTile, [&](Operation *other) {
+        return other != reservation.owner && statics.contains(other);
+      });
+      for (auto &[t, span] : spans) {
+        const Task &task = tasks[t];
+        meets |= task.owner != reservation.owner &&
+                 llvm::is_contained(onTile, task.owner) &&
+                 span.first < held.second && held.first < span.second;
+      }
+      if (meets)
+        met.insert(reservation.reserve);
+    }
+  }
+  return met.takeVector();
 }
 
 int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
@@ -3789,12 +3874,6 @@ SequentialPlacer::shimsHoldingBdIds(TileID tile) const {
   for (Operation *shim : overlayTilesAt.lookup(tile))
     shims.insert(shim);
   return shims;
-}
-
-bool SequentialPlacer::holdsReservedBdIds(TileID tile) const {
-  return llvm::any_of(shimsHoldingBdIds(tile), [&](Operation *shim) {
-    return !runtimeBdIds.reservations(shim).empty();
-  });
 }
 
 bool SequentialPlacer::keepsRuntimeBdIds(Operation *logicalTile,
