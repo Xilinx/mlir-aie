@@ -3662,6 +3662,9 @@ void SequentialPlacer::buildTileFootprints(
   };
   for (BufferOp buffer : device.getOps<BufferOp>())
     charge(buffer.getTile().getDefiningOp(), buffer.getAllocationSize(), 0);
+  for (auto [at, bytes] : residentBytes)
+    if (targetModel->isMemTile(at.col, at.row))
+      memTileBytesUsed[at] += bytes;
   // Barriers and other locks a design declares.
   for (LockOp lock : device.getOps<LockOp>())
     charge(lock.getTile().getDefiningOp(), 0, 1);

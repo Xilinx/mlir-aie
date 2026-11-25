@@ -672,7 +672,15 @@ public:
 
   llvm::StringRef getName() const override { return "sequential_placer"; }
 
+  // The bytes buffers resident in configurations placed before keep on each
+  // tile, which this one must leave them; AIEPlaceTiles reserves them in it
+  // only once every configuration is placed.
+  void setResidentBytes(llvm::DenseMap<TileID, int64_t> bytes) {
+    residentBytes = std::move(bytes);
+  }
+
 private:
+  llvm::DenseMap<TileID, int64_t> residentBytes;
   std::optional<int> coresPerCol;
   bool mergeLogicalTiles;
   // When a non-core LTO has no CoreTile peers, rank candidates by DMA load
@@ -788,8 +796,9 @@ private:
   // top of what earlier placements use.
   bool fitsStreamAndBdBudgets(mlir::Operation *logicalTile, TileID tile) const;
   // The bytes each unplaced mem tile LTO's pools and buffers take, and those
-  // each mem tile holds already: buffers pinned there, pools of ends placed
-  // there, and the LTOs placed since. A pool aie-objectfifo-allocate may
+  // each mem tile holds already: buffers pinned there, earlier
+  // configurations' residents, pools of ends placed there, and the LTOs
+  // placed since. A pool aie-objectfifo-allocate may
   // spill to a neighbour, so a mem tile fits an LTO where it and its spill
   // neighbours have the room together.
   llvm::DenseMap<mlir::Operation *, int64_t> memTileBytes;

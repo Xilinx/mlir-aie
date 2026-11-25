@@ -364,12 +364,13 @@ struct AIEPlaceTilesPass
     // Create placer
     std::shared_ptr<Placer> placer;
     std::shared_ptr<SAPlacer> saPlacer;
+    std::shared_ptr<SequentialPlacer> sequentialPlacer;
     switch (clPlacerType) {
     case PlacerType::SequentialPlacer: {
       std::optional<int> coresPerCol = std::nullopt;
       if (clCoresPerCol >= 0)
         coresPerCol = clCoresPerCol;
-      placer = std::make_shared<SequentialPlacer>(
+      placer = sequentialPlacer = std::make_shared<SequentialPlacer>(
           coresPerCol, clMergeLogicalTiles, clSpreadUnanchoredTiles);
       break;
     }
@@ -447,6 +448,18 @@ struct AIEPlaceTilesPass
           neighbours.push_back(cores->second);
     if (!neighbours.empty())
       placer->setNeighbourCores(programKeysOf(device), std::move(neighbours));
+    // A global this device holds no buffer resident for of its own keeps an
+    // earlier device's resident bytes on their tile.
+    if (sequentialPlacer) {
+      DenseMap<TileID, int64_t> residentBytes;
+      for (auto &[global, resident] : residents)
+        if (llvm::none_of(device.getOps<BufferOp>(), [&](BufferOp buffer) {
+              FlatSymbolRefAttr held = buffer.getResidentAttr();
+              return held && held.getAttr() == global;
+            }))
+          residentBytes[resident.second] += resident.first.getAllocationSize();
+      sequentialPlacer->setResidentBytes(std::move(residentBytes));
+    }
     if (failed(placer->place(device)))
       return failure();
     if (saPlacer) {
