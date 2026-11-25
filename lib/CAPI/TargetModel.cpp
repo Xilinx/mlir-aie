@@ -271,11 +271,25 @@ bool aieDmaBdFits(uint32_t device, int col, int row, MlirType elementType,
     pattern.sizes.push_back(held ? dims[dims.size() - 1 - d].getSize() : 1);
     pattern.strides.push_back(held ? dims[dims.size() - 1 - d].getStride() : 0);
   }
-  bool linear = xilinx::AIEX::isLinearModeTransfer(tm, col, row, pattern.sizes,
-                                                   pattern.strides);
+  // Without the iteration, a descriptor walking all four of a mem tile's
+  // dimensions holds the outermost in D3, which has a step but no wrap: the
+  // length bounds it, not the iteration's.
+  xilinx::AIEX::NdDmaPattern checked = pattern;
+  if (!iteration && tm.getBDMaxDims(col, row) == xilinx::AIEX::kNdDmaDims &&
+      pattern.sizes[3] > 1) {
+    int64_t step = pattern.strides[3] * elemBits;
+    if (step % tm.getAddressGenGranularity() ||
+        step / tm.getAddressGenGranularity() >
+            (int64_t(1) << tm.getDmaBdStepBits(col, row)))
+      return false;
+    checked.sizes[3] = 1;
+    checked.strides[3] = 0;
+  }
+  bool linear = xilinx::AIEX::isLinearModeTransfer(tm, col, row, checked.sizes,
+                                                   checked.strides);
   if (!xilinx::AIEX::patternPassesVerification(
           dev, MemRefType::get({ShapedType::kDynamic}, elemType), tm, col, row,
-          pattern, linear))
+          checked, linear))
     return false;
 
   // The wrap checks leave the length field to NpuWriteBdOp's verifier:

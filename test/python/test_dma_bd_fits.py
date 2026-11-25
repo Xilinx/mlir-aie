@@ -330,6 +330,18 @@ def test_an_end_with_no_walk_moves_an_object_past_one_descriptor_s_length_as_a_c
 
 
 @pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
+def test_a_memtile_walk_holds_its_outermost_dimension_in_d3(device):
+    """GEMM's two column lanes into 128 rows: a memtile walk of four dimensions whose outermost, 128, is past the iteration's wrap holds it in D3, which has no wrap: one descriptor, as the lowering builds it."""
+    dev = device()
+    col, row = tile_of(dev, AIETileType.MemTile)
+    sizes, strides = [128, 2, 2, 32], [32, 8192, 4096, 1]
+    tap = TensorAccessPattern((16384,), 0, sizes, strides)
+    assert dev.dma_bd_fits(col, row, tap, bfloat16, iteration=False)
+    assert dev.objectfifo_walk_bds(col, row, tap, bfloat16, length=16384) == 1
+    assert fifo_bds(dev, AIETileType.MemTile, sizes, strides) == 1
+
+
+@pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
 def test_a_walk_of_unit_dimensions_moves_its_object_as_the_lowering_does(device):
     """Four dimensions of one size on a core, one past its descriptor's, move a bf16 object in order at a stride of 0 or 1: one descriptor, as the lowering builds it. At a stride of 2 bf16 elements no descriptor steps them: refused (-2), as the lowering refuses the walk."""
     dev = device()
