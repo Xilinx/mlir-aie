@@ -3678,7 +3678,8 @@ void SequentialPlacer::buildTileFootprints(
     bool memTile = tile.getTileType() == AIETileType::MemTile;
     if (col && row) {
       if (memTile)
-        memTileBytesUsed[{*col, *row}] += bytes;
+        chargeSpilling(memTileBytesUsed, {*col, *row}, bytes,
+                       targetModel->getMemTileSize());
       tileLocksUsed[{*col, *row}] += locks;
     } else {
       if (memTile)
@@ -3795,10 +3796,31 @@ int64_t SequentialPlacer::peerLocksAt(Operation *logicalTile, TileID tile,
   return locks;
 }
 
+void SequentialPlacer::chargeSpilling(DenseMap<TileID, int64_t> &used,
+                                      TileID tile, int64_t need,
+                                      int64_t capacity) const {
+  SmallVector<TileID, 2> neighbours =
+      memTileSpillNeighbours(*targetModel, tile);
+  llvm::stable_sort(neighbours, [&](TileID a, TileID b) {
+    return used.lookup(a) < used.lookup(b);
+  });
+  SmallVector<TileID, 3> order{tile};
+  llvm::append_range(order, neighbours);
+  for (TileID at : order) {
+    int64_t take =
+        at == order.back()
+            ? need
+            : std::min(need, std::max<int64_t>(0, capacity - used.lookup(at)));
+    used[at] += take;
+    need -= take;
+  }
+}
+
 void SequentialPlacer::recordStreamAndBdUsage(Operation *logicalTile,
                                               TileID tile) {
   if (targetModel->getTileType(tile.col, tile.row) == AIETileType::MemTile)
-    memTileBytesUsed[tile] += memTileBytes.lookup(logicalTile);
+    chargeSpilling(memTileBytesUsed, tile, memTileBytes.lookup(logicalTile),
+                   targetModel->getMemTileSize());
   tileLocksUsed[tile] += tileLocks.lookup(logicalTile);
   broadcastFanoutUsed[tile] += broadcastFanout.lookup(logicalTile);
   overlayTilesAt[tile].push_back(logicalTile);

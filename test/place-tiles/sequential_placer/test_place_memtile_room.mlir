@@ -68,3 +68,51 @@ module @resident_fifo_counts_its_buffer_once {
     }
   }
 }
+
+// -----
+
+// A forward pinned at (0, 1), with room there for neither of its 32 KiB
+// objects, spills them to (1, 1), and the placer charges them there: a
+// second forward, near (2, 1) by its flows, then finds (2, 1) and its
+// neighbours short of its 64 KiB and goes to (3, 1), whose neighbour
+// (4, 1) takes its objects. Counted all at (0, 1), it went to (2, 1),
+// where allocation could not place its buffers.
+// CHECK-LABEL: module @overflow_charged_on_neighbour
+// CHECK-DAG: aie.buffer(%mem_tile_1_1) {{{.*}}sym_name = "ain__cons__buf0"}
+// CHECK-DAG: aie.buffer(%mem_tile_1_1) {{{.*}}sym_name = "ain__cons__buf1"}
+// CHECK-DAG: aie.buffer(%mem_tile_4_1) {{{.*}}sym_name = "bin__cons__buf0"}
+// CHECK-DAG: aie.buffer(%mem_tile_4_1) {{{.*}}sym_name = "bin__cons__buf1"}
+module @overflow_charged_on_neighbour {
+  aie.device(npu2) {
+    %s0 = aie.tile(0, 0)
+    %s2 = aie.tile(2, 0)
+    %m0 = aie.tile(0, 1)
+    %m1 = aie.tile(1, 1)
+    %m2 = aie.tile(2, 1)
+    %m3 = aie.tile(3, 1)
+    %f0 = aie.buffer(%m0) {sym_name = "f0"} : memref<516096xi8>
+    %f1 = aie.buffer(%m1) {sym_name = "f1"} : memref<425984xi8>
+    %f2 = aie.buffer(%m2) {sym_name = "f2"} : memref<507904xi8>
+    %f3 = aie.buffer(%m3) {sym_name = "f3"} : memref<520000xi8>
+    %a = aie.logical_tile<MemTile>(0, 1)
+    %b = aie.logical_tile<MemTile>(?, ?)
+    %c0 = aie.tile(0, 2)
+    %c2 = aie.tile(2, 2)
+    aie.objectfifo @ain(%s0, {%a}, 2 : i32) : !aie.objectfifo<memref<32768xi8>>
+    aie.objectfifo @aout(%a, {%c0}, 2 : i32) : !aie.objectfifo<memref<1024xi8>>
+    aie.objectfifo.link [@ain] -> [@aout]([] [])
+    aie.objectfifo @bin(%s2, {%b}, 2 : i32) : !aie.objectfifo<memref<32768xi8>>
+    aie.objectfifo @bout(%b, {%c2}, 2 : i32) : !aie.objectfifo<memref<1024xi8>>
+    aie.objectfifo.link [@bin] -> [@bout]([] [])
+    aie.core(%c0) {
+      %0 = aie.objectfifo.acquire @aout(Consume, 1) : memref<1024xi8>
+      aie.objectfifo.release @aout(Consume, 1)
+      aie.end
+    }
+    aie.core(%c2) {
+      %0 = aie.objectfifo.acquire @bout(Consume, 1) : memref<1024xi8>
+      aie.objectfifo.release @bout(Consume, 1)
+      aie.end
+    }
+  }
+}

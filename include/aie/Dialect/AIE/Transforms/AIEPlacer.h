@@ -827,6 +827,11 @@ private:
                      int64_t peerLocks = 0) const;
   int64_t peerLocksAt(mlir::Operation *logicalTile, TileID tile,
                       const Adjacency &computePeers) const;
+  // Charges `need` of `used` on `tile`, what it has no room for on its
+  // spill neighbours, least used first, as aie-objectfifo-allocate spills
+  // a mem tile's buffers.
+  void chargeSpilling(llvm::DenseMap<TileID, int64_t> &used, TileID tile,
+                      int64_t need, int64_t capacity) const;
   // Records the streams, BDs and named DMA channels `logicalTile` takes on
   // `tile`.
   void recordStreamAndBdUsage(mlir::Operation *logicalTile, TileID tile);
