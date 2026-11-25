@@ -1697,6 +1697,8 @@ struct AIEObjectFifoAllocatePass
   /// many ends share as the tile needs. A circuit carries one stream, so the
   /// ends at the routes' other ends take the same turns.
   bool planTurnSharing(TileLike exhausted, DMAChannelDir dir) {
+    // The refusals a shortage reports are this decision's.
+    turnRefusals.erase({exhausted.getOperation(), dir});
     // `coreEndOf`/`circuitPeer` each rescan the whole device; neither's
     // domain (core endpoints, routes) changes within this function (only
     // pool `contiguous` flags and endpoints' `turns` attrs do), so caching
@@ -1956,6 +1958,7 @@ struct AIEObjectFifoAllocatePass
         }
         takeTurns(group, turns.turns());
         takeTurns(peers, turns.turns());
+        turnRefusals.erase({exhausted.getOperation(), dir});
         return true;
       }
     }
