@@ -2117,7 +2117,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
             if (auto output =
                     deviceState.symbols->lookup<AIE::ShimDMAAllocationOp>(
                         proof.getOutput().getAttr());
-                output && leavesNothing(input, output, proof))
+                output && !proof.getSequence() &&
+                leavesNothing(input, output, proof))
               relied.insert({input.getOperation(), proof});
     }
     for (AIE::DeviceOp device : devices)
@@ -2131,12 +2132,15 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     loopingStarts.clear();
     deviceState = {};
     deviceState.symbols.emplace(device);
+    // A proof scoped to a sequence counts from its dispatch, which BD id
+    // assignment does not track: it credits nothing from one.
     for (auto input : device.getOps<AIE::ShimDMAAllocationOp>())
       if (ArrayAttr proofs = input.getConsumedByAttr())
         for (auto proof : proofs.getAsRange<AIE::ConsumedByAttr>())
           if (auto output =
                   deviceState.symbols->lookup<AIE::ShimDMAAllocationOp>(
-                      proof.getOutput().getAttr()))
+                      proof.getOutput().getAttr());
+              output && !proof.getSequence())
             deviceState.proofsByOutput[output].push_back({input, proof});
 
     // Each tile's generator seeds from its sequence's as it is made, after a

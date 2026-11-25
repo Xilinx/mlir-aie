@@ -289,6 +289,14 @@ def ConsumedByAttr : AttrDef<AIE_Dialect, "ConsumedBy", []> {
     another device, and BD id assignment credits it only while that device's
     PDI is loaded.
 
+    With `sequence`, the proof holds within each dispatch of that runtime
+    sequence, counting `R` and the input's bytes from the dispatch's start:
+    the core between them makes one pass a dispatch, behind a lock the
+    sequence sets once after writing the run-time parameters that pass reads.
+    Shim sharing reads it for that sequence's transfers only; BD id
+    assignment credits nothing from it, and
+    `--aie-materialize-runtime-sequences` copies none.
+
     ```
       aie.shim_dma_allocation @in(%shim, MM2S, 0) {consumed_by = [
           #aie.consumed_by<output = @out, input_bytes = 256,
@@ -299,7 +307,8 @@ def ConsumedByAttr : AttrDef<AIE_Dialect, "ConsumedBy", []> {
   let parameters = (ins "::mlir::FlatSymbolRefAttr":$output,
       "int64_t":$input_bytes, "int64_t":$output_bytes,
       DefaultValuedParameter<"int64_t", "0">:$granule_bytes,
-      OptionalParameter<"::mlir::FlatSymbolRefAttr">:$device);
+      OptionalParameter<"::mlir::FlatSymbolRefAttr">:$device,
+      OptionalParameter<"::mlir::FlatSymbolRefAttr">:$sequence);
 
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;

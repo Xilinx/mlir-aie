@@ -2567,15 +2567,17 @@ Placer::provenShimGates(DeviceOp device, std::string *unproven) {
        ShimTransferSpans::provenGates(clone, ShimTransferSpans::keyOf))
     for (const ShimTransferSpans::Gate &gate : proven) {
       ConsumedByAttr proof = gate.proof;
-      FlatSymbolRefAttr device = proof.getDevice();
+      // The copy's symbols, in this context.
+      auto here = [&](FlatSymbolRefAttr symbol) {
+        return symbol ? FlatSymbolRefAttr::get(ctx, symbol.getValue())
+                      : FlatSymbolRefAttr();
+      };
       gates[StringAttr::get(ctx, fifo.getValue())].push_back(
           {StringAttr::get(ctx, gate.input.getValue()),
-           ConsumedByAttr::get(
-               ctx, FlatSymbolRefAttr::get(ctx, proof.getOutput().getValue()),
-               proof.getInputBytes(), proof.getOutputBytes(),
-               proof.getGranuleBytes(),
-               device ? FlatSymbolRefAttr::get(ctx, device.getValue())
-                      : FlatSymbolRefAttr())});
+           ConsumedByAttr::get(ctx, here(proof.getOutput()),
+                               proof.getInputBytes(), proof.getOutputBytes(),
+                               proof.getGranuleBytes(), here(proof.getDevice()),
+                               here(proof.getSequence()))});
     }
   return gates;
 }

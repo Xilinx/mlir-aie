@@ -474,6 +474,22 @@ static LogicalResult inlineReferencedSymbolDefinitions(
           FlatSymbolRefAttr::get(clonedSymbolDefOp->getAttrOfType<StringAttr>(
               SymbolTable::getSymbolAttrName()));
       previouslyInlinedSymbolMap[oldSymbolRef] = newSymbolRef;
+      // A proof scoped to one of the callee's sequences counts from that
+      // sequence's dispatch, which inlined is no dispatch of its own, and the
+      // sequence it names is no definition to copy.
+      auto allocation = dyn_cast<AIE::ShimDMAAllocationOp>(clonedSymbolDefOp);
+      if (ArrayAttr proofs = cloned && allocation
+                                 ? allocation.getConsumedByAttr()
+                                 : ArrayAttr()) {
+        SmallVector<Attribute> unscoped;
+        for (auto proof : proofs.getAsRange<AIE::ConsumedByAttr>())
+          if (!proof.getSequence())
+            unscoped.push_back(proof);
+        if (unscoped.empty())
+          allocation.removeConsumedByAttr();
+        else
+          allocation.setConsumedByAttr(rewriter.getArrayAttr(unscoped));
+      }
       // A definition may itself name others, as a shim allocation's
       // consumed_by names its outputs, and the clone must name their clones.
       if (cloned &&
@@ -483,7 +499,6 @@ static LogicalResult inlineReferencedSymbolDefinitions(
               clonedDefOpsInsertionPoint, allSymbolNames)))
         return std::make_pair(oldSymbolRef, WalkResult::interrupt());
       // A copied consumption proof describes the device it came from.
-      auto allocation = dyn_cast<AIE::ShimDMAAllocationOp>(clonedSymbolDefOp);
       ArrayAttr proofs = allocation ? allocation.getConsumedByAttr() : nullptr;
       auto callee = symbolDefOp->getParentOfType<AIE::DeviceOp>();
       if (cloned && proofs && callee && callee.getSymNameAttr()) {
@@ -494,7 +509,8 @@ static LogicalResult inlineReferencedSymbolDefinitions(
               proof.getOutputBytes(), proof.getGranuleBytes(),
               proof.getDevice()
                   ? proof.getDevice()
-                  : FlatSymbolRefAttr::get(callee.getSymNameAttr())));
+                  : FlatSymbolRefAttr::get(callee.getSymNameAttr()),
+              FlatSymbolRefAttr()));
         allocation.setConsumedByAttr(rewriter.getArrayAttr(stamped));
       }
       return std::make_pair(newSymbolRef, WalkResult::advance());

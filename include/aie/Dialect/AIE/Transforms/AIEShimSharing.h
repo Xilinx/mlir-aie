@@ -190,8 +190,10 @@ private:
   /// is set, awaited before `gate` is first filled.
   bool before(const llvm::DenseMap<mlir::StringAttr, Span> &byFifo,
               const Span &x, const Span &y, const Gate *gate) const;
-  /// Whether `gate` is filled only in sequences that drain the receiving
-  /// `end`, each awaiting every byte the gate lets its senders send.
+  /// Whether `gate`'s input is filled only in sequences that drain the
+  /// receiving `end`, each awaiting every byte the input lets its senders
+  /// send, by a proof of that input's for `end` that holds there: one scoped
+  /// to the sequence, or an unscoped one.
   bool contained(mlir::StringAttr end, const Gate &gate) const;
 
   llvm::DenseMap<mlir::StringAttr,
@@ -205,6 +207,9 @@ private:
   llvm::DenseSet<std::pair<mlir::StringAttr, mlir::StringAttr>> overlaps;
   bool unknown = false;
   llvm::SmallVector<llvm::DenseMap<mlir::StringAttr, Span>> spans;
+  /// Each sequence `spans` indexes, by its symbol (null when unnamed): a
+  /// proof scoped to a sequence holds for its spans alone.
+  llvm::SmallVector<mlir::StringAttr> sequenceNames;
   std::optional<Gates> gates;
   mlir::MLIRContext *context = nullptr;
   /// usableGates' answer, by end: depends only on the immutable analysis.

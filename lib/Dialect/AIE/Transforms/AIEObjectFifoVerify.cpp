@@ -132,7 +132,14 @@ static std::optional<int64_t> heldAfter(Block &block, StringRef name,
 /// (Acquire, as an IRON barrier waits). The lock starts at 0 and each release
 /// gives back no more than the acquire just before it waits for, so the first
 /// raise is a set_lock and every load follows a write.
-static std::optional<int64_t> tripCount(scf::ForOp forOp, DeviceOp device) {
+///
+/// Scoped to `scope`, a sequence one pass of the core runs in each dispatch of
+/// (behind `barrier`, TakeRatio::ofDispatch), the bound is the constant
+/// `scope` writes alone; other sequences' words are their dispatches', and
+/// only a write that may reach the tile unseen counts against it.
+static std::optional<int64_t>
+tripCount(scf::ForOp forOp, DeviceOp device, RuntimeSequenceOp scope = {},
+          std::pair<UseLockOp, UseLockOp> barrier = {}) {
   if (std::optional<int64_t> trip = getStaticTripCount(forOp))
     return trip;
   std::optional<int64_t> lower = getConstantIntValue(forOp.getLowerBound());
@@ -163,8 +170,14 @@ static std::optional<int64_t> tripCount(scf::ForOp forOp, DeviceOp device) {
   std::optional<int64_t> waitsFor =
       wait ? getConstantIntValue(wait.getValue()) : std::nullopt;
   LockOp lock = wait ? wait.getLock().getDefiningOp<LockOp>() : LockOp();
-  if (!lock || !waitsFor || *waitsFor < 1 ||
-      !wait.getAcqEn() ||
+  // Within a dispatch, the pass reads its words between the barrier's wait
+  // and release, before it touches a fifo (TakeRatio::passBarrier).
+  auto [barrierWait, barrierRelease] = barrier;
+  if (barrierWait &&
+      (wait != barrierWait || load->getBlock() != barrierRelease->getBlock() ||
+       !load->isBeforeInBlock(barrierRelease)))
+    return std::nullopt;
+  if (!lock || !waitsFor || *waitsFor < 1 || !wait.getAcqEn() ||
       wait.getBlocking().value_or(LockBlocking::Blocking) !=
           LockBlocking::Blocking ||
       lock.getInit().value_or(0) != 0)
@@ -210,6 +223,7 @@ static std::optional<int64_t> tripCount(scf::ForOp forOp, DeviceOp device) {
 
   std::optional<int64_t> value;
   for (auto sequence : device.getOps<RuntimeSequenceOp>()) {
+    bool counted = !scope || sequence == scope;
     bool written = false;
     WalkResult walk = sequence.walk([&](Operation *op) {
       bool rawWrite =
@@ -228,6 +242,8 @@ static std::optional<int64_t> tripCount(scf::ForOp forOp, DeviceOp device) {
               .Default(false);
       if (rawWrite)
         return WalkResult::interrupt();
+      if (!counted)
+        return WalkResult::advance();
       if (auto write = dyn_cast<AIEX::NpuWriteRTPOp>(op)) {
         if (write.getBuffer() != *buffer.getSymName() ||
             write.getIndex() != *index)
@@ -265,20 +281,60 @@ static std::optional<int64_t> tripCount(scf::ForOp forOp, DeviceOp device) {
 /// whatever decides them. Unknown when a branch's arms, or the passes of a
 /// loop whose count is unknown, leave different objects held, or when `in` or
 /// `out` is used under any other region.
+/// Whether a runtime sequence of `device` writes `tile`'s memory raw: a
+/// write32, maskwrite32 or blockwrite by its column and row, an address that
+/// may land there, or a buffer on it, or a task pushed onto its channels.
+static bool writesTileOf(DeviceOp device, TileOp tile) {
+  const AIETargetModel &tm = device.getTargetModel();
+  auto reaches = [&](FlatSymbolRefAttr named, std::optional<int32_t> col,
+                     std::optional<int32_t> row,
+                     std::optional<int64_t> address) {
+    if (named) {
+      auto buffer = device.lookupSymbol<BufferOp>(named.getAttr());
+      return !buffer || buffer.getTileOp() == tile;
+    }
+    if (!col || !row) {
+      if (!address)
+        return true;
+      col = *address >> tm.getColumnShift();
+      row = (*address >> tm.getRowShift()) &
+            ((1 << (tm.getColumnShift() - tm.getRowShift())) - 1);
+    }
+    return *col == tile.getCol() && *row == tile.getRow();
+  };
+  for (auto sequence : device.getOps<RuntimeSequenceOp>())
+    if (sequence
+            .walk([&](Operation *op) {
+              bool writes =
+                  llvm::TypeSwitch<Operation *, bool>(op)
+                      .Case<AIEX::NpuWrite32Op, AIEX::NpuMaskWrite32Op>(
+                          [&](auto w) {
+                            return reaches(w.getBufferAttr(), w.getColumn(),
+                                           w.getRow(),
+                                           getConstantIntValue(w.getAddress()));
+                          })
+                      .Case([&](AIEX::NpuBlockWriteOp w) {
+                        return reaches(w.getBufferAttr(), w.getColumn(),
+                                       w.getRow(), w.getAddress());
+                      })
+                      .Case([&](AIEX::NpuPushQueueOp push) {
+                        return reaches({}, push.getColumn(), push.getRow(), {});
+                      })
+                      .Default(false);
+              return writes ? WalkResult::interrupt() : WalkResult::advance();
+            })
+            .wasInterrupted())
+      return true;
+  return false;
+}
+
 class TakeRatio {
 public:
   TakeRatio(DeviceOp device, StringRef in, StringRef out)
       : device(device), in(in), out(out) {}
 
   std::optional<std::pair<int64_t, int64_t>> of(CoreOp core) {
-    core.walk([&](Operation *op) {
-      if (fifoOf(op) != in && fifoOf(op) != out)
-        return;
-      for (Operation *parent = op->getParentOp(); parent != core;
-           parent = parent->getParentOp())
-        onUsePath.insert(parent);
-      used = true;
-    });
+    collectUses(core);
     Region &body = core.getBody();
     if (!used || !body.hasOneBlock())
       return std::nullopt;
@@ -286,15 +342,85 @@ public:
     std::optional<Effect> effect = analyze(body.front(), held);
     if (!effect)
       return std::nullopt;
-    std::optional<Pair> least;
-    for (const Pair &pair : llvm::concat<const Pair>(effect->low, bounds))
-      if (pair.released > 0 && (!least || pair.taken * least->released <
-                                              least->taken * pair.released))
-        least = pair;
-    if (!least || least->taken == 0)
+    return least(*effect);
+  }
+
+  /// A ratio within one dispatch of a sequence, and the lock its pass waits on.
+  struct Dispatched {
+    std::pair<int64_t, int64_t> ratio;
+    Value barrier;
+  };
+
+  /// The ratio (in, out) such that, within each dispatch of `sequence`, once
+  /// the core has released r objects of `out` it has taken at least
+  /// r * in / out objects of `in`. It holds where the core's fifo work is one
+  /// loop whose pass waits on a barrier first (passBarrier), so that each
+  /// set_lock admits one pass, and holds nothing across passes; `sequence`
+  /// sets the barrier once, to the value the pass waits for; and the pass's
+  /// trip counts are `sequence`'s own constants (tripCount's scope). Different
+  /// sequences' dispatches do not overlap: a hardware context runs its
+  /// commands in turn and aiex.run inlines callees in order, the contract
+  /// receiving shim ends already share across sequences by.
+  std::optional<Dispatched> ofDispatch(CoreOp core,
+                                       RuntimeSequenceOp sequence) {
+    collectUses(core);
+    Region &body = core.getBody();
+    if (!used || !body.hasOneBlock())
       return std::nullopt;
-    int64_t common = std::gcd(least->taken, least->released);
-    return std::make_pair(least->taken / common, least->released / common);
+    scf::WhileOp loop;
+    for (Operation &op : body.front()) {
+      if (!onUsePath.contains(&op) && fifoOf(&op) != in && fifoOf(&op) != out)
+        continue;
+      loop = loop ? scf::WhileOp() : dyn_cast<scf::WhileOp>(op);
+      if (!loop)
+        return std::nullopt;
+    }
+    if (!loop || llvm::any_of(*loop.getBeforeBody(), [&](Operation &op) {
+          return onUsePath.contains(&op);
+        }))
+      return std::nullopt;
+    std::optional<std::pair<UseLockOp, UseLockOp>> waits =
+        passBarrier(*loop.getAfterBody());
+    if (!waits)
+      return std::nullopt;
+    Value lock = waits->first.getLock();
+    std::optional<int64_t> value =
+        getConstantIntValue(waits->first.getValue());
+    if (writesTileOf(device, lock.getDefiningOp<LockOp>().getTileOp()))
+      return std::nullopt;
+    SmallVector<AIEX::SetLockOp> sets;
+    WalkResult nested = sequence.walk([&](AIEX::SetLockOp set) {
+      if (set.getLock() != lock)
+        return WalkResult::advance();
+      sets.push_back(set);
+      return set->getParentOp() == sequence ? WalkResult::advance()
+                                            : WalkResult::interrupt();
+    });
+    if (nested.wasInterrupted() || sets.size() != 1 ||
+        getConstantIntValue(sets.front().getValue()) != value)
+      return std::nullopt;
+    scope = sequence;
+    barrier = *waits;
+    Held held;
+    std::optional<Effect> effect = analyze(*loop.getAfterBody(), held);
+    if (!effect || !(held == Held()) || !bounds.empty() ||
+        effect->end.size() != 1)
+      return std::nullopt;
+    // The ratio is the whole pass's, strictly below that of every earlier
+    // output prefix: a drain balanced under it then covers the whole pass,
+    // which ends within its dispatch. Were the least reached mid-pass, a
+    // balanced drain could end the dispatch with the rest of the pass, and
+    // what it takes, left to the next dispatch's window.
+    Pair end = effect->end.front();
+    if (end.released <= 0 || end.taken <= 0 ||
+        llvm::any_of(effect->low, [&](const Pair &pair) {
+          return pair.released > 0 &&
+                 (pair.taken != end.taken || pair.released != end.released) &&
+                 pair.taken * end.released <= end.taken * pair.released;
+        }))
+      return std::nullopt;
+    int64_t common = std::gcd(end.taken, end.released);
+    return Dispatched{{end.taken / common, end.released / common}, lock};
   }
 
 private:
@@ -312,6 +438,71 @@ private:
   };
   static constexpr size_t maxPairs = 64;
   static constexpr int64_t maxPeeledPasses = 4096;
+
+  void collectUses(CoreOp core) {
+    core.walk([&](Operation *op) {
+      if (fifoOf(op) != in && fifoOf(op) != out)
+        return;
+      for (Operation *parent = op->getParentOp(); parent != core;
+           parent = parent->getParentOp())
+        onUsePath.insert(parent);
+      used = true;
+    });
+  }
+
+  std::optional<std::pair<int64_t, int64_t>> least(const Effect &effect) {
+    std::optional<Pair> least;
+    for (const Pair &pair : llvm::concat<const Pair>(effect.low, bounds))
+      if (pair.released > 0 && (!least || pair.taken * least->released <
+                                              least->taken * pair.released))
+        least = pair;
+    if (!least || least->taken == 0)
+      return std::nullopt;
+    int64_t common = std::gcd(least->taken, least->released);
+    return std::make_pair(least->taken / common, least->released / common);
+  }
+
+  /// The wait and release on the lock a pass waits on before its first
+  /// access to `in` or `out`, given back before that access too, so that one
+  /// set_lock to that value admits one pass: an equality wait (Acquire, which
+  /// leaves the lock) for 1 or more, given back at least 1, or a consuming
+  /// wait (AcquireGreaterEqual) for v, given back less than v. The lock
+  /// starts at 0, and only that wait and release and the sequences' set_locks
+  /// use it.
+  std::optional<std::pair<UseLockOp, UseLockOp>> passBarrier(Block &pass) {
+    UseLockOp wait;
+    for (Operation &op : pass) {
+      if (onUsePath.contains(&op) || fifoOf(&op) == in || fifoOf(&op) == out)
+        return std::nullopt;
+      auto use = dyn_cast<UseLockOp>(op);
+      if (!use)
+        continue;
+      if (!wait) {
+        if (use.release())
+          return std::nullopt;
+        wait = use;
+        continue;
+      }
+      if (use.getLock() != wait.getLock())
+        continue;
+      if (!use.release())
+        return std::nullopt;
+      std::optional<int64_t> value = getConstantIntValue(wait.getValue());
+      std::optional<int64_t> given = getConstantIntValue(use.getValue());
+      auto lock = wait.getLock().getDefiningOp<LockOp>();
+      if (!value || !given || *value < 1 || !lock ||
+          lock.getInit().value_or(0) != 0 || !wait.getAcqEn() ||
+          wait.getBlocking().value_or(LockBlocking::Blocking) !=
+              LockBlocking::Blocking ||
+          (wait.acquireGE() ? *given >= *value : *given < 1))
+        return std::nullopt;
+      for (Operation *user : lock->getUsers())
+        if (user != wait && user != use && !isa<AIEX::SetLockOp>(user))
+          return std::nullopt;
+      return std::make_pair(wait, use);
+    }
+    return std::nullopt;
+  }
 
   static StringRef fifoOf(Operation *op) {
     if (auto acquire = dyn_cast<ObjectFifoAcquireOp>(op))
@@ -454,7 +645,7 @@ private:
     if (!onUsePath.contains(&op))
       return Effect();
     if (auto forOp = dyn_cast<scf::ForOp>(op)) {
-      std::optional<int64_t> trip = tripCount(forOp, device);
+      std::optional<int64_t> trip = tripCount(forOp, device, scope, barrier);
       Held entry = held;
       if (!trip) {
         std::optional<Effect> pass = analyze(*forOp.getBody(), held);
@@ -510,11 +701,46 @@ private:
 
   DeviceOp device;
   StringRef in, out;
+  // ofDispatch's sequence and its pass's barrier wait and release; null
+  // otherwise.
+  RuntimeSequenceOp scope;
+  std::pair<UseLockOp, UseLockOp> barrier;
   llvm::SmallPtrSet<Operation *, 16> onUsePath;
   bool used = false;
   // Pass ends of loops that may run any number of times.
   SmallVector<Pair> bounds;
 };
+
+/// Whether every runtime sequence that sets `barrier` starts a transfer on
+/// `output` with a completion token and awaits it, directly in its body: the
+/// pass it admits has then read what that sequence wrote before the sequence
+/// returns, so the next dispatch's writes cannot reach that read.
+static bool everySetterAwaits(DeviceOp device, Value barrier,
+                              StringRef output) {
+  for (auto sequence : device.getOps<RuntimeSequenceOp>()) {
+    bool sets = sequence
+                    .walk([&](AIEX::SetLockOp set) {
+                      return set.getLock() == barrier ? WalkResult::interrupt()
+                                                      : WalkResult::advance();
+                    })
+                    .wasInterrupted();
+    if (!sets)
+      continue;
+    bool awaits = llvm::any_of(sequence.getOps<AIEX::DMAAwaitTaskOp>(),
+                               [&](AIEX::DMAAwaitTaskOp await) {
+                                 auto task =
+                                     await.getTask()
+                                         .getDefiningOp<
+                                             AIEX::DMAConfigureTaskForOp>();
+                                 return task && task.getIssueToken() &&
+                                        task.getAlloc().getRootReference() ==
+                                            output;
+                               });
+    if (!awaits)
+      return false;
+  }
+  return true;
+}
 
 struct AIEObjectFifoVerifyPass
     : public xilinx::AIE::impl::AIEObjectFifoVerifyBase<
@@ -1435,6 +1661,21 @@ struct AIEObjectFifoVerifyPass
              (lhs > rhs || (lhs == rhs && share.granule < old.granule))))
           it->second = share;
       };
+      // Per output and sequence, the most bytes for every `out` received
+      // within one of its dispatches.
+      llvm::MapVector<std::pair<Operation *, RuntimeSequenceOp>, Share>
+          withinProofs;
+      auto proveWithin = [&](RouteEndpointOp output,
+                             RuntimeSequenceOp sequence, const Reach &reach) {
+        Share share{reach.inBytes, reach.outBytes, 0};
+        auto [it, inserted] =
+            withinProofs.try_emplace({output, sequence}, share);
+        int64_t lhs, rhs;
+        if (!inserted &&
+            !llvm::MulOverflow(share.in, it->second.out, lhs) &&
+            !llvm::MulOverflow(it->second.in, share.out, rhs) && lhs > rhs)
+          it->second = share;
+      };
       SmallVector<Reach> reaches;
       llvm::SmallPtrSet<Operation *, 8> onPath;
       carries(device, input.getSymNameAttr(), actors, {nullptr, 1, 1}, onPath,
@@ -1477,23 +1718,40 @@ struct AIEObjectFifoVerifyPass
           std::optional<std::pair<int64_t, int64_t>> ratio =
               TakeRatio(device, consumer.getSymName(), producer.getSymName())
                   .of(core);
-          if (!ratio)
-            continue;
-          // Once the next place has taken X bytes, the drainer sent X *
-          // next.inBytes / next.outBytes, the core released at least that
-          // much of the producer and so took `taken` bytes of the consumer
-          // for every `released`, of which the input sent reach's share.
-          // `released` counts what the drainer moves of each object.
+          // Within each dispatch of a sequence that drives the core one pass
+          // at a time, its own trip counts give a ratio of their own; taken
+          // one core deep, straight to an output.
+          SmallVector<std::pair<RuntimeSequenceOp, TakeRatio::Dispatched>>
+              dispatched;
+          if (hops == 0 && !reach.lagObject)
+            for (auto sequence : device.getOps<RuntimeSequenceOp>())
+              if (auto within = TakeRatio(device, consumer.getSymName(),
+                                          producer.getSymName())
+                                    .ofDispatch(core, sequence))
+                dispatched.push_back({sequence, *within});
+          // Every sequence that dispatches the core has one, or none does: a
+          // window counts from a dispatch's start only where every earlier
+          // dispatch's pass ended within it.
+          if (!dispatched.empty() &&
+              llvm::any_of(
+                  device.getOps<RuntimeSequenceOp>(),
+                  [&](RuntimeSequenceOp sequence) {
+                    bool sets =
+                        sequence
+                            .walk([&](AIEX::SetLockOp set) {
+                              return set.getLock() ==
+                                             dispatched.front().second.barrier
+                                         ? WalkResult::interrupt()
+                                         : WalkResult::advance();
+                            })
+                            .wasInterrupted();
+                    return sets && llvm::none_of(dispatched, [&](auto &entry) {
+                             return entry.first == sequence;
+                           });
+                  }))
+            dispatched.clear();
           auto dma = dyn_cast<ObjectFifoDmaEndpointOp>(drainer);
-          int64_t taken, released;
-          if ((dma && !passesOn(dma)) ||
-              llvm::MulOverflow(ratio->first, takenBytes, taken) ||
-              llvm::MulOverflow(
-                  ratio->second,
-                  dma ? objectBytes(dma)
-                      : segmentBytes(pool, producer.getSelectedSegments()),
-                  released) ||
-              released <= 0)
+          if ((!ratio && dispatched.empty()) || (dma && !passesOn(dma)))
             continue;
           // A core sharing the pool's memory takes what this one released.
           SmallVector<Reach> nexts;
@@ -1504,40 +1762,91 @@ struct AIEObjectFifoVerifyPass
             carries(device, dma.getSymNameAttr(), actors, {nullptr, 1, 1},
                     outPath, nexts);
           }
-          for (const Reach &next : nexts) {
-            if (reach.lagObject && next.lagObject)
-              continue;
-            Reach composed = next;
-            if (llvm::MulOverflow(next.inBytes, taken, composed.inBytes) ||
-                llvm::MulOverflow(composed.inBytes, reach.inBytes,
-                                  composed.inBytes) ||
-                llvm::MulOverflow(next.outBytes, released, composed.outBytes) ||
-                llvm::MulOverflow(composed.outBytes, reach.outBytes,
-                                  composed.outBytes))
-              continue;
-            int64_t common = std::gcd(composed.inBytes, composed.outBytes);
-            composed.inBytes /= common;
-            composed.outBytes /= common;
-            // A join before the core: its drainer took at least what the
-            // core took, scaled on to the next place as the input's share is.
-            if (reach.lagObject) {
-              composed.lagObject = reach.lagObject;
-              if (llvm::MulOverflow(reach.lagIn, taken, composed.lagIn) ||
-                  llvm::MulOverflow(composed.lagIn, next.inBytes,
-                                    composed.lagIn) ||
-                  llvm::MulOverflow(reach.lagOut, released, composed.lagOut) ||
-                  llvm::MulOverflow(composed.lagOut, next.outBytes,
-                                    composed.lagOut))
+          int64_t objectOut =
+              dma ? objectBytes(dma)
+                  : segmentBytes(pool, producer.getSelectedSegments());
+          // Once the next place has taken X bytes, the drainer sent X *
+          // next.inBytes / next.outBytes, the core released at least that
+          // much of the producer and so took `taken` bytes of the consumer
+          // for every `released`, of which the input sent reach's share.
+          // `released` counts what the drainer moves of each object.
+          auto through = [&](std::pair<int64_t, int64_t> at,
+                             function_ref<void(const Reach &)> each) {
+            int64_t taken, released;
+            if (llvm::MulOverflow(at.first, takenBytes, taken) ||
+                llvm::MulOverflow(at.second, objectOut, released) ||
+                released <= 0)
+              return;
+            for (const Reach &next : nexts) {
+              if (reach.lagObject && next.lagObject)
                 continue;
-              int64_t lagCommon = std::gcd(composed.lagIn, composed.lagOut);
-              composed.lagIn /= lagCommon;
-              composed.lagOut /= lagCommon;
+              Reach composed = next;
+              if (llvm::MulOverflow(next.inBytes, taken, composed.inBytes) ||
+                  llvm::MulOverflow(composed.inBytes, reach.inBytes,
+                                    composed.inBytes) ||
+                  llvm::MulOverflow(next.outBytes, released,
+                                    composed.outBytes) ||
+                  llvm::MulOverflow(composed.outBytes, reach.outBytes,
+                                    composed.outBytes))
+                continue;
+              int64_t common = std::gcd(composed.inBytes, composed.outBytes);
+              composed.inBytes /= common;
+              composed.outBytes /= common;
+              // A join before the core: its drainer took at least what the
+              // core took, scaled on to the next place as the input's share is.
+              if (reach.lagObject) {
+                composed.lagObject = reach.lagObject;
+                if (llvm::MulOverflow(reach.lagIn, taken, composed.lagIn) ||
+                    llvm::MulOverflow(composed.lagIn, next.inBytes,
+                                      composed.lagIn) ||
+                    llvm::MulOverflow(reach.lagOut, released,
+                                      composed.lagOut) ||
+                    llvm::MulOverflow(composed.lagOut, next.outBytes,
+                                      composed.lagOut))
+                  continue;
+                int64_t lagCommon = std::gcd(composed.lagIn, composed.lagOut);
+                composed.lagIn /= lagCommon;
+                composed.lagOut /= lagCommon;
+              }
+              each(composed);
             }
-            work.push_back({composed, hops + 1});
-          }
+          };
+          if (ratio)
+            through(*ratio, [&](const Reach &composed) {
+              work.push_back({composed, hops + 1});
+            });
+          // Per output, a proof within each dispatching sequence, or none.
+          llvm::MapVector<Operation *,
+                          SmallVector<std::pair<RuntimeSequenceOp, Reach>>>
+              within;
+          for (auto &[sequence, at] : dispatched)
+            through(at.ratio, [&](const Reach &composed) {
+              auto output = dyn_cast<RouteEndpointOp>(composed.far);
+              if (output && !composed.lagObject &&
+                  everySetterAwaits(device, at.barrier, output.getSymName()))
+                within[output].push_back({sequence, composed});
+            });
+          for (auto &[output, each] : within)
+            if (each.size() == dispatched.size())
+              for (auto &[sequence, composed] : each)
+                proveWithin(cast<RouteEndpointOp>(output), sequence, composed);
         }
       }
-      if (proofs.empty()) {
+      // An output's proofs within dispatches add nothing where the unscoped
+      // one proves as much in every sequence; else they all go, as shim
+      // sharing takes one in each sequence or none.
+      DenseSet<Operation *> stronger;
+      for (auto &[key, share] : withinProofs) {
+        auto unscoped = proofs.find(key.first);
+        if (unscoped == proofs.end() || unscoped->second.granule ||
+            unscoped->second.in * share.out < share.in * unscoped->second.out)
+          stronger.insert(key.first);
+      }
+      SmallVector<std::tuple<Operation *, RuntimeSequenceOp, Share>> scoped;
+      for (auto &[key, share] : withinProofs)
+        if (stronger.contains(key.first))
+          scoped.push_back({key.first, key.second, share});
+      if (proofs.empty() && scoped.empty()) {
         input.removeConsumedByAttr();
         continue;
       }
@@ -1557,7 +1866,19 @@ struct AIEObjectFifoVerifyPass
             FlatSymbolRefAttr::get(
                 cast<RouteEndpointOp>(output).getSymNameAttr()),
             share.in / common, share.out / common, share.granule,
-            /*device=*/FlatSymbolRefAttr()));
+            /*device=*/FlatSymbolRefAttr(), /*sequence=*/FlatSymbolRefAttr()));
+      }
+      // After the unscoped proofs, in the order verify met them: by output,
+      // then by sequence.
+      for (auto [output, sequence, share] : scoped) {
+        int64_t common = std::gcd(share.in, share.out);
+        attrs.push_back(ConsumedByAttr::get(
+            ctx,
+            FlatSymbolRefAttr::get(
+                cast<RouteEndpointOp>(output).getSymNameAttr()),
+            share.in / common, share.out / common, /*granule_bytes=*/0,
+            /*device=*/FlatSymbolRefAttr(),
+            FlatSymbolRefAttr::get(sequence.getSymNameAttr())));
       }
       input.setConsumedByAttr(ArrayAttr::get(ctx, attrs));
     }
