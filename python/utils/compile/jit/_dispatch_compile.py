@@ -231,6 +231,7 @@ def compile_dispatch_bridge(
         )
         if not published.exists():
             staging.replace(published)
+    # Read, modified and written whole: the caller holds the kernel-directory lock.
     profile_path = kernel_dir / KERNEL_PROFILE_NAME
     profile = json.loads(profile_path.read_text()) if profile_path.exists() else {}
     earlier = profile.get("dispatch_bridge_s", 0.0) if add else 0.0
