@@ -121,7 +121,9 @@ _RECONFIGURATION_OPTIONS = (
     "reconfig_init_entry",
     "load_pdi_to_ctrl_pkt",
 )
-# The options aiecc accepts only for a full ELF.
+# The options a Program builds as a full ELF. aiecc takes teardown and the
+# init entry only there; control-packet loads also have standalone artifacts
+# (--get-ctrlpkt), which the JIT's xclbin path cannot run.
 _FULL_ELF_OPTIONS = (
     "reconfig_teardown",
     "reconfig_init_entry",

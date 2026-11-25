@@ -3155,6 +3155,23 @@ def test_single_configuration_program_reconfiguration_options():
         assert attributes["iron.reconfig_init_entry"].value is True
 
 
+@pytest.mark.parametrize("compose", [False, True])
+def test_program_loads_configurations_one_way(compose):
+    runtime = Runtime(lambda: None, [])
+    with pytest.raises(ValueError, match="cannot both be True"):
+        if compose:
+            Program.compose(
+                [DeviceConfiguration(NPU2Col1(), runtimes=[runtime])],
+                entry=runtime,
+                expand_load_pdis=True,
+                load_pdi_to_ctrl_pkt=True,
+            )
+        else:
+            Program(
+                NPU2Col1(), runtime, expand_load_pdis=True, load_pdi_to_ctrl_pkt=True
+            )
+
+
 @pytest.mark.parametrize(
     "attribute,inferred",
     [
