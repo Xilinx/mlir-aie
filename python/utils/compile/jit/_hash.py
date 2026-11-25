@@ -522,7 +522,8 @@ def _python_identity(
             except AttributeError:
                 state = None
             # A cached_property's memo is derived from the rest and is there
-            # only once read, so keying it would key the access history.
+            # only once read, so keying it would key the access history. An
+            # explicit `self.x = ...` on a cached_property name is left out too.
             state = {
                 attr: member
                 for attr, member in (state or {}).items()
