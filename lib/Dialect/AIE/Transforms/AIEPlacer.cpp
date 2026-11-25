@@ -2997,6 +2997,17 @@ LogicalResult SequentialPlacer::placeColocated(
   int unionIn = 0, unionOut = 0;
   for (Operation *peer : set.peers) {
     if (auto at = result.find(peer); at != result.end()) {
+      if (tile && *tile != at->second) {
+        InFlightDiagnostic diag =
+            first.emitError()
+            << "takes turns with mem tiles on a core's DMA channel, so they "
+               "are placed as one, but two of them are placed already, on ("
+            << tile->col << ", " << tile->row << ") and (" << at->second.col
+            << ", " << at->second.row << ")";
+        diag.attachNote(pinnedBy->getLoc()) << "one placed mem tile";
+        diag.attachNote(peer->getLoc()) << "the other";
+        return diag;
+      }
       tile = at->second;
       pinnedBy = peer;
       continue;
@@ -3028,7 +3039,7 @@ LogicalResult SequentialPlacer::placeColocated(
     if (pinnedBy) {
       TileID at = result.lookup(pinnedBy);
       diag << "the mem tile (" << at.col << ", " << at.row
-           << ") one of them is placed on already has them not free";
+           << ") one of them is placed on already lacks them";
     } else {
       diag << "no mem tile has them free";
     }
