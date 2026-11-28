@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "generated_at": "2026-11-28T12:51:20+00:00",
+ "generated_at": "2026-11-28T18:51:03+00:00",
  "repo": "Xilinx/mlir-aie",
  "window_days": 14,
  "critical": [
@@ -10,7 +10,7 @@
    "every": 24,
    "legs": true,
    "why": "lit and IRON tests on npu1 and npu2; the only hardware test of main",
-   "runs": 208,
+   "runs": 206,
    "main": {
     "passed": 14,
     "failed": 0,
@@ -743,8 +743,8 @@
    ],
    "pull_requests": {
     "passed": 83,
-    "failed": 14,
-    "rate": 0.856
+    "failed": 13,
+    "rate": 0.865
    },
    "merge_queue": {
     "passed": 41,
@@ -752,9 +752,9 @@
     "rate": 0.932
    },
    "flaky": {
-    "commits": 194,
+    "commits": 192,
     "flaky": 16,
-    "rate": 0.082
+    "rate": 0.083
    },
    "minutes_median": 76.7,
    "minutes_p90": 191.5,
@@ -766,7 +766,7 @@
    "every": 24,
    "legs": true,
    "why": "the same on a Windows Strix Halo machine",
-   "runs": 208,
+   "runs": 206,
    "main": {
     "passed": 12,
     "failed": 2,
@@ -1149,8 +1149,8 @@
    ],
    "pull_requests": {
     "passed": 84,
-    "failed": 27,
-    "rate": 0.757
+    "failed": 26,
+    "rate": 0.764
    },
    "merge_queue": {
     "passed": 37,
@@ -1158,7 +1158,7 @@
     "rate": 0.841
    },
    "flaky": {
-    "commits": 194,
+    "commits": 192,
     "flaky": 11,
     "rate": 0.057
    },
@@ -1172,7 +1172,7 @@
    "every": 24,
    "legs": false,
    "why": "compilers, assertions and RTTI on Linux and Windows",
-   "runs": 208,
+   "runs": 206,
    "main": {
     "passed": 14,
     "failed": 0,
@@ -1454,8 +1454,8 @@
    ],
    "pull_requests": {
     "passed": 103,
-    "failed": 14,
-    "rate": 0.88
+    "failed": 13,
+    "rate": 0.888
    },
    "merge_queue": {
     "passed": 38,
@@ -1463,7 +1463,7 @@
     "rate": 0.864
    },
    "flaky": {
-    "commits": 194,
+    "commits": 192,
     "flaky": 12,
     "rate": 0.062
    },
@@ -1477,7 +1477,7 @@
    "every": 24,
    "legs": false,
    "why": "the tests on each supported Python",
-   "runs": 207,
+   "runs": 205,
    "main": {
     "passed": 14,
     "failed": 0,
@@ -1759,8 +1759,8 @@
    ],
    "pull_requests": {
     "passed": 105,
-    "failed": 14,
-    "rate": 0.882
+    "failed": 13,
+    "rate": 0.89
    },
    "merge_queue": {
     "passed": 38,
@@ -1768,9 +1768,9 @@
     "rate": 0.864
    },
    "flaky": {
-    "commits": 193,
+    "commits": 191,
     "flaky": 12,
-    "rate": 0.062
+    "rate": 0.063
    },
    "minutes_median": 28.7,
    "minutes_p90": 31.6,
@@ -1782,7 +1782,7 @@
    "every": 24,
    "legs": false,
    "why": "clang-tidy, pyright and the docs checks",
-   "runs": 208,
+   "runs": 206,
    "main": {
     "passed": 14,
     "failed": 0,
@@ -2064,8 +2064,8 @@
    ],
    "pull_requests": {
     "passed": 121,
-    "failed": 11,
-    "rate": 0.917
+    "failed": 10,
+    "rate": 0.924
    },
    "merge_queue": {
     "passed": 44,
@@ -2073,7 +2073,7 @@
     "rate": 1.0
    },
    "flaky": {
-    "commits": 194,
+    "commits": 192,
     "flaky": 12,
     "rate": 0.062
    },
@@ -3128,13 +3128,25 @@
    "why": "early warning that upstream LLVM broke the build",
    "runs": [
     {
+     "id": 46163676579,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46163676579",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-11-28T16:10:02Z",
+     "run_started_at": "2026-11-28T16:10:02Z",
+     "updated_at": "2026-11-28T18:02:02Z",
+     "head_sha": "90226ad006b1a9297d7e86c6fa3b8a7884bb0eee",
+     "title": "MLIR Distro",
+     "attempt": 1
+    },
+    {
      "id": 46143554462,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46143554462",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-11-28T12:13:09Z",
      "run_started_at": "2026-11-28T12:13:09Z",
-     "updated_at": "2026-11-28T12:13:38Z",
+     "updated_at": "2026-11-28T15:04:13Z",
      "head_sha": "90226ad006b1a9297d7e86c6fa3b8a7884bb0eee",
      "title": "MLIR Distro",
      "attempt": 1
@@ -3255,18 +3267,6 @@
      "created_at": "2026-11-26T20:09:40Z",
      "run_started_at": "2026-11-26T20:09:40Z",
      "updated_at": "2026-11-26T23:20:20Z",
-     "head_sha": "90226ad006b1a9297d7e86c6fa3b8a7884bb0eee",
-     "title": "MLIR Distro",
-     "attempt": 1
-    },
-    {
-     "id": 45856346393,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/45856346393",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-11-26T16:11:06Z",
-     "run_started_at": "2026-11-26T16:11:06Z",
-     "updated_at": "2026-11-26T19:19:22Z",
      "head_sha": "90226ad006b1a9297d7e86c6fa3b8a7884bb0eee",
      "title": "MLIR Distro",
      "attempt": 1
