@@ -2407,11 +2407,11 @@
      "main": 1.0,
      "pull_requests": 0.865,
      "flaky": 0.083,
-     "minutes_median": 76.7,
-     "queued_median": 0.3
+     "minutes_median": 76.2,
+     "queued_median": 0.2
     },
     "buildAndTestRyzenAIWindows.yml": {
-     "main": 0.846,
+     "main": 0.857,
      "pull_requests": 0.764,
      "flaky": 0.057,
      "minutes_median": 60.6,
