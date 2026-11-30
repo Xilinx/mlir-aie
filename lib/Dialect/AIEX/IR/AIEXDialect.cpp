@@ -2366,6 +2366,16 @@ uint32_t AIEX::NpuControlPacketOp::getColumnFromAddr() {
   return targetModel.getColumnFromAddress(getAddress());
 }
 
+// The offset of `address` within its tile's window, which on AIE4 spans
+// several address rows for a memtile. The column mask only drops address bits
+// above the 8-bit column field, as the row-mask form always has.
+static uint32_t localAddress(const AIE::AIETargetModel &target,
+                             uint32_t address) {
+  uint32_t tile = target.getTileAddress(target.getColumnFromAddress(address),
+                                        target.getRowFromAddress(address));
+  return (address - tile) & ((1u << target.getColumnShift()) - 1);
+}
+
 bool AIEX::NpuControlPacketOp::isOrdinaryWrite() {
   return isOrdinaryWrite(AIE::getTargetModel(*this));
 }
@@ -2377,7 +2387,7 @@ bool AIEX::NpuControlPacketOp::isOrdinaryWrite(
     return false;
   AIE::TileID tile{static_cast<int>(target.getColumnFromAddress(getAddress())),
                    static_cast<int>(target.getRowFromAddress(getAddress()))};
-  uint32_t offset = getAddress() & ((1u << target.getRowShift()) - 1);
+  uint32_t offset = localAddress(target, getAddress());
   for (size_t index = 0; index < data->size(); ++index)
     if (!target.isOrdinaryWriteAddress(tile, offset + 4 * index))
       return false;
@@ -2450,7 +2460,7 @@ AIE::TileID AIEX::NpuControlPacketOp::getTileFromAddr() {
 }
 
 uint32_t AIEX::NpuControlPacketOp::getLocalAddress() {
-  return getAddress() & ((1u << AIE::getTargetModel(*this).getRowShift()) - 1);
+  return localAddress(AIE::getTargetModel(*this), getAddress());
 }
 
 //===----------------------------------------------------------------------===//

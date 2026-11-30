@@ -156,7 +156,7 @@ struct AIECtrlPacketToDmaPass
                   multicastRoutes.try_emplace(destination, *id);
               disjointMulticastRoutes &= inserted || found->second == *id;
               uint32_t address =
-                  targetModel.getTileAddress(destination.col, destination.row) |
+                  targetModel.getTileAddress(destination.col, destination.row) +
                   packet.getLocalAddress();
               unsigned words = packet.getData() ? packet.getData()->size()
                                                 : *packet.getLength();
