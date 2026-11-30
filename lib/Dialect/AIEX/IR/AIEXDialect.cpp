@@ -1894,6 +1894,9 @@ struct BdChain {
   SmallVector<int64_t> segmentBytes;
   int64_t copies;
   int64_t objectBytes;
+  // A stream walk's drain: one BD per forwarded object, sized in the pool's
+  // elements, not by the fifo's own object.
+  bool walksStream = false;
 
   // Nullopt when the object's bytes overflow or a segment is empty.
   static std::optional<BdChain> get(ArrayRef<int64_t> segmentBytes,
@@ -1927,7 +1930,8 @@ struct BdChain {
   }
 
   bool operator==(const BdChain &other) const {
-    return segmentBytes == other.segmentBytes && copies == other.copies;
+    return segmentBytes == other.segmentBytes && copies == other.copies &&
+           walksStream == other.walksStream;
   }
 };
 } // namespace
@@ -2022,6 +2026,8 @@ static LogicalResult verifyTransferCoversWholeObjects(
                             .getNumElements();
         if (std::optional<int64_t> bytes = llvm::checkedMul(inner, width))
           chain = BdChain::get({*bytes}, copies);
+        if (chain)
+          chain->walksStream = true;
       } else {
         SmallVector<int64_t> segmentBytes;
         for (auto [offset, size] : segments) {
@@ -2126,7 +2132,10 @@ static LogicalResult verifyTransferCoversWholeObjects(
     error << ", with this runtime sequence's other transfers through it ("
           << *total << " bytes in all),";
   error << " is not a whole number of its " << partial->objectBytes
-        << "-byte objects";
+        << (partial->walksStream ? "-byte buffer descriptors" : "-byte objects");
+  if (partial->walksStream)
+    return error << "; the far end's walk over the stream moves each "
+                    "forwarded object as one, so a partial one never completes";
   if (partial->segmentBytes.size() == 1)
     return error << "; the far end's buffer descriptor is sized by the "
                     "object, so a partial one never completes";

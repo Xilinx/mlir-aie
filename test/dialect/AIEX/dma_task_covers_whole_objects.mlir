@@ -1369,7 +1369,7 @@ module {
       aie.end
     }
     aie.runtime_sequence(%arg0: memref<48xi32>) {
-      // expected-error@+1 {{moves 192 bytes through objectFIFO @kept, which is not a whole number of its 128-byte objects}}
+      // expected-error@+1 {{moves 192 bytes through objectFIFO @kept, which is not a whole number of its 128-byte buffer descriptors}}
       %t = aiex.dma_configure_task_for @kept {
         aie.dma_bd(%arg0 : memref<48xi32> offset = 0 len = 48 sizes = [1, 1, 1, 48] strides = [0, 0, 0, 1])
         aie.end
@@ -1382,8 +1382,8 @@ module {
 // -----
 
 // Each forwarded object's BD moves the walk's 32 elements of the pool's i32,
-// 128 bytes, though @kept declares 32 i16: a drain of 96 i16 (192 bytes) ends
-// inside the second BD.
+// 128 bytes, though @kept declares 32 i16 (64 bytes): a drain of 96 i16 (192
+// bytes) ends inside the second BD, which the refusal names by the BD.
 module {
   aie.device(npu2_1col) {
     %t00 = aie.tile(0, 0)
@@ -1403,7 +1403,7 @@ module {
       aie.end
     }
     aie.runtime_sequence(%arg0: memref<96xi16>) {
-      // expected-error@+1 {{moves 192 bytes through objectFIFO @kept, which is not a whole number of its 128-byte objects}}
+      // expected-error@+1 {{moves 192 bytes through objectFIFO @kept, which is not a whole number of its 128-byte buffer descriptors}}
       %t = aiex.dma_configure_task_for @kept {
         aie.dma_bd(%arg0 : memref<96xi16> offset = 0 len = 96 sizes = [1, 1, 1, 96] strides = [0, 0, 0, 1])
         aie.end
