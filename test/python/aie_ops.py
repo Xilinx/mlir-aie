@@ -506,6 +506,9 @@ test_target_model_program_memory()
 # CHECK: tile (0, 1) has no DMA channel 6
 # CHECK: tile (0, 2) has no DMA channel 2
 # CHECK: tile (0, 2) has no DMA channel -1
+# CHECK: tile (0, 0) has no DMA channel 0
+# CHECK: tile (1, 0) has no DMA channel 0
+# CHECK: xcvc1902 shim NOC tile (2, 0) channel 0 (0, 16)
 # CHECK: npu1 vector alignment 256 bits
 # CHECK: npu2 vector alignment 512 bits
 def test_target_model_bd_ranges_and_vector_alignment():
@@ -522,6 +525,17 @@ def test_target_model_bd_ranges_and_vector_alignment():
             tm.get_bd_id_range_for_channel(col, row, channel)
         except ValueError as e:
             print(e)
+    # xcvc1902's shim PL tiles have no DMA.
+    vc1902 = get_target_model(AIEDevice.xcvc1902)
+    for col in (0, 1):
+        try:
+            vc1902.get_bd_id_range_for_channel(col, 0, 0)
+        except ValueError as e:
+            print(e)
+    print(
+        "xcvc1902 shim NOC tile (2, 0) channel 0 "
+        f"{vc1902.get_bd_id_range_for_channel(2, 0, 0)}"
+    )
     for d in [AIEDevice.npu1, AIEDevice.npu2]:
         tm = get_target_model(d)
         print(

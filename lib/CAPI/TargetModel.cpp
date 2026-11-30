@@ -176,7 +176,9 @@ bool aieTargetModelGetBdIdRangeForChannel(AieTargetModel targetModel, int col,
                                           uint32_t *last) {
   const xilinx::AIE::AIETargetModel &tm = unwrap(targetModel);
   using xilinx::AIE::DMAChannelDir;
-  if (!tm.isValidTile({col, row}) || channel < 0 ||
+  // A PL shim tile has no DMA, though its shim mux counts as channels.
+  if (!tm.isValidTile({col, row}) || tm.isShimPLTile(col, row) ||
+      channel < 0 ||
       static_cast<uint32_t>(channel) >=
           std::max(tm.getNumDMAChannels(col, row, DMAChannelDir::MM2S),
                    tm.getNumDMAChannels(col, row, DMAChannelDir::S2MM)))
