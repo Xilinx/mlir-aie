@@ -2314,8 +2314,14 @@ bool Placer::takesReservedBdIds(ArrayRef<Operation *> onTile,
       }))
     return false;
   int after = runtimeBdIds.shortfall(with, tile);
-  with.pop_back();
-  return after > runtimeBdIds.shortfall(with, tile);
+  SmallVector<Operation *> without(with.begin(), std::prev(with.end()));
+  if (after <= runtimeBdIds.shortfall(without, tile))
+    return false;
+  // Reserved only where joining meets a reservation still open.
+  SmallVector<Operation *> before = runtimeBdIds.meeting(without);
+  return llvm::any_of(runtimeBdIds.meeting(with), [&](Operation *reserve) {
+    return !llvm::is_contained(before, reserve);
+  });
 }
 
 LogicalResult Placer::emitReservedBdIds(Operation *logicalTile, TileID tile,
@@ -2326,7 +2332,9 @@ LogicalResult Placer::emitReservedBdIds(Operation *logicalTile, TileID tile,
     with.push_back(placed);
   with.push_back(logicalTile);
   SmallVector<Operation *> reserves = runtimeBdIds.meeting(with);
-  InFlightDiagnostic diag = logicalTile->emitError() << why << ", where ";
+  InFlightDiagnostic diag = logicalTile->emitError() << why;
+  if (!reserves.empty())
+    diag << ", where ";
   llvm::interleave(
       reserves, diag,
       [&](Operation *reserve) {
