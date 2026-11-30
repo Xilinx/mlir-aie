@@ -2334,11 +2334,22 @@ LogicalResult Placer::emitReservedBdIds(Operation *logicalTile, TileID tile,
   if (Operation *placed = runtimeBdIds.placedAt(tile))
     with.push_back(placed);
   with.push_back(logicalTile);
-  SmallVector<Operation *> reserves = runtimeBdIds.meeting(with);
-  for (Operation *reserve : runtimeBdIds.replay(with, tile).reserves)
-    if (!llvm::is_contained(reserves, reserve))
-      reserves.push_back(reserve);
-  InFlightDiagnostic diag = logicalTile->emitError() << why;
+  // A shim whose reservations clash with its own transfers or reservations,
+  // whatever shares its tile, is told so, not that the tile is short.
+  SmallVector<Operation *> reserves = llvm::to_vector(
+      runtimeBdIds.replay({logicalTile}, tile, /*withPlaced=*/false).reserves);
+  InFlightDiagnostic diag = logicalTile->emitError();
+  if (!reserves.empty()) {
+    diag << "its runtime sequence reserves buffer descriptor ids that its "
+            "own transfers or reservations still hold on ("
+         << tile.col << ", " << tile.row << ")";
+  } else {
+    reserves = runtimeBdIds.meeting(with);
+    for (Operation *reserve : runtimeBdIds.replay(with, tile).reserves)
+      if (!llvm::is_contained(reserves, reserve))
+        reserves.push_back(reserve);
+    diag << why;
+  }
   if (!reserves.empty())
     diag << ", where ";
   llvm::interleave(
@@ -3817,7 +3828,8 @@ Placer::RuntimeBdIds::meeting(ArrayRef<Operation *> onTile,
 }
 
 const Placer::RuntimeBdIds::Shortfall &
-Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile) const {
+Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile,
+                             bool withPlaced) const {
   static const Shortfall none;
   llvm::SmallBitVector key(shims.size());
   int live = 0;
@@ -3835,7 +3847,7 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile) const {
   };
   for (Operation *shim : onTile)
     add(shim);
-  if (Operation *shim = placed.lookup(tile))
+  if (Operation *shim = placed.lookup(tile); shim && withPlaced)
     add(shim);
   // Lowest-free ids never fragment, so peaks that fit together always do.
   if (!constrained &&

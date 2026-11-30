@@ -422,8 +422,9 @@ public:
       int reserved = 0;
       llvm::SmallVector<mlir::Operation *, 2> reserves;
     };
+    // `withPlaced` adds the shim already placed at `tile`.
     const Shortfall &replay(llvm::ArrayRef<mlir::Operation *> onTile,
-                            TileID tile) const;
+                            TileID tile, bool withPlaced = true) const;
     int shortfall(llvm::ArrayRef<mlir::Operation *> onTile, TileID tile) const {
       return replay(onTile, tile).missing;
     }

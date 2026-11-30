@@ -11,8 +11,8 @@
 
 // One shim reserving ids 0..3 twice for its whole sequence: BD assignment
 // refuses two such reservations of one id on a tile, whoever owns them, so
-// the placer does too.
-// CHECK: error: {{.*}}where ids 0..3 are reserved by @sequence
+// the placer does too, naming the clash as the shim's own.
+// CHECK: error: its runtime sequence reserves buffer descriptor ids that its own transfers or reservations still hold on (0, 0), where ids 0..3 are reserved by @sequence
 module @own_twice {
   aie.device(npu2_1col) {
     %c0 = aie.logical_tile<CoreTile>(?, ?)
