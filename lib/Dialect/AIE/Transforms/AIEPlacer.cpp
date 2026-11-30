@@ -3880,7 +3880,9 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile) const {
   DenseSet<uint32_t> copied;
   // The open reservations holding each id. A reservation nested in its own
   // shim's takes those ids again, and they are free once none holds them;
-  // another shim's holding them is a clash, as both would program those BDs.
+  // another shim's holding them is a clash, as both would program those BDs,
+  // and so are two held for the whole sequence, whoever owns them, as BD
+  // assignment refuses those.
   DenseMap<uint32_t, SmallVector<unsigned, 2>> reservedBy;
   for (auto [sequence, events] : llvm::enumerate(sequences)) {
     BdIdGenerator ids(tile.col, tile.row, *targetModel);
@@ -3932,7 +3934,10 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile) const {
         if (task.reserve) {
           SmallVector<unsigned, 2> &holders = reservedBy[*pinned];
           if (!holders.empty() && llvm::all_of(holders, [&](unsigned holder) {
-                return tasks[holder].owner == task.owner;
+                return tasks[holder].owner == task.owner &&
+                       (cast<AIEX::ReserveBdIdsOp>(tasks[holder].reserve)
+                            .getRelease() ||
+                        cast<AIEX::ReserveBdIdsOp>(task.reserve).getRelease());
               })) {
             holders.push_back(index);
             taken.push_back(*pinned);

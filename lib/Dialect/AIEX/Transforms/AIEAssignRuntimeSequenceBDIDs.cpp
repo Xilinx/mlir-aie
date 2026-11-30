@@ -2227,6 +2227,26 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       if (dynamicPool || (!hasTasks && hasControlFlow))
         return WalkResult::advance();
 
+      // A reservation promises its owner programs those BDs itself, so two
+      // held for the whole sequence on one tile would both program an id
+      // they share. One nests only inside a span another releases.
+      for (auto &[tileId, reserves] : wholeSequence)
+        for (auto [i, reserve] : llvm::enumerate(reserves))
+          for (ReserveBdIdsOp earlier : ArrayRef(reserves).take_front(i))
+            for (int32_t id : reserve.getIds())
+              if (llvm::is_contained(earlier.getIds(), id)) {
+                InFlightDiagnostic diag =
+                    reserve.emitOpError("reserves buffer descriptor id ")
+                    << id << " on tile (" << tileId.col << "," << tileId.row
+                    << ") for the whole sequence, which an earlier "
+                       "aiex.reserve_bd_ids holds for all of it too; two "
+                       "reservations would both program it. Release one to "
+                       "nest it inside the other.";
+                diag.attachNote(earlier.getLoc())
+                    << "the earlier reservation is here";
+                return WalkResult::interrupt();
+              }
+
       if (hasTasks && failed(validate(seq)))
         return WalkResult::interrupt();
 
