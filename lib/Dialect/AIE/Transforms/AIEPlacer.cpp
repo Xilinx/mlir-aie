@@ -3789,8 +3789,13 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
   SmallVector<unsigned> mine, merged;
   DenseMap<unsigned, SmallVector<uint32_t>> held;
   DenseSet<uint32_t> copied;
+  // How many open reservations of a shim hold an id: as BD assignment does, a
+  // reservation nested in one of its own takes those ids again, and they are
+  // free once none holds them.
+  DenseMap<std::pair<Operation *, uint32_t>, int> reservedBy;
   for (auto [sequence, events] : llvm::enumerate(sequences)) {
     BdIdGenerator ids(tile.col, tile.row, *targetModel);
+    reservedBy.clear();
     for (uint32_t id : staticIds)
       ids.assignBdId(id);
     // Each shim's events are in sequence order already.
@@ -3820,7 +3825,8 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
       }
       if (!configured) {
         for (uint32_t id : held.lookup(index))
-          ids.freeBdId(id);
+          if (!task.reserve || --reservedBy[{task.owner, id}] == 0)
+            ids.freeBdId(id);
         held.erase(index);
         continue;
       }
@@ -3828,12 +3834,19 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
       for (std::optional<uint32_t> pinned : task.bdIds) {
         if (!pinned)
           continue;
+        if (task.reserve && reservedBy.lookup({task.owner, *pinned}) > 0) {
+          ++reservedBy[{task.owner, *pinned}];
+          taken.push_back(*pinned);
+          continue;
+        }
         if (ids.bdIdAlreadyAssigned(*pinned)) {
           ++missing;
           continue;
         }
         ids.assignBdId(*pinned);
         taken.push_back(*pinned);
+        if (task.reserve)
+          reservedBy[{task.owner, *pinned}] = 1;
       }
       for (auto [i, pinned] : llvm::enumerate(task.bdIds)) {
         if (pinned)
