@@ -439,9 +439,11 @@ public:
     mlir::Operation *placedAt(TileID tile) const { return placed.lookup(tile); }
 
     // The aiex.reserve_bd_ids of `onTile` held while another of them has a
-    // task or static BDs on the tile: the reservations sharing it would break.
+    // task, a reservation or static BDs on the tile: the reservations sharing
+    // it would break. With `joiner`, only those where `joiner` is one side.
     llvm::SmallVector<mlir::Operation *>
-    meeting(llvm::ArrayRef<mlir::Operation *> onTile) const;
+    meeting(llvm::ArrayRef<mlir::Operation *> onTile,
+            mlir::Operation *joiner = nullptr) const;
 
   private:
     struct Task {

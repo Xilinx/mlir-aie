@@ -2320,13 +2320,11 @@ bool Placer::takesReservedBdIds(ArrayRef<Operation *> onTile,
   if (after.missing <= alone.missing)
     return false;
   // Reserved where a reservation can take fewer of its ids, whoever holds
-  // them, or joining meets one still open.
+  // them, or the joiner's own tasks, reservations or static BDs meet one
+  // still open, whether or not that one met another shim's already.
   if (after.reserved > alone.reserved)
     return true;
-  SmallVector<Operation *> before = runtimeBdIds.meeting(without);
-  return llvm::any_of(runtimeBdIds.meeting(with), [&](Operation *reserve) {
-    return !llvm::is_contained(before, reserve);
-  });
+  return !runtimeBdIds.meeting(with, logicalTile).empty();
 }
 
 LogicalResult Placer::emitReservedBdIds(Operation *logicalTile, TileID tile,
@@ -3780,7 +3778,8 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
 }
 
 SmallVector<Operation *>
-Placer::RuntimeBdIds::meeting(ArrayRef<Operation *> onTile) const {
+Placer::RuntimeBdIds::meeting(ArrayRef<Operation *> onTile,
+                              Operation *joiner) const {
   llvm::SmallSetVector<Operation *, 4> met;
   for (const auto &events : sequences) {
     // Each task's events, from its configure to its first release or the
@@ -3798,13 +3797,16 @@ Placer::RuntimeBdIds::meeting(ArrayRef<Operation *> onTile) const {
       if (!reservation.reserve ||
           !llvm::is_contained(onTile, reservation.owner))
         continue;
+      bool joins = !joiner || reservation.owner == joiner;
       bool meets = llvm::any_of(onTile, [&](Operation *other) {
-        return other != reservation.owner && statics.contains(other);
+        return other != reservation.owner && statics.contains(other) &&
+               (joins || other == joiner);
       });
       for (auto &[t, span] : spans) {
         const Task &task = tasks[t];
         meets |= task.owner != reservation.owner &&
                  llvm::is_contained(onTile, task.owner) &&
+                 (joins || task.owner == joiner) &&
                  span.first < held.second && held.first < span.second;
       }
       if (meets)
