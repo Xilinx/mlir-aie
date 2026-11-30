@@ -534,6 +534,17 @@ LogicalResult SequentialPlacer::place(DeviceOp device) {
                << "tile (" << tile.col << ", " << tile.row
                << ") and the tiles its cores reach have too few locks left "
                   "for it (lock capacity unsatisfiable)";
+      // Ids a sequence reserves hold for pinned shims too.
+      if (takesReservedBdIds(shimsHoldingBdIds(tile).getArrayRef(),
+                             logicalTile, tile)) {
+        std::string why;
+        llvm::raw_string_ostream(why)
+            << "the buffer descriptor ids its runtime tasks need are not free "
+               "on ("
+            << tile.col << ", " << tile.row << ")";
+        return emitReservedBdIds(logicalTile, tile,
+                                 shimsHoldingBdIds(tile).getArrayRef(), why);
+      }
       if (failed(validateAndUpdateChannelUsage(
               logicalTile, tile, channelRequirements, PlacementOrigin::Pinned)))
         return failure();
