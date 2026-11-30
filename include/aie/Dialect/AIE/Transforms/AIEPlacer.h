@@ -822,7 +822,8 @@ private:
 
   // targetCol == nullopt means no routing anchor is known, so candidates are
   // ranked by DMA load rather than by distance to a column. `withinBudgets`
-  // also requires fitsStreamBudgets and keepsRuntimeBdIds; `apartByName`
+  // also requires fitsStreamBudgets and keepsRuntimeBdIds, and that
+  // raisesStreamCuts does not hold; `apartByName`
   // requires that no tile op there names a channel `logicalTile` names
   // (namedClash); `needsRuntimeBdIds`, that the runtime BD ids fit beside
   // those a sequence reserves there, which no fallback may take.
