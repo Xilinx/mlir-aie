@@ -365,7 +365,13 @@ struct AIEPlaceTilesPass
     std::shared_ptr<Placer> placer;
     std::shared_ptr<SAPlacer> saPlacer;
     std::shared_ptr<SequentialPlacer> sequentialPlacer;
-    switch (clPlacerType) {
+    // SA has nothing to anneal on a device of placed tiles only, and builds
+    // no lock model there: the sequential placer homes the locks only cores
+    // use and declares the free tiles they need, as allocation requires.
+    PlacerType placerType = clPlacerType;
+    if (device.getOps<LogicalTileOp>().empty())
+      placerType = PlacerType::SequentialPlacer;
+    switch (placerType) {
     case PlacerType::SequentialPlacer: {
       std::optional<int> coresPerCol = std::nullopt;
       if (clCoresPerCol >= 0)
