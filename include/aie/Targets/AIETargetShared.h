@@ -34,7 +34,9 @@ std::string packetStr(llvm::StringRef id, llvm::StringRef type);
 
 std::string packetStr(int id, int type);
 
-void generateXAieDmaSetMultiDimAddr(llvm::raw_ostream &output, int ndims,
+void generateXAieDmaSetMultiDimAddr(llvm::raw_ostream &output,
+                                    const AIETargetModel &targetModel,
+                                    int ndims,
                                     llvm::ArrayRef<BDDimLayoutAttr> dims,
                                     int col, int row, int bdNum, int baseAddrA,
                                     int64_t offsetA, uint32_t lenA,

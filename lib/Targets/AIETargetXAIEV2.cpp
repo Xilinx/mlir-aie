@@ -276,8 +276,8 @@ static mlir::LogicalResult generateDMAConfig(OpType memOp, raw_ostream &output,
                  << " /* len */ " << lenA << "));\n";
         }
       } else
-        generateXAieDmaSetMultiDimAddr(output, ndims, dims, col, row, bdNum,
-                                       BaseAddrA, offsetA, lenA,
+        generateXAieDmaSetMultiDimAddr(output, targetModel, ndims, dims, col,
+                                       row, bdNum, BaseAddrA, offsetA, lenA,
                                        elementWidthInBytes, "1");
 
       if (iterSize > 1 && iterStride > 0) {
