@@ -821,6 +821,7 @@ xilinx::AIE::AIERTControl::configureSwitches(DeviceOp &targetOp,
     }
   }
 
+  bool isNPU = targetModel.hasProperty(AIETargetModel::IsNPU);
   for (auto muxOp : targetOp.getOps<ShimMuxOp>()) {
     // NOTE ShimMux always connects from the south as directions are
     // defined relative to the tile stream switch.
@@ -830,6 +831,22 @@ xilinx::AIE::AIERTControl::configureSwitches(DeviceOp &targetOp,
     for (auto connectOp : b.getOps<ConnectOp>()) {
       if (skipCtrlPktOverlay && overlay.isAttrPresent(connectOp))
         continue;
+      // Only shim DMA ports are configured below. PLIO and NOC connections
+      // need the PL interface API, which this path does not emit, so reject
+      // them rather than configure them as DMA ports.
+      if (!isNPU) {
+        WireBundle src = connectOp.getSourceBundle();
+        WireBundle dst = connectOp.getDestBundle();
+        bool isDma = (src == WireBundle::DMA && dst == WireBundle::North) ||
+                     (src == WireBundle::North && dst == WireBundle::DMA);
+        if (!isDma)
+          return connectOp.emitOpError()
+                 << "shim_mux connection " << stringifyWireBundle(src) << ":"
+                 << connectOp.sourceIndex() << " -> "
+                 << stringifyWireBundle(dst) << ":" << connectOp.destIndex()
+                 << " is not supported by CDO generation for this device; "
+                    "only DMA connections are";
+      }
       TxnLocBracket bracket(*this, connectOp.getLoc());
       // demux!
       if (connectOp.getSourceBundle() == WireBundle::North)
