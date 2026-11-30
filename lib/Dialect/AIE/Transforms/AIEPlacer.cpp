@@ -3876,10 +3876,10 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile) const {
   SmallVector<unsigned> mine, merged;
   DenseMap<unsigned, SmallVector<uint32_t>> held;
   DenseSet<uint32_t> copied;
-  // How many open reservations on the tile hold an id: as BD assignment does,
-  // a reservation nested in another, its own shim's or one sharing the tile,
-  // takes those ids again, and they are free once none holds them.
-  DenseMap<uint32_t, int> reservedBy;
+  // The open reservations holding each id. A reservation nested in its own
+  // shim's takes those ids again, and they are free once none holds them;
+  // another shim's holding them is a clash, as both would program those BDs.
+  DenseMap<uint32_t, SmallVector<unsigned, 2>> reservedBy;
   for (auto [sequence, events] : llvm::enumerate(sequences)) {
     BdIdGenerator ids(tile.col, tile.row, *targetModel);
     reservedBy.clear();
@@ -3911,9 +3911,15 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile) const {
         continue;
       }
       if (!configured) {
-        for (uint32_t id : held.lookup(index))
-          if (!task.reserve || --reservedBy[id] == 0)
-            ids.freeBdId(id);
+        for (uint32_t id : held.lookup(index)) {
+          if (task.reserve) {
+            SmallVector<unsigned, 2> &holders = reservedBy[id];
+            llvm::erase(holders, index);
+            if (!holders.empty())
+              continue;
+          }
+          ids.freeBdId(id);
+        }
         held.erase(index);
         continue;
       }
@@ -3921,10 +3927,15 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile) const {
       for (std::optional<uint32_t> pinned : task.bdIds) {
         if (!pinned)
           continue;
-        if (task.reserve && reservedBy.lookup(*pinned) > 0) {
-          ++reservedBy[*pinned];
-          taken.push_back(*pinned);
-          continue;
+        if (task.reserve) {
+          SmallVector<unsigned, 2> &holders = reservedBy[*pinned];
+          if (!holders.empty() && llvm::all_of(holders, [&](unsigned holder) {
+                return tasks[holder].owner == task.owner;
+              })) {
+            holders.push_back(index);
+            taken.push_back(*pinned);
+            continue;
+          }
         }
         if (ids.bdIdAlreadyAssigned(*pinned)) {
           ++missing;
@@ -3938,7 +3949,7 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile) const {
         ids.assignBdId(*pinned);
         taken.push_back(*pinned);
         if (task.reserve)
-          reservedBy[*pinned] = 1;
+          reservedBy[*pinned] = {index};
       }
       for (auto [i, pinned] : llvm::enumerate(task.bdIds)) {
         if (pinned)
