@@ -185,3 +185,50 @@ module @queued {
     }
   }
 }
+
+// -----
+
+// %s0 reserves ids 3..8 for the whole sequence and %s1 ids 1..4 for a span:
+// on one tile BD assignment nests the second in the first, as it does one
+// shim's own, so the shims share the column's one shim tile (they were
+// refused as short of 3 and 4) and %t1 gets id 0.
+// CHECK-LABEL: module @two_shims_nest
+// CHECK: aie.dma_bd(%arg0 : memref<4096xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+// CHECK: aie.dma_bd(%arg0 : memref<4096xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+module @two_shims_nest {
+  aie.device(npu2_1col) {
+    %c0 = aie.logical_tile<CoreTile>(?, ?)
+    %c1 = aie.logical_tile<CoreTile>(?, ?)
+    %s0 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %s1 = aie.logical_tile<ShimNOCTile>(?, ?)
+    aie.objectfifo @f0(%s0, {%c0}, 2 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo @f1(%c1, {%s1}, 2 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.core(%c0) {
+      %0 = aie.objectfifo.acquire @f0(Consume, 1) : memref<64xi32>
+      aie.objectfifo.release @f0(Consume, 1)
+      aie.end
+    }
+    aie.core(%c1) {
+      %0 = aie.objectfifo.acquire @f1(Produce, 1) : memref<64xi32>
+      aie.objectfifo.release @f1(Produce, 1)
+      aie.end
+    }
+    aie.runtime_sequence(%b: memref<4096xi32>) {
+      aiex.reserve_bd_ids(%s0) [3, 4, 5, 6, 7, 8]
+      %t0 = aiex.dma_configure_task_for @f0 {
+        aie.dma_bd(%b : memref<4096xi32> offset = 0 len = 64)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t0)
+      aiex.dma_await_task(%t0)
+      aiex.reserve_bd_ids(%s1) [1, 2, 3, 4]
+      aiex.release_bd_ids(%s1) [1, 2, 3, 4]
+      %t1 = aiex.dma_configure_task_for @f1 {
+        aie.dma_bd(%b : memref<4096xi32> offset = 0 len = 64)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t1)
+      aiex.dma_await_task(%t1)
+    }
+  }
+}

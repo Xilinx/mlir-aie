@@ -3866,10 +3866,10 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
   SmallVector<unsigned> mine, merged;
   DenseMap<unsigned, SmallVector<uint32_t>> held;
   DenseSet<uint32_t> copied;
-  // How many open reservations of a shim hold an id: as BD assignment does, a
-  // reservation nested in one of its own takes those ids again, and they are
-  // free once none holds them.
-  DenseMap<std::pair<Operation *, uint32_t>, int> reservedBy;
+  // How many open reservations on the tile hold an id: as BD assignment does,
+  // a reservation nested in another, its own shim's or one sharing the tile,
+  // takes those ids again, and they are free once none holds them.
+  DenseMap<uint32_t, int> reservedBy;
   for (auto [sequence, events] : llvm::enumerate(sequences)) {
     BdIdGenerator ids(tile.col, tile.row, *targetModel);
     reservedBy.clear();
@@ -3902,7 +3902,7 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
       }
       if (!configured) {
         for (uint32_t id : held.lookup(index))
-          if (!task.reserve || --reservedBy[{task.owner, id}] == 0)
+          if (!task.reserve || --reservedBy[id] == 0)
             ids.freeBdId(id);
         held.erase(index);
         continue;
@@ -3911,8 +3911,8 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
       for (std::optional<uint32_t> pinned : task.bdIds) {
         if (!pinned)
           continue;
-        if (task.reserve && reservedBy.lookup({task.owner, *pinned}) > 0) {
-          ++reservedBy[{task.owner, *pinned}];
+        if (task.reserve && reservedBy.lookup(*pinned) > 0) {
+          ++reservedBy[*pinned];
           taken.push_back(*pinned);
           continue;
         }
@@ -3923,7 +3923,7 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
         ids.assignBdId(*pinned);
         taken.push_back(*pinned);
         if (task.reserve)
-          reservedBy[{task.owner, *pinned}] = 1;
+          reservedBy[*pinned] = 1;
       }
       for (auto [i, pinned] : llvm::enumerate(task.bdIds)) {
         if (pinned)
