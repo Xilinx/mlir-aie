@@ -1,7 +1,5 @@
 // RUN: aie-opt --aie-objectfifo-split --aie-objectfifo-verify --aie-assign-packet-ids --aie-objectfifo-allocate %s | FileCheck %s
-// RUN: aie-opt --aie-objectfifo-split --aie-objectfifo-verify --aie-assign-packet-ids --aie-objectfifo-allocate -debug-only=aie-objectfifo-allocate %s 2>&1 >/dev/null | FileCheck %s --check-prefix=WHY
 // RUN: aie-opt --aie-objectFifo-stateful-transform --aie-assign-bd-ids --aie-assign-lock-ids %s -o /dev/null
-// REQUIRES: asserts
 
 // Copyright (C) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -10,8 +8,8 @@
 // core q feeds a and f, a shim feeds e. Led by f with e, the turns leave a and
 // b unable to pair (two cores feed them) and {f, e} with a past the core's BD
 // ids, so allocation undoes them and leads with the next pair: f with a, then
-// e with b, spare both channels, and the chains fit the core's BD ids.
-// WHY: stuck: undoing the turns that followed 1 first pair(s)
+// e with b, spare both channels, and the chains fit the core's BD ids
+// (channel_turns_first_pair_why.test pins the undoing).
 // CHECK-DAG: aie.objectfifo.dma_endpoint @f__cons__dma({{.*}}turns = [@f__cons__dma, @a__cons__dma, @a__cons__dma]}
 // CHECK-DAG: aie.objectfifo.dma_endpoint @e__cons__dma({{.*}}turns = [@e__cons__dma, @b__cons__dma]}
 module @first_pair_undone {

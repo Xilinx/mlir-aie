@@ -1,0 +1,9 @@
+// RUN: aie-opt --aie-objectfifo-split --aie-objectfifo-verify --aie-assign-packet-ids --aie-objectfifo-allocate -debug-only=aie-objectfifo-allocate %S/channel_turns_first_pair.mlir 2>&1 >/dev/null | FileCheck %s
+// REQUIRES: asserts
+
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+// channel_turns_first_pair.mlir's turns come from undoing the ones that
+// followed its first pair, f with e.
+// CHECK: stuck: undoing the turns that followed 1 first pair(s)

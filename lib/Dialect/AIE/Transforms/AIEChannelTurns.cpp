@@ -831,6 +831,7 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
     for (ObjectFifoCreateOp fifo : candidates)
       groups.push_back({fifo});
     plan.spared = 0;
+    plan.reason.clear();
     if (first) {
       auto [i, j] = *first;
       SmallVector<ObjectFifoCreateOp> both{candidates[i], candidates[j]};
@@ -849,7 +850,7 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
   // A greedy first pair can leave the rest unable to pair (f with b first,
   // then a and e cannot, where b with a and f with e spare two), so where the
   // core is still short, each other first pair is tried, up to a bound,
-  // keeping the groups that spare the most.
+  // keeping the groups that spare the most and why they stopped.
   constexpr size_t firstPairs = 32;
   std::string reason = plan.reason;
   SmallVector<SmallVector<ObjectFifoCreateOp>> best = groups;
@@ -865,6 +866,7 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
       if (plan.spared > mostSpared) {
         best = groups;
         mostSpared = plan.spared;
+        reason = plan.reason;
       }
     }
   groups = std::move(best);
