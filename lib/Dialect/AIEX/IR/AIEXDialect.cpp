@@ -2424,12 +2424,22 @@ LogicalResult AIEX::NpuControlPacketOp::verify() {
            << " 32-bit words";
 
   // A control word that addresses 32-bit words cannot name a byte within one.
-  uint32_t granule =
-      AIE::getTargetModel(*this).getControlPacketLayout().addressGranuleBytes;
+  AIE::ControlPacketLayout layout =
+      AIE::getTargetModel(*this).getControlPacketLayout();
+  uint32_t granule = layout.addressGranuleBytes;
   if (getAddress() % granule)
     return emitOpError("address 0x")
            << llvm::utohexstr(getAddress()) << " is not aligned to the "
            << granule << "-byte unit the target's control word addresses";
+
+  // Where the stream ID is the top field of the control word (AIE4), a wider
+  // value would be truncated and alias a smaller one.
+  if (layout.streamId.shift + layout.streamId.width >= 32 &&
+      getStreamId() > layout.streamId.mask())
+    return emitOpError("stream_id ")
+           << getStreamIdAttr().getInt() << " does not fit the "
+           << layout.streamId.width << "-bit stream ID field; expected 0 to "
+           << layout.streamId.mask();
 
   return success();
 }
