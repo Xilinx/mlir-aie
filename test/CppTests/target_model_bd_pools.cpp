@@ -189,6 +189,28 @@ static void testBdIdGenerator() {
             shim3.nextBdId(0, mm2s) == 1u && shim3.nextBdId(2, mm2s) == 17u &&
             shim3.nextBdId(0, s2mm) == 2u && shim3.nextBdId(3, mm2s) == 18u,
         "npu3 shim banks");
+
+  // A tile-wide free releases the id in every pool the tile-wide assign took.
+  const DMAChannelDir ctrl = DMAChannelDir::ControlMM2S,
+                      trace = DMAChannelDir::TraceS2MM;
+  BdIdGenerator pinned3(0, 0, npu3);
+  pinned3.assignBdId(0);
+  pinned3.assignBdId(17);
+  check(pinned3.bdIdAlreadyAssigned(0, mm2s, 0) &&
+            pinned3.bdIdAlreadyAssigned(1, ctrl, 0) &&
+            pinned3.bdIdAlreadyAssigned(0, trace, 0) &&
+            pinned3.bdIdAlreadyAssigned(2, mm2s, 17),
+        "npu3 shim tile-wide assign");
+  pinned3.freeBdId(0);
+  pinned3.freeBdId(17);
+  check(!pinned3.bdIdAlreadyAssigned(0) && !pinned3.bdIdAlreadyAssigned(17),
+        "npu3 shim tile-wide free");
+  check(!pinned3.bdIdAlreadyAssigned(0, mm2s, 0) &&
+            !pinned3.bdIdAlreadyAssigned(0, ctrl, 0) &&
+            !pinned3.bdIdAlreadyAssigned(1, ctrl, 0) &&
+            !pinned3.bdIdAlreadyAssigned(0, trace, 0) &&
+            !pinned3.bdIdAlreadyAssigned(2, mm2s, 17),
+        "npu3 shim tile-wide free clears every pool");
 }
 
 using Group = DMAChannelAnalysis::BDGroup;

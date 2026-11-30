@@ -155,6 +155,11 @@ void BdIdGenerator::assignBdId(uint32_t bdId) {
     alreadyAssigned.insert({pool, bdId});
 }
 
+void BdIdGenerator::freeBdId(uint32_t bdId) {
+  for (uint32_t pool : poolsHolding(bdId))
+    alreadyAssigned.erase({pool, bdId});
+}
+
 bool BdIdGenerator::bdIdAlreadyAssigned(uint32_t bdId) {
   return llvm::any_of(poolsHolding(bdId), [&](uint32_t pool) {
     return alreadyAssigned.count({pool, bdId});

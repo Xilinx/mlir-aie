@@ -3385,7 +3385,12 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
     }
 
   SmallVector<unsigned> mine, merged;
-  DenseMap<unsigned, SmallVector<uint32_t>> held;
+  // Pinned ids are taken tile-wide and allocated ones from MM2S 0's pool, so
+  // each is released the way it was taken.
+  struct Held {
+    SmallVector<uint32_t> pinned, allocated;
+  };
+  DenseMap<unsigned, Held> held;
   DenseSet<uint32_t> copied;
   for (auto [sequence, events] : llvm::enumerate(sequences)) {
     BdIdGenerator ids(tile.col, tile.row, *targetModel);
@@ -3417,12 +3422,15 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
         continue;
       }
       if (!configured) {
-        for (uint32_t id : held.lookup(index))
+        Held released = held.lookup(index);
+        for (uint32_t id : released.pinned)
+          ids.freeBdId(id);
+        for (uint32_t id : released.allocated)
           ids.freeBdId(0, DMAChannelDir::MM2S, id);
         held.erase(index);
         continue;
       }
-      SmallVector<uint32_t> &taken = held[index];
+      Held &taken = held[index];
       for (std::optional<uint32_t> pinned : task.bdIds) {
         if (!pinned)
           continue;
@@ -3431,14 +3439,14 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
           continue;
         }
         ids.assignBdId(*pinned);
-        taken.push_back(*pinned);
+        taken.pinned.push_back(*pinned);
       }
       for (auto [i, pinned] : llvm::enumerate(task.bdIds)) {
         if (pinned)
           continue;
         if (std::optional<uint32_t> id = ids.nextBdId(
                 0, DMAChannelDir::MM2S, i == 0 ? task.headAlignment : 1))
-          taken.push_back(*id);
+          taken.allocated.push_back(*id);
         else
           ++missing;
       }

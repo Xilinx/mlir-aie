@@ -46,6 +46,9 @@ struct BdIdGenerator {
   // Act on every pool holding `bdId`, for when the channel is unknown.
   void assignBdId(uint32_t bdId);
   bool bdIdAlreadyAssigned(uint32_t bdId);
+  // Releases an id taken with assignBdId(bdId); a channel's own ids use the
+  // per-channel form.
+  void freeBdId(uint32_t bdId);
 
   // Per-channel and tile-wide forms, as above.
   void reserveBdId(int channelIndex, DMAChannelDir dir, uint32_t bdId);
