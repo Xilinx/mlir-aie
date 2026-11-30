@@ -7,7 +7,7 @@
 
 # xoshiro128++ Random Number Generator
 
-This IRON design runs the xoshiro128++ 1.0 pseudo-random number generator (Blackman and Vigna, 2019) on 32 compute tiles of an NPU2 device (tested on Strix, Ryzen AI 9 HX PRO 370). Each lane of each compute tile runs its own stream, and a CPU reference checks every output word bit for bit.
+This IRON design runs the xoshiro128++ 1.0 pseudo-random number generator (Blackman and Vigna, 2019) on 32 compute tiles of the AMD XDNA 2 NPU (npu2); tested on Strix (Ryzen AI 9 HX PRO 370). Each lane of each compute tile runs its own stream, and a CPU reference checks every output word bit for bit.
 
 The example uses the IRON high-level builders (`Worker` / `Runtime` / `Program`) and the `@iron.jit` decorator; the kernel is compiled through `ExternalFunction(source_file=…, compile_flags=[-DLANES=…, -DWORDS=…])` on the first call.
 
