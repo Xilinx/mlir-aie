@@ -43,3 +43,93 @@ module @nested {
     }
   }
 }
+
+// -----
+
+// %s0 reserves ids 9..15 for the rest of the sequence, which meets %s2's
+// pinned id 13 on (0, 0). SA's initial pick gave (1, 0) to %s1 and refused
+// %s0 by name; %s0 now starts on (0, 0), its shortfall penalized, and the
+// anneal moves it to (1, 0).
+// CHECK-LABEL: module @sa_initial
+// CHECK-COUNT-3: aie.shim_dma_allocation
+module @sa_initial {
+  aie.device(npu2_2col) {
+    %c0 = aie.logical_tile<CoreTile>(?, ?)
+    %c1 = aie.logical_tile<CoreTile>(?, ?)
+    %c2 = aie.logical_tile<CoreTile>(?, ?)
+    %s0 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %s1 = aie.logical_tile<ShimNOCTile>(?, ?)
+    %s2 = aie.logical_tile<ShimNOCTile>(0, 0)
+    aie.objectfifo @f0(%c0, {%s0}, 2 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo @f1(%s1, {%c1}, 2 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo @f2(%s2, {%c2}, 2 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.core(%c0) {
+      %0 = aie.objectfifo.acquire @f0(Produce, 1) : memref<64xi32>
+      aie.objectfifo.release @f0(Produce, 1)
+      aie.end
+    }
+    aie.core(%c1) {
+      %0 = aie.objectfifo.acquire @f1(Consume, 1) : memref<64xi32>
+      aie.objectfifo.release @f1(Consume, 1)
+      aie.end
+    }
+    aie.core(%c2) {
+      %0 = aie.objectfifo.acquire @f2(Consume, 1) : memref<64xi32>
+      aie.objectfifo.release @f2(Consume, 1)
+      aie.end
+    }
+    aie.runtime_sequence(%b: memref<4096xi32>) {
+      %t2_0 = aiex.dma_configure_task_for @f2 {
+        aie.dma_bd(%b : memref<4096xi32> offset = 0 len = 64) {bd_id = 13 : i32}
+        aie.next_bd ^bb1
+    ^bb1:
+        aie.dma_bd(%b : memref<4096xi32> offset = 64 len = 64)
+        aie.next_bd ^bb2
+    ^bb2:
+        aie.dma_bd(%b : memref<4096xi32> offset = 128 len = 64)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t2_0)
+      %t0_0 = aiex.dma_configure_task_for @f0 {
+        aie.dma_bd(%b : memref<4096xi32> offset = 0 len = 64)
+        aie.next_bd ^bb1
+    ^bb1:
+        aie.dma_bd(%b : memref<4096xi32> offset = 64 len = 64)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t0_0)
+      aiex.reserve_bd_ids(%s1) [9, 10]
+      %t1_0 = aiex.dma_configure_task_for @f1 {
+        aie.dma_bd(%b : memref<4096xi32> offset = 0 len = 64)
+        aie.next_bd ^bb1
+    ^bb1:
+        aie.dma_bd(%b : memref<4096xi32> offset = 64 len = 64)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t1_0)
+      aiex.release_bd_ids(%s1) [9, 10]
+      %t1_1 = aiex.dma_configure_task_for @f1 {
+        aie.dma_bd(%b : memref<4096xi32> offset = 0 len = 64)
+        aie.next_bd ^bb1
+    ^bb1:
+        aie.dma_bd(%b : memref<4096xi32> offset = 64 len = 64)
+        aie.next_bd ^bb2
+    ^bb2:
+        aie.dma_bd(%b : memref<4096xi32> offset = 128 len = 64)
+        aie.next_bd ^bb3
+    ^bb3:
+        aie.dma_bd(%b : memref<4096xi32> offset = 192 len = 64)
+        aie.next_bd ^bb4
+    ^bb4:
+        aie.dma_bd(%b : memref<4096xi32> offset = 256 len = 64)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t1_1)
+      aiex.dma_await_task(%t1_0)
+      aiex.reserve_bd_ids(%s0) [9, 10, 11, 12, 13, 14, 15]
+      aiex.dma_await_task(%t0_0)
+      aiex.dma_await_task(%t1_1)
+      aiex.dma_await_task(%t2_0)
+    }
+  }
+}

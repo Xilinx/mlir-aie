@@ -3082,23 +3082,18 @@ LogicalResult SAPlacer::generateInitialPlacement() {
                    namedClash(op, namedAt(op, at)))
             named = at;
           else if (!reserved && satisfiesConstraints(op, at) &&
+                   !namedClash(op, namedAt(op, at)) &&
                    takesReservedBdIds(runtimeShimsAt(at, op), op, at))
             reserved = at;
         }
+        // An earlier pick may hold the only shim where its ids are free: start
+        // on a reserved one, its shortfall penalized, and let the anneal move
+        // it; the final check refuses what is left.
+        if (!pos)
+          pos = reserved;
         if (!pos && named)
           if (auto clash = namedClash(op, namedAt(op, *named)))
             return emitNamedClash(op, *named, *clash);
-        if (!pos && reserved) {
-          std::string why;
-          llvm::raw_string_ostream(why)
-              << "no " << stringifyAIETileType(tileTypes.lookup(op))
-              << " with DMA channels to spare has the buffer descriptor ids "
-                 "its runtime tasks need beside those reserved there; the "
-                 "nearest is ("
-              << reserved->col << ", " << reserved->row << ")";
-          return emitReservedBdIds(op, *reserved, runtimeShimsAt(*reserved, op),
-                                   why);
-        }
         if (!pos)
           return cast<LogicalTileOp>(op).emitError(
               "no available physical tile for placement");
@@ -3540,20 +3535,29 @@ LogicalResult SAPlacer::finalizePlacement(DeviceOp device) {
     return failure();
   }
   // Ids a sequence reserves are exact too. Moves keep them, but no move
-  // checks shims pinned to one tile.
+  // checks shims pinned to one tile, and an initial placement may start a
+  // shim where they are taken. A shim the anneal could move is named first.
   SmallVector<Operation *> shims;
   for (auto &[shim, peak] : runtimeBdIds.users())
     shims.push_back(shim);
-  llvm::sort(shims,
-             [](Operation *a, Operation *b) { return a->isBeforeInBlock(b); });
+  llvm::sort(shims, [&](Operation *a, Operation *b) {
+    bool aMoves = llvm::is_contained(movableTiles, a);
+    bool bMoves = llvm::is_contained(movableTiles, b);
+    return aMoves != bMoves ? aMoves : a->isBeforeInBlock(b);
+  });
   for (Operation *shim : shims)
     if (std::optional<TileID> pos = positionOf(shim);
         pos && takesReservedBdIds(runtimeShimsAt(*pos, shim), shim, *pos)) {
       std::string why;
-      llvm::raw_string_ostream(why)
-          << "the buffer descriptor ids its runtime tasks need are not free "
-             "on ("
-          << pos->col << ", " << pos->row << ")";
+      llvm::raw_string_ostream os(why);
+      if (llvm::is_contained(movableTiles, shim))
+        os << "no " << stringifyAIETileType(tileTypes.lookup(shim))
+           << " with DMA channels to spare has the buffer descriptor ids its "
+              "runtime tasks need beside those reserved there; the nearest is (";
+      else
+        os << "the buffer descriptor ids its runtime tasks need are not free "
+              "on (";
+      os << pos->col << ", " << pos->row << ")";
       return emitReservedBdIds(shim, *pos, runtimeShimsAt(*pos, shim), why);
     }
   if (int estimated = getResourcePenalty() - finalDelegate; estimated != 0) {
