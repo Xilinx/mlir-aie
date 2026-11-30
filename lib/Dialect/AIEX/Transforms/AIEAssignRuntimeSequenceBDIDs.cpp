@@ -120,40 +120,52 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       "it issues no token: set issue_token = true and wait for it, or await "
       "a later token-issuing transfer on its channel.";
 
-  // Whether `op` writes array registers raw, at an address it does not fix or
-  // over one of `keys`' task queues, so pushing a task no count sees.
-  static bool writesQueue(Operation *op,
-                          ArrayRef<DmaQueueModel::ChannelKey> keys) {
+  // The array registers an op writes raw: the addresses [first, end), or any
+  // where it does not fix them.
+  struct RawWrite {
+    bool any = false;
+    uint64_t first = 0, end = 0;
+  };
+
+  // What `op` writes raw; none for an op that writes no array register raw.
+  static std::optional<RawWrite> rawWriteOf(Operation *op) {
     std::optional<uint32_t> first;
     uint64_t bytes = 4;
     if (auto write = dyn_cast<NpuWrite32Op>(op)) {
       if (write.getBuffer())
-        return false;
+        return std::nullopt;
       first = write.getAbsoluteAddress();
     } else if (auto write = dyn_cast<NpuMaskWrite32Op>(op)) {
       if (write.getBuffer())
-        return false;
+        return std::nullopt;
       first = write.getAbsoluteAddress();
     } else if (auto write = dyn_cast<NpuBlockWriteOp>(op)) {
       if (write.getBuffer())
-        return false;
+        return std::nullopt;
       first = write.getAbsoluteAddress();
       auto data = dyn_cast<MemRefType>(write.getData().getType());
       if (!data || !data.hasStaticShape())
-        return true;
+        return RawWrite{true};
       bytes = data.getNumElements() * data.getElementTypeBitWidth() / 8;
     } else {
-      return false;
+      return std::nullopt;
     }
     if (!first)
-      return true;
-    const AIETargetModel &tm =
-        op->getParentOfType<AIE::DeviceOp>().getTargetModel();
-    return llvm::any_of(keys, [&](const DmaQueueModel::ChannelKey &key) {
-      uint64_t queue = tm.getDmaQueueAddress(
-          key[0], key[1], key[3], static_cast<AIE::DMAChannelDir>(key[2]));
-      return queue >= *first && queue < *first + bytes;
-    });
+      return RawWrite{true};
+    return RawWrite{false, *first, *first + bytes};
+  }
+
+  // Whether `write` may cover one of `keys`' task queues, so pushing a task no
+  // count sees.
+  static bool writesQueue(const RawWrite &write, const AIETargetModel &tm,
+                          ArrayRef<DmaQueueModel::ChannelKey> keys) {
+    return write.any ||
+           llvm::any_of(keys, [&](const DmaQueueModel::ChannelKey &key) {
+             uint64_t queue =
+                 tm.getDmaQueueAddress(key[0], key[1], key[3],
+                                       static_cast<AIE::DMAChannelDir>(key[2]));
+             return queue >= write.first && queue < write.end;
+           });
   }
 
   AIE::DeviceOp configuredDevice;
@@ -1197,6 +1209,25 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     return volume;
   }
 
+  // An op of a runtime sequence that stretchesUnbalanced acts on, with what it
+  // reads of the op: a load, or one whose allocation, pushed channel or raw
+  // write can count toward or void a proof. It passes over every other op.
+  struct StretchOp {
+    Operation *op = nullptr;
+    // An aiex.npu.load_pdi, and the device it loads (none where it names none
+    // in the module).
+    bool isLoad = false;
+    AIE::DeviceOp loads;
+    DMAStartTaskOp start;
+    DMAConfigureTaskOp cfg;
+    NpuDmaMemcpyNdOp copy;
+    AIE::ShimDMAAllocationOp allocation;
+    std::optional<DmaQueueModel::ChannelKey> channel;
+    std::optional<RawWrite> write;
+    // Not directly in the sequence's body: in a loop the counts cannot follow.
+    bool nested = false;
+  };
+
   // State whose lifetime is this device's whole processing in runOnOperation,
   // independent of which sequence or load is being walked: reset by
   // assignment there, so a new field is reset without a hand-kept list.
@@ -1215,8 +1246,46 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     llvm::DenseMap<std::pair<Operation *, Operation *>, bool> balancedPairs;
     // nonNegative's memo.
     llvm::DenseMap<std::pair<Operation *, int64_t>, bool> nonNegativeByIndex;
+    // Per runtime sequence, the ops stretchesUnbalanced acts on (see
+    // stretchOpsOf); dropped where a sequence's processing erases ops.
+    llvm::DenseMap<Operation *, std::vector<StretchOp>> stretchOps;
   };
   DeviceState deviceState;
+
+  // `seq`'s ops that stretchesUnbalanced acts on, in its walk order. Every
+  // proof pair runs over them, so they are found once rather than by a walk
+  // of the whole sequence per pair.
+  ArrayRef<StretchOp> stretchOpsOf(AIE::RuntimeSequenceOp seq) {
+    auto [it, inserted] = deviceState.stretchOps.try_emplace(seq);
+    if (!inserted)
+      return it->second;
+    std::vector<StretchOp> &ops = it->second;
+    seq.walk([&](Operation *op) {
+      StretchOp entry;
+      entry.op = op;
+      if (auto load = dyn_cast<NpuLoadPdiOp>(op)) {
+        entry.isLoad = true;
+        entry.loads = loadedBy(load);
+        ops.push_back(entry);
+        return;
+      }
+      entry.start = dyn_cast<DMAStartTaskOp>(op);
+      entry.cfg = entry.start ? entry.start.getTaskOp() : nullptr;
+      entry.copy = dyn_cast<NpuDmaMemcpyNdOp>(op);
+      entry.allocation =
+          entry.cfg ? allocationOf(entry.cfg) : allocationOf(entry.copy);
+      if (entry.cfg)
+        entry.channel = DmaQueueModel::keyOf(entry.cfg);
+      else if (QueueEffect raw = rawQueueEffect(op, *deviceState.symbols);
+               raw.kind == QueueEffect::Kind::Push)
+        entry.channel = raw.key;
+      entry.write = rawWriteOf(op);
+      entry.nested = op->getParentOp() != seq;
+      if (entry.allocation || entry.channel || entry.write)
+        ops.push_back(entry);
+    });
+    return ops;
+  }
 
   // The shim allocation `cfg` was configured for, when substitution kept it.
   AIE::ShimDMAAllocationOp allocationOf(DMAConfigureTaskOp cfg) {
@@ -1334,39 +1403,33 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     bool counting = !from;
     Volume in, out;
     Unbalanced why = Unbalanced::No;
-    seq.walk([&](Operation *op) {
+    const AIETargetModel &tm = getOperation().getTargetModel();
+    DmaQueueModel::ChannelKey keys[] = {inKey, outKey};
+    for (const StretchOp &entry : stretchOpsOf(seq)) {
+      Operation *op = entry.op;
       if (op == from) {
         counting = true;
-        return WalkResult::advance();
+        continue;
       }
       if (!counting)
-        return WalkResult::advance();
-      if (auto load = dyn_cast<NpuLoadPdiOp>(op)) {
+        continue;
+      if (entry.isLoad) {
         if (target && loaded == target)
           why = balanceUnder(proof, in, out);
         if (why != Unbalanced::No) {
           if (at)
             *at = {op, in, out};
-          return WalkResult::interrupt();
+          break;
         }
         in.clear();
         out.clear();
-        loaded = loadedBy(load);
-        return WalkResult::advance();
+        loaded = entry.loads;
+        continue;
       }
       if (!target || loaded != target)
-        return WalkResult::advance();
-      auto start = dyn_cast<DMAStartTaskOp>(op);
-      DMAConfigureTaskOp cfg = start ? start.getTaskOp() : nullptr;
-      auto copy = dyn_cast<NpuDmaMemcpyNdOp>(op);
-      AIE::ShimDMAAllocationOp allocation =
-          cfg ? allocationOf(cfg) : allocationOf(copy);
-      std::optional<DmaQueueModel::ChannelKey> channel;
-      if (cfg)
-        channel = DmaQueueModel::keyOf(cfg);
-      else if (QueueEffect raw = rawQueueEffect(op, *deviceState.symbols);
-               raw.kind == QueueEffect::Kind::Push)
-        channel = raw.key;
+        continue;
+      AIE::ShimDMAAllocationOp allocation = entry.allocation;
+      const std::optional<DmaQueueModel::ChannelKey> &channel = entry.channel;
       bool circuit = byChannel && allocation && !allocation.getPacket();
       bool isInput =
           llvm::is_contained(inputs, allocation) ||
@@ -1376,29 +1439,29 @@ struct AIEAssignRuntimeSequenceBDIDsPass
           (circuit && channel && *channel == outKey && !output.getPacket());
       if ((channel && ((*channel == inKey && !isInput) ||
                        (*channel == outKey && !isOutput))) ||
-          writesQueue(op, {inKey, outKey})) {
+          (entry.write && writesQueue(*entry.write, tm, keys))) {
         why = Unbalanced::Traffic;
         if (at)
           *at = {op, in, out};
-        return WalkResult::interrupt();
+        break;
       }
       if (!allocation || (!isInput && !isOutput))
-        return WalkResult::advance();
+        continue;
       // A dynamic-pool sequence keeps its loops, whose trip counts these
       // counts cannot follow.
-      std::optional<Volume> moved = op->getParentOp() != seq ? std::nullopt
-                                    : cfg ? pushVolume(start, cfg)
-                                          : copyVolume(copy);
+      std::optional<Volume> moved = entry.nested ? std::nullopt
+                                    : entry.cfg
+                                        ? pushVolume(entry.start, entry.cfg)
+                                        : copyVolume(entry.copy);
       if (!moved) {
         why = Unbalanced::Unsized;
         if (at)
           *at = {op, in, out};
-        return WalkResult::interrupt();
+        break;
       }
       for (auto [key, bytes] : *moved)
         (isInput ? in : out)[key] += bytes;
-      return WalkResult::advance();
-    });
+    }
     if (why == Unbalanced::No && target && loaded == target)
       why = balanceUnder(proof, in, out);
     if (at && why != Unbalanced::No && !at->where)
@@ -2427,6 +2490,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         freeOp.erase();
       for (auto context : llvm::make_early_inc_range(seq.getOps<SetDeviceOp>()))
         context.erase();
+      // The chains and erasures above change what a stretch walks.
+      deviceState.stretchOps.clear();
       return WalkResult::advance();
     });
     emitUnsafeReuses();
