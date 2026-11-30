@@ -12,6 +12,8 @@
 #include "aie/Dialect/AIE/Util/AIERegisterDatabase.h"
 
 #include <cstdint>
+#include <exception>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -402,11 +404,16 @@ static void testShimMux() {
 }
 
 int main() {
-  testDevices();
-  testMemoryAndLocks();
-  testDma();
-  testStreamSwitch();
-  testStreamSwitchPortsMatchRegisterDatabase();
-  testShimMux();
-  return 0;
+  try {
+    testDevices();
+    testMemoryAndLocks();
+    testDma();
+    testStreamSwitch();
+    testStreamSwitchPortsMatchRegisterDatabase();
+    testShimMux();
+    return 0;
+  } catch (const std::exception &e) {
+    std::cerr << "Test failed: " << e.what() << "\n";
+    return 1;
+  }
 }

@@ -10,9 +10,18 @@
 
 #include "mlir/IR/MLIRContext.h"
 
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/raw_ostream.h"
+
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
+#include <string>
 
 using namespace xilinx::AIE;
 using namespace mlir;
@@ -454,6 +463,90 @@ void test_aie4_target_model() {
   std::cout << "  ✓ npu2 Core_Control unchanged\n";
 }
 
+static void setEnv(const char *name, const std::optional<std::string> &value) {
+#ifdef _WIN32
+  _putenv_s(name, value ? value->c_str() : "");
+#else
+  if (value)
+    setenv(name, value->c_str(), 1);
+  else
+    unsetenv(name);
+#endif
+}
+
+// MLIR_AIE_INSTALL_DIR points at an older install without AIE4 support: the
+// lookup must not mix its files with the build's, and must fall through to the
+// executable-relative database when the install's events lack the arch key.
+void test_stale_install_fallback() {
+  std::cout << "Test: Stale MLIR_AIE_INSTALL_DIR Falls Back\n";
+  llvm::SmallString<256> exeDir(llvm::sys::fs::getMainExecutable(
+      nullptr, reinterpret_cast<void *>(&test_stale_install_fallback)));
+  llvm::sys::path::remove_filename(exeDir);
+  llvm::SmallString<256> realDB(exeDir);
+  llvm::sys::path::append(realDB, "..", "lib", "regdb");
+  llvm::SmallString<256> install(exeDir);
+  llvm::sys::path::append(install, "register_database_stale_install");
+  llvm::SmallString<256> staleDB(install);
+  llvm::sys::path::append(staleDB, "lib", "regdb");
+
+  auto file = [](llvm::StringRef dir, llvm::StringRef name) {
+    llvm::SmallString<256> path(dir);
+    llvm::sys::path::append(path, name);
+    return std::string(path);
+  };
+  auto copy = [&](llvm::StringRef name) {
+    if (llvm::sys::fs::copy_file(file(realDB, name), file(staleDB, name)))
+      throw std::runtime_error("Failed to copy " + name.str());
+  };
+
+  llvm::sys::fs::remove_directories(install);
+  if (llvm::sys::fs::create_directories(staleDB))
+    throw std::runtime_error("Failed to create " + std::string(staleDB));
+  copy("aie_registers_aie2.json");
+
+  // Events database without the "aie4" section
+  auto events =
+      llvm::MemoryBuffer::getFile(file(realDB, "events_database.json"));
+  if (!events)
+    throw std::runtime_error("Failed to read events_database.json");
+  auto json = llvm::json::parse(events.get()->getBuffer());
+  if (!json || !json->getAsObject())
+    throw std::runtime_error("Failed to parse events_database.json");
+  json->getAsObject()->erase("aie4");
+  {
+    std::error_code ec;
+    llvm::raw_fd_ostream os(file(staleDB, "events_database.json"), ec);
+    if (ec)
+      throw std::runtime_error("Failed to write events_database.json");
+    os << *json;
+  }
+
+  // Restore MLIR_AIE_INSTALL_DIR on every exit path
+  struct EnvGuard {
+    std::optional<std::string> saved;
+    EnvGuard() {
+      if (const char *env = std::getenv("MLIR_AIE_INSTALL_DIR"))
+        saved = env;
+    }
+    ~EnvGuard() { setEnv("MLIR_AIE_INSTALL_DIR", saved); }
+  } envGuard;
+  setEnv("MLIR_AIE_INSTALL_DIR", std::string(install));
+
+  if (!RegisterDatabase::loadAIE2())
+    throw std::runtime_error("AIE2 database not loaded from the stale install");
+  if (!RegisterDatabase::loadAIE4())
+    throw std::runtime_error("AIE4 database mixed with the stale install");
+  std::cout << "  ✓ Files are not mixed across directories\n";
+
+  copy("aie_registers_aie4.json");
+  auto db = RegisterDatabase::loadAIE4();
+  if (!db || !db->lookupEvent("DMA_S2MM_0_START_BD", "core"))
+    throw std::runtime_error("AIE4 database did not skip the stale install");
+  std::cout << "  ✓ Falls through when the arch key is missing\n";
+
+  llvm::sys::fs::remove_directories(install);
+}
+
 int main() {
   try {
     std::cout << "==============================================\n";
@@ -474,6 +567,7 @@ int main() {
     test_aie4_registers();
     test_aie4_events();
     test_aie4_target_model();
+    test_stale_install_fallback();
 
     std::cout << "\n==============================================\n";
     std::cout << "All tests passed! ✓\n";

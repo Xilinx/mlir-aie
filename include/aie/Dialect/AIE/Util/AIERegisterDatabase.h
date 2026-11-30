@@ -96,7 +96,7 @@ private:
                                                 llvm::StringRef archKey);
 
   bool loadFromJSON(llvm::StringRef registerPath, llvm::StringRef eventPath,
-                    llvm::StringRef archKey);
+                    llvm::StringRef archKey, llvm::raw_ostream &diag);
 
   // Build the offset-keyed reverse index from `registers_`. Called once at
   // load time after `loadFromJSON` finishes populating `registers_`.
