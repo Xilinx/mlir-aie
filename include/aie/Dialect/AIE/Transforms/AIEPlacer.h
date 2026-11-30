@@ -388,9 +388,10 @@ public:
   // aie-assign-runtime-sequence-bd-ids hand them out: static BDs around the ids
   // runtime tasks and copies pin; each sequence's tasks their pinned ids, then
   // the lowest free (head aligned, descriptors split as
-  // aie-decompose-large-dma-bd splits them), held from configure to the first
-  // await or free; a copy holds its id to the sequence's end; a reservation
-  // nested in one of the same shim's takes its ids again. Reclaim,
+  // aie-decompose-large-dma-bd splits them), held from configure to a free,
+  // or to an await once its channel's queue has retired it; a copy holds its
+  // id to the sequence's end; a reservation nested in one of the same shim's
+  // takes its ids again. Reclaim,
   // restarts, already-taken tokens, ids a copy forbids, BD chains and aiex.run
   // callees are not followed, so the count can err either way and the pass
   // checks exactly. Placed shims count where they sit.

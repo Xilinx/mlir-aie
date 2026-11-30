@@ -133,3 +133,55 @@ module @sa_initial {
     }
   }
 }
+
+// -----
+
+// Two tasks on @in's channel: the await of %t2 retires %t1's token, so %t2
+// keeps id 1 until %t1's await, and %other's reservation of id 1 meets it on
+// a shared shim. The shims go apart (both shim tiles declared), where %other
+// joined %feed and BD assignment refused the reservation.
+// CHECK-LABEL: module @queued
+// CHECK-DAG: aie.tile(0, 0)
+// CHECK-DAG: aie.tile(1, 0)
+module @queued {
+  aie.device(npu2_2col) {
+    %core = aie.logical_tile<CoreTile>(?, ?)
+    %core2 = aie.logical_tile<CoreTile>(?, ?)
+    %feed = aie.logical_tile<ShimNOCTile>(?, ?)
+    %other = aie.logical_tile<ShimNOCTile>(?, ?)
+    aie.objectfifo @in(%feed, {%core}, 2 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.objectfifo @out(%core2, {%other}, 2 : i32) : !aie.objectfifo<memref<64xi32>>
+    aie.core(%core) {
+      %0 = aie.objectfifo.acquire @in(Consume, 1) : memref<64xi32>
+      aie.objectfifo.release @in(Consume, 1)
+      aie.end
+    }
+    aie.core(%core2) {
+      %0 = aie.objectfifo.acquire @out(Produce, 1) : memref<64xi32>
+      aie.objectfifo.release @out(Produce, 1)
+      aie.end
+    }
+    aie.runtime_sequence(%b: memref<64xi32>, %c: memref<64xi32>) {
+      %t1 = aiex.dma_configure_task_for @in {
+        aie.dma_bd(%b : memref<64xi32> offset = 0 len = 64)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t1)
+      %t2 = aiex.dma_configure_task_for @in {
+        aie.dma_bd(%b : memref<64xi32> offset = 0 len = 64)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t2)
+      aiex.dma_await_task(%t2)
+      aiex.reserve_bd_ids(%other) [1]
+      aiex.release_bd_ids(%other) [1]
+      %u = aiex.dma_configure_task_for @out {
+        aie.dma_bd(%c : memref<64xi32> offset = 0 len = 64)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%u)
+      aiex.dma_await_task(%u)
+      aiex.dma_await_task(%t1)
+    }
+  }
+}

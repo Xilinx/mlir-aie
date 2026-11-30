@@ -3594,7 +3594,34 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
   device.walk([&](RuntimeSequenceOp seq) {
     auto &events = sequences.emplace_back();
     DenseMap<Value, unsigned> taskOf;
-    auto configure = [&](Operation *shim, Value result, Region &body) {
+    // As BD assignment models a channel's queue: an await retires the oldest
+    // push issuing a token on its task's channel and every push ahead of it,
+    // and an awaited task's ids return once it is retired and not started
+    // again. A channel is a task's objectFIFO, or its explicit channel.
+    using Channel = std::tuple<Operation *, const void *, int, int>;
+    std::map<Channel, std::deque<std::pair<unsigned, bool>>> queued;
+    DenseMap<unsigned, Channel> channelOf;
+    DenseMap<unsigned, bool> tokenOf;
+    DenseMap<unsigned, Value> resultOf;
+    DenseMap<unsigned, int> running;
+    llvm::SmallSetVector<unsigned, 4> retired, awaited;
+    auto release = [&](unsigned index) {
+      events.push_back({index, false});
+      taskOf.erase(resultOf.lookup(index));
+      awaited.remove(index);
+    };
+    auto configure = [&](Operation *shim, Operation *op, Region &body) {
+      Value result = op->getResult(0);
+      Channel channel{shim, nullptr, -1, -1};
+      if (auto task = dyn_cast<AIEX::DMAConfigureTaskForOp>(op))
+        std::get<1>(channel) = task.getAlloc().getAsOpaquePointer();
+      else if (auto task = dyn_cast<AIEX::DMAConfigureTaskOp>(op))
+        channel = {shim, nullptr, static_cast<int>(task.getDirection()),
+                   static_cast<int>(task.getChannel())};
+      channelOf[tasks.size()] = channel;
+      tokenOf[tasks.size()] =
+          cast<AIEX::DMAConfigureTaskLike>(op).getIssueToken();
+      resultOf[tasks.size()] = result;
       Task task{shim, {}, AIEX::DMAStartTaskOp::headBdIdAlignment(result)};
       body.walk([&](DMABDOp bd) {
         std::optional<uint32_t> pinned;
@@ -3646,7 +3673,16 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
       }
       if (auto cfg = dyn_cast<AIEX::DMAConfigureTaskLike>(op)) {
         if (Operation *shim = shimOf(AIEX::getRuntimeDmaTile(op, symbols)))
-          configure(shim, op->getResult(0), cfg.getBody());
+          configure(shim, op, cfg.getBody());
+        return;
+      }
+      if (auto start = dyn_cast<AIEX::DMAStartTaskOp>(op)) {
+        if (auto it = taskOf.find(start.getTask()); it != taskOf.end()) {
+          queued[channelOf[it->second]].push_back(
+              {it->second, tokenOf[it->second]});
+          ++running[it->second];
+          retired.remove(it->second);
+        }
         return;
       }
       if (auto copy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op)) {
@@ -3657,15 +3693,37 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
         }
         return;
       }
-      Value released;
-      if (auto await = dyn_cast<AIEX::DMAAwaitTaskOp>(op))
-        released = await.getTask();
-      else if (auto free = dyn_cast<AIEX::DMAFreeTaskOp>(op))
-        released = free.getTask();
-      if (auto it = taskOf.find(released); it != taskOf.end()) {
-        events.push_back({it->second, false});
-        taskOf.erase(it);
+      if (auto free = dyn_cast<AIEX::DMAFreeTaskOp>(op)) {
+        if (auto it = taskOf.find(free.getTask()); it != taskOf.end())
+          release(it->second);
+        return;
       }
+      auto await = dyn_cast<AIEX::DMAAwaitTaskOp>(op);
+      if (!await)
+        return;
+      auto it = taskOf.find(await.getTask());
+      if (it == taskOf.end())
+        return;
+      unsigned index = it->second;
+      if (tokenOf[index]) {
+        std::deque<std::pair<unsigned, bool>> &queue =
+            queued[channelOf[index]];
+        auto token = llvm::find_if(queue, [](auto push) { return push.second; });
+        if (token != queue.end()) {
+          for (auto push = queue.begin(); push != std::next(token); ++push)
+            if (--running[push->first] == 0)
+              retired.insert(push->first);
+          queue.erase(queue.begin(), std::next(token));
+        }
+      }
+      awaited.insert(index);
+      for (unsigned task : SmallVector<unsigned>(awaited.getArrayRef()))
+        if (retired.contains(task) &&
+            llvm::none_of(resultOf.lookup(task).getUsers(), [&](Operation *u) {
+              return isa<AIEX::DMAStartTaskOp>(u) &&
+                     u->getBlock() == op->getBlock() && op->isBeforeInBlock(u);
+            }))
+          release(task);
     });
   });
 
