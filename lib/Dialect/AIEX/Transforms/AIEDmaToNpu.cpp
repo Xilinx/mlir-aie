@@ -167,6 +167,15 @@ struct RtpToWrite32Pattern : OpConversionPattern<NpuWriteRTPOp> {
     }
     AIE::TileOp tile = buffer.getTileOp();
 
+    // On AIE4 a tile-relative offset reaches only the first 1 MiB of the
+    // tile, below memtile data memory, so keep the buffer reference.
+    if (isa<AIE::AIE4TargetModel>(AIE::getTargetModel(op))) {
+      rewriter.replaceOpWithNewOp<NpuWrite32Op>(
+          op, createConstantI32(rewriter, op->getLoc(), op.getIndex()),
+          adaptor.getValue(), op.getBufferAttr(), nullptr, nullptr);
+      return success();
+    }
+
     uint32_t idx = op.getIndex() * sizeof(uint32_t);
     uint32_t address = *bufferAddress + idx;
 
@@ -221,8 +230,8 @@ public:
     uint32_t queue_offset = tm.getDmaQueueAddress(
         op.getColumn(), op.getRow(), op.getChannel(), op.getDirection());
 
-    // Command word: bd_id in the START_BD_ID field, repeat_count [23:16],
-    // issue-token bit [31]. START_BD_ID is as wide as the tile's BD ids.
+    // Command word: bd_id in the START_BD_ID field, repeat_count based at bit
+    // 16, issue-token bit [31]. START_BD_ID is as wide as the tile's BD ids.
     // bd_id and repeat_count may be runtime SSA; all-constant folds to one
     // constant (byte-identical to the static path), else built with arith.
     Location loc = op->getLoc();
@@ -230,6 +239,13 @@ public:
     uint32_t bdIdMask =
         (1u << llvm::Log2_32_Ceil(tm.getNumBDs(op.getColumn(), op.getRow()))) -
         1;
+    // AIE4 shim BD banks number from 0: bank-1 ids 16-31 are written as id-16.
+    if (isa<AIE::AIE4TargetModel>(tm) &&
+        tm.isShimNOCTile(op.getColumn(), op.getRow()))
+      bdIdMask = 0xFu;
+    // getMaxRepeatCount() is the repeat field's all-ones value.
+    uint32_t repeatMask =
+        tm.getMaxRepeatCount() ? tm.getMaxRepeatCount() : 0xFFu;
     std::optional<uint32_t> bd_id = getConstantIntOperand(op.getBdId());
     std::optional<uint64_t> repeat_cnt =
         getConstantInt64Operand(op.getRepeatCount());
@@ -253,14 +269,13 @@ public:
 
     Value cmdVal;
     if (bd_id && repeat_cnt) {
-      cmdVal = createConstantI32(rewriter, loc,
-                                 (*bd_id & bdIdMask) |
-                                     ((*repeat_cnt & 0xFF) << 16) | issueBit);
+      cmdVal = createConstantI32(
+          rewriter, loc,
+          (*bd_id & bdIdMask) | ((*repeat_cnt & repeatMask) << 16) | issueBit);
     } else {
-      // (bd_id & bdIdMask) | ((repeat & 0xFF) << 16) | issueBit, as arith over
-      // the runtime operands (a constant field folds to its contribution).
-      // A runtime repeat_count is masked to its 8-bit field below, so an
-      // out-of-range value would silently wrap to a different number of
+      // Built with arith (constant fields fold). A runtime repeat_count is
+      // masked to its field below, so an out-of-range value would silently wrap
+      // to a different number of
       // executions. Refuse the dispatch instead (host-side guard); the
       // unsigned compare also rejects a negative count (zero executions).
       Value repeat;
@@ -290,7 +305,7 @@ public:
           createConstantI32(rewriter, loc, bdIdMask));
       cmd = rewriter.createOrFold<arith::OrIOp>(loc, cmd, bdField);
       Value masked = rewriter.createOrFold<arith::AndIOp>(
-          loc, repeat, createConstantI32(rewriter, loc, 0xFF));
+          loc, repeat, createConstantI32(rewriter, loc, repeatMask));
       Value shifted = rewriter.createOrFold<arith::ShLIOp>(
           loc, masked, createConstantI32(rewriter, loc, 16));
       cmdVal = rewriter.createOrFold<arith::OrIOp>(loc, cmd, shifted);
@@ -354,9 +369,12 @@ public:
     }
 
     auto channelDir = infoOp.getChannelDir();
-    bool isMM2S = channelDir == AIE::DMAChannelDir::MM2S;
+    bool isMM2S = AIE::isMM2S(channelDir);
     int tileCol = shimTile.getCol();
     int tileRow = shimTile.getRow();
+    if (failed(verifyRuntimeBdTarget(op, targetModel, tileCol, tileRow,
+                                     channelDir)))
+      return failure();
 
     // initialize fields to zero
     auto column = zero;
@@ -412,8 +430,8 @@ public:
       AIE::placeRuntimeLengthDimension(inputSizes, inputStrides);
     llvm::SmallVector<int64_t, 4> sizes(4);
     llvm::SmallVector<int64_t, 4> strides(4);
-    getHardwareStridesWraps(targetModel, op, bufferType, inputSizes,
-                            inputStrides, sizes, strides);
+    getHardwareStridesWraps(targetModel, op, tileCol, tileRow, bufferType,
+                            inputSizes, inputStrides, sizes, strides);
 
     // column
     column = IntegerAttr::get(i32ty, tileCol);
@@ -446,6 +464,9 @@ public:
     // enable_packet
     if (auto packetInfo =
             op.getPacket() ? op.getPacket() : infoOp.getPacket()) {
+      if (failed(verifyBdPacketType(op, targetModel, tileCol, tileRow,
+                                    packetInfo->getPktType())))
+        return failure();
       enable_packet = IntegerAttr::get(i32ty, 1);
       packet_type = IntegerAttr::get(i32ty, packetInfo->getPktType());
       packet_id = IntegerAttr::get(i32ty, packetInfo->assignedId());
@@ -549,6 +570,8 @@ public:
     }
 
     // write the buffer descriptor to the array
+    bool channelLocalIds =
+        targetModel.usesChannelLocalBdIds(tileCol, tileRow, channelDir);
     NpuWriteBdOp::create(
         rewriter, op->getLoc(), column, bd_id, buffer_length, buffer_offset,
         enable_packet, out_of_order_id, packet_id, packet_type, d0_size,
@@ -556,13 +579,18 @@ public:
         iteration_size, iteration_stride, next_bd, row, use_next_bd, valid_bd,
         lock_rel_val, lock_rel_id, lock_acq_enable, lock_acq_val, lock_acq_id,
         d0_zero_before, d1_zero_before, d2_zero_before, d0_zero_after,
-        d1_zero_after, d2_zero_after, burst_length, axcache);
+        d1_zero_after, d2_zero_after, burst_length, axcache,
+        // Channel-local BD ids need the channel to name a register.
+        channelLocalIds ? IntegerAttr::get(i32ty, infoOp.getChannelIndex())
+                        : IntegerAttr(),
+        channelLocalIds ? infoOp.getChannelDirAttr()
+                        : AIE::DMAChannelDirAttr());
 
     // Resolve the buffer's runtime-sequence arg and emit the address patch
     // (plus any offset-state update).
     int arg_idx = -1;
-    if (failed(emitBufferAddressPatch(op, adaptor, rewriter, tileCol, tileRow,
-                                      arg_idx)))
+    if (failed(emitBufferAddressPatch(op, adaptor, rewriter, infoOp, tileCol,
+                                      tileRow, arg_idx)))
       return failure();
 
     // A length_state_table_idx adds the runtime length to the BD's
@@ -600,6 +628,7 @@ public:
   // resolved index.
   LogicalResult emitBufferAddressPatch(NpuDmaMemcpyNdOp op, OpAdaptor adaptor,
                                        ConversionPatternRewriter &rewriter,
+                                       AIE::ShimDMAAllocationOp infoOp,
                                        int tileCol, int tileRow,
                                        int &argIdx) const {
     AIE::RuntimeSequenceOp seqOp =
@@ -619,9 +648,17 @@ public:
     argIdx = static_cast<int>(*hostIdx);
 
     const auto &targetModel = AIE::getTargetModel(op);
-    uint64_t patchAddr =
-        targetModel.getDmaBdAddress(tileCol, tileRow, op.getId()) +
-        targetModel.getDmaBdAddressOffset(tileCol, tileRow);
+    int channel = infoOp.getChannelIndex();
+    AIE::DMAChannelDir dir = infoOp.getChannelDir();
+    // Only the pool is checked; the allocation verifies the channel exists.
+    if (!targetModel.isBdInChannelPool(tileCol, tileRow, op.getId(), channel,
+                                       dir))
+      return op->emitOpError("BD ID ")
+             << op.getId() << " is not in the BD pool of "
+             << AIE::stringifyDMAChannelDir(dir) << " channel " << channel;
+    uint64_t patchAddr = targetModel.getDmaBdAddress(tileCol, tileRow,
+                                                     op.getId(), channel, dir) +
+                         targetModel.getDmaBdAddressOffset(tileCol, tileRow);
 
     // arg_plus is the buffer byte offset. Constant offsets fold to a constant
     // (byte-identical to the static path); a runtime offset operand is built
@@ -683,9 +720,12 @@ public:
       return op->emitOpError(
           "shim_dma_allocation op must reference a valid TileOp.");
     auto channelDir = infoOp.getChannelDir();
-    bool isMM2S = channelDir == AIE::DMAChannelDir::MM2S;
+    bool isMM2S = AIE::isMM2S(channelDir);
     int tileCol = shimTile.getCol();
     int tileRow = shimTile.getRow();
+    if (failed(verifyRuntimeBdTarget(op, targetModel, tileCol, tileRow,
+                                     channelDir)))
+      return failure();
 
     // Packet / token setup (identical to the static path).
     auto column = IntegerAttr::get(i32ty, tileCol);
@@ -693,6 +733,9 @@ public:
     BdTemplateFields fields;
     if (auto packetInfo =
             op.getPacket() ? op.getPacket() : infoOp.getPacket()) {
+      if (failed(verifyBdPacketType(op, targetModel, tileCol, tileRow,
+                                    packetInfo->getPktType())))
+        return failure();
       fields.enable_packet = 1;
       fields.packet_type = packetInfo->getPktType();
       fields.packet_id = packetInfo->assignedId();
@@ -719,8 +762,8 @@ public:
     // Address patch for the buffer pointer; emitBufferAddressPatch folds a
     // constant offset or builds a runtime arg_plus with arith as needed.
     int arg_idx = -1;
-    if (failed(emitBufferAddressPatch(op, adaptor, rewriter, tileCol, tileRow,
-                                      arg_idx)))
+    if (failed(emitBufferAddressPatch(op, adaptor, rewriter, infoOp, tileCol,
+                                      tileRow, arg_idx)))
       return failure();
 
     NpuPushQueueOp::create(
@@ -801,9 +844,16 @@ public:
     int col = op.getColumn();
     int row = op.getRow();
 
+    std::optional<AIE::DMAChannelDir> dir = op.getDirection();
+    if (failed(verifyRuntimeBdTarget(op, tm, col, row,
+                                     dir.value_or(AIE::DMAChannelDir::MM2S))))
+      return failure();
     const AIE::DmaBdLayout *layout = tm.getDmaBdLayout(col, row);
     if (!layout)
       return op->emitOpError("has no buffer descriptor layout on this tile");
+    if (op.getPacketType() && !layout->packetType.exists())
+      return op->emitOpError("the buffer descriptors of this tile have no "
+                             "packet type field: it is a DMA channel setting");
     if (!tm.isMemTile(col, row) &&
         (op.getD0ZeroBefore() || op.getD1ZeroBefore() || op.getD2ZeroBefore() ||
          op.getD0ZeroAfter() || op.getD1ZeroAfter() || op.getD2ZeroAfter()))
@@ -850,8 +900,12 @@ public:
     set(layout->lockAcqValue, op.getLockAcqVal());
     set(layout->lockAcqId, op.getLockAcqId());
 
+    // The verifier has required a channel where the BD id is channel-local.
     uint32_t bd_id = op.getBdId();
-    uint64_t bd_addr = tm.getDmaBdAddress(col, row, bd_id);
+    std::optional<uint32_t> channel = op.getChannel();
+    uint64_t bd_addr = channel && dir
+                           ? tm.getDmaBdAddress(col, row, bd_id, *channel, *dir)
+                           : tm.getDmaBdAddress(col, row, bd_id);
 
     memref::GlobalOp global = nullptr;
     {
