@@ -1,5 +1,6 @@
 //===- aieml_xcve2802.mlir -------------------------------------*- MLIR -*-===//
 //
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
 // Copyright (C) 2026 Denis Ryndine
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
