@@ -397,6 +397,16 @@ def test_a_walk_whose_pieces_pass_a_descriptor_s_wrap_splits_the_dimension(devic
     assert fifo_bds(dev, AIETileType.CoreTile, sizes, strides) == bds
 
 
+@pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
+def test_a_unit_dimension_leaves_the_outermost_of_the_walk_it_normalizes_to_wrapped(device):
+    """A core walk [2046, 5, 1] of i32 fills the core's three fields only by its unit dimension, which aie-normalize-dma-bd-dims strips, wrapping the 2046: it splits as [11, 186, 5] does without it, one descriptor, as the lowering builds it."""
+    dev = device()
+    col, row = tile_of(dev, AIETileType.CoreTile)
+    for sizes, strides in (([2046, 5, 1], [1, 2046, 1]), ([2046, 5], [1, 2046])):
+        tap = TensorAccessPattern((10230,), 0, sizes, strides)
+        assert dev.objectfifo_walk_bds(col, row, tap, np.int32, length=10230) == 1
+        assert fifo_bds(dev, AIETileType.CoreTile, sizes, strides, dtype="i32") == 1
+
 def test_a_pattern_of_five_dimensions_does_not_fit():
     dev = NPU2Col1()
     tap = TensorAccessPattern((SPAN,), 0, [2, 2, 2, 2, 4], [1000, 300, 70, 9, 1])

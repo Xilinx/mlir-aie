@@ -1200,12 +1200,15 @@ xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
           << " elements in order, which one descriptor on its tile cannot";
     return WalkChain{{}, {}, why};
   }
-  if (fits(dims, length))
-    return std::nullopt;
   SmallVector<BDDimLayoutAttr> kept;
   for (BDDimLayoutAttr dim : dims)
     if (dim.getSize() != 1)
       kept.push_back(dim);
+  // As written and as aie-normalize-dma-bd-dims leaves it, size-one
+  // dimensions gone: a unit dimension must not make the walk fill every
+  // field and so exempt an outermost the normalized walk wraps.
+  if (fits(dims, length) && fits(kept, length))
+    return std::nullopt;
   // A walk in order over its whole length is a linear transfer: one BD, or
   // equal pieces of one past its length.
   int64_t walked = 1;
