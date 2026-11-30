@@ -2015,8 +2015,12 @@ static LogicalResult verifyTransferCoversWholeObjects(
                            : 1;
       std::optional<BdChain> chain;
       if (link.walksStream() && llvm::is_contained(outs, fifo)) {
-        // A stream walk's draining BDs each move one of its output's objects.
-        if (std::optional<int64_t> bytes = objectBytesOf(fifo.getElemType()))
+        // A stream walk's draining BDs each move its inner volume, an output
+        // object's element count, in elements of the pool's type.
+        int64_t inner = cast<AIE::AIEObjectFifoType>(fifo.getElemType())
+                            .getElementType()
+                            .getNumElements();
+        if (std::optional<int64_t> bytes = llvm::checkedMul(inner, width))
           chain = BdChain::get({*bytes}, copies);
       } else {
         SmallVector<int64_t> segmentBytes;
