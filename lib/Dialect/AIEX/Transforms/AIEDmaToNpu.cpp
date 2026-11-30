@@ -487,15 +487,10 @@ public:
             op.getPacket() ? op.getPacket() : infoOp.getPacket()) {
       enable_packet = IntegerAttr::get(i32ty, 1);
       packet_id = IntegerAttr::get(i32ty, packetInfo->assignedId());
-      // Where the packet type is a channel setting, write it to the channel.
-      if (hasChannelPacketType(targetModel, tileCol, tileRow)) {
-        if (failed(emitChannelPacketType(rewriter, op, targetModel, tileCol,
-                                         tileRow, infoOp.getChannelIndex(),
-                                         channelDir, packetInfo->getPktType())))
-          return failure();
-      } else {
+      // Where the packet type is a channel setting, it was written to the
+      // channel before this op (placeChannelPacketTypeWrites).
+      if (!hasChannelPacketType(targetModel, tileCol, tileRow))
         packet_type = IntegerAttr::get(i32ty, packetInfo->getPktType());
-      }
     }
 
     // out_of_order_id - stays 0; senders stamp it via aie.dma_bd,
@@ -761,15 +756,8 @@ public:
             op.getPacket() ? op.getPacket() : infoOp.getPacket()) {
       fields.enable_packet = 1;
       fields.packet_id = packetInfo->assignedId();
-      // Where the packet type is a channel setting, write it to the channel.
-      if (hasChannelPacketType(targetModel, tileCol, tileRow)) {
-        if (failed(emitChannelPacketType(rewriter, op, targetModel, tileCol,
-                                         tileRow, infoOp.getChannelIndex(),
-                                         channelDir, packetInfo->getPktType())))
-          return failure();
-      } else {
+      if (!hasChannelPacketType(targetModel, tileCol, tileRow))
         fields.packet_type = packetInfo->getPktType();
-      }
     }
     auto issue_token = BoolAttr::get(ctx, op.getIssueToken());
     if (!isMM2S)
@@ -1032,6 +1020,12 @@ struct AIEDmaToNpuPass : xilinx::AIEX::impl::AIEDmaToNpuBase<AIEDmaToNpuPass> {
         [&](NpuMaskWrite32Op op) { return !op.getBuffer(); });
     target.addDynamicallyLegalOp<NpuMaskPollOp>(
         [&](NpuMaskPollOp op) { return !op.getBuffer(); });
+
+    if (failed(placeChannelPacketTypeWrites(device,
+                                            ChannelPacketTypeOwner::Memcpys))) {
+      signalPassFailure();
+      return;
+    }
 
     BlockwriteData blockwriteData(device, "blockwrite_data_");
     AIE::NamedOpTable names(device);

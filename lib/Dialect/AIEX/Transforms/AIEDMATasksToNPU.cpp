@@ -530,8 +530,8 @@ struct AIEDMATasksToNPUPass
         return failure();
       }
       f.enable_packet = 1;
-      // Where the packet type is a channel setting, the task lowering writes
-      // it to the channel (emitTaskPacketType).
+      // Where the packet type is a channel setting, it is written to the
+      // channel before each start (placeChannelPacketTypeWrites).
       if (!hasChannelPacketType(target_model, tile.getCol(), tile.getRow()))
         f.packet_type = info.getPktType();
       f.packet_id = info.assignedId();
@@ -1284,40 +1284,6 @@ struct AIEDMATasksToNPUPass
     return success();
   }
 
-  // On a tile whose BDs have no packet type field, the packet type is a
-  // setting of the channel: the task's packet-enabled BDs must share one, which
-  // is written to the channel before the task's BDs.
-  LogicalResult emitTaskPacketType(OpBuilder &builder, DMAConfigureTaskOp op,
-                                   AIE::TileOp tile) {
-    const AIE::AIETargetModel &tm = AIE::getTargetModel(op);
-    int col = tile.getCol();
-    int row = tile.getRow();
-    if (!hasChannelPacketType(tm, col, row))
-      return success();
-    std::optional<uint32_t> packetType;
-    WalkResult walk = op.getBody().walk([&](AIE::DMABDOp bd) {
-      auto info = bd.getPacket().value_or(op.getPacket().value_or(nullptr));
-      if (!info)
-        return WalkResult::advance();
-      uint32_t type = info.getPktType();
-      if (packetType && *packetType != type) {
-        bd.emitOpError("has packet type ")
-            << type << ", but another BD of the task has " << *packetType
-            << ": the packet type is a setting of the channel on tile (" << col
-            << ", " << row << ")";
-        return WalkResult::interrupt();
-      }
-      packetType = type;
-      return WalkResult::advance();
-    });
-    if (walk.wasInterrupted())
-      return failure();
-    if (!packetType)
-      return success();
-    return emitChannelPacketType(builder, op, tm, col, row, op.getChannel(),
-                                 op.getDirection(), *packetType);
-  }
-
   LogicalResult rewriteSingleDMAConfigureTaskOp(
       DMAConfigureTaskOp op,
       const llvm::DenseMap<Operation *, bool> &onlyPushedOnce) {
@@ -1360,9 +1326,6 @@ struct AIEDMATasksToNPUPass
       if (failed(emitOutOfOrderChannelEnable(builder, op, tile)))
         return failure();
     }
-
-    if (failed(emitTaskPacketType(builder, op, tile)))
-      return failure();
 
     // Hoist next_bd operations into next_bd_id attribute of the dma_bd
     runtimeNextBdId.clear();
@@ -1473,6 +1436,12 @@ struct AIEDMATasksToNPUPass
 
   void runOnOperation() override {
     AIE::DeviceOp device = getOperation();
+
+    // Where the packet type is a channel setting, it is written just before
+    // each start's push.
+    if (failed(placeChannelPacketTypeWrites(device,
+                                            ChannelPacketTypeOwner::Tasks)))
+      return signalPassFailure();
 
     // Lower the starts and awaits. Each rewrites one op into ops that need no
     // further lowering, so one walk does it.

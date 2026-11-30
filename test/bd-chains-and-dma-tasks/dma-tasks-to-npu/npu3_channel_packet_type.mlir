@@ -7,21 +7,24 @@
 
 // AIE4 memtile and shim BDs have no packet type field: the runtime sequence
 // writes the packet type into the Packet_Type field of the MM2S channel's
-// control register (a masked write before the task's BDs), and the BDs carry
-// 0. Register addresses and masks are those aie-codegen's
+// control register (a masked write just before the task's queue push), and the
+// BDs carry 0. Register addresses and masks are those aie-codegen's
 // XAie_DmaChannelWritePktType writes.
 
 // RUN: aie-opt --split-input-file --verify-diagnostics --aie-dma-tasks-to-npu %s | FileCheck %s
 
 // Memtile (1,1) DMA_MM2S_2_CTRL (tile offset 0x9E70) Packet_Type [4:2] = 3.
 // CHECK-LABEL: @memtile_task
+// CHECK: aiex.npu.writebd
+// CHECK-SAME: enable_packet = 1 : i32
+// CHECK-SAME: packet_id = 5 : i32, packet_type = 0 : i32
 // CHECK: %[[REG:.*]] = arith.constant 40560 : i32
 // CHECK-NEXT: %[[VAL:.*]] = arith.constant 12 : i32
 // CHECK-NEXT: %[[MASK:.*]] = arith.constant 28 : i32
 // CHECK-NEXT: aiex.npu.maskwrite32(%[[REG]], %[[VAL]], %[[MASK]]) {column = 1 : i32, row = 1 : i32}
-// CHECK-NEXT: aiex.npu.writebd
-// CHECK-SAME: enable_packet = 1 : i32
-// CHECK-SAME: packet_id = 5 : i32, packet_type = 0 : i32
+// CHECK-NEXT: arith.constant
+// CHECK-NEXT: arith.constant
+// CHECK-NEXT: aiex.npu.push_queue(1, 1, MM2S : 2)
 aie.device(npu3) {
   %mem = aie.tile(1, 1)
   %buf = aie.buffer(%mem) {address = 0 : i32} : memref<64xi32>
@@ -39,13 +42,17 @@ aie.device(npu3) {
 // The task's packet header applies to its BDs.
 // Shim DMA_MM2S_3_CTRL (0x58558, the upper bank's) Packet_Type [5:3] = 7.
 // CHECK-LABEL: @shim_task
-// CHECK: %[[REG:.*]] = arith.constant 361816 : i32
+// CHECK: aiex.npu.writebd
+// CHECK-SAME: bd_id = 17 : i32
+// CHECK-SAME: packet_id = 1 : i32, packet_type = 0 : i32
+// CHECK: aiex.npu.address_patch
+// CHECK-NEXT: %[[REG:.*]] = arith.constant 361816 : i32
 // CHECK-NEXT: %[[VAL:.*]] = arith.constant 56 : i32
 // CHECK-NEXT: %[[MASK:.*]] = arith.constant 56 : i32
 // CHECK-NEXT: aiex.npu.maskwrite32(%[[REG]], %[[VAL]], %[[MASK]]) {column = 0 : i32, row = 0 : i32}
-// CHECK-NEXT: aiex.npu.writebd
-// CHECK-SAME: bd_id = 17 : i32
-// CHECK-SAME: packet_id = 1 : i32, packet_type = 0 : i32
+// CHECK-NEXT: arith.constant
+// CHECK-NEXT: arith.constant
+// CHECK-NEXT: aiex.npu.push_queue(0, 0, MM2S : 3)
 aie.device(npu3) {
   %shim = aie.tile(0, 0)
   aie.runtime_sequence @shim_task(%arg0: memref<64xi32>) {
