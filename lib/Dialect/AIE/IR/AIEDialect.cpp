@@ -7052,9 +7052,9 @@ LogicalResult DMABDOp::verify() {
     uint64_t maxSize = wrapBits > 0 ? (1ULL << wrapBits) - 1 : 0;
     uint64_t maxStride = stepBits > 0 ? (1ULL << stepBits) : 0;
 
-    // The innermost wrap counts 32-bit words, which the lowerings scale its
-    // size to; where the walk fills every field, the outermost has no wrap,
-    // the length bounding it (walkChain counts alike).
+    // The steps and the innermost wrap count 32-bit words, which the
+    // lowerings scale them to; where the walk fills every field, the outermost
+    // has no wrap, the length bounding it (walkChain counts alike).
     int64_t bits = getBufferElementTypeWidthInBytes() * 8;
     for (auto [at, dim] : llvm::enumerate(*dims)) {
       if (0 == dim.getStride() && dim.getSize() != 1)
@@ -7073,8 +7073,9 @@ LogicalResult DMABDOp::verify() {
           dim.getSize() * bits / 32 > static_cast<int64_t>(maxSize))
         return emitOpError() << "Innermost size may not exceed " << maxSize
                              << " 32-bit words.";
-      if (dim.getStride() > maxStride)
-        return emitOpError() << "Stride may not exceed " << maxStride << ".";
+      if (dim.getStride() * bits / 32 > static_cast<int64_t>(maxStride))
+        return emitOpError() << "Stride may not exceed " << maxStride
+                             << " 32-bit words.";
     }
 
     // Since streams read 32b words, there's no way to read eg 16b with stride
