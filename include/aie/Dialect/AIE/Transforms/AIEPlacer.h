@@ -413,9 +413,20 @@ public:
       return peaks;
     }
 
-    // The ids the DMAs of `onTile` and of the shim already placed at `tile`
-    // cannot get when they share it.
-    int shortfall(llvm::ArrayRef<mlir::Operation *> onTile, TileID tile) const;
+    // What the DMAs of `onTile` and of the shim already placed at `tile` cannot
+    // get when they share it: the ids missing, those of them the sequences'
+    // reservations cannot take where they open (a task or another hold
+    // there), and those reservations.
+    struct Shortfall {
+      int missing = 0;
+      int reserved = 0;
+      llvm::SmallVector<mlir::Operation *, 2> reserves;
+    };
+    const Shortfall &replay(llvm::ArrayRef<mlir::Operation *> onTile,
+                            TileID tile) const;
+    int shortfall(llvm::ArrayRef<mlir::Operation *> onTile, TileID tile) const {
+      return replay(onTile, tile).missing;
+    }
 
     // The aiex.reserve_bd_ids of `shim`'s sequences.
     llvm::ArrayRef<mlir::Operation *>
@@ -468,7 +479,7 @@ public:
     llvm::DenseMap<mlir::Operation *, unsigned> indexOf;
     // Every shim tile lays out its BD ids alike, so the answer depends only on
     // which shims share one.
-    mutable llvm::DenseMap<llvm::SmallBitVector, int> shortfallOf;
+    mutable llvm::DenseMap<llvm::SmallBitVector, Shortfall> shortfallOf;
   };
 
 protected:

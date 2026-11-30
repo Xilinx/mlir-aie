@@ -2313,11 +2313,16 @@ bool Placer::takesReservedBdIds(ArrayRef<Operation *> onTile,
         return !runtimeBdIds.reservations(shim).empty();
       }))
     return false;
-  int after = runtimeBdIds.shortfall(with, tile);
+  // Copies: a later replay may grow the cache the first answer is in.
+  RuntimeBdIds::Shortfall after = runtimeBdIds.replay(with, tile);
   SmallVector<Operation *> without(with.begin(), std::prev(with.end()));
-  if (after <= runtimeBdIds.shortfall(without, tile))
+  RuntimeBdIds::Shortfall alone = runtimeBdIds.replay(without, tile);
+  if (after.missing <= alone.missing)
     return false;
-  // Reserved only where joining meets a reservation still open.
+  // Reserved where a reservation can take fewer of its ids, whoever holds
+  // them, or joining meets one still open.
+  if (after.reserved > alone.reserved)
+    return true;
   SmallVector<Operation *> before = runtimeBdIds.meeting(without);
   return llvm::any_of(runtimeBdIds.meeting(with), [&](Operation *reserve) {
     return !llvm::is_contained(before, reserve);
@@ -2332,6 +2337,9 @@ LogicalResult Placer::emitReservedBdIds(Operation *logicalTile, TileID tile,
     with.push_back(placed);
   with.push_back(logicalTile);
   SmallVector<Operation *> reserves = runtimeBdIds.meeting(with);
+  for (Operation *reserve : runtimeBdIds.replay(with, tile).reserves)
+    if (!llvm::is_contained(reserves, reserve))
+      reserves.push_back(reserve);
   InFlightDiagnostic diag = logicalTile->emitError() << why;
   if (!reserves.empty())
     diag << ", where ";
@@ -3806,8 +3814,9 @@ Placer::RuntimeBdIds::meeting(ArrayRef<Operation *> onTile) const {
   return met.takeVector();
 }
 
-int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
-                                    TileID tile) const {
+const Placer::RuntimeBdIds::Shortfall &
+Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile) const {
+  static const Shortfall none;
   llvm::SmallBitVector key(shims.size());
   int live = 0;
   bool constrained = false;
@@ -3829,11 +3838,12 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
   // Lowest-free ids never fragment, so peaks that fit together always do.
   if (!constrained &&
       live <= static_cast<int>(targetModel->getNumBDs(tile.col, tile.row)))
-    return 0;
-  auto [cached, added] = shortfallOf.try_emplace(key, 0);
+    return none;
+  auto [cached, added] = shortfallOf.try_emplace(key);
   if (!added)
     return cached->second;
-  int &missing = cached->second;
+  Shortfall &result = cached->second;
+  int &missing = result.missing;
 
   // aie-assign-bd-ids: runtime-pinned ids are reserved, then static BDs take
   // theirs.
@@ -3918,6 +3928,11 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
         }
         if (ids.bdIdAlreadyAssigned(*pinned)) {
           ++missing;
+          if (task.reserve) {
+            ++result.reserved;
+            if (!llvm::is_contained(result.reserves, task.reserve))
+              result.reserves.push_back(task.reserve);
+          }
           continue;
         }
         ids.assignBdId(*pinned);
@@ -3936,7 +3951,7 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
       }
     }
   }
-  return missing;
+  return result;
 }
 
 bool SequentialPlacer::fitsStreamBudgets(Operation *logicalTile,
