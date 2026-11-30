@@ -4,11 +4,8 @@
 // RUN: aie-opt --split-input-file --aie-create-pathfinder-flows %s | FileCheck %s --implicit-check-not=aie.shim_mux
 // RUN: aie-opt --split-input-file --aie-create-pathfinder-flows="circuit-switch-hops=false" %s | FileCheck %s --implicit-check-not=aie.shim_mux
 
-// A reload keeps the prioritized route and amsel. On AIE4 its shim rule lives
-// directly on DMA:0, not the legacy South:3 mux input. Compare the overlay
-// routed alone with the same prioritized control packet plus an unrelated
-// application packet. The application must leave its pinned amsel and rule
-// intact. Both tile controllers are reached so a reload can configure them.
+// A prioritized overlay route keeps its amsel and its AIE4 shim rule on DMA:0
+// (no shim mux) when an unrelated application packet is added.
 
 // CHECK-LABEL: module @alone
 // CHECK: aie.switchbox(%shim_noc_tile_0_0)

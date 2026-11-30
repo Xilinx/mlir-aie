@@ -7,9 +7,8 @@
 // RUN: FileCheck %s --check-prefix=WIDTH < aie4_trace_broadcast_routes/out.mlir
 // RUN: aie-opt --aie-find-flows aie4_trace_broadcast_routes/out.mlir | FileCheck %s --check-prefix=FLOW
 
-// Trace ID 3 crosses to the wide switch at the core, then branches at memory.
-// One leg reaches DMA6 directly; the other takes a wide shim loop to DMA3.
-// Both destinations receive the trace with one width crossing on each path.
+// Trace ID 3 crosses to the wide switch at the core, then branches at the
+// memtile: directly to DMA6, and through a wide shim loop to DMA3.
 // CHECK: aie.switchbox(%mem_tile_0_1)
 // CHECK: aie.masterset(DMA : 3, %[[DMA3:[a-zA-Z0-9_]+]])
 // CHECK: aie.masterset(DMA : 6, %{{[a-zA-Z0-9_]+}}, %[[FANOUT:[a-zA-Z0-9_]+]])
@@ -29,14 +28,13 @@
 // CHECK: aie.packet_rules(Switch32 : [[BR]]) {
 // CHECK-NEXT: aie.rule(31, 3, %[[CORE_WIDE]])
 
-// Once ID 3 crosses at its source, memory must not add a narrow detour.
+// No further narrow detour at the memtile.
 // WIDTH-LABEL: aie.switchbox(%mem_tile_0_1)
 // WIDTH-NOT: aie.masterset(Switch
 // WIDTH-NOT: aie.masterset(North32
 // WIDTH-NOT: aie.masterset(South32
 // WIDTH: aie.switchbox(%tile_0_2)
 
-// Recover every original relation, including both trace broadcast legs.
 // FLOW: aie.packet_flow(10) {
 // FLOW-NEXT: aie.packet_source<%tile_0_2, DMA : 0>
 // FLOW-NEXT: aie.packet_dest<%shim_noc_tile_1_0, Controller32 : 0>

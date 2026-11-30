@@ -5,14 +5,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Gives every cert.load_pdi site a cert.section of its own, cloned from one
-// legalized template per section. aiebu rejects two LOAD_PDIs of one label in
-// a column and two section files of one name, so a program that loads a
-// device twice (A -> B -> A, or the per-dispatch @empty_N of
-// --expand-load-pdis) needs a distinct label and file per site. Cloning after
-// cert-legalize-pages keeps every copy byte-identical, so
-// aie-cert-assign-pdi-ids gives all copies the same id, and a repeated load is
-// still skipped by the firmware.
+// Gives every cert.load_pdi site its own copy of the section it loads.
 //
 //===----------------------------------------------------------------------===//
 
@@ -51,10 +44,8 @@ struct AIECertPerSiteSectionsPass
     AIE::DeviceOp device = getOperation();
     Block *body = device.getBody();
 
-    // Load sites in program order. Section bodies are not program order (a
-    // section runs where it is loaded), so the walk does not enter them; a
-    // load inside one would make the copies of that section load further
-    // copies, which is not supported.
+    // Load sites in program order; section bodies run where they are loaded,
+    // so they are not entered.
     SmallVector<CertLoadPdiOp> sites;
     bool failedWalk = false;
     device->walk<WalkOrder::PreOrder>([&](Operation *op) -> WalkResult {
@@ -75,8 +66,7 @@ struct AIECertPerSiteSectionsPass
     if (sites.empty())
       return;
 
-    // A load needs a matching load on every participating uC (see
-    // multi-uc); until those exist, per-site sections refuse such programs.
+    // A load would need a matching load on every participating uC.
     if (!multiUc && llvm::any_of(body->getOps<CertAttachToGroupOp>(),
                                  [](CertAttachToGroupOp group) {
                                    return group.getGroupId() != 0;
@@ -87,7 +77,6 @@ struct AIECertPerSiteSectionsPass
       return signalPassFailure();
     }
 
-    // Group the sites by the section they load, in first-site order.
     llvm::MapVector<CertSectionOp, SmallVector<CertLoadPdiOp>> sitesOf;
     for (CertLoadPdiOp site : sites) {
       auto section = dyn_cast_or_null<CertSectionOp>(
@@ -102,15 +91,13 @@ struct AIECertPerSiteSectionsPass
 
     OpBuilder builder(device.getContext());
     for (auto &[templ, templSites] : sitesOf) {
-      // Canonical page-local IDs keep the section hash independent of the
-      // surrounding program while preserving distinct firmware job slots.
+      // Page-local job ids keep the copies' hash independent of the program.
       templ.walk([&](CertPageOp page) {
         uint32_t nextJobId = 1;
         for (auto job : page.getBody().front().getOps<CertJobOp>())
           job.setJobId(nextJobId++);
       });
 
-      // aiebu folds labels to lower case, so the labels are lower case.
       std::string base = llvm::StringRef(templ.getSymName()).lower();
       for (auto [i, site] : llvm::enumerate(templSites)) {
         std::string label = base + "__site" + std::to_string(i);
@@ -122,8 +109,7 @@ struct AIECertPerSiteSectionsPass
         site.setSymbolAttr(FlatSymbolRefAttr::get(copy.getSymNameAttr()));
       }
 
-      // A cert.preempt may still name the template as its save or restore
-      // section.
+      // A cert.preempt may still name the template.
       if (SymbolTable::symbolKnownUseEmpty(templ, device))
         templ.erase();
     }

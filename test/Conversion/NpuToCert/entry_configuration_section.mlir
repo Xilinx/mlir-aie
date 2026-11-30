@@ -7,10 +7,8 @@
 
 // RUN: aie-opt -aie-npu-to-cert -split-input-file %s | FileCheck %s
 
-// The entry's configuration is delivered like any other device's: as a
-// cert.section that a LOAD_PDI names. Job 1 ({cert.configure}) only loads it,
-// so the firmware skips it while the entry is still loaded. A generated AIE4
-// configuration starts with the reset of the partition.
+// On AIE4 the entry's configuration (starting with the partition reset) becomes
+// a cert.section; job 1 ({cert.configure}) only loads it.
 // 0x11111111 = 286331153, 0x22222222 = 572662306.
 
 // CHECK-LABEL: aie.device(npu3)
@@ -39,8 +37,7 @@ module {
 
 // -----
 
-// An explicit load of the entry at the head of the program (IRON's implicit
-// full-ELF load) is the same load: there is one.
+// A leading explicit load of the entry (IRON's full-ELF load) is not repeated.
 
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.job(1) {
@@ -66,8 +63,7 @@ module {
 
 // -----
 
-// A program on more than one microcontroller keeps its configuration as job
-// 1: a LOAD_PDI on uC 0 alone would leave the other uCs out of step.
+// A program on more than one microcontroller keeps its configuration as job 1.
 
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.job(1) {

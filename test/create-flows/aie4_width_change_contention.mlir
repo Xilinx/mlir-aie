@@ -3,12 +3,8 @@
 
 // RUN: aie-opt --split-input-file --aie-create-pathfinder-flows %s | FileCheck %s --implicit-check-not='aie.connect<{{.*}}Switch' --implicit-check-not='aie.flow('
 
-// All eight restricted DMA loopbacks can route on the wide network, but need
-// several rounds of negotiation to avoid each other's limited exits. Scaling
-// historical overuse one-for-one with the width penalty previously accepted a
-// 512 -> 32 -> 512 detour before that negotiation settled. A larger width
-// penalty alone did not help because history grew proportionally faster too.
-// No generated switchbox connection may use either side of the bridge.
+// Eight memtile DMA loopbacks can all stay on the wide network but need
+// several negotiation rounds; none may take a bridge detour.
 // CHECK-LABEL: aie.device(npu3_1col)
 // CHECK: aie.switchbox(%mem_tile_0_1) {
 // CHECK-DAG: aie.connect<{{[a-zA-Z]+}} : {{[0-9]+}}, DMA : 0>
@@ -36,10 +32,8 @@ module {
 
 // -----
 
-// Ten sources share the restricted memtile exits and return lanes, with two
-// DMA destinations on the core. All routes can stay wide. Reducing the history
-// scale by only a factor of two still took an avoidable bridge round trip for
-// DMA:9 -> DMA:7 with the fixed penalty; a factor of four lets it settle.
+// Ten sources share the memtile exits and return lanes, two going to the core;
+// all can stay wide (sensitive to the history scale in negotiate()).
 // CHECK-LABEL: aie.device(npu3_1col)
 // CHECK: aie.switchbox(%mem_tile_0_1) {
 // CHECK-DAG: aie.connect<{{[a-zA-Z]+}} : {{[0-9]+}}, DMA : 0>

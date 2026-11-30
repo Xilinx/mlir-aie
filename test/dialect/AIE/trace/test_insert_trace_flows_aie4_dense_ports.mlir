@@ -5,8 +5,7 @@
 // RUN: aie-opt %s --aie-insert-trace-flows --aie-create-pathfinder-flows | FileCheck %s --check-prefix=ROUTE
 // RUN: aie-opt %s --aie-insert-trace-flows --aie-create-pathfinder-flows --convert-aie-to-transaction --canonicalize | FileCheck %s --check-prefix=TXN
 
-// Both ordinary S2MM destinations are busy. A one-column device also rules
-// out accidentally passing by redirecting trace to an unused shim.
+// Both data S2MM channels are busy; one column rules out lateral redirect.
 // INSERT: aiex.npu.writebd {bd_id = 3 : i32,
 // INSERT-SAME: channel = 0 : i32,
 // INSERT-SAME: direction = 3 : i32,
@@ -18,8 +17,8 @@
 // ROUTE-DAG: aie.connect<North : {{[0-9]+}}, DMA : 1>
 // ROUTE-DAG: aie.masterset(DMATrace : 0, {{.*}}) {keep_pkt_header = true}
 
-// The transaction backend programs Stream_Switch_Manager_Config_DMA_Trace,
-// offset 0x8004, with manager and packet enable set and Drop_Header clear.
+// Stream_Switch_Manager_Config_DMA_Trace (0x8004): manager and packet enable
+// set, Drop_Header clear.
 // TXN-DAG: %[[PORT:.*]] = arith.constant 32772 : i32
 // TXN-DAG: %[[CONFIG:.*]] = arith.constant -1073741816 : i32
 // TXN: aiex.npu.write32(%[[PORT]], %[[CONFIG]])

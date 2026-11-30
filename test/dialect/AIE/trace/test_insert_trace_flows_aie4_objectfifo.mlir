@@ -4,9 +4,8 @@
 // RUN: aie-opt %s --aie-insert-trace-flows | FileCheck %s
 // RUN: aie-opt %s --aie-insert-trace-flows="distribute-channels=true" | FileCheck %s
 
-// Object FIFOs reserve ordinary S2MM channels before they lower to flows.
-// Neither a pinned nor an unpinned output consumes the dedicated trace DMA.
-// A one-column device prevents masking a conflict by redirecting the trace.
+// Neither a pinned nor an unpinned objectFifo output to the shim claims the
+// trace DMA; one column rules out lateral redirect.
 // CHECK: %[[SHIM:.*]] = aie.tile(0, 0)
 // CHECK: aiex.npu.writebd {bd_id = 3 : i32,
 // CHECK-SAME: channel = 0 : i32,

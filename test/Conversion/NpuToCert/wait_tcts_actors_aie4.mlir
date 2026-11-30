@@ -7,11 +7,8 @@
 
 // RUN: aie-opt --aie-npu-to-cert -split-input-file %s | FileCheck %s
 
-// The TCT actor of each DMA channel comes from the target model. On AIE4,
-// memtile S2MM channels 0-7 are actors 0-7, the shim ControlMM2S channels 0
-// and 1 are actors 16 and 17, and the shim TraceS2MM channel is actor 1. The
-// other channels number as on earlier targets. The xcve3858 cases at the end
-// pin the earlier memtile S2MM numbering (channel n is actor n + 1).
+// DMA channel TCT actors come from the target model. The xcve3858 cases at the
+// end pin the earlier memtile S2MM numbering (channel n is actor n + 1).
 
 // Memtile (0, 1), S2MM channel 0: tile id 1, actor 0.
 // CHECK-LABEL: aie.device(npu3)
@@ -61,9 +58,8 @@ aie.device(npu3) {
 
 // -----
 
-// Shim (0, 0): S2MM channel 1 is actor 2 and MM2S channel 1 actor 7 (as on
-// earlier targets); ControlMM2S channels 0 and 1 are actors 16 and 17;
-// TraceS2MM channel 0 is actor 1.
+// Shim (0, 0): S2MM 1 -> actor 2, MM2S 1 -> 7, ControlMM2S 0/1 -> 16/17,
+// TraceS2MM 0 -> 1.
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.wait_tcts(0, 2, 1)
 // CHECK: aiex.cert.wait_tcts(0, 7, 1)

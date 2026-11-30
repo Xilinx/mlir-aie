@@ -5,10 +5,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-// On AIE4 the trace DMA is the shim's TraceS2MM engine: one channel with a
-// private pool of four BDs (ids 0-3). shim-channel and default-bd-id name
-// that channel and a BD of its pool; anything else is rejected rather than
-// remapped.
+// AIE4 shim TraceS2MM has one channel with BDs 0-3; shim-channel and
+// default-bd-id outside those are rejected, not remapped.
 
 // RUN: not aie-opt %s -aie-insert-trace-flows="shim-channel=1" 2>&1 | FileCheck %s --check-prefix=CHAN1
 // RUN: not aie-opt %s -aie-insert-trace-flows="default-bd-id=4" 2>&1 | FileCheck %s --check-prefix=BD4

@@ -79,8 +79,6 @@ def test_npu3_trace_events():
     assert events.CoreEvent is CoreEventAIE4
     assert events.MemTileEvent is MemTileEventAIE4
     assert events.ShimTileEvent is ShimTileEventAIE4
-    # No memory module: compute-tile DMA and lock events are core events,
-    # reported by the memory-side trace unit (Trace1).
     assert events.MemEvent is None
     assert events.CoreEvent.TRUE == 1
     assert lookup_event_name_by_type(PacketType.MEM, 1, events) == "TRUE"
@@ -88,7 +86,6 @@ def test_npu3_trace_events():
 
 
 def test_iron_kernels_refuse_npu3():
-    # aie.iron.kernels has no AIE4 builds; a bound npu3 says so up front.
     from aie.iron.kernels._common import _bound_arch
 
     with set_current_device(NPU3Col1()):

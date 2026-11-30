@@ -36,9 +36,6 @@ def _module(writes):
 
 
 def test_parse_aie4_trace_unit_registers():
-    # Each AIE4 trace unit has its own registers: Trace0 (core events) and
-    # Trace1 (memory and DMA events) of a compute tile, Trace_A of a memtile
-    # and of a shim.
     core_event1 = get_target_model(AIEDevice.npu3).get_tile_address(1, 2) + 0xA00E4
     mlir = _module(
         [
@@ -86,8 +83,6 @@ def _traced_program(device, events):
 
 
 def test_iron_trace_broadcasts():
-    # AIE4 traces start and stop on broadcast channels 3 and 4; other
-    # devices keep the defaults, 15 and 14.
     aie4 = _traced_program(NPU3Col1(), get_events_for_device("npu3"))
     assert "aie.trace.start broadcast = 3" in aie4
     assert "aie.trace.stop broadcast = 4" in aie4

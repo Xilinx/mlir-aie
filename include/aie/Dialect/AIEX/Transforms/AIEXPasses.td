@@ -222,22 +222,15 @@ def AIENpuToCert : Pass<"aie-npu-to-cert", "mlir::ModuleOp"> {
     Referenced devices are absorbed into cert.section operations and removed
     from the output, keeping only the main device.
 
-    On AIE4, where loading a PDI does not reset the array, the configuration
-    that `convert-aie-to-transaction` generated for a device (its tagged
-    `configure` sequence) starts with the reset of the partition (see
-    `aiex.npu.write_reset`); hand-written configuration is left as written.
-    The main device's own configuration is delivered like any other device's:
-    as a cert.section of the device's name, loaded by a LOAD_PDI in the
-    configuration job (job 1, `{cert.configure}`), which the microcontroller
-    skips while the device is still loaded. An `aiex.npu.load_pdi` of the main
-    device heading its first runtime sequence is that load and is not
-    repeated. A program on more than one microcontroller keeps the
-    configuration itself as job 1. A main device that configures resources of
-    its own and also configures other devices is an error, since their
-    configuration starts with a reset that would undo the main device's; a
-    pure dispatcher, which configures only other devices, has no
-    configuration and so no section. On other targets the configuration stays
-    job 1.
+    On AIE4, where loading a PDI does not reset the array, generated
+    configuration (the tagged `configure` sequence) starts with a partition
+    reset (`aiex.npu.write_reset`). The main device's configuration becomes a
+    cert.section of the device's name, loaded by a LOAD_PDI in job 1
+    (`{cert.configure}`), so the uC skips it while the device is still loaded;
+    a leading `aiex.npu.load_pdi` of the main device is that load. Multi-uC
+    programs, and other targets, keep the configuration itself as job 1. A
+    main device that both configures its own resources and configures other
+    devices is an error, since their reset would undo its configuration.
   }];
 
   let options = [Option<"deviceName", "device-name", "std::string",
@@ -264,9 +257,7 @@ def AIECertPages : Pass<"cert-legalize-pages", "AIE::DeviceOp"> {
     than 64 jobs is an error.
 
     By default a page over the limit is cut about in half. With `fill-pages`
-    it is cut where the earlier page is as full as fits under the limit, so a
-    long job sequence, such as a large configuration, becomes as few pages as
-    possible, each with its own page overhead.
+    the earlier page is filled as far as fits, minimising the page count.
   }];
 
   let options =
@@ -290,19 +281,15 @@ def AIECertPerSiteSections
     files of one name. This pass gives each `cert.load_pdi` site (in program
     order; section bodies are not entered) its own copy of the section it
     loads, labelled `<lower-case name>__site<n>` (aiebu folds labels to lower
-    case), and retargets the load. All copies of a section are cloned from
-    one template, after `cert-legalize-pages`, so they are byte-identical and
-    `aie-cert-assign-pdi-ids` gives them one id: a repeated load is still
-    skipped. The template's job ids are first renumbered 1..n per page, so its
-    content (and so its id) does not depend on the rest of the program. The
-    template is erased unless something else (a `cert.preempt`) still
-    names it.
+    case), and retargets the load. All copies are cloned from one template
+    whose job ids are renumbered 1..n per page, so they are byte-identical,
+    get one id from `aie-cert-assign-pdi-ids`, and a repeated load is still
+    skipped. The template is erased unless a `cert.preempt` still names it.
 
-    Run it after `cert-legalize-pages` and before `aie-cert-assign-pdi-ids`.
+    Run it after `cert-legalize-pages` (it detects multi-uC programs by
+    non-zero `cert.attach_to_group` ids) and before `aie-cert-assign-pdi-ids`.
     A section that loads another section, and a program on more than one uC
-    (unless `multi-uc`), are errors. The multi-uC check looks for
-    `cert.attach_to_group` ops with a non-zero id, so it relies on
-    `cert-legalize-pages` having lowered `cert.page` placements to groups.
+    (unless `multi-uc`), are errors.
   }];
   let constructor = "xilinx::AIEX::createAIECertPerSiteSectionsPass()";
   let dependentDialects = ["xilinx::AIE::AIEDialect",
@@ -317,25 +304,22 @@ def AIECertPerSiteSections
 def AIECertAssignPdiIds : Pass<"aie-cert-assign-pdi-ids", "AIE::DeviceOp"> {
   let summary = "Derive cert.load_pdi ids from the content of their sections";
   let description = [{
-    Replaces the `pdi_id` of every `cert.load_pdi` (including ones nested in
-    sections) with a 32-bit id hashed from the content of the section it
-    loads. A microcontroller skips a `LOAD_PDI` whose id equals the one it
-    loaded last, across every ELF run on a hardware context, so ids must
-    identify the configuration, not its position in a module.
+    Replaces the `pdi_id` of every `cert.load_pdi` (including nested ones)
+    with a 32-bit id hashed from the content of the section it loads, so ids
+    identify the configuration across ELFs rather than its position in a
+    module (see `cert.load_pdi`).
 
     The hash (xxh3-128, domain "mlir-aie.cert.pdi.v3") walks the section body
     in IR order: op names, regions, blocks and attributes, job ids included.
     Labels and helper symbol names are not hashed: references are resolved to
     their definitions (uC-DMA chains, `memref.global` data, nested sections),
-    and nested loads' `pdi_id`s are skipped. Sections with equal content thus
-    share an id, which is correct since they configure the array identically.
+    and nested loads' `pdi_id`s are skipped, so equal content shares an id.
 
     The digest is folded to 32 bits, rehashing the reserved 0 and 0xFFFFFFFF.
-    Two different sections loaded on the same uC that fold to one id are an
-    error; the uC of a load is that of its `cert.attach_to_group` (or
-    `cert.page` placement), and a nested load inherits its section's uCs.
-    Section labels must be unique. Collisions across compilations cannot be
-    checked here (about 2^-32 per pair).
+    Two different sections that fold to one id and are loaded on the same uC
+    are an error (a nested load inherits its section's uCs). Section labels
+    must be unique. Collisions across compilations cannot be checked (about
+    2^-32 per pair).
 
     Run after `cert-legalize-pages`, once section contents are final.
   }];
@@ -364,16 +348,13 @@ def AIECertVerify : Pass<"aie-cert-verify", "AIE::DeviceOp"> {
     its nearest enclosing `cert.attach_to_group`, or 0 if the op is at device
     level (not inside any `cert.attach_to_group`).
 
-    Preemption rules (AIE4). Restoring a preempted command brings memtile
-    data memory back, then replays the whole section the uC loaded last:
-    - every `cert.preempt` needs an earlier `cert.load_pdi` on its uC in
-      program order, since without one the replayed section is unset or
-      stale. A configure job is not a load;
-    - in a device with a `cert.preempt`, no section a `cert.load_pdi` names
-      may write memtile data memory, which the replay would write over the
-      restored data. A `cert.write32_d` with `address_is_reg` in such a
-      section is an error too: its address is only known at run time.
-    The memtile data memory window comes from the target model.
+    Preemption rules (AIE4). Restoring a preempted command restores memtile
+    data memory, then replays the section the uC loaded last:
+    - every `cert.preempt` needs an earlier `cert.load_pdi` on its uC (a
+      configure job is not a load);
+    - in a device with a `cert.preempt`, no loaded section may write memtile
+      data memory (the replay would clobber it), including a
+      `cert.write32_d` with `address_is_reg`, whose address is unknown.
   }];
 
   let constructor = "xilinx::AIEX::createAIECertVerifyPass()";
@@ -1014,12 +995,10 @@ def AIEExpandLoadPdi : Pass<"aie-expand-load-pdi", "mlir::ModuleOp"> {
     under `teardown`, an expanded load resets it only through its preload.
 
     On AIE4, loading a PDI does not reset the array, so the reset is an
-    `aiex.npu.write_reset` instead of the load of an empty device: no empty
-    device is created and no trailing reset is appended. The expansion to
-    control packets is refused there, since control packets cannot carry the
-    reset. A device holding a `cert.preempt` cannot have its loads expanded on
-    AIE4: restoring a preempted command replays the section the uC loaded last,
-    not configuration written in line.
+    `aiex.npu.write_reset` and no empty device or trailing reset is emitted.
+    Expansion to control packets (which cannot carry the reset) is refused, as
+    is expansion in a device holding a `cert.preempt`, since restoring a
+    preempted command replays the last loaded section, not inline writes.
   }];
 
   let constructor = "xilinx::AIEX::createAIEExpandLoadPdiPass()";

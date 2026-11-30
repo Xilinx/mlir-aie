@@ -3,9 +3,8 @@
 
 // RUN: aie-opt --split-input-file --aie-create-pathfinder-flows %s | FileCheck %s
 
-// An additive width penalty alone made these legal designs exhaust the 1000
-// congestion iterations. Historical overuse must scale with the penalty so a
-// narrow fallback remains reachable even when wide paths exist but are full.
+// Wide paths exist but are full: historical overuse must outgrow the width
+// penalty so negotiation reaches the narrow fallback.
 
 // Two circuits competing for the one wide exit: one must take a bridge loop.
 // CHECK-LABEL: aie.device(npu3_1col)

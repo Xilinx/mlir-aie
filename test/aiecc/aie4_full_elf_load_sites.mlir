@@ -5,11 +5,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-// A -> B -> A in an AIE4 full ELF: each loaded device is a section of the
-// entry's program, each load site has its own copy (aiebu takes one load of a
-// label per column), and the copies of @a are the same file and share one id
-// hashed from their content. Each configuration starts with the partition
-// reset (its first phase holds core (0, 2) in reset).
+// A -> B -> A in an AIE4 full ELF: each load site gets its own section copy
+// (aiebu takes one load of a label per column); @a's copies are identical and
+// share one content-hashed id. Each configuration starts with the partition
+// reset, whose first phase holds core (0, 2) in reset.
 
 // REQUIRES: aiebu_aie4
 // RUN: rm -rf aie4_full_elf_load_sites && mkdir -p aie4_full_elf_load_sites
@@ -19,8 +18,7 @@
 // RUN: FileCheck %s --check-prefix=SEC --input-file=aie4_full_elf_load_sites/a__site0.asm
 // RUN: test -s aie4_full_elf_load_sites/aie.elf
 
-// With --expand-load-pdis each load is a reset and the configuration written
-// in line: no sections, no LOAD_PDI.
+// With --expand-load-pdis everything is inline: no sections, no LOAD_PDI.
 // RUN: aiecc --get-full-elf --expand-load-pdis --dump-intermediates --tmpdir=aie4_full_elf_load_sites/exp --output-dir=aie4_full_elf_load_sites/exp %s
 // RUN: FileCheck %s --check-prefix=EXP --input-file=aie4_full_elf_load_sites/exp/full_elf_cert.asm
 // RUN: test -s aie4_full_elf_load_sites/exp/aie.elf

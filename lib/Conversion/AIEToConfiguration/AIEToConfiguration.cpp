@@ -812,9 +812,8 @@ LogicalResult xilinx::AIE::generateAndInsertConfigOps(
   if (failed(ctl.setIOBackend(aieSim, xaieDebug)))
     return failure();
 
-  // A declared lock without an initializer starts at zero on AIE4, as after
-  // the reset its configuration starts with, rather than at the count an
-  // earlier configuration or dispatch left.
+  // On AIE4 an uninitialized lock starts at zero, as after the reset the
+  // configuration starts with, not at what an earlier dispatch left.
   ctl.zeroUninitializedLocks = isa<AIE4TargetModel>(targetModel);
 
   // start collecting transactions
@@ -1142,8 +1141,7 @@ LogicalResult xilinx::AIE::generateAndInsertPartitionResetOps(
     AIE::AIEToConfigurationOutputType outputType, Operation *incoming) {
   const AIETargetModel &targetModel =
       (const AIETargetModel &)device.getTargetModel();
-  // Checked before an AIERTControl is made: it cannot be made for every
-  // target.
+  // Checked first: an AIERTControl cannot be made for every target.
   if (!isa<AIE4TargetModel>(targetModel))
     return device.emitOpError(
         "the partition reset is only written as registers on AIE4; elsewhere "
@@ -1274,9 +1272,7 @@ LogicalResult xilinx::AIE::inlineWriteConfigs(ModuleOp module) {
   return success();
 }
 
-// Whether `device`'s program configures another device: an aiex.configure,
-// an aiex.npu.load_pdi or cert.load_pdi of another device, or an
-// aiex.npu.write_config of another device.
+// Whether `device`'s program configures, loads or writes another device.
 static bool configuresOtherDevices(AIE::DeviceOp device) {
   StringRef self = device.getSymName();
   return device
@@ -1296,11 +1292,8 @@ static bool configuresOtherDevices(AIE::DeviceOp device) {
       .wasInterrupted();
 }
 
-// Whether `device` configures nothing beyond its stream switch routing: its
-// body holds only tiles, routing, shim DMA allocations (names the runtime
-// sequences use), runtime sequences, data globals and AIEX ops (cert code),
-// none of which configures anything else. Any other op, such as a core,
-// buffer, lock or DMA, counts as configuration of its own.
+// Whether `device` configures nothing beyond its stream switch routing. Any
+// op not listed (a core, buffer, lock, DMA, ...) is configuration of its own.
 static bool configuresOnlyRouting(AIE::DeviceOp device) {
   return llvm::all_of(
       device.getBody()->without_terminator(), [](Operation &op) {
@@ -1349,13 +1342,9 @@ convertAIEToConfiguration(AIE::DeviceOp device, StringRef clElfDir,
     builder.setInsertionPoint(configureOps.front());
   }
 
-  // An AIE4 device whose program configures other devices (a dispatcher) and
-  // that configures nothing beyond its own routing gets no configuration: the
-  // devices it configures set up their own routes, after a reset of the
-  // partition that clears any other. Its configuration would otherwise have to
-  // be loaded too, alternating with theirs, so that none of the loads could
-  // be skipped on a repeated dispatch. Otherwise, convert the parsed ops to
-  // MLIR.
+  // A pure dispatcher gets no configuration: otherwise it would have to be
+  // loaded too, alternating with its targets', so no load is skipped on a
+  // repeated dispatch.
   AIEX::BlockwriteData blockwriteData(device, "config_blockwrite_data_");
   if (!isPureDispatcher(device) &&
       failed(generateAndInsertConfigOps(builder, device, blockwriteData,

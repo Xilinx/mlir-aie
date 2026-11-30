@@ -193,8 +193,6 @@ mlir::LogicalResult AIEX::verifyStridesWraps(
   uint32_t wrap_bits = targetModel.getDmaBdWrapBits(tileCol, tileRow);
   uint32_t step_bits = targetModel.getDmaBdStepBits(tileCol, tileRow);
 
-  // [d0, d1, d2, iteration], or [d0, d1, d2, d3, iteration] where the BD has a
-  // fourth addressing dimension.
   int n = inputSizes.size();
   assert((n == 4 || n == 5) && inputStrides.size() == (size_t)n &&
          hardwareSizes.size() == (size_t)n &&
@@ -1158,7 +1156,6 @@ LogicalResult AIEX::NpuWriteBdOp::verify() {
   if (getBufferLength() > maxLen)
     return emitOpError() << "Buffer length exceeds the [0:" << maxLen
                          << "] range.";
-  // A fourth addressing dimension programs the d2 wrap and the d3 step.
   bool hasD3 = getD3Size() || getD3Stride();
   if (hasD3) {
     const AIE::DmaBdLayout *d3Layout =
@@ -2433,7 +2430,6 @@ LogicalResult AIEX::NpuControlPacketOp::verify() {
            << *words << " exceeds the maximum of " << getMaxDataWords()
            << " 32-bit words";
 
-  // A control word that addresses 32-bit words cannot name a byte within one.
   AIE::ControlPacketLayout layout =
       AIE::getTargetModel(*this).getControlPacketLayout();
   uint32_t granule = layout.addressGranuleBytes;
@@ -2850,8 +2846,6 @@ static Operation *findConfigOpBefore(Operation *op,
   return visit(op) ? op : nullptr;
 }
 
-// On AIE4 loading a PDI does not reset the array: a write_config follows a
-// write_reset instead.
 static bool inAie4Device(Operation *op) {
   auto device = op->getParentOfType<AIE::DeviceOp>();
   return device && isa<AIE::AIE4TargetModel>(device.getTargetModel());

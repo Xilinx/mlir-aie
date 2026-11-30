@@ -5,11 +5,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-// AIE4 memtile and shim BDs have no packet type field: the runtime sequence
-// writes the packet type into the Packet_Type field of the MM2S channel's
-// control register (a masked write just before the task's queue push), and the
-// BDs carry 0. Register addresses and masks are those aie-codegen's
-// XAie_DmaChannelWritePktType writes.
+// AIE4 memtile and shim BDs have no packet type field: the packet type is a
+// masked write of the MM2S channel's Packet_Type field just before the task's
+// queue push, matching aie-codegen's XAie_DmaChannelWritePktType.
 
 // RUN: aie-opt --split-input-file --verify-diagnostics --aie-dma-tasks-to-npu %s | FileCheck %s
 

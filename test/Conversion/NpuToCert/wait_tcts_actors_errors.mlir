@@ -7,8 +7,8 @@
 
 // RUN: not aie-opt --aie-npu-to-cert -split-input-file %s 2>&1 | FileCheck %s
 
-// An aiex.npu.sync on a channel the target model gives no TCT actor is an
-// error rather than a wait on some other channel's actor.
+// An aiex.npu.sync on a channel with no TCT actor in the target model is an
+// error.
 
 // AIE4 memtiles number S2MM channels 0-7 only.
 // CHECK: error: invalid DMA channel 8 for S2MM direction in NpuSyncToCertWaitTCTS conversion

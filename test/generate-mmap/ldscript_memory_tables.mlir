@@ -5,8 +5,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-// Peano emits memory tables (.tctmemstrtab, .tctmemtabl, .tctmemtab) into core
-// objects. The core ld script gives each an output section, since the link runs
+// The core ld script names Peano's memory table sections, since the link runs
 // with --orphan-handling=error.
 
 // RUN: aie-translate --aie-generate-ldscript --tilecol=0 --tilerow=2 %s | FileCheck %s

@@ -10,10 +10,8 @@
 // RUN: FileCheck %s --check-prefix=FLOW < aie4_physical_wire_roundtrip/lifted.mlir
 // RUN: aie-opt --split-input-file --aie-create-pathfinder-flows --aie-find-flows aie4_physical_wire_roundtrip/lifted.mlir | FileCheck %s --check-prefix=FLOW
 
-// AIE4 data and dedicated trace DMA attach directly to the shim switch.
-// High source channels exceed each tile's receive-channel count and must
-// still be recovered. Both endpoints must survive lifting, with one copy
-// of each wire. Bridge-only recovery is covered by aie4_bridge_wire_roundtrip.
+// AIE4 data and trace DMAs attach directly to the shim switch; DMA source
+// channels above the receive-channel count are still recovered.
 // WIRE-LABEL: aie.device(npu3_1col)
 // WIRE-DAG: %[[SHIM:.*]] = aie.tile(0, 0)
 // WIRE-DAG: %[[MEM:.*]] = aie.tile(0, 1)
@@ -39,10 +37,8 @@ module {
 
 // -----
 
-// Same-tile trace circuits are real endpoint flows. The non-Core/DMA source
-// must not be treated as an orphan fabric entry and dropped during lifting.
-// Explicit connects require a narrow-to-wide bridge independently of routing
-// preferences; the shared RUN lines also reroute and lift the recovered flow.
+// A same-tile trace circuit across the width bridge is a real flow, not an
+// orphan fabric entry to drop.
 // WIRE-LABEL: aie.device(npu3_1col)
 // WIRE: %[[SHIM:.*]] = aie.tile(0, 0)
 // WIRE: %[[SS:.*]] = aie.switchbox(%[[SHIM]])
@@ -65,8 +61,7 @@ module {
 
 // -----
 
-// Force both vertical and horizontal narrow routes. Without physical wires,
-// the lifter mistakes narrow ports for endpoint tiles and loses the true sink.
+// Vertical and horizontal narrow routes lift to their true endpoints.
 // WIRE-LABEL: aie.device(npu3)
 // WIRE-DAG: %[[SHIM0:.*]] = aie.tile(0, 0)
 // WIRE-DAG: %[[SHIM1:.*]] = aie.tile(1, 0)
@@ -113,8 +108,8 @@ module {
 
 // -----
 
-// The control DMA engine has its own endpoint bundle. Its northbound control
-// link lands on a SouthControl input and terminates at the memtile controller.
+// The control DMA's northbound control link lands on SouthControl and ends at
+// the memtile controller.
 // WIRE-LABEL: aie.device(npu3_1col)
 // WIRE-DAG: %[[SHIM:.*]] = aie.tile(0, 0)
 // WIRE-DAG: %[[MEM:.*]] = aie.tile(0, 1)
@@ -143,8 +138,8 @@ module {
 
 // -----
 
-// Recover a packet route across the narrow shim row, preserving its source,
-// destination and ID. Existing fan-in tests cover sharing legality separately.
+// A packet route across the narrow shim row keeps its source, destination
+// and ID.
 // WIRE-LABEL: aie.device(npu3)
 // WIRE-DAG: %[[SHIM0:.*]] = aie.tile(0, 0)
 // WIRE-DAG: %[[SHIM1:.*]] = aie.tile(1, 0)

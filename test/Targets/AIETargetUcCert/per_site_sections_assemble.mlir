@@ -5,11 +5,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-// A -> B -> A. aiebu rejects two LOAD_PDIs of one label in a column, so
-// aie-cert-per-site-sections gives each site its own section, label and file.
-// The two copies of @a are the same file content and keep one PDI id; the
-// result assembles both as plain aie4 control code and as the aie4_config
-// full ELF that aiecc builds.
+// A -> B -> A. aiebu rejects two LOAD_PDIs of one label in a column, so each
+// site gets its own section; @a's copies share one PDI id. The result
+// assembles as aie4 control code and as the aie4_config full ELF.
 
 // REQUIRES: aiebu_aie4
 // RUN: rm -rf per_site_sections_assemble_prj && mkdir -p per_site_sections_assemble_prj

@@ -5,23 +5,17 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// MemTiles and AIE4 shim NOC tiles have a D3 address dimension besides the
-// iteration one, so a five-entry [iteration, d3, d2, d1, d0] descriptor that
-// the hardware takes is lowered as it is by aie-dma-tasks-to-npu.
-// aie-decompose-large-dma-bd must leave such a BD alone: reducing it as if it
-// had only [iteration, d2, d1, d0] drops the unit (or stride-0) iteration
-// entry, slides d3 into the iteration slot and shrinks len to one d3 step, so
-// the pushed task moves only 1/d3_size of the data. A five-entry descriptor is
-// taken as having a d3 when its length covers d3 x d2 x d1 x d0.
+// aie-decompose-large-dma-bd leaves alone a five-entry descriptor that fits a
+// BD with a d3 (MemTiles, AIE4 shim NOC tiles): reducing it would slide d3 into
+// the iteration slot. Five entries have a d3 when len covers d3 x d2 x d1 x d0.
 //
 // RUN: aie-opt --pass-pipeline='any(aie.device(aie-decompose-large-dma-bd))' \
 // RUN:   --split-input-file %s | FileCheck %s
 // RUN: aie-opt --pass-pipeline='any(aie.device(aie-substitute-shim-dma-allocations,canonicalize,aie-normalize-dma-bd-dims,aie-decompose-large-dma-bd,aie-split-long-repeats,aie-assign-runtime-sequence-bd-ids,aie-dma-tasks-to-npu))' \
 // RUN:   --split-input-file %s | FileCheck %s --check-prefix=LOWERED
 //
-// No "iteration dimension ... pushed with repeat_count 0" warning: d3 is not
-// mistaken for an iteration dimension. Only a real iteration entry of size 2
-// pushed once warns, as a four-entry one does.
+// d3 is not mistaken for an iteration dimension: only a real size-2 iteration
+// entry pushed once warns.
 // RUN: aie-opt --pass-pipeline='any(aie.device(aie-substitute-shim-dma-allocations,canonicalize,aie-normalize-dma-bd-dims,aie-decompose-large-dma-bd,aie-split-long-repeats,aie-assign-runtime-sequence-bd-ids,aie-dma-tasks-to-npu))' \
 // RUN:   --split-input-file --verify-diagnostics %s -o /dev/null
 

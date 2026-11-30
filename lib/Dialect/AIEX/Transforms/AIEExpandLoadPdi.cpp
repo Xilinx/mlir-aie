@@ -169,10 +169,8 @@ static void setInsertionPointToSegmentEnd(OpBuilder &builder,
     builder.setInsertionPointToEnd(loadPdiOp->getBlock());
 }
 
-// A reset the pass placed: an aiex.npu.write_reset, which stays on AIE4 (where
-// loading a PDI does not reset the array) and is otherwise lowered to the load
-// of the empty device `parity` of `device`'s type, with the attributes of the
-// load it replaced (see lowerResets).
+// A placed aiex.npu.write_reset, kept on AIE4 and otherwise lowered to the load
+// of empty device `parity` with the replaced load's attributes.
 struct PlacedReset {
   NpuWriteResetOp op;
   AIE::AIEDevice device;
@@ -188,8 +186,7 @@ static void placeReset(OpBuilder &builder, Location loc, AIE::AIEDevice device,
                     size, address});
 }
 
-// Lowers each reset in `resets` for a device other than AIE4 to the empty
-// device load that resets the array there.
+// Off AIE4, lowers each reset to the load of an empty device.
 static void lowerResets(ModuleOp moduleOp, ArrayRef<PlacedReset> resets) {
   for (PlacedReset reset : resets) {
     if (isa<AIE::AIE4TargetModel>(AIE::getTargetModel(reset.device)))
@@ -347,8 +344,6 @@ verifyExpansion(ModuleOp module, ArrayRef<NpuLoadPdiOp> loadPdiOps,
         return existing->emitOpError()
                << "is named '" << initEntrySequenceName
                << "', which aie-expand-load-pdi reserves under init-entry";
-  // On AIE4, restoring a preempted command replays the section the uC loaded
-  // last, not the configuration written in line after it.
   for (NpuLoadPdiOp loadPdiOp : loadPdiOps) {
     if (expandMode(loadPdiOp) == AIEX::ExpandMode::none)
       continue;

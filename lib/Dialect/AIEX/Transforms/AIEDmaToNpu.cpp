@@ -865,11 +865,8 @@ public:
 
     std::optional<AIE::DMAChannelDir> dir = op.getDirection();
     AIE::DMAChannelDir direction = dir.value_or(AIE::DMAChannelDir::MM2S);
-    // A ControlMM2S or TraceS2MM BD has a layout of its own, without most data
-    // BD fields, and is written whole here in that layout. A writebd this pass
-    // creates from a dma_memcpy_nd is never verified on its own
-    // (DmaToNpuPattern checks the layout's limits instead), so check a given
-    // one here rather than drop the fields the layout lacks.
+    // A ControlMM2S/TraceS2MM BD is written whole in its own layout. Nothing
+    // else verifies a given one, so do so here rather than drop missing fields.
     if (AIE::getDMAChannelBundle(direction) != AIE::WireBundle::DMA) {
       if (failed(op.verify()))
         return failure();

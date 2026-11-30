@@ -338,18 +338,13 @@ static LogicalResult checkUcDmaWaitHandles(AIE::DeviceOp device) {
   return result;
 }
 
-// On AIE4, restoring a preempted command brings memtile data memory back from
-// DDR and then replays the section the uC loaded last with cert.load_pdi. The
-// preemption rules below follow from that and are checked only there.
+// On AIE4, restoring a preempted command restores memtile data memory and then
+// replays the section the uC loaded last.
 static bool restoreReplaysLastLoad(const AIE::AIETargetModel &tm) {
   return tm.getTargetArch() == AIE::AIEArch::AIE4;
 }
 
-// The replay needs a load to replay: a cert.preempt with no earlier
-// cert.load_pdi on its uC would replay an unset or stale page. A configure job
-// is not a load. Program order per uC: device-level control code is uC 0, each
-// cert.attach_to_group(k) is uC k; section bodies run where they are loaded and
-// are not part of it.
+// Section bodies run where they are loaded, so they are not entered.
 static LogicalResult checkPreemptAfterLoad(AIE::DeviceOp device) {
   std::set<int> loaded;
   LogicalResult result = success();
@@ -373,13 +368,9 @@ static LogicalResult checkPreemptAfterLoad(AIE::DeviceOp device) {
   return result;
 }
 
-// The replay runs after memtile data is restored, so a loaded section that
-// writes memtile data memory (a buffer initializer, say) would overwrite the
-// restored data. In a device with a cert.preempt, check every section a
-// cert.load_pdi names: its cert.write32, cert.maskwrite32 and cert.write32_d
-// ops, and the BDs of the uC-DMA chains it pushes. A cert.write32_d whose
-// address is a register is rejected too, since that address is only known at
-// run time.
+// A loaded section that writes memtile data memory would overwrite the data
+// restored before the replay. Register-addressed cert.write32_d is rejected
+// since its address is unknown until run time.
 static LogicalResult checkNoMemtileDataInLoadedSections(AIE::DeviceOp device) {
   if (!device.walk([](AIEX::CertPreemptOp) { return WalkResult::interrupt(); })
            .wasInterrupted())

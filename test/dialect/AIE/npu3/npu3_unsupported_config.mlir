@@ -5,14 +5,12 @@
 //
 //===----------------------------------------------------------------------===//
 
-// The aie-codegen configuration of an AIE4 array covers locks, buffer initial
-// values, stream switches, DMA buffer descriptors and channels, and cores.
-// What it does not cover yet is refused rather than dropped.
+// AIE4 configuration that aie-codegen does not cover yet is refused rather
+// than dropped.
 
 // RUN: aie-opt --split-input-file --verify-diagnostics --convert-aie-to-transaction %s
 
-// aie-codegen writes a buffer initial value at the buffer's offset from the
-// tile base, but an AIE4 memtile's data memory starts 1 MiB into its window.
+// An AIE4 memtile's data memory starts 1 MiB into its window.
 aie.device(npu3) {
   %mem = aie.tile(0, 1)
   %core = aie.tile(0, 2)

@@ -104,7 +104,6 @@ aie.device(npu3) {
     aie.connect<DMA : 0, North : 0>
   }
 
-  // Shim: MM2S 0 from the lower BD bank, MM2S 2 from the upper one, S2MM 0.
   aie.shim_dma(%shim) {
     %0 = aie.dma_start(MM2S, 0, ^bd0, ^dma1)
   ^dma1:
@@ -127,8 +126,6 @@ aie.device(npu3) {
     aie.end
   }
 
-  // Memtile (1,1): MM2S 0 reads the west memtile's buffer and acquires its
-  // lock; S2MM 5 writes its own buffer. Both use BD 2 of their own pools.
   aie.memtile_dma(%mem1) {
     %0 = aie.dma_start(MM2S, 0, ^bd0, ^dma1)
   ^dma1:
@@ -149,7 +146,6 @@ aie.device(npu3) {
     aie.end
   }
 
-  // Core tile DMA: S2MM 1 into the tile's own memory.
   aie.mem(%core) {
     %0 = aie.dma_start(S2MM, 1, ^bd0, ^end)
   ^bd0:

@@ -6,11 +6,8 @@
 //===----------------------------------------------------------------------===//
 
 // aie-cert-assign-pdi-ids diagnostics. test-id-bits=2 leaves only ids 1 and 2
-// (0 and 3 are reserved), so three different sections loaded on one uC must
-// collide. Two sections loaded on the same uC may share a PDI id only if they
-// have the same content, or the firmware skips one when it follows the other.
-// The firmware caches the last id per uC, so sections loaded on different uCs
-// never collide.
+// (0 and 3 are reserved), forcing collisions. Differing sections loaded on one
+// uC may not share an id; the firmware caches the last id per uC.
 
 // RUN: aie-opt --split-input-file --verify-diagnostics --pass-pipeline="builtin.module(aie.device(aie-cert-assign-pdi-ids{test-id-bits=2}))" %s
 
@@ -62,10 +59,8 @@ aie.device(npu3) {
 
 // -----
 
-// Only sections some cert.load_pdi names need distinct ids. Save/restore
-// sections reachable only through cert.preempt carry no id the firmware
-// compares, so the same four sections that would collide as loaded PDIs are
-// fine here: just @pre gets an id.
+// Sections reachable only through cert.preempt need no distinct ids: only
+// @pre gets one.
 aie.device(npu3) {
   aiex.cert.section @sv1 {
     aiex.cert.page { aiex.cert.job(1) { aiex.cert.write32(4096, 1) } }
@@ -92,8 +87,6 @@ aie.device(npu3) {
 
 // -----
 
-// A section's id covers the sections it loads, so a section that loads itself
-// has none.
 aie.device(npu3) {
   // expected-error @+1 {{cert.section @self references itself}}
   aiex.cert.section @self {
@@ -118,8 +111,7 @@ aie.device(npu3) {
 
 // -----
 
-// Three sections that all fold to id 1, each loaded on its own uC: no two of
-// them share an id on one uC.
+// Three sections that fold to id 1, each on its own uC: no collision.
 aie.device(npu3) {
   aiex.cert.section @s1 {
     aiex.cert.page { aiex.cert.job(1) { aiex.cert.write32(4096, 1) } }
@@ -141,9 +133,7 @@ aie.device(npu3) {
 
 // -----
 
-// A section loaded from inside another section is loaded on that section's
-// uCs: @outer is loaded on uC 1 and loads @s1 and @s2, so all three are on
-// uC 1 and two of them collide there.
+// A nested load runs on its section's uCs: @s1 and @s2 collide on uC 1.
 aie.device(npu3) {
   // expected-note @+1 {{@s1 defined here}}
   aiex.cert.section @s1 {
@@ -164,9 +154,7 @@ aie.device(npu3) {
 
 // -----
 
-// Sections with the same content share an id on one uC without error,
-// whatever they are labelled: the firmware may skip reloading one after the
-// other, and that is harmless.
+// Sections with the same content may share an id on one uC.
 aie.device(npu3) {
   aiex.cert.section @site0 {
     aiex.cert.page { aiex.cert.job(1) { aiex.cert.write32(4096, 1) } }
@@ -180,9 +168,7 @@ aie.device(npu3) {
 
 // -----
 
-// Placement not yet lowered to cert.attach_to_group: a page's `placement`
-// names its uC. The three sections fold to id 1, but each is loaded on its own
-// uC.
+// Unlowered cert.page placement names the uC: no collision across uCs.
 aie.device(npu3) {
   aiex.cert.section @s1 {
     aiex.cert.page { aiex.cert.job(1) { aiex.cert.write32(4096, 1) } }

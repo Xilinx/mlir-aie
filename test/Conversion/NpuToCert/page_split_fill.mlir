@@ -5,10 +5,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-// cert-legalize-pages cuts an oversized page about in half by default. With
-// fill-pages it cuts where the earlier page is as full as fits, so the page
-// becomes as few pages as possible. The policy is the option's alone: both
-// targets below behave the same way.
+// cert-legalize-pages cuts an oversized page about in half by default, or with
+// fill-pages as full as fits; the policy is target independent.
 
 // RUN: aie-opt -cert-legalize-pages --split-input-file %s | FileCheck %s --check-prefix=HALF
 // RUN: aie-opt -cert-legalize-pages="fill-pages=true" --split-input-file %s | FileCheck %s --check-prefix=FILL
@@ -90,10 +88,10 @@ aie.device(npu3) {
 
 // -----
 
-// One job of six such ops is cut inside the job; a cut continues job 1 as the
-// next job id on the next page. Halving cuts it into three pieces of two
-// ops; filling into two pieces of three. Afterwards the consecutive pushes on
-// each page merge into one chain, named after the last of them.
+// One job of six such ops is cut inside the job, continuing as the next job id
+// on the next page: three pieces of two when halving, two of three when
+// filling. Consecutive pushes on a page merge into one chain named after the
+// last.
 
 // HALF-LABEL: aie.device(xcve3858)
 // HALF: aiex.cert.page
@@ -159,11 +157,9 @@ aie.device(xcve3858) {
 
 // -----
 
-// Filling counts what the earlier page will hold, END_JOB included. Cutting
-// before @f3 would leave a page of @f1 and @f2 that is itself at the split
-// threshold, to be cut again into three pages. So @f1 goes alone, and @f2 and
-// @f3 share the next page (their pushes merge into one chain named @f3).
-// Halving cuts there too.
+// Filling counts END_JOB: @f1+@f2 would itself reach the split threshold, so
+// @f1 goes alone and @f2, @f3 share the next page (merged chain @f3), as when
+// halving.
 
 // HALF-LABEL: aie.device(npu3)
 // HALF: aiex.cert.page

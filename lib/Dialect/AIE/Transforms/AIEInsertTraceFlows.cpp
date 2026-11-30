@@ -107,9 +107,8 @@ struct AIEInsertTraceFlowsPass
     if (traces.empty())
       return;
 
-    // Trace data leaves the array through a shim DMA: the dedicated trace
-    // DMA (TraceS2MM) where the shims have one, else one of the two data S2MM
-    // channels.
+    // Trace data leaves through the shim trace DMA (TraceS2MM) where the shims
+    // have one, else one of the two data S2MM channels.
     traceDir = DMAChannelDir::S2MM;
     numTraceChannels = 2;
     for (int col = 0; col < targetModel.columns(); ++col) {
@@ -582,8 +581,6 @@ struct AIEInsertTraceFlowsPass
     // If channels are occupied, adjust: use free channel, redirect lateral,
     // or error.
     auto usedChannels = scanUsedS2MMChannels(device);
-    // A shim's trace channels: its TraceS2MM channels where it has the trace
-    // DMA, else its S2MM channels.
     auto traceChannels = [&](int col) {
       return static_cast<int>(targetModel.getNumDMAChannels(col, 0, traceDir));
     };
@@ -891,9 +888,8 @@ struct AIEInsertTraceFlowsPass
         // Convert buffer size (bytes) to 32-bit words for buffer_length
         int bufferLengthWords = bufferSizeBytes / 4;
 
-        // 4c. Write buffer descriptor. The trace DMA's BDs are in its
-        // channel's private pool, so they name the channel; they have no
-        // packet-enable bit, the trace DMA always receives packets.
+        // 4c. Write buffer descriptor. Trace DMA BDs are in a per-channel pool,
+        // so they name the channel, and have no packet-enable bit.
         bool dedicated = traceDir == DMAChannelDir::TraceS2MM;
         xilinx::AIEX::NpuWriteBdOp::create(
             builder, runtimeSeq.getLoc(),
@@ -1137,15 +1133,13 @@ struct AIEInsertTraceFlowsPass
   }
 
 private:
-  // The shim DMA that drains the trace streams, set by runOnOperation():
-  // TraceS2MM where the shims have it, else S2MM.
+  // The shim DMA that drains the trace streams.
   DMAChannelDir traceDir = DMAChannelDir::S2MM;
   int numTraceChannels = 2;
   // A shim NOC column with the trace DMA, for its (per tile type) BD pool.
   int refShimCol = 0;
 
-  /// Return the register name prefix of `channel` of the shim DMA engine in
-  /// `dir`.
+  /// Register name prefix of shim DMA `channel` in `dir`.
   static std::string getDmaRegisterPrefix(DMAChannelDir dir, int channel) {
     if (dir == DMAChannelDir::TraceS2MM)
       return "DMA_Trace_S2MM";
@@ -1153,10 +1147,8 @@ private:
            std::to_string(channel);
   }
 
-  /// Resolve broadcast channel `channel` to the event the tile sees when it
-  /// fires. A shim names it BROADCAST_A_<n> on AIE1/AIE2 and BROADCAST_<n> on
-  /// AIE4; other tiles name it BROADCAST_<n>. On failure `eventName` is the
-  /// AIE1/AIE2 name.
+  /// Event the tile sees when broadcast `channel` fires. A shim names it
+  /// BROADCAST_A_<n> except on AIE4; on failure `eventName` is that name.
   static std::optional<uint32_t> lookupBroadcastEvent(const AIETargetModel &tm,
                                                       TileOp tile, bool isMem,
                                                       int channel,
@@ -1303,8 +1295,7 @@ private:
       }
     });
 
-    // Object FIFOs and routes use the data S2MM channels, never the trace
-    // DMA.
+    // Object FIFOs and routes use the data S2MM channels, never the trace DMA.
     if (traceDir != DMAChannelDir::S2MM)
       return used;
 

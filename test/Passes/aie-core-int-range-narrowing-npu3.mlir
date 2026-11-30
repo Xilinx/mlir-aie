@@ -5,10 +5,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-// AIE4 cores get the same loop narrowing as earlier cores: a loop whose
-// bounds fit in i32 gets an i32 induction variable, inside an INT64_MAX
-// "forever" loop too, and a loop whose final increment would pass INT32_MAX
-// keeps `index`.
+// AIE4 cores get the same loop narrowing as earlier cores, including inside an
+// INT64_MAX "forever" loop; a loop that would increment past INT32_MAX keeps
+// `index`.
 
 // RUN: aie-opt --aie-core-int-range-narrowing %s | FileCheck %s
 

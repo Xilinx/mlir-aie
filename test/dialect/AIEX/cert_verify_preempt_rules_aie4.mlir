@@ -99,10 +99,8 @@ aie.device(npu3) {
 
 // -----
 
-// A cert.write32_d with an immediate address is checked like cert.write32.
-// One with address_is_reg takes its address from a register at run time
-// (here read from memtile (0, 1)'s register space, but it could be anything),
-// so it cannot be shown to miss memtile data memory and is rejected.
+// A cert.write32_d with an immediate address is checked like cert.write32;
+// one with address_is_reg cannot be shown to miss memtile data, so is rejected.
 aie.device(npu3) {
   aiex.cert.job(1) {
     aiex.cert.load_pdi(7, @cfg)

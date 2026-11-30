@@ -105,25 +105,21 @@ struct DmaBdLayout {
   }
 };
 
-/// The fields of a control packet's control word, the word after the packet's
-/// stream header. The control word is a single word, so every field's `word`
-/// is 0.
+/// The fields of a control packet's control word (the word after the stream
+/// header); every field's `word` is 0.
 struct ControlPacketLayout {
-  /// The target address, in units of addressGranuleBytes: the address within
-  /// the tile's window where tileRelativeAddress is set, else the low bits of
-  /// the absolute address.
+  /// In units of addressGranuleBytes; tile-relative if tileRelativeAddress,
+  /// else the low bits of the absolute address.
   DmaBdField address;
   uint32_t addressGranuleBytes = 1;
   bool tileRelativeAddress = false;
   /// The payload length in 32-bit words, less one.
   DmaBdField beats;
   DmaBdField opcode;
-  /// The stream ID of the response packet. It is the top field of the word
-  /// on AIE4; on AIE2 a wider value is not masked to it, but spills into the
-  /// bits above, as it always has.
+  /// The response packet's stream ID. On AIE2 a wider value is not masked but
+  /// spills into the bits above.
   DmaBdField streamId;
-  /// Bit 31 of the stream header and of the control word is an odd parity bit
-  /// over the other 31.
+  /// Bit 31 of the stream header and control word is odd parity over the rest.
   bool oddParity = false;
 
   uint32_t getMaxPayloadWords() const { return beats.mask() + 1; }
@@ -179,9 +175,8 @@ public:
     SupportsOutOfOrderDMA = 1U << 5,
     // Device tiles can be configured by control packets.
     SupportsControlPackets = 1U << 6,
-    // A buffer descriptor enables its lock acquire with a bit of its own and
-    // releases nothing at a release value of 0, so it may acquire a lock
-    // without releasing one, or release one without acquiring one.
+    // A BD may acquire a lock without releasing one, or vice versa: acquire
+    // has its own enable bit and a release value of 0 releases nothing.
     SupportsOneSidedBdLocks = 1U << 7,
   };
 
@@ -672,8 +667,7 @@ public:
     return getDmaBdStepBias(getTileType(col, row));
   }
 
-  /// True if the tile's data BDs have a fourth addressing dimension (a d3
-  /// step, with d2 wrapping).
+  /// True if the tile's data BDs have a d3 step (with d2 wrapping).
   bool hasBdD3AddressDim(int col, int row) const {
     const DmaBdLayout *layout = getDmaBdLayout(col, row);
     return layout && layout->d3Stride.exists();
@@ -734,11 +728,8 @@ public:
     return getDmaControlAddress(col, row, channel, direction) + 0x4;
   }
 
-  /// Return the actor id that DMA channel `channel` in direction `dir` of the
-  /// tile at (`col`, `row`) carries in the task-completion tokens (TCTs) it
-  /// sends to a controller, which a cert.wait_tcts names. Return nullopt if
-  /// the channel sends no TCTs a controller can wait on, or this target does
-  /// not number it.
+  /// The actor id the channel carries in its task-completion tokens, as named
+  /// by cert.wait_tcts; nullopt if it sends none a controller can wait on.
   virtual std::optional<uint32_t> getDmaTctActorId(int col, int row,
                                                    AIE::DMAChannelDir dir,
                                                    uint32_t channel) const;
@@ -892,13 +883,10 @@ public:
   // Tuned to 2 to enable upsizing in the NoC; a target may override it.
   virtual uint32_t getDefaultAxCache() const { return 2; }
 
-  /// Return the layout of a control packet's control word. By default it is
-  /// the AIE2 one: a 20-bit byte address, a 2-bit beat count (at most 4 words
-  /// of payload), and odd parity.
+  /// The control packet control-word layout; the default is AIE2's.
   virtual ControlPacketLayout getControlPacketLayout() const;
 
-  /// Return the most 32-bit words one control packet can carry, as payload or
-  /// as a read length.
+  /// Max 32-bit words per control packet, as payload or read length.
   uint32_t getCtrlPktMaxPayloadWords() const {
     return getControlPacketLayout().getMaxPayloadWords();
   }
@@ -920,11 +908,8 @@ public:
 
   bool isOrdinaryWriteAddress(TileID tile, uint32_t offset) const;
 
-  /// The registers that configure `tile`'s stream switches, sorted by offset:
-  /// every `Stream_Switch_*` register (port configuration, packet slots,
-  /// deterministic merge; on AIE4 both the data switch and the 32-bit switch),
-  /// excluding parity and event port selection. Empty if the target has no
-  /// register database.
+  /// The `Stream_Switch_*` registers of `tile`, sorted by offset, excluding
+  /// parity and event port selection. Empty without a register database.
   std::vector<const RegisterInfo *> getStreamSwitchRegisters(TileID tile) const;
 
   /// Lookup event number by name and tile.
@@ -1697,9 +1682,8 @@ public:
   uint32_t getDmaBdAddressOffset(int col, int row) const override;
   uint32_t getDmaControlAddress(int col, int row, int channel,
                                 AIE::DMAChannelDir direction) const override;
-  /// Memtile S2MM channels 0-7 are actors 0-7. The shim ControlMM2S channels
-  /// 0 and 1 are actors 16 and 17, and its TraceS2MM channel is actor 1.
-  /// Other channels number as on earlier targets.
+  /// Memtile S2MM 0-7 are actors 0-7; shim ControlMM2S 0/1 are 16/17 and
+  /// TraceS2MM is 1. Others number as on earlier targets.
   std::optional<uint32_t> getDmaTctActorId(int col, int row,
                                            AIE::DMAChannelDir dir,
                                            uint32_t channel) const override;
@@ -1741,8 +1725,7 @@ public:
   /// AxCACHE 0 is the hardware-proven value on AIE4.
   uint32_t getDefaultAxCache() const override { return 0; }
 
-  /// The AIE4 control word addresses a 32-bit word of the tile's window in 21
-  /// bits, carries up to 16 words, and has no parity.
+  /// 21-bit tile-relative word address, up to 16 words, no parity.
   ControlPacketLayout getControlPacketLayout() const override;
 
   /// A memtile spans five address rows (registers, then 4 MiB of data), so

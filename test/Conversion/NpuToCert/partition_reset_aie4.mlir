@@ -7,11 +7,9 @@
 
 // RUN: aie-opt -aie-npu-to-cert -split-input-file %s | FileCheck %s
 
-// On AIE4 loading a PDI does not reset the array, so the configuration
-// convert-aie-to-transaction generated (the tagged sequence) starts with the
-// reset of the partition: core (0, 5) of npu3_1col is held in reset
-// (Core_Control 0x9a3000, Reset bit 0x2) and read back before the
-// configuration's own write. 0x11111111 = 286331153.
+// On AIE4 generated configuration starts with the partition reset: core (0, 5)
+// is held in reset (Core_Control 0x9a3000, Reset bit 0x2) and read back.
+// 0x11111111 = 286331153.
 
 // CHECK-LABEL: aie.device(npu3_1col)
 // CHECK: aiex.cert.maskpoll32(10104832, 3, 2)
@@ -28,8 +26,7 @@ module {
 
 // -----
 
-// Hand-written configuration, which only its name makes the configuration, is
-// left as written.
+// Hand-written configuration (named `configure`, untagged) is left as written.
 
 // CHECK-LABEL: aie.device(npu3_1col)
 // CHECK-NOT: maskpoll
@@ -47,8 +44,7 @@ module {
 
 // -----
 
-// A pure dispatcher's configuration stays empty: the device it loads resets
-// the partition.
+// A pure dispatcher's configuration stays empty.
 
 // CHECK-LABEL: aie.device(npu3_1col)
 // CHECK-NOT: maskpoll

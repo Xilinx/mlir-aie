@@ -5,11 +5,9 @@
 // RUN: not aie-opt --aie-create-pathfinder-flows="circuit-switch-hops=false" %s 2>&1 | FileCheck %s --check-prefix=NOHOPS
 // RUN: aie-opt --aie-create-pathfinder-flows --aie-find-flows %s | FileCheck %s --check-prefix=FLOW
 
-// Every shim amsel is reserved. The direct AIE4 DMA input can still drive
-// an exclusive northbound circuit hop: the packet is selected and its header
-// dropped at the memtile. Legacy shim-mux assumptions must neither reject the
-// source during the upfront arbiter check nor disable circuit-hop extraction.
-// Disabling that optimization must still reject the exhausted shim.
+// Every shim amsel is reserved, but the AIE4 shim DMA input (no shim mux) can
+// still drive an exclusive northbound circuit hop; without circuit hops the
+// exhausted shim is rejected.
 
 // CHECK-LABEL: aie.switchbox(%shim_noc_tile_0_0)
 // CHECK: aie.connect<DMA : 0, North : [[CHANNEL:[0-9]+]]>

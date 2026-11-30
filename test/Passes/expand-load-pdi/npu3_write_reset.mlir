@@ -5,11 +5,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-// On AIE4 loading a PDI does not reset the array, so the load of an empty
-// device ahead of each configuration would reset nothing. Each load becomes an
-// aiex.npu.write_reset and its write_config: no @empty_N device, and no
-// trailing reset (a written reset is never skipped). Control packets cannot
-// carry the reset, so the expansion to control packets is still refused.
+// On AIE4 each expanded load becomes an aiex.npu.write_reset and its
+// write_config: no @empty_N device and no trailing reset (a written reset is
+// never skipped). Expansion to control packets is still refused.
 
 // RUN: aie-opt --split-input-file --verify-diagnostics --aie-expand-load-pdi %s | FileCheck %s
 // RUN: aie-opt --split-input-file --aie-expand-load-pdi="teardown=true init-entry=true" %s | FileCheck %s --check-prefix=INIT

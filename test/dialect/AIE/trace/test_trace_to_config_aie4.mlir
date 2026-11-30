@@ -8,11 +8,9 @@
 // RUN: aie-opt %s -aie-trace-to-config | FileCheck %s
 // RUN: aie-opt %s -aie-trace-to-config -aie-trace-pack-reg-writes -aie-inline-trace-config | FileCheck %s --check-prefix=PIPE
 
-// An AIE4 compute tile has two trace units, both in its core module: Trace0
-// for core events and Trace1 for memory and DMA events. Their events, timer
-// and combo/edge registers are the core module's. A memtile and a shim have
-// one trace unit each, Trace_A. Broadcast channel n is BROADCAST_n on every
-// AIE4 tile, the shim included.
+// AIE4 trace registers: a compute tile's Trace0 (core) and Trace1 (memory)
+// units and combo/edge registers in its core module, Trace_A on memtile and
+// shim, and BROADCAST_n on every tile.
 
 // CHECK-LABEL: aie.trace.config @core_trace_config
 // CHECK-DAG: aie.trace.reg register = "Combo_Event_Inputs_A_D" field = "eventA" value = "INSTR_EVENT_0"
@@ -50,8 +48,7 @@
 // CHECK-DAG: aie.trace.reg register = "Trace_A_Control0" field = "Trace_Stop_Event" value = 236
 // CHECK-DAG: aie.trace.reg register = "Trace_A_Event0" field = "Trace_Event0" value = "USER_EVENT_0"
 
-// The packed registers, with the values aie-codegen writes for the same
-// configuration (XAIE_DEV_GEN_AIE4).
+// Packed values match aie-codegen's (XAIE_DEV_GEN_AIE4).
 // PIPE-LABEL: aie.runtime_sequence
 // Combo_Event_Inputs_A_D (0xa0400)
 // PIPE: %[[V0:.*]] = arith.constant 17982 : i32

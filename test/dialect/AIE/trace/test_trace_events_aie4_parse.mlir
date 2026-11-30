@@ -18,7 +18,6 @@ module {
     // CHECK: %[[SHIM:.*]] = aie.tile(0, 0)
     %tile_0_0 = aie.tile(0, 0)
 
-    // Core tile with CoreEventAIE4 enums
     // CHECK: aie.trace @core_trace(%[[CORE]]) {
     aie.trace @core_trace(%tile_0_2) {
       // CHECK: aie.trace.event <CoreEventAIE4::PERF_CNT_0>
@@ -29,7 +28,6 @@ module {
       aie.trace.event<CoreEventAIE4::DMA_S2MM_0_START_TASK>
     }
 
-    // Mem tile with MemTileEventAIE4 enums
     // CHECK: aie.trace @memtile_trace(%[[MEM]]) {
     aie.trace @memtile_trace(%tile_0_1) {
       // CHECK: aie.trace.event <MemTileEventAIE4::BROADCAST_0>
@@ -38,7 +36,6 @@ module {
       aie.trace.event<MemTileEventAIE4::CONFLICT_DM_BANK_0>
     }
 
-    // Shim tile with ShimTileEventAIE4 enums
     // CHECK: aie.trace @shim_trace(%[[SHIM]]) {
     aie.trace @shim_trace(%tile_0_0) {
       // CHECK: aie.trace.event <ShimTileEventAIE4::DMA_S2MM_0_START_TASK>

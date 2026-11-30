@@ -5,10 +5,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-// The npu3 assembly carries `.target aie4`. The assembler accepts it for
-// `-t aie4` and rejects it for another family. For the `aie4_config` full ELF
-// the directive selects the AIE4 layout: OS/ABI 0x4b and ABI version 0x21 in
-// the ELF header (bytes 7 and 8), instead of 0x46 and 3 without it.
+// `.target aie4` is accepted for `-t aie4`, rejected for other families, and
+// makes the aie4_config ELF header carry OS/ABI 0x4b, ABI version 0x21 (bytes
+// 7 and 8) instead of 0x46 and 3.
 
 // REQUIRES: aiebu_aie4
 // RUN: rm -rf cert_target_aie4_assemble_prj && mkdir -p cert_target_aie4_assemble_prj

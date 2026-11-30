@@ -5,17 +5,15 @@
 //
 //===----------------------------------------------------------------------===//
 
-// AIE4 memtile and shim BDs have a fourth addressing dimension (d3). Five
-// entries [iteration, d3, d2, d1, d0], or four alongside the iteration
-// attribute, program it: the BD wraps d2 and steps d3, and buffer_length
-// covers all four dimensions. The BD words equal what aie-codegen writes for
-// the same descriptor.
+// AIE4 memtile and shim BDs with a fourth addressing dimension (d3): the BD
+// wraps d2, steps d3, and buffer_length covers all four dimensions. The words
+// equal what aie-codegen writes for the same descriptor.
 
 // RUN: aie-opt --split-input-file --aie-dma-tasks-to-npu %s | FileCheck %s
 // RUN: aie-opt --split-input-file --aie-dma-tasks-to-npu --aie-dma-to-npu %s | FileCheck %s --check-prefix=WORDS
 
 // Shim S2MM 0: d0 1280, d1 2 x 2560, d2 3 x 3686400, d3 720 x 5120 (words);
-// the iteration entry is 1. buffer_length covers all four dimensions.
+// the iteration entry is 1.
 // CHECK-LABEL: @shim_d3
 // CHECK: aiex.npu.writebd
 // CHECK-SAME: buffer_length = 5529600 : i32

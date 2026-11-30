@@ -7,13 +7,10 @@
 
 // RUN: aie-opt --aie-create-pathfinder-flows %s | FileCheck %s
 
-// IDs 1 and 2 take a local 512 -> 32 -> 512 loopback to DMA:2. ID 3 shares
-// the first bridge crossing but leaves the 32-bit switch on South32 instead.
-// An output must not be treated as the same-named input during reachability:
-// Switch512's output feeds Switch32's input, not Switch512's own input.
-// Otherwise ID 3 is also broadcast back across the bridge, where DMA:2's
-// combined rule (mask 28, value 0) accepts it and corrupts the DMA stream.
-// Reserved wide exits make this detour necessary under the fixed width policy.
+// IDs 1 and 2 take a local 512 -> 32 -> 512 loopback to DMA:2; ID 3 shares the
+// first crossing but leaves on South32. A Switch512 output feeds Switch32, not
+// Switch512's own input; else ID 3 is sent back across the bridge, where DMA:2's
+// rule (mask 28, value 0) accepts it and corrupts the DMA stream.
 
 // CHECK-LABEL: aie.device(npu3_1col)
 // CHECK: aie.switchbox(%shim_noc_tile_0_0) {
@@ -42,9 +39,7 @@ module {
   aie.device(npu3_1col) {
     %mem = aie.tile(0, 1)
     %shim = aie.tile(0, 0)
-    // Reserve every wide exit reachable by DMA:0. The source must cross the
-    // bridge, so the return leg and the Controller32 branch share a narrow
-    // input without relying on a cost override.
+    // Reserve every wide exit reachable by DMA:0, forcing the bridge crossing.
     aie.switchbox(%mem) {
       aie.connect<DMA : 4, North : 0>
       aie.connect<DMA : 1, North : 1>

@@ -5,9 +5,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-// On AIE4, restoring a preempted command replays the section the uC loaded
-// last, not the configuration written in line after it, so a device with a
-// cert.preempt cannot have its loads expanded.
+// On AIE4 a device with a cert.preempt cannot have its loads expanded.
 
 // RUN: aie-opt --aie-expand-load-pdi --verify-diagnostics %s
 

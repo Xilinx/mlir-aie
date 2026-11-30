@@ -7,11 +7,9 @@
 
 // RUN: aie-opt --split-input-file --aie-assign-bd-ids --convert-aie-to-transaction %s | FileCheck %s
 
-// Static (load-time) out-of-order S2MM on AIE4 goes through aie-codegen. The
-// channel's DMA_S2MM_<n>_Ctrl gets Enable_Out_of_Order (bit 3), the task
-// queue gets the packet count with no task-complete token, and the receive
-// BDs are written with Use_Next_BD = 0 (hardware ignores Next_BD in this
-// mode).
+// Static out-of-order S2MM on AIE4: DMA_S2MM_<n>_Ctrl gets Enable_Out_of_Order
+// (bit 3), the queue gets the packet count with no token, and the receive BDs
+// have Use_Next_BD = 0 (hardware ignores Next_BD in this mode).
 
 // Memory tile (0,1) is at 0x100000. Its receive BDs are the channel's private
 // BDs 0 and 1; the last BD word holds Next_BD/Use_Next_BD and is 0.

@@ -539,11 +539,9 @@ def thread_name_metadata(
     trace_events.append(trace_event)
 
 
-# The trace unit registers of an AIE4 device, by tile-relative offset. Each
-# trace unit has its own registers: a compute tile has two, Trace0 for core
-# events and Trace1 for memory and DMA events, a memtile and a shim one each
-# (Trace_A). Event0 holds the event slots 0-3, Event1 the slots 4-7.
-# Offset -> (trace type, tile type, first slot).
+# AIE4 trace event registers: offset -> (trace type, tile type, first slot).
+# A compute tile has Trace0 (core) and Trace1 (memory/DMA); memtile and shim
+# have Trace_A. Event0 holds slots 0-3, Event1 slots 4-7.
 _AIE4_TRACE_EVENT_REGISTERS = {
     0xA00E0: (PacketType.CORE, "core", 0),  # Trace0_Event0
     0xA00E4: (PacketType.CORE, "core", 4),  # Trace0_Event1
@@ -776,8 +774,7 @@ def lookup_event_name_by_type(trace_type, code, events_module):
     else:
         return "Unknown"
 
-    # An AIE4 compute tile numbers its memory and DMA events in the core
-    # module, so its memory-side trace unit reports core events.
+    # AIE4 compute tiles report memory-side trace events as core events.
     if enum_class is None and trace_type == PacketType.MEM:
         enum_class = events_module.CoreEvent
     if enum_class is None:

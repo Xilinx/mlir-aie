@@ -5,10 +5,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-// aiecc lowers and compiles a scalar AIE4 core: the core lowering runs
-// convert-aievec-to-llvm with aie-target=aie4, which leaves a core without
-// AIEVec ops as it is, and Peano compiles and links it for aie4. The locks
-// become llvm.aie4 intrinsics.
+// aiecc lowers and compiles a scalar AIE4 core with Peano; locks become
+// llvm.aie4 intrinsics.
 
 // REQUIRES: peano_aie4
 // RUN: rm -rf aie4_scalar_core && mkdir -p aie4_scalar_core

@@ -37,10 +37,8 @@ using namespace xilinx::AIE;
 
 namespace {
 
-// The DMA channel sending (or, if not `sending`, receiving) at a tile port:
-// a channel uses the port of its number on its direction's bundle (see
-// getDMAChannelBundle), so the data, control and trace DMAs, each with its own
-// channel 0, have distinct ports.
+// The DMA channel sending (or, if not `sending`, receiving) at a tile port;
+// data, control and trace DMAs use distinct bundles (getDMAChannelBundle).
 std::optional<TileDMAChannel> dmaChannelAt(const StreamEndpoint &endpoint,
                                            bool sending) {
   for (DMAChannelDir dir :
@@ -1084,8 +1082,6 @@ std::optional<StreamWaitGraph::Agent>
 StreamWaitGraph::Agent::at(const StreamEndpoint &endpoint, bool sending) {
   if (endpoint.port.bundle == WireBundle::Core)
     return core(endpoint.tile);
-  // A tile's controller sends its task-complete tokens on TileControl, or on
-  // Control32 where the tile has a 32-bit switch.
   if (sending && (endpoint.port.bundle == WireBundle::TileControl ||
                   endpoint.port.bundle == WireBundle::Control32))
     return controller(endpoint.tile);

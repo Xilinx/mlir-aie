@@ -61,12 +61,8 @@ static std::optional<NdDmaPattern> constantPattern(NpuDmaMemcpyNdOp op) {
   return pattern;
 }
 
-// Whether `op`, on a tile whose BDs have a fourth addressing dimension, is a
-// constant descriptor with no padding that one BD holds as it is: five
-// entries [iteration, d3, d2, d1, d0], or four alongside the iteration
-// attribute, whose length covers d3 too and whose sizes and strides fit the
-// BD's fields. NdDmaPattern has no d3 slot, so reducing such a descriptor here
-// would turn d3 into the iteration dimension.
+// Whether one BD with a d3 holds constant, unpadded `op` as it is.
+// NdDmaPattern has no d3 slot, so decomposing would make d3 the iteration.
 static bool fitsWithD3(AIE::DMABDOp op, const AIE::AIETargetModel &tm, int col,
                        int row) {
   std::optional<AIE::BDIterationAttr> iter = op.getIteration();
@@ -643,7 +639,6 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
   int col = tile.getCol();
   int row = tile.getRow();
   const AIE::AIETargetModel &targetModel = AIE::getTargetModel(op);
-  // A BD with a fourth addressing dimension holds such a descriptor whole.
   if (fitsWithD3(op, targetModel, col, row))
     return success();
   FailureOr<TaskBdDecomposition> plan =

@@ -425,10 +425,8 @@ void Pathfinder::initialize(int maxCol, int maxRow,
           sb.at(i, i).available = true;
       };
 
-  // A tile with two stream switches joins them by same-index wires: a
-  // Switch512 output enters the other switch at Switch32, and the reverse.
-  // These are wires, not crossbar connections, though both ends are on one
-  // tile, and crossing one changes the stream's width.
+  // Width bridges: same-index wires from Switch512 outputs to Switch32 inputs
+  // of the other switch on the same tile, and the reverse.
   auto bridgeconnect = [&](int col, int row) {
     TileID tile = {col, row};
     SmallVector<std::pair<Port, Port>> wires;
@@ -2889,10 +2887,9 @@ llvm::Expected<Routing>
 Pathfinder::negotiate(const int maxIterations,
                       std::vector<llvm::hash_code> *trajectory) {
   RouteState st(*this);
-  // A route that must cross a width bridge and back costs two penalties, so
-  // where there are bridges history grows faster, to outweigh such a round
-  // trip once a congested wide link stays overused. A smaller step lets
-  // competing wide routes settle before one takes the narrow detour.
+  // With width bridges, history grows faster so a congested wide link can
+  // outweigh a bridge round trip (two penalties); too large a step stops
+  // competing wide routes settling before one takes the narrow detour.
   const double historyScale =
       llvm::any_of(graph,
                    [](const auto &entry) { return entry.second.changesWidth; })
@@ -2942,8 +2939,6 @@ Pathfinder::negotiate(const int maxIterations,
       auto packets = [](const SwitchboxConnect::Cell &c) {
         return c.packetGroupId >= 0;
       };
-      // A width bridge joins two switches of one tile and crosses no
-      // boundary.
       auto crossesBoundary = [](const SwitchboxConnect &sb) {
         return !sb.isCrossbar && sb.srcCoords != sb.dstCoords;
       };

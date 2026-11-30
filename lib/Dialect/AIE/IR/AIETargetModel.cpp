@@ -67,9 +67,7 @@ const RegisterInfo *AIETargetModel::lookupRegister(llvm::StringRef name,
     return nullptr;
   std::string module = getModuleForTile(*this, tile, isMem);
   const RegisterInfo *reg = db->lookupRegister(name, module);
-  // An AIE4 compute tile has no memory-side trace unit, timer or event
-  // registers of its own: both trace units and the timer are in the core
-  // module (as are the tile's events, see getModuleForTileEvents).
+  // AIE4 compute tiles keep both trace units and the timer in the core module.
   if (!reg && module == "memory" && getTargetArch() == AIEArch::AIE4)
     reg = db->lookupRegister(name, "core");
   return reg;
@@ -166,9 +164,6 @@ AIETargetModel::getFieldMask(const BitFieldInfo &field) const {
   return static_cast<uint32_t>(mask);
 }
 
-// Bits 19-0 the byte address (the low bits of the absolute address), 21-20
-// the beat count, 23-22 the operation, 28-24 the response stream ID, 31 odd
-// parity.
 ControlPacketLayout AIETargetModel::getControlPacketLayout() const {
   ControlPacketLayout l;
   l.address = {0, 0, 20};
@@ -1975,9 +1970,6 @@ uint32_t AIE4TargetModel::getRowFromAddress(uint32_t address) const {
   return addressRow - 4 * memTileRows;
 }
 
-// Bits 20-0 the 32-bit word address, 24-21 the beat count, 26-25 the
-// operation, 31-27 the response stream ID. Control packet parity is
-// defeatured.
 ControlPacketLayout AIE4TargetModel::getControlPacketLayout() const {
   ControlPacketLayout l;
   l.address = {0, 0, 21};

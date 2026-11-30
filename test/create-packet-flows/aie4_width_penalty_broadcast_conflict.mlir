@@ -6,10 +6,8 @@
 // RUN: FileCheck %s --implicit-check-not='aie.masterset(Switch' < aie4_width_penalty_broadcast_conflict/out.mlir
 // RUN: aie-opt --aie-find-flows aie4_width_penalty_broadcast_conflict/out.mlir | FileCheck %s --check-prefix=FLOW
 
-// The old greedy allocator pinned DMA3 and DMA6 to incompatible arbiters and
-// had to reject this multicast to avoid silently dropping a leg. The planner
-// now finds legal wide detours: ID 3 fans out to North/South on one amsel,
-// then reaches both destinations. No additional width crossing is necessary.
+// ID 3 multicasts to DMA3 and DMA6 by fanning out North/South on one amsel,
+// with no further width crossing.
 // CHECK: aie.switchbox(%mem_tile_0_1)
 // CHECK: aie.masterset(DMA : 3,
 // CHECK: aie.masterset(DMA : 6,
@@ -18,7 +16,6 @@
 // CHECK: aie.packet_rules(Switch32 : 0) {
 // CHECK-NEXT: aie.rule(31, 3, %[[FANOUT]])
 
-// Flow lifting must recover both multicast legs and both original unicasts.
 // FLOW: aie.packet_flow(11) {
 // FLOW-NEXT: aie.packet_source<%mem_tile_0_1, North : 1>
 // FLOW-NEXT: aie.packet_dest<%mem_tile_0_1, DMA : 3>

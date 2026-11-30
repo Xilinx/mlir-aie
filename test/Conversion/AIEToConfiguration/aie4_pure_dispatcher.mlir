@@ -7,10 +7,8 @@
 
 // RUN: aie-opt --split-input-file --convert-aie-to-transaction="device-name=main" %s | FileCheck %s
 
-// An AIE4 device whose program configures other devices and that configures
-// nothing of its own (a pure dispatcher) gets an empty configuration: the
-// devices it configures set up their own routes after their reset. So it has
-// no section, and the load of the device it dispatches leads its program.
+// An AIE4 pure dispatcher gets no configuration section; the load of the
+// device it dispatches leads its program.
 // CHECK-LABEL: aie.device(npu3_1col) {
 // CHECK: aie.runtime_sequence @configure() attributes {aie.generated_configure} {
 // CHECK-NEXT: }

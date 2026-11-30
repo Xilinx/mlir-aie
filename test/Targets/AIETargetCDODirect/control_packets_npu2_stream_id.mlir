@@ -5,9 +5,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-// The AIE2 control word shifts the stream ID into bits 28-24 without masking
-// it: a wider ID spills into the bits above (the reserved bits and the parity
-// bit), as it always has. This pins that encoding.
+// The AIE2 control word shifts the stream ID into bits 28-24 unmasked: a wider
+// ID spills into the reserved and parity bits. This pins that encoding.
 
 // RUN: aie-translate --aie-ctrlpkt-to-bin -aie-output-binary=false %s | FileCheck %s
 

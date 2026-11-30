@@ -6,10 +6,8 @@
 //===----------------------------------------------------------------------===//
 
 // aie-cert-assign-pdi-ids: a section's id covers the sections it reaches
-// through a nested cert.load_pdi or a cert.preempt save/restore pair. Changing
-// one write32 in a nested section changes the id of the section around it, and
-// only that one. The nested load_pdi's own id is rewritten to the inner
-// section's id. The last case shows that labels are not hashed.
+// through a nested cert.load_pdi or a cert.preempt save/restore pair, and a
+// nested load_pdi's id is rewritten to the inner section's id.
 
 // RUN: aie-opt --split-input-file --pass-pipeline="builtin.module(aie.device(aie-cert-assign-pdi-ids))" %s | FileCheck %s
 
@@ -205,8 +203,7 @@ aie.device(npu3) {
 
 // -----
 
-// Labels are not hashed: sections with equal contents share an id whatever
-// they are called.
+// Labels are not hashed: equal contents share an id.
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.load_pdi([[ID:[0-9]+]], @hw_a)
 // CHECK: aiex.cert.load_pdi([[ID]], @hw_b)

@@ -7,15 +7,10 @@
 
 // RUN: aie-opt --aie-dma-to-npu %s | FileCheck %s
 
-// A BD of the AIE4 shim trace DMA (TraceS2MM) is written in its own 9-word
-// layout, at its channel's private pool: BD 3 of TraceS2MM 0 is at
-// 0x18480 + 3 * 0x30 = 0x18510, BD 0 at 0x18480. The shim has no
-// channel-local data BD ids, so these must not land on the data BDs with the
-// same ids (0x18090, 0x18000). The trace BD has only a buffer address,
-// length, burst length, AxCache, next BD and iteration fields; it has no
-// packet-enable bit, so enable_packet must be 0 (npu3_control_mm2s_errors.mlir
-// checks the refusal). Word 2 is the length in words, word 3 the burst length
-// (64 bytes: 0, 512 bytes: 3).
+// An AIE4 shim TraceS2MM BD is written in its own 9-word layout in the
+// channel's private pool: BD 3 at 0x18480 + 3 * 0x30 = 0x18510, BD 0 at
+// 0x18480, not on the data BDs with the same ids (0x18090, 0x18000). Word 2 is
+// the length in words, word 3 the burst length (64 bytes: 0, 512 bytes: 3).
 
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: memref.global "private" constant @blockwrite_data_0 : memref<9xi32> = dense<[0, 0, 2048, 0, 0, 0, 0, 0, 0]>

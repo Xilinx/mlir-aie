@@ -6,10 +6,7 @@
 //===----------------------------------------------------------------------===//
 
 // aie-cert-assign-pdi-ids derives each cert.load_pdi id from the content of
-// the section it loads. A microcontroller skips a LOAD_PDI whose id matches
-// the last one it loaded -- across every ELF on a hardware context -- so equal
-// ids have to mean the same configuration, independent of how the compilation
-// named or numbered its sections and helper symbols (chains, data globals).
+// the section it loads, independent of section and helper symbol names.
 
 // RUN: rm -rf cert_pdi_ids_content_hash && mkdir -p cert_pdi_ids_content_hash
 // RUN: aie-opt --split-input-file --pass-pipeline="builtin.module(aie-npu-to-cert,aie.device(cert-legalize-pages,aie-cert-assign-pdi-ids))" %s -o cert_pdi_ids_content_hash/1.mlir
@@ -19,10 +16,8 @@
 // RUN: aie-opt --split-input-file --pass-pipeline="builtin.module(aie-npu-to-cert,aie.device(cert-legalize-pages,aie-cert-assign-pdi-ids))" %s -o cert_pdi_ids_content_hash/2.mlir
 // RUN: cmp cert_pdi_ids_content_hash/1.mlir cert_pdi_ids_content_hash/2.mlir
 
-// (a) Different configurations get different ids. (b) The same writes under
-// another device symbol, loaded third, get job id 3 instead of 1: job ids are
-// content, so a different id too ((e) shows the name itself is not hashed).
-// aie-npu-to-cert alone would number these 1, 2, 3.
+// (a) Different configurations get different ids. (b) The same writes loaded
+// third get job id 3, and job ids are content, so a different id too.
 // (CHECK-NOT between CHECK and CHECK-SAME rejects [[IDA]] on that very line.)
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.load_pdi([[IDA:[0-9]+]], @cfg_a)
@@ -78,10 +73,8 @@ module {
 
 // -----
 
-// (c) Another "compilation" of @cfg_a: same content, but its
-// payload global is named differently and @main does a blockwrite of its own
-// first, which shifts the chain numbering (the section's raw job id, 1, is the
-// same as in the first module). The id is still [[IDA]].
+// (c) @cfg_a again, with a renamed payload global and shifted chain numbering:
+// still [[IDA]].
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.load_pdi([[IDA]], @cfg_a)
 
@@ -134,9 +127,8 @@ module {
 
 // -----
 
-// (e) The same content as @cfg_a in the first module -- same job id, chain and
-// data -- from a device with another name: the same id. Only the name
-// differs, and it is not hashed.
+// (e) The same content as @cfg_a in the first module from a differently named
+// device: the same id.
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.load_pdi([[IDA]], @cfg_renamed)
 

@@ -674,8 +674,6 @@ struct AIEDMATasksToNPUPass
       return bd_op->emitOpError(
           "At most four data layout transformation dimensions may be "
           "provided; aie-decompose-large-dma-bd splits a longer one.");
-    // Four dimensions alongside the iteration attribute need a fourth
-    // addressing dimension, which this encoder does not program.
     if (bd_op.getIteration() && sizes.size() == 4)
       return bd_op->emitOpError(
           "a fourth addressing dimension (d3) is not supported with runtime "
@@ -806,11 +804,8 @@ struct AIEDMATasksToNPUPass
     if (failed(verifyRuntimeBdTarget(bd_op, target_model, tile.getCol(),
                                      tile.getRow(), channelDir)))
       return failure();
-    // A pinned BD id must be one the channel can run: a slot of its pool
-    // where BD ids are channel-local, and a BD of its bank where the tile's
-    // BDs are split between channels. Only the pool is checked here, and only
-    // on AIE4: earlier targets leave this to
-    // --aie-assign-runtime-sequence-bd-ids.
+    // Only the channel's pool is checked, and only on AIE4: earlier targets
+    // leave this to --aie-assign-runtime-sequence-bd-ids.
     if (std::optional<uint32_t> id = bd_op.getBdId();
         id && llvm::isa<AIE::AIE4TargetModel>(target_model) &&
         !target_model.isBdInChannelPool(tile.getCol(), tile.getRow(), *id,
@@ -919,10 +914,9 @@ struct AIEDMATasksToNPUPass
       dimsStorage->push_back(AIE::BDDimLayoutAttr::get(
           builder.getContext(), len / bd_op.getBufferElementTypeWidthInBytes(),
           1));
-    // On a tile whose BDs have a fourth addressing dimension, five entries
-    // are [iteration, d3, d2, d1, d0], and so are four alongside the iteration
-    // attribute. Four entries without it keep their [iteration, d2, d1, d0]
-    // meaning everywhere. A d3 of size 1 needs no fourth dimension.
+    // With a fourth addressing dimension, five entries (or four alongside the
+    // iteration attribute) are [iteration, d3, d2, d1, d0]; four without it
+    // keep [iteration, d2, d1, d0]. A d3 of size 1 is dropped.
     bool useD3 = false;
     if (target_model.hasBdD3AddressDim(tile.getCol(), tile.getRow()) &&
         (dimsStorage->size() == 5 || (iter && dimsStorage->size() == 4))) {
@@ -936,7 +930,6 @@ struct AIEDMATasksToNPUPass
       return bd_op->emitOpError(
           "a runtime length is not supported with a fourth addressing "
           "dimension (d3)");
-    // [d0, d1, d2, iteration], or [d0, d1, d2, d3, iteration] with d3.
     size_t numSlots = useD3 ? 5 : 4;
     size_t iterSlot = numSlots - 1;
     std::optional<llvm::ArrayRef<AIE::BDDimLayoutAttr>> dims;
@@ -1085,7 +1078,6 @@ struct AIEDMATasksToNPUPass
                      ? sizes[2]
                      : 0;
 
-        // With a fourth addressing dimension, d2 wraps and d3 steps.
         if (useD3) {
           d2size = sizes[2];
           d3size = sizes[3];

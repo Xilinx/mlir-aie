@@ -183,9 +183,8 @@ struct AIECtrlPacketToDmaPass
 
           // Read requests must end their DMA transfer. A batch is one stream
           // packet, routed by its first header, so its packets share their
-          // destination. Only AIE2P applies every packet of a transfer that
-          // holds several, each behind its own stream header; AIE4 applies the
-          // first one only, so there each packet gets a transfer of its own.
+          // destination. AIE4 applies only the first packet of a multi-header
+          // transfer, so there each packet gets a transfer of its own.
           bool batchable = ctrlPktOp.getOpcode() == 0;
           std::optional<int32_t> multicast;
           if (auto id = ctrlPktOp.getMulticastId())

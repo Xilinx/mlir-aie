@@ -31,10 +31,8 @@ struct AIENormalizeDmaBdDimsPass
   void runOnOperation() override {
     DeviceOp device = getOperation();
     const AIETargetModel &targetModel = device.getTargetModel();
-    // Where memtile or shim BDs have a fourth addressing dimension, a runtime
-    // BD's five entries (or four alongside the iteration attribute) are
-    // [iteration, d3, d2, d1, d0]: dropping a unit entry would change which
-    // entry is the iteration.
+    // With a d3 dimension, runtime BD dims are [iteration, d3, d2, d1, d0];
+    // dropping a unit entry would change which entry is the iteration.
     auto hasD3 = [&](AIETileType tileType) {
       const DmaBdLayout *layout = targetModel.getDmaBdLayout(tileType);
       return layout && layout->d3Stride.exists();

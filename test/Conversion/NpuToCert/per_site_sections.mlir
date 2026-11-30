@@ -7,10 +7,8 @@
 
 // RUN: aie-opt -cert-legalize-pages -aie-cert-per-site-sections --split-input-file --verify-diagnostics %s | FileCheck %s
 
-// Every cert.load_pdi site gets its own copy of the section it loads,
-// labelled <lower-case name>__site<n>, in program order. The copies are
-// cloned from the template after its job ids are renumbered 1..n per page. The
-// template is erased.
+// Every cert.load_pdi site gets its own copy, <lower-case name>__site<n>, of
+// the section it loads; the template is erased.
 
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.load_pdi(1, @cfg__site0)
@@ -69,8 +67,6 @@ module {
 
 // -----
 
-// Labels are lower case: aiebu folds them.
-
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.load_pdi(1, @cfg__site0)
 // CHECK: aiex.cert.section @cfg__site0 {
@@ -92,8 +88,7 @@ module {
 
 // -----
 
-// A label already in use gets a suffix: @cfg's first copy cannot be
-// @cfg__site0 while a section of that name exists.
+// A label already in use gets a suffix.
 
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.load_pdi(1, @cfg__site0_0)
@@ -129,8 +124,7 @@ module {
 
 // -----
 
-// A template that a cert.preempt still names (as its save and restore
-// section) stays: the load site gets @cfg__site0, the preempt keeps @cfg.
+// A template a cert.preempt still names stays.
 
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.load_pdi(1, @cfg__site0)
@@ -157,8 +151,6 @@ module {
 
 // -----
 
-// A section that loads another section is not supported.
-
 module {
   aie.device(npu3) @main {
     aiex.cert.job(3) {
@@ -184,7 +176,7 @@ module {
 
 // -----
 
-// A program on more than one uC is refused (it needs matching per-uC loads).
+// A program on more than one uC is refused.
 
 module {
   aie.device(npu3) @main {

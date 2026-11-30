@@ -5,11 +5,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-// What aiecc does not compile for AIE4: a module mixing AIE4 and other
-// devices, --reconfig-init-entry (the AIE4 array does not keep its state for
-// a hardware context), an entry without a runtime sequence, control packets,
-// which aiecc does not generate for AIE4 yet, and the other targets' runtime
-// artifacts.
+// What aiecc refuses for AIE4: mixed AIE4/other modules,
+// --reconfig-init-entry, an entry without a runtime sequence, control packets,
+// and non-AIE4 runtime artifacts.
 
 // RUN: rm -rf aie4_refused && mkdir -p aie4_refused
 // RUN: not aiecc -n --get-full-elf --expand-load-pdis --reconfig-teardown --reconfig-init-entry --tmpdir=aie4_refused/init %s 2>&1 | FileCheck %s --check-prefix=INIT

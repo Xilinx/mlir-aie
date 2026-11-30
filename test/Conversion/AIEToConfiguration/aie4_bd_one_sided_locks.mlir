@@ -7,10 +7,8 @@
 
 // RUN: aie-opt --split-input-file -convert-aie-to-transaction %s | FileCheck %s
 
-// AIE4 BDs have an acquire-enable bit and release nothing when Lock_Rel_Value
-// is 0, so a static BD may acquire without releasing or release without
-// acquiring. A multi-BD transfer acquires on its
-// first BD and releases on its last; a zero-length sync BD is lock-only.
+// AIE4 static BDs may acquire without releasing (Lock_Acq_Enable) or release
+// without acquiring (Lock_Rel_Value 0); a zero-length sync BD is lock-only.
 
 // Core tile BD word 5: [24:18] Lock_Rel_Value, [16:13] Lock_Rel_ID,
 // [12] Lock_Acq_Enable, [11:5] Lock_Acq_Value, [3:0] Lock_Acq_ID.

@@ -4,14 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
-//
-// Derives cert.load_pdi ids from section contents. A microcontroller skips a
-// LOAD_PDI whose id equals the one it loaded last, across every ELF run on a
-// hardware context, so equal ids must mean equal configuration across
-// separately compiled ELFs.
-// See AIECertAssignPdiIds in AIEXPasses.td for the canonical hash contract and
-// the scope of collision checking.
-//
+// Derives cert.load_pdi ids from the content of the sections they load.
 //===----------------------------------------------------------------------===//
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
@@ -76,8 +69,7 @@ enum Tag : uint8_t {
 
 using Digest = llvm::XXH128_hash_t;
 
-// What a PDI id is derived from: the digest of the section's content, and the
-// id, which hashes that digest under the domain tag.
+// A section's content digest and the PDI id derived from it.
 struct SectionDigests {
   Digest content;
   Digest id;
@@ -110,8 +102,7 @@ class PdiHasher {
 public:
   explicit PdiHasher(AIE::DeviceOp device)
       : printState(device->getContext(), canonicalPrintingFlags()) {
-    // Section, chain and data symbols are resolved against every definition in
-    // the device. The map is only ever looked up, never iterated.
+    // Only ever looked up, never iterated.
     device.walk([&](Operation *op) {
       if (!isa<AIEX::CertSectionOp, AIEX::CertUcDmaChainOp, memref::GlobalOp>(
               op))
@@ -136,8 +127,6 @@ public:
       return failure();
     }
 
-    // The content: the section's attributes other than its label, and its
-    // body.
     ByteStream content;
     content.u8(TagSection);
     bool ok = succeeded(hashAttrs(section, content)) &&
@@ -146,9 +135,6 @@ public:
     if (!ok)
       return failure();
 
-    // The id: the content alone. Sections with equal content configure the
-    // array identically, so sharing an id (and the firmware's skip) is right
-    // whichever device they came from.
     SectionDigests d;
     d.content = content.hash();
     ByteStream id;
@@ -161,9 +147,8 @@ public:
   }
 
 private:
-  // Printing flags that do not depend on global command-line options (e.g.
-  // --mlir-elide-elementsattrs-if-larger), so the text fallback in hashAttr
-  // always prints an attribute in full.
+  // Flags independent of command-line options (e.g. elide-elementsattrs), so
+  // the text fallback in hashAttr always prints attributes in full.
   static OpPrintingFlags canonicalPrintingFlags() {
     OpPrintingFlags flags;
     flags.elideLargeElementsAttrs(std::numeric_limits<int64_t>::max());
@@ -207,12 +192,9 @@ private:
   LogicalResult hashAttrs(Operation *op, ByteStream &s) {
     for (NamedAttribute named : op->getAttrDictionary()) {
       StringRef name = named.getName().getValue();
-      // Compilation-chosen names of chains, data and sections are not hashed
-      // (they are identified by content).
+      // Symbol names are compilation-chosen; content is hashed instead.
       if (name == SymbolTable::getSymbolAttrName())
         continue;
-      // A nested load_pdi's id is derived from the section it names, which
-      // the resolved symbol already covers.
       if (isa<AIEX::CertLoadPdiOp>(op) && name == "pdi_id")
         continue;
       s.u8(TagAttr);
@@ -262,7 +244,7 @@ private:
       return success();
     }
     // Anything else (enums, types, ...): its printed form, which is stable and
-    // contains no addresses. printState's flags never elide.
+    // contains no addresses.
     std::string text;
     llvm::raw_string_ostream os(text);
     attr.print(os, printState);
@@ -303,16 +285,13 @@ private:
       return it->second;
     ByteStream s;
     if (auto chain = dyn_cast<AIEX::CertUcDmaChainOp>(def)) {
-      // A chain's BDs: local_address, length, next_bd and the data behind
-      // remote_address.
       s.u8(TagChain);
       if (failed(hashAttrs(chain, s)) || failed(hashRegions(chain, s)))
         return failure();
     } else {
       auto global = cast<memref::GlobalOp>(def);
       s.u8(TagGlobal);
-      // The words AIETargetUcCert emits as `.long`: each element
-      // zero-extended.
+      // The words AIETargetUcCert emits as `.long`, zero-extended.
       auto init = global.getInitialValue();
       auto dense = init ? dyn_cast<DenseIntElementsAttr>(*init) : nullptr;
       if (dense) {
@@ -355,17 +334,13 @@ uint32_t foldToId(const Digest &d, unsigned bits) {
   return id;
 }
 
-// The uCs each section can be loaded on. The firmware's skip-if-same-id cache
-// is per uC, so that is the scope in which two ids may not collide. A
-// reference (cert.load_pdi, or a cert.preempt's save/restore sections) outside
-// any section runs on the uC of its enclosing cert.attach_to_group, or uC 0
-// outside one. A reference inside a section runs on every uC that section is
-// loaded on. A section no reference reaches gets the uC it is placed under.
+// The uCs each section can be loaded on: the firmware's skip-if-same-id cache
+// is per uC, so ids may not collide within one. A reference inside a section
+// runs on every uC that section is loaded on.
 llvm::DenseMap<Operation *, std::set<uint32_t>>
 loadingUcs(AIE::DeviceOp device, const llvm::StringMap<Operation *> &sections) {
-  // The uC an op runs on: its enclosing cert.attach_to_group, else the
-  // `placement` of its enclosing cert.page if placement has not been lowered
-  // to groups yet, else uC 0.
+  // Enclosing cert.attach_to_group, else a not-yet-lowered cert.page
+  // placement, else uC 0.
   auto groupOf = [](Operation *op) -> uint32_t {
     if (auto group = op->getParentOfType<AIEX::CertAttachToGroupOp>())
       return group.getGroupId();
@@ -400,7 +375,6 @@ loadingUcs(AIE::DeviceOp device, const llvm::StringMap<Operation *> &sections) {
     }
   });
 
-  // Propagate along nested references until nothing changes.
   while (!worklist.empty()) {
     Operation *section = worklist.pop_back_val();
     auto it = edges.find(section);
@@ -440,10 +414,8 @@ struct AIECertAssignPdiIdsPass
     }
 
     PdiHasher hasher(device);
-    // Only sections some cert.load_pdi names get an id. Sections reachable
-    // only through cert.preempt (save/restore) carry no id the firmware
-    // compares, so they need not be unique; they are still hashed into the
-    // digest of any section that references them.
+    // Only sections a cert.load_pdi names get an id; preempt save/restore
+    // sections carry no id the firmware compares.
     llvm::StringSet<> loaded;
     device.walk(
         [&](AIEX::CertLoadPdiOp load) { loaded.insert(load.getSymbol()); });
@@ -456,9 +428,8 @@ struct AIECertAssignPdiIdsPass
     llvm::DenseMap<Operation *, std::set<uint32_t>> ucs =
         loadingUcs(device, sections);
 
-    // (uC, id) -> first loaded section with that id on that uC, and its
-    // digests. std::map: ordered, so nothing here depends on hash-table
-    // iteration.
+    // (uC, id) -> first loaded section with that id there, and its digests.
+    // Ordered so that diagnostics do not depend on hash-table iteration.
     std::map<std::pair<uint32_t, uint32_t>,
              std::pair<SectionDigests, AIEX::CertSectionOp>>
         byUcAndId;

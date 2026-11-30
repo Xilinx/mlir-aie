@@ -8,8 +8,7 @@
 // RUN: aie-opt --split-input-file --aie-create-pathfinder-flows %s | FileCheck %s --check-prefix=WIRE
 // RUN: aie-opt --split-input-file --aie-create-pathfinder-flows --aie-find-flows %s | FileCheck %s --check-prefix=FLOW
 
-// Recover a generated circuit route that currently crosses the bridge twice.
-// The flow check also remains valid if routing costs later favor a wide path.
+// A routed same-tile circuit lifts back to one flow.
 // FLOW-LABEL: aie.device(npu3_1col)
 // FLOW: %[[MEM:.*]] = aie.tile(0, 1)
 // FLOW: aie.flow(%[[MEM]], DMA : 0, %[[MEM]], DMA : 2)
@@ -24,8 +23,8 @@ module {
 
 // -----
 
-// An explicit circuit tests both bridge directions independently of route
-// selection. Channel 1 leaves the 512-bit switch; channel 0 returns to it.
+// An explicit circuit through both bridge directions: channel 1 leaves the
+// 512-bit switch, channel 0 returns to it.
 // WIRE-LABEL: aie.device(npu3_1col)
 // WIRE: %[[SW:.*]] = aie.switchbox
 // WIRE: aie.wire(%[[SW]] : Switch512, %[[SW]] : Switch32)

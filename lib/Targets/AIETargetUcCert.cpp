@@ -39,11 +39,8 @@ using namespace xilinx::AIEX;
 
 namespace {
 
-// The architecture named by the assembler's `.target` directive, or an empty
-// string to emit none. The assembler checks the directive against its -t
-// target. For AIE4 it also selects the control-code ELF layout, so the
-// directive is required there. Architectures that assemble correctly without
-// it emit none, which keeps their output unchanged.
+// The assembler `.target` directive, or empty for none. Required on AIE4,
+// where it selects the control-code ELF layout.
 StringRef certTargetName(const AIETargetModel &tm) {
   switch (tm.getTargetArch()) {
   case AIEArch::AIE4:

@@ -60,11 +60,9 @@ struct AIERTControl {
                          int repeatCount, uint32_t padValue = 0,
                          bool outOfOrder = false, bool configureChannel = true,
                          bool pushTask = true);
-  /// Write the BD of `block`, run by `channel` in direction `dir`, with its
-  /// locks. The channel names the BD's pool where BD ids are channel-local.
-  /// With `writeBd` false, another channel has written the BD already: only
-  /// the setting it implies for this channel (its packet type, where that is
-  /// a channel setting) is written.
+  /// Write the BD of `block` and its locks. `channel` selects the BD pool
+  /// where BD ids are channel-local. With `writeBd` false, only the channel
+  /// settings the BD implies (e.g. packet type) are written.
   mlir::LogicalResult configureLocksAndBd(mlir::Block &block, int col, int row,
                                           int channel, DMAChannelDir dir,
                                           bool outOfOrder = false,
@@ -118,18 +116,13 @@ struct AIERTControl {
                                             int destChannel);
   mlir::LogicalResult resetPerfCounters(int col, int row);
 
-  // Zero declared non-shim locks without an initializer on tiles without a
-  // core, instead of leaving the count an earlier configuration or dispatch
-  // left. Set by generateAndInsertConfigOps for AIE4.
+  // Zero uninitialized non-shim locks on coreless tiles rather than inherit
+  // an earlier configuration's count. Set for AIE4.
   bool zeroUninitializedLocks = false;
 
-  // Emit the reset of the partition (AIE4 only) that aiex.npu.write_reset
-  // writes: hold every core in reset, clear every stream switch, pulse every
-  // core-tile and memtile DMA channel reset, clear the memtile MM2S constant
-  // pad values, return the shim data channels to their default modes, and
-  // leave every core disabled. With `incoming`, the device whose configuration
-  // follows, packet slots are cleared only on the tiles where it has packet
-  // rules; without it, everywhere.
+  // Emit the AIE4 partition reset that aiex.npu.write_reset writes. With
+  // `incoming` (the next configuration), packet slots are cleared only on
+  // tiles where it has packet rules; otherwise everywhere.
   mlir::LogicalResult addPartitionReset(DeviceOp &targetOp,
                                         DeviceOp incoming = {});
 

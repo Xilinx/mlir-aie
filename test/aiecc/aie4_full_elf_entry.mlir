@@ -5,12 +5,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-// An AIE4 full ELF holds one CERT program: the control code of the entry
-// device, --device-name or "main", running one of its runtime sequences. The
-// config has one kernel, named after the entry, with an instance named after
-// the sequence, and aiebu assembles it as an aie4_config ELF. The program runs
-// the jobs of every sequence it holds, so an entry with several sequences
-// needs --sequence-name to select one.
+// The AIE4 full ELF runs one runtime sequence of the entry device
+// (--device-name, default "main"); an entry with several sequences needs
+// --sequence-name. The config's kernel is named after the entry, its instance
+// after the sequence.
 
 // REQUIRES: aiebu_aie4
 // RUN: rm -rf aie4_full_elf_entry && mkdir -p aie4_full_elf_entry

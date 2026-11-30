@@ -6,8 +6,6 @@
 //===----------------------------------------------------------------------===//
 
 // AIE4 core ops lower to llvm.aie4.* intrinsics, never to the AIE2P ones.
-// Streams, cascades and events have their own tests: lower_stream_aie4.mlir,
-// lower_cascade_put_get_aie4.mlir and lower_event.mlir.
 
 // RUN: aie-opt --aie-localize-locks --aie-standard-lowering --split-input-file --verify-diagnostics %s | FileCheck %s
 
@@ -124,8 +122,8 @@ module @dma_lock {
 
 // -----
 
-// AIE4 has its own rounding and saturation control registers, which this
-// lowering does not set, so a core that relies on them is diagnosed.
+// AIE4 rounding/saturation modes are not set by this lowering, so relying on
+// them is diagnosed.
 module @srs {
   aie.device(npu3) {
     %tile = aie.tile(0, 2)

@@ -113,9 +113,9 @@ inline mlir::LogicalResult assembleElf(llvm::ArrayRef<char> buffer1,
 #endif // AIECC_HAS_AIEBU_LIBRARY
 
 #ifdef AIECC_HAS_AIEBU_CONFIG_ELF
-// Assemble the full ELF in-memory from its aie2_config JSON, or with `aie4`
-// its aie4_config JSON, via aiebu's file_artifact API, avoiding the
-// `aiebu-asm -t aie2_config` subprocess. `files` supplies in-memory contents
+// Assemble the full ELF in-memory from its aie2_config (or with `aie4`,
+// aie4_config) JSON via aiebu's file_artifact API, avoiding the `aiebu-asm`
+// subprocess. `files` supplies in-memory contents
 // for files the config names, keyed by the name used there; aiebu reads any
 // other from disk. The ELF bytes are written to `out.filePath`. Only compiled
 // when the linked aiebu has that API; otherwise a declarative `aiebu-asm`

@@ -545,7 +545,6 @@ struct AIEGetCascadeToStdLowering : OpConversionPattern<GetCascadeOp> {
       return op.emitOpError("Could not find the intrinsic function ")
              << funcName;
     SmallVector<Value, 2> args;
-    // Every architecture after AIE1 takes an enable operand.
     if (arch != AIEArch::AIE1)
       args.push_back(arith::ConstantOp::create(
           rewriter, op.getLoc(), IntegerType::get(rewriter.getContext(), 32),

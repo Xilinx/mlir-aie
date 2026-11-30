@@ -1467,10 +1467,9 @@ def AIE_NpuWriteBdOp : AIEX_Op<"npu.writebd", []> {
     are required where a BD id names a slot of the channel's own BD pool rather
     than of the tile (an AIE4 memtile), and optional elsewhere.
 
-    `d3_size` and `d3_stride` describe a fourth addressing dimension, on tiles
-    whose buffer descriptors have one (AIE4 memtile and shim). With them, the
-    BD also programs `d2_size` as the d2 wrap; `d3_size` itself has no field,
-    as the d3 extent is carried by `buffer_length`.
+    `d3_size` and `d3_stride` describe a fourth addressing dimension (AIE4
+    memtile and shim). With them, `d2_size` is programmed as the d2 wrap;
+    `d3_size` has no field, as `buffer_length` carries the d3 extent.
 
     ###  Iteration convention: raw register values
 
@@ -1501,19 +1500,10 @@ def AIE_NpuLoadPdiOp
     runtime by the driver or host program.
 
     If a symbol reference is provided, the compiler driver (aiecc) will match it to a device symbol name and assign the PDI ID field based on it.
-    This applies to the NPU instruction stream flow only. On AIE4, `id` is not used:
-    `aie-npu-to-cert` lowers the load to a `cert.load_pdi` whose id
-    `aie-cert-assign-pdi-ids` derives from the content of the loaded configuration section.
-    The content includes the section's job ids, so the same device compiled into a
-    different program can get a different id.
-
-    On AIE4 the entry device's own configuration is delivered the same way:
-    `aie-npu-to-cert` makes job 1 a `LOAD_PDI` of a section holding it, and
-    every generated configuration section begins with a reset of the
-    partition's cores, DMA channels and stream switches. A repeated dispatch
-    skips the load, so each dispatch must leave the array in its
-    post-configuration state; `--aie-expand-load-pdi` configures on every
-    dispatch instead. See `docs/AIE4ConfigurationDelivery.md`.
+    On AIE4, `id` is unused: `aie-cert-assign-pdi-ids` derives it from the
+    content of the loaded configuration section. The entry device's
+    configuration is also delivered as a `LOAD_PDI` (job 1), which a repeated
+    dispatch skips. See `docs/AIE4ConfigurationDelivery.md`.
 
     ### Watch Out!
 
@@ -1576,14 +1566,11 @@ def AIE_NpuWriteResetOp
     `aie-expand-load-pdi` places one before each configuration it writes in
     line, where it would otherwise place the `load_pdi` of an empty device.
 
-    On AIE4, where loading a PDI does not reset the array, the op stays and is
-    written as the reset of the partition of the device that holds the
-    sequence: every core is held in reset and left disabled, every stream
-    switch is cleared, every core-tile and memtile DMA channel is reset, the
-    memtile constant pad values are cleared and the shim data channels return
-    to their default modes. On other targets `aie-expand-load-pdi` lowers it
-    to the `load_pdi` of an empty device, alternating between two empty
-    devices so that no load is skipped, and nothing else writes it.
+    On AIE4 it is written as a reset of the device's partition: cores held in
+    reset and left disabled, stream switches cleared, core-tile and memtile DMA channels reset,
+    memtile pad values cleared, shim data channels back to default modes. On
+    other targets `aie-expand-load-pdi` lowers it to the `load_pdi` of an
+    empty device, alternating between two so that no load is skipped.
 
     Example:
     ```

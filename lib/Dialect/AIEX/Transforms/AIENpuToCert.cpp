@@ -86,12 +86,9 @@ static AIE::RuntimeSequenceOp findGeneratedConfigure(AIE::DeviceOp device) {
   return nullptr;
 }
 
-// On AIE4 loading a PDI does not reset the array, so every AIE4 configuration
-// starts with the reset of the partition (see aiex.npu.write_reset), an empty
-// one included, as loading an empty device resets the array elsewhere. Only
-// configuration convert-aie-to-transaction generated gets it (hand-written
-// cert code is left as written), and not a pure dispatcher's, which stays
-// empty.
+// On AIE4 loading a PDI does not reset the array, so generated configuration
+// (even an empty one) starts with a partition reset; hand-written code and pure
+// dispatchers are left alone.
 static LogicalResult prependPartitionReset(AIE::DeviceOp device) {
   if (!isa<AIE::AIE4TargetModel>(device.getTargetModel()) ||
       AIE::isPureDispatcher(device))
@@ -103,7 +100,6 @@ static LogicalResult prependPartitionReset(AIE::DeviceOp device) {
     seq.getBody().emplaceBlock();
   OpBuilder builder = OpBuilder::atBlockBegin(&seq.getBody().front());
   AIEX::BlockwriteData payloads(device, "reset_");
-  // The reset is the top of `device`'s own configuration, which follows it.
   return AIE::generateAndInsertPartitionResetOps(
       builder, device, payloads, AIE::AIEToConfigurationOutputType::Transaction,
       /*incoming=*/device);
@@ -113,11 +109,7 @@ static LogicalResult prependPartitionReset(AIE::DeviceOp device) {
 // within `parentDevice`. If a load_pdi for that symbol already exists, its id
 // is reused so repeated loads of the same PDI share an id; otherwise a fresh id
 // (1-based, one past the current maximum) is assigned.
-//
-// These ids are provisional and only unique within this module. A
-// microcontroller skips a load of the id it loaded last across ELFs, so
-// aie-cert-assign-pdi-ids replaces them with ids derived from each section's
-// content once page legalization has fixed the contents.
+// These ids are provisional; aie-cert-assign-pdi-ids replaces them.
 static uint32_t getOrAssignPdiId(AIE::DeviceOp parentDevice,
                                  StringRef deviceSymName) {
   uint32_t pdiId = 1;
@@ -395,7 +387,6 @@ struct NpuSyncToCertWaitTCTS : OpConversionPattern<AIEX::NpuSyncOp> {
     uint32_t channel = *channelOpt;
     uint32_t direction = *directionOpt;
 
-    // The TCT actor of the channel comes from the target model.
     std::optional<AIE::DMAChannelDir> dir =
         AIE::symbolizeDMAChannelDir(direction);
     if (!dir)
@@ -1027,8 +1018,7 @@ struct SplitNpuBlockWriteOpPattern : OpRewritePattern<AIEX::NpuBlockWriteOp> {
   SymbolTableCollection &symbolTables;
 };
 
-// Whether `entry`'s program loads a device other than itself: with
-// aiex.configure, aiex.npu.load_pdi or a hand-written cert.load_pdi.
+// Whether `entry`'s program loads a device other than itself.
 static bool loadsOtherDevice(AIE::DeviceOp entry) {
   StringRef self = entry.getSymName();
   return entry
@@ -1046,8 +1036,7 @@ static bool loadsOtherDevice(AIE::DeviceOp entry) {
       .wasInterrupted();
 }
 
-// Whether `entry`'s program writes another device's configuration in line
-// (aiex.npu.write_config, as aie-expand-load-pdi writes it).
+// Whether `entry`'s program writes another device's configuration in line.
 static bool writesOtherDeviceInLine(AIE::DeviceOp entry) {
   return entry
       .walk([&](AIEX::NpuWriteConfigOp write) {
@@ -1058,10 +1047,8 @@ static bool writesOtherDeviceInLine(AIE::DeviceOp entry) {
       .wasInterrupted();
 }
 
-// Whether `entry` has configuration of its own once aie-npu-to-cert has added
-// the partition reset: a configuration sequence (the generated one, or else
-// the one named `configure`) with ops, or a generated one, which gets the
-// reset unless `entry` is a pure dispatcher (see prependPartitionReset).
+// Whether `entry` has configuration of its own, counting the partition reset
+// prependPartitionReset adds to a generated sequence.
 static bool hasOwnConfiguration(AIE::DeviceOp entry) {
   AIE::RuntimeSequenceOp configure = findGeneratedConfigure(entry);
   if (configure)
@@ -1075,7 +1062,6 @@ static bool hasOwnConfiguration(AIE::DeviceOp entry) {
   return false;
 }
 
-// Whether `entry`'s program runs on a microcontroller other than uC 0.
 static bool usesOtherUcs(AIE::DeviceOp entry) {
   return entry
       .walk([](Operation *op) {
@@ -1157,15 +1143,12 @@ struct AIENpuToCertPass
     : xilinx::AIEX::impl::AIENpuToCertBase<AIENpuToCertPass> {
   void runOnOperation() override {
     auto moduleOp = getOperation();
-    // On AIE4 every configuration, loaded or written in line, starts with a
-    // reset of the partition. Whether the entry's program configures other
-    // devices, by loading them or writing their configuration in line, is
-    // known before inlineWriteConfigs turns the latter into plain writes.
+    // Checked before inlineWriteConfigs turns in-line configuration into
+    // plain writes.
     auto entry = moduleOp.lookupSymbol<AIE::DeviceOp>(deviceName);
     if (entry && isa<AIE::AIE4TargetModel>(entry.getTargetModel())) {
       bool writesInLine = writesOtherDeviceInLine(entry);
-      // uC 0 would write the reset while the other uCs run, and nothing
-      // orders them, unlike at a load site.
+      // Unlike at a load site, nothing orders uC 0's reset against other uCs.
       if (writesInLine && usesOtherUcs(entry)) {
         entry.emitError("configuration written in line is not supported in a "
                         "program on more than one microcontroller: uC 0 "
@@ -1173,7 +1156,6 @@ struct AIENpuToCertPass
                         "be using");
         return signalPassFailure();
       }
-      // The other devices' reset would undo the entry's own configuration.
       if ((writesInLine || loadsOtherDevice(entry)) &&
           hasOwnConfiguration(entry)) {
         entry.emitError(
@@ -1185,8 +1167,7 @@ struct AIENpuToCertPass
       }
     }
     // Before inlineWriteConfigs, which hides whether a device is a pure
-    // dispatcher, and before the name fallback tags hand-written configuration
-    // too.
+    // dispatcher, and before the name fallback tags hand-written configuration.
     for (auto dev : moduleOp.getOps<AIE::DeviceOp>())
       if (failed(prependPartitionReset(dev)))
         return signalPassFailure();
@@ -1255,24 +1236,10 @@ struct AIENpuToCertPass
     }
   }
 
-  // On AIE4, deliver the entry device's configuration the way every other
-  // device's is delivered: as a cert.section that a LOAD_PDI names. Its
-  // generated configuration sequence, which would otherwise become job 1 and
-  // run on every dispatch, becomes that section, and the sequence keeps only
-  // the load: job 1 is then just the LOAD_PDI, which the microcontroller skips
-  // when the entry is still loaded. An explicit load of the entry at the head
-  // of the program is that same load and is dropped.
-  //
-  // A pure dispatcher, whose program only configures other devices, has no
-  // configuration of its own (see isPureDispatcher): it gets no section, and
-  // its first load is the program head. An entry that does configure something
-  // of its own may not also configure other devices (see runOnOperation):
-  // their configuration starts with a reset of the partition, which would undo
-  // the entry's. A program on more than one microcontroller keeps its
-  // configuration as job 1: a LOAD_PDI on uC 0 alone would leave the others
-  // out of step at the barrier that follows a load.
-  //
-  // On other targets the configuration stays job 1.
+  // On AIE4, moves the entry's generated configuration into a cert.section and
+  // leaves job 1 as just its LOAD_PDI, which the uC skips while the entry is
+  // still loaded. Multi-uC programs keep the configuration as job 1: a LOAD_PDI
+  // on uC 0 alone would leave the others out of step at the post-load barrier.
   LogicalResult loadEntryConfiguration(AIE::DeviceOp entry) {
     if (!isa<AIE::AIE4TargetModel>(entry.getTargetModel()))
       return success();
@@ -1289,7 +1256,6 @@ struct AIENpuToCertPass
       return entry.emitError("a symbol inside the device is named @")
              << self << ", the name of its configuration section";
 
-    // The section, from the configuration (see processDevice).
     OpBuilder builder(entry.getContext());
     Location loc = configure.getLoc();
     builder.setInsertionPoint(entry.getBody()->getTerminator());
@@ -1311,7 +1277,7 @@ struct AIENpuToCertPass
     AIEX::CertPageOp::ensureTerminator(page.getBody(), builder, loc);
     AIEX::CertSectionOp::ensureTerminator(section.getBody(), builder, loc);
 
-    // An explicit load of the entry heading the program is the same load.
+    // A load of the entry heading the program is the same load.
     for (auto seq : entry.getOps<AIE::RuntimeSequenceOp>()) {
       if (seq == configure || seq.getBody().empty())
         continue;
@@ -1323,8 +1289,7 @@ struct AIENpuToCertPass
       break;
     }
 
-    // The configuration job now only loads the section. Erase users before
-    // the values they use.
+    // Erase users before the values they use.
     for (Operation &op :
          llvm::make_early_inc_range(llvm::reverse(config.getOperations())))
       if (!isa<AIE::EndOp>(op))
@@ -2014,8 +1979,7 @@ static bool cutSeparatesSpan(ArrayRef<IndivisibleSpan> spans, int p,
 // Choose the span-safe cut closest to split_target, allowing both interior
 // and job-boundary cuts. Each half needs content so repeated splitting
 // progresses. With `fill`, choose instead the cut that fills the earlier page
-// most without exceeding split_target, or, if every cut exceeds it, the one
-// that exceeds it least.
+// most without exceeding split_target, else the one that exceeds it least.
 static bool
 findLegalSplitPoint(AIEX::CertPageOp page, const SymbolTable &symbolTable,
                     uint32_t split_target,
@@ -2245,9 +2209,6 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
   // after applyPatternsGreedily and calls signalPassFailure().
   // symbolTable is the device's; splitting only clones jobs, so it stays
   // current.
-  // With `fillPages`, a page over the limit is cut where the earlier page is as
-  // full as fits under cert_page_size, so it becomes as few pages as possible.
-  // Otherwise it is cut about in half.
   SplitCertPageOpPattern(MLIRContext *context, const SymbolTable &symbolTable,
                          bool *hadError, bool fillPages)
       : OpRewritePattern(context), symbolTable(symbolTable), hadError(hadError),
@@ -2279,10 +2240,10 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
     computeIndivisibleSpans(op, symbolTable, flatIndex, spans);
 
     // The initial estimate can miss a job-boundary cut or an earlier candidate;
-    // search all positions before declaring the page unsplittable. Filling a
-    // page always uses this exhaustive search. Spans are not applied here: a
-    // page whose cuts are all blocked by a span has split points, and the span
-    // check below reports which constraint blocks them.
+    // search all positions before declaring the page unsplittable (always,
+    // when filling). Spans are not applied here: a page whose cuts are all
+    // blocked by a span has split points, and the span check below reports
+    // which constraint blocks them.
     if (fill || !found_split_point)
       found_split_point =
           findLegalSplitPoint(op, symbolTable, split_target, flatIndex, {},

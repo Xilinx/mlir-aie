@@ -8,10 +8,9 @@
 // RUN: aie-opt %s -aie-insert-trace-flows | FileCheck %s
 // RUN: aie-opt %s -aie-insert-trace-flows -aie-trace-to-config -aie-trace-pack-reg-writes -aie-inline-trace-config -aie-dma-to-npu | FileCheck %s --check-prefix=NPU
 
-// On AIE4 the trace streams leave the trace units on Trace32 and drain
-// through the shim's dedicated trace DMA (TraceS2MM channel 0, BD 3 of its
-// private pool). The trace units of a compute tile share one timer. The
-// register values are those aie-codegen writes for the same configuration.
+// AIE4 trace streams leave on Trace32 and drain through the shim trace DMA
+// (TraceS2MM channel 0, BD 3 of its pool); a compute tile's two trace units
+// share one timer. Register values match aie-codegen's for this configuration.
 
 // CHECK: aiex.npu.writebd {bd_id = 3 : i32,
 // CHECK-SAME: buffer_length = 2048 : i32
@@ -28,7 +27,6 @@
 // CHECK-NEXT: aie.packet_source<%{{.*}}, Trace32 : 0>
 // CHECK-NEXT: aie.packet_dest<%[[SHIM]], DMATrace : 0>
 
-// The register values equal aie-codegen's for the same configuration.
 // Trace BD: 2048 words (8192 bytes), burst length 64 bytes (0), AxCache 0.
 // NPU: memref.global "private" constant @[[BD:blockwrite_data_[0-9]+]] : memref<9xi32> = dense<[0, 0, 2048, 0, 0, 0, 0, 0, 0]>
 // NPU-LABEL: aie.runtime_sequence

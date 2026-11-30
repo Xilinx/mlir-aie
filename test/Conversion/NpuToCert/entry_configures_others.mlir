@@ -8,8 +8,7 @@
 // RUN: aie-opt -aie-npu-to-cert -split-input-file -verify-diagnostics %s
 
 // An AIE4 entry that configures resources of its own may not also configure
-// other devices: their configuration starts with a reset of the partition,
-// which would undo the entry's.
+// other devices, whose partition reset would undo it.
 
 module {
   aie.device(npu3) @cfg {
@@ -57,8 +56,7 @@ module {
 
 // -----
 
-// On AIE4 configuration written in line starts with a reset of the partition,
-// which uC 0 would write while the other uCs run.
+// Configuration written in line in a multi-uC program is refused.
 
 module {
   aie.device(npu3) @cfg {
@@ -80,8 +78,7 @@ module {
 
 // -----
 
-// A pure dispatcher, whose generated configuration is empty, may load other
-// devices.
+// A pure dispatcher (empty generated configuration) may load other devices.
 
 module {
   aie.device(npu3) @cfg {

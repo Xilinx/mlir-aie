@@ -35,15 +35,13 @@ struct AIEVecTargetInfo {
   bool isAIE4() const { return arch == AIEVecArch::AIE4; }
 
   // Whether vector-to-AIEVec conversion and AIEVec-to-LLVM lowering exist for
-  // this target. AIE2PS and AIE4 are accepted as targets, but have neither
-  // yet.
+  // this target. AIE2PS and AIE4 are accepted as targets, but have neither.
   bool hasAIEVecLowering() const { return !isAIE2PS() && !isAIE4(); }
 };
 
 // Accepts "" and "aie" (AIE1), "aieml" and "aie2" (AIE2), "aie2p", "aie2ps",
-// and "aie4" and "aie4b" (AIE4). "aie4" matches the LLVM target; "aie4b" names
-// the AIE4 core that Peano code generation selects with -mcpu=aie4b. Returns
-// std::nullopt for any other spelling.
+// and "aie4" and "aie4b" (AIE4; "aie4b" is Peano's -mcpu). Returns std::nullopt
+// for any other spelling.
 std::optional<AIEVecTargetInfo> parseAIEVecTarget(llvm::StringRef spelling);
 
 // As above, but also reports an unknown spelling as an error on `op`.

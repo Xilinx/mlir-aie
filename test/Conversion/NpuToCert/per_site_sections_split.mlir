@@ -7,9 +7,8 @@
 
 // RUN: aie-opt --pass-pipeline="builtin.module(aie-npu-to-cert,aie.device(cert-legalize-pages,aie-cert-per-site-sections,aie-cert-assign-pdi-ids))" %s | FileCheck %s
 
-// A -> work -> A, where @cfg's configuration (a 12 KB blockwrite) is too big
-// for one page. Both sites get copies of one legalized template, so both
-// copies have the same pages and the same job ids, and so the same PDI id.
+// A -> work -> A with @cfg's 12 KB blockwrite split over pages: both copies
+// come from one legalized template, so they share pages, job ids and PDI id.
 
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.load_pdi([[ID:[0-9]+]], @cfg__site0)

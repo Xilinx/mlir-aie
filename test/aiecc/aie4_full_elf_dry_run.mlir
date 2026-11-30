@@ -5,10 +5,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-// The graph of an AIE4 full ELF (a dry run): the runtime sequences are lowered
-// from the module with the compiled cores, and the CERT program, its config
-// and the ELF replace the PDIs and the per-sequence transaction binaries. The
-// same design on npu2 keeps the graph it had.
+// Dry-run graph of an AIE4 full ELF: a CERT program and its config replace
+// the PDIs and per-sequence transaction binaries. npu2 is unchanged.
 
 // RUN: rm -rf aie4_full_elf_dry_run && mkdir -p aie4_full_elf_dry_run
 // RUN: sed 's/DEVICE/npu3/' %s > aie4_full_elf_dry_run/npu3.mlir

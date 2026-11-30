@@ -25,10 +25,8 @@ using namespace xilinx::AIE;
 
 namespace {
 
-/// Return the first of `names` that the tile's register database has, or the
-/// first name if it has none of them (or the target has no database). The
-/// first name is the AIE1/AIE2 one; the others are the names other
-/// architectures give the same register.
+/// Return the first of `names` the tile's register database has, else the
+/// first (the AIE1/AIE2 name; the rest are other architectures' names).
 static std::string pickRegisterName(const AIETargetModel &tm, TileID tile,
                                     bool isMem, ArrayRef<std::string> names) {
   for (const std::string &name : names)
@@ -37,11 +35,9 @@ static std::string pickRegisterName(const AIETargetModel &tm, TileID tile,
   return names.front();
 }
 
-/// Return the register name prefix of the trace unit that a trace of the
-/// tile uses. An AIE1/AIE2 tile has one trace unit per module (Trace_*). An
-/// AIE4 compute tile has two, both in its core module: Trace0_* traces core
-/// events and Trace1_* memory and DMA events. An AIE4 memtile or shim has one,
-/// Trace_A_*.
+/// Register name prefix of the tile's trace unit: Trace_* on AIE1/AIE2;
+/// on an AIE4 compute tile Trace0_* (core) or Trace1_* (memory/DMA), both in
+/// the core module; Trace_A_* on an AIE4 memtile or shim.
 static std::string getTraceRegisterPrefix(const AIETargetModel &tm, TileID tile,
                                           bool isMem) {
   std::string name = pickRegisterName(
@@ -51,10 +47,7 @@ static std::string getTraceRegisterPrefix(const AIETargetModel &tm, TileID tile,
   return name.substr(0, name.size() - StringRef("Control0").size());
 }
 
-/// Resolve broadcast channel `channel` to the event the tile sees when it
-/// fires. A shim names it BROADCAST_A_<n> on AIE1/AIE2 and BROADCAST_<n> on
-/// AIE4; other tiles name it BROADCAST_<n>. On failure `eventName` is the
-/// AIE1/AIE2 name.
+/// As AIEInsertTraceFlows.cpp's lookupBroadcastEvent.
 static std::optional<uint32_t> lookupBroadcastEvent(const AIETargetModel &tm,
                                                     TileOp tile, bool isMem,
                                                     uint32_t channel,

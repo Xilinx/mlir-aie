@@ -1011,10 +1011,8 @@ static constexpr llvm::StringLiteral kAddressesEdge =
 static constexpr llvm::StringLiteral kWithSymbolsEdge =
     "input_with_symbols.mlir";
 
-// What aiecc does not compile for AIE4 devices. The AIE4 flow is the full ELF
-// of a CERT program (see getAie4CertPipeline); control packets are not
-// generated for AIE4 yet. `aie4Graph` is whether main() built the graph for
-// an AIE4 full ELF.
+// Refuse what aiecc does not compile for AIE4 devices. `aie4Graph` is whether
+// main() built the AIE4 full-ELF graph.
 static mlir::LogicalResult verifyAie4Module(mlir::ModuleOp module,
                                             bool aie4Graph) {
   using xilinx::AIE::DeviceOp;
@@ -1028,9 +1026,8 @@ static mlir::LogicalResult verifyAie4Module(mlir::ModuleOp module,
   if (auto other = llvm::find_if_not(devices, isAie4); other != devices.end())
     return (*other).emitOpError("cannot be compiled with the AIE4 device '")
            << (*aie4).getSymName() << "'";
-  // The init entry runs the reset once per hardware context. On AIE4 the
-  // array does not keep its state for the context: the partition may be
-  // reset whenever the context is idle, so every sequence keeps its own reset.
+  // The AIE4 partition may be reset whenever the context is idle, so every
+  // sequence must keep its own reset.
   if (reconfigInitEntry)
     return (*aie4).emitOpError(
         "cannot take --reconfig-init-entry: the AIE4 array does not keep its "
@@ -1040,15 +1037,12 @@ static mlir::LogicalResult verifyAie4Module(mlir::ModuleOp module,
         "aiecc does not generate control packets for AIE4 yet "
         "(--load-pdi-to-ctrl-pkt, --generate-ctrl-pkt-overlay, "
         "--get-ctrlpkt)");
-  // These are the artifacts of the other targets' runtime: the AIE4 array
-  // runs the full ELF's CERT program.
   if (generateXclbin || generatePdi || generateCdo || generateNpuInsts ||
       generateElf)
     return (*aie4).emitOpError(
         "has no xclbin, PDI, CDO or instruction stream on AIE4 (--get-xclbin, "
         "--get-pdi, --get-cdo, --get-npu-insts, --get-elf); compile it to a "
         "full ELF with --get-full-elf");
-  // The graph is chosen before it runs, from the input file.
   if (wantFullElf && !aie4Graph)
     return (*aie4).emitOpError(
         "needs its input as a file to compile to an AIE4 full ELF");
@@ -1955,8 +1949,7 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
   //   * --load-pdi-to-ctrl-pkt expands the configuration into control packets
   //     (via the same expand-load-pdi machinery), which likewise needs the
   //     compiled cores.
-  //   * the AIE4 full ELF carries every device's configuration, the cores'
-  //     programs included, in its control code (see getAie4CertPipeline).
+  //   * the AIE4 full ELF embeds the cores' programs in its control code.
   bool npuTransactionsNeedCoresLowered =
       expandLoadPdis.getValue() || generateTxn || loadPdiToCtrlPkt.getValue() ||
       (aie4 && wantFullElf);
@@ -2767,18 +2760,13 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
           .output());
 #endif // AIECC_HAS_AIEBU_CONFIG_ELF
 
-  // The AIE4 full ELF holds one CERT program instead: the control code of the
-  // entry device, --device-name or "main", whose runtime sequences run in it
-  // and whose loads of other devices load their configuration as sections of
-  // it. It has no PDIs. aiebu reads the program, and the section files beside
-  // it, from the work directory.
+  // The AIE4 full ELF holds one CERT program for the entry device, with the
+  // devices it loads as sections; aiebu reads them from the work directory.
   EdgeWithTypedOutput<File> *aie4FullElf = nullptr;
   if (aie4) {
     std::string entry = deviceName.empty() ? "main" : deviceName.getValue();
-    // The entry device, if it exists and keeps exactly one runtime sequence.
-    // The program runs the jobs of every sequence it holds, while each config
-    // instance names one sequence and binds its arguments, so an instance of
-    // a program holding two sequences would also run the other's jobs.
+    // The entry device, if it keeps exactly one runtime sequence: the program
+    // runs every sequence it holds, so a second would run in each instance.
     auto findEntry =
         [entry, matchesSequenceFilter,
          seqFilter = sequenceName.getValue()](mlir::ModuleOp mod) -> DeviceOp {
@@ -2812,8 +2800,7 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
          matchesSequenceFilter](const Item<ModRef> &item,
                                 Item<std::string> &out) -> mlir::LogicalResult {
           out.value.emplace();
-          // The program embeds the compiled cores, which a dry run has not
-          // built.
+          // A dry run has not built the cores the program embeds.
           if (dryRun)
             return mlir::success();
           ModRef clone = item.get().get().clone();
@@ -2828,7 +2815,6 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
               getAie4CertPipeline(clone->getContext(), device.getSymName());
           if (!pm || mlir::failed(runPasses(*pm, *clone)))
             return mlir::failure();
-          // The sections go to their own files beside this one.
           return xilinx::AIE::AIETranslateToUcDma(*clone, *out.value,
                                                   out.filePath);
         });
@@ -2866,9 +2852,8 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
                      out.value = File{};
                      return mlir::success();
                    }
-                   // The in-process assembler looks an included file up by
-                   // the name the program gives it, not beside the program,
-                   // so hand it each section file under that name.
+                   // The in-process assembler looks up included files by
+                   // name, not beside the program, so pass each section.
                    std::vector<std::pair<std::string, std::vector<char>>> files;
                    llvm::StringRef dir =
                        llvm::sys::path::parent_path(program.filePath);
@@ -3401,11 +3386,9 @@ int main(int argc, char **argv) {
   // --device-name keeps the named device, and a full ELF also the devices
   // whose PDIs it carries. Later stages lower away the sequences' load_pdi and
   // configure references, so those come from the input.
-  //
-  // The graph is static, and an AIE4 full ELF is built by a graph of its own,
-  // so whether the input targets AIE4 is also read here. Without an input to
-  // read (--emit-dot, or a --resume whose input is gone) the graph is the one
-  // for the other targets.
+  // Whether the input targets AIE4 is also read here, since the AIE4 full ELF
+  // has its own static graph. Without an input (--emit-dot, or --resume with
+  // the input gone) the non-AIE4 graph is built.
   llvm::StringSet<> keptDevices;
   if (!deviceName.empty())
     keptDevices.insert(deviceName);

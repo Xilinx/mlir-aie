@@ -225,8 +225,8 @@ llvm::raw_ostream &operator<<(llvm::raw_ostream &os,
 #define EVEN_BD_NUM_START 0
 #define ODD_BD_NUM_START 24
 
-// The packet type of the packet headers a channel sends, where it is a setting
-// of the channel rather than a BD field, keyed by (col, row, channel).
+// Per-channel packet type where it is a channel setting, keyed by
+// (col, row, channel).
 using ChannelPacketTypes = llvm::DenseMap<std::tuple<int, int, int>, int>;
 
 struct xilinx::AIE::AIERTControl::AIERtImpl {
@@ -241,8 +241,6 @@ struct xilinx::AIE::AIERTControl::AIERtImpl {
   // from txnCmdLocs by exportSerializedTransaction().
   std::vector<mlir::Location> txnOpLocs;
 
-  // The packet type written to each MM2S channel on tiles where it is a
-  // channel setting.
   ChannelPacketTypes channelPacketTypes;
 };
 
@@ -284,9 +282,7 @@ LogicalResult xilinx::AIE::AIERTControl::isSupported(Operation *op,
                                                      const AIETargetModel &tm) {
   if (!isa<AIE4TargetModel>(tm))
     return success();
-  // On AIE4 this lowering configures locks, buffer initial values, stream
-  // switches, the DMA buffer descriptors and channels, and the cores'
-  // programs. Refuse what it cannot configure yet rather than drop it.
+  // Refuse what cannot be configured on AIE4 yet rather than drop it.
   WalkResult result = op->walk<WalkOrder::PreOrder>([&](Operation *inner) {
     if (isa<RuntimeSequenceOp>(inner))
       return WalkResult::skip();
@@ -441,8 +437,8 @@ configureLocksInBdBlock(const AIE::AIETargetModel &targetModel,
   // no RelEn in the arch spec even though the API requires you to set it?
   bool relEn = false;
   if (!acqLockId) {
-    // Release-only BD (out-of-order, or one-sided): point the disabled
-    // acquire lock at the release lock so XAie_LockInit gets a valid id.
+    // Release-only BD: point the disabled acquire lock at the release lock
+    // so XAie_LockInit gets a valid id.
     acqLockId = relLockId;
     acqValue = 0;
   }
@@ -467,16 +463,15 @@ static uint32_t getXAieBurstBeatBytes(const AIE::AIETargetModel &targetModel) {
   return isa<AIE::AIE4TargetModel>(targetModel) ? 64 : 16;
 }
 
-// Whether the BDs of `channel` in `dir` on the tile come from a pool private
-// to that channel, which aie-codegen writes with XAie_DmaWriteBdPvtBuffPool.
+// Whether the channel's BDs come from a private pool
+// (XAie_DmaWriteBdPvtBuffPool).
 static bool usesPrivateBdPool(const AIE::AIETargetModel &targetModel, int col,
                               int row, AIE::DMAChannelDir dir) {
   return targetModel.hasChannelLocalBdIds(col, row) ||
          AIE::getDMAChannelBundle(dir) != AIE::WireBundle::DMA;
 }
 
-// Whether a BD run by a channel in `dir` on the tile has no packet type field,
-// so that the packet type of the headers it sends is a channel setting.
+// Whether the packet type is a channel setting rather than a BD field.
 static bool hasChannelPacketType(const AIE::AIETargetModel &targetModel,
                                  int col, int row, AIE::DMAChannelDir dir) {
   const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(col, row, dir);
@@ -668,7 +663,6 @@ configureBdInBlock(const AIE::AIETargetModel &targetModel,
   }
 
   const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(col, row, dir);
-  // A BD without a packet type field sends the packet type of its channel.
   bool channelPacketType = hasChannelPacketType(targetModel, col, row, dir);
   if (packetID) {
     if (!packetType)
@@ -706,8 +700,7 @@ configureBdInBlock(const AIE::AIETargetModel &targetModel,
       TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaWriteBd, devInst, &dmaTileBd,
                               tileLoc, bdId);
   }
-  // Write the channel's packet type with its first packet BD; the channel's
-  // other packet BDs must have the same.
+  // Written with the channel's first packet BD; later ones must match.
   if (packetID && channelPacketType && dir == AIE::DMAChannelDir::MM2S) {
     auto [it, inserted] =
         channelPacketTypes.try_emplace({col, row, channel}, *packetType);
@@ -768,8 +761,8 @@ LogicalResult xilinx::AIE::AIERTControl::pushToBdQueueAndEnable(
                             enTokenIssue);
   }
   if (configureChannel) {
-    // A DMA channel without an enable bit (AIE4) runs the tasks pushed onto
-    // its queue; aie-codegen reports XAIE_NOT_SUPPORTED for it.
+    // AIE4 channels have no enable bit: aie-codegen reports
+    // XAIE_NOT_SUPPORTED and the channel runs whatever is queued.
     LLVM_DEBUG(llvm::dbgs() << "trying XAIE API: XAie_DmaChannelEnable\n");
     AieRC rc =
         XAie_DmaChannelEnable(&aiert->devInst, tileLoc, chNum, direction);
@@ -841,9 +834,7 @@ LogicalResult xilinx::AIE::AIERTControl::initLocks(DeviceOp &targetOp) {
                                locInit);
     } else if (zeroUninitializedLocks && lockOp.getLockID() &&
                !tileOp.isShimTile() && !tileOp.getCoreOp()) {
-      // A declared lock without an initializer starts at zero rather than at
-      // the count the previous dispatch left. Tiles with a core already zeroed
-      // all their locks above.
+      // Tiles with a core already zeroed all their locks above.
       TxnLocBracket bracket(*this, lockOp.getLoc());
       auto tileLoc = XAie_TileLoc(tileOp.colIndex(), tileOp.rowIndex());
       auto locInit = XAie_LockInit(*lockOp.getLockID(), 0);
@@ -1165,10 +1156,8 @@ xilinx::AIE::AIERTControl::addInitConfig(DeviceOp &targetOp,
             return failure();
         }
     } else {
-      // The channels whose chains reach each BD block. Where a channel draws
-      // its BDs from a private pool, the BD is written into the pool of every
-      // channel that runs it; elsewhere a BD is one register block, written
-      // once.
+      // The channels whose chains reach each BD block. A private-pool BD is
+      // written into every such channel's pool; otherwise it is written once.
       llvm::MapVector<Block *, SmallVector<std::pair<int, DMAChannelDir>, 1>>
           blockChannels;
       for (Block *block : blockVector)
@@ -1192,8 +1181,7 @@ xilinx::AIE::AIERTControl::addInitConfig(DeviceOp &targetOp,
         bool outOfOrder = unchainedBlocks.contains(block);
         auto *it = blockChannels.find(block);
         if (it == blockChannels.end()) {
-          // Not reached from any channel: the BD id names a register of the
-          // tile only where its BD ids are tile-wide.
+          // Unreached BDs are only addressable where BD ids are tile-wide.
           if (targetModel.hasChannelLocalBdIds(col, row))
             return (*block->getOps<DMABDOp>().begin())
                 .emitOpError("is not reached from any dma_start, so it names "
@@ -1203,8 +1191,7 @@ xilinx::AIE::AIERTControl::addInitConfig(DeviceOp &targetOp,
             return failure();
           continue;
         }
-        // A BD of a tile-wide pool is written once; every channel that runs
-        // it still gets the packet type it sends, where that is a channel
+        // Each channel still gets its packet type where that is a channel
         // setting.
         bool tileBdWritten = false;
         for (auto [channel, dir] : it->second) {
@@ -1270,9 +1257,8 @@ LogicalResult xilinx::AIE::AIERTControl::addCoreEnable(DeviceOp &targetOp) {
     auto tileLoc = XAie_TileLoc(tileOp.colIndex(), tileOp.rowIndex());
     if (!tileOp.isShimTile() && tileOp.getCoreOp()) {
       CoreOp coreOp = tileOp.getCoreOp();
-      // An AIE4 configuration starts with a partition reset, which leaves the
-      // program memory as it was: a core whose program is not loaded here
-      // would run what an earlier design left.
+      // The AIE4 partition reset keeps program memory: a core not loaded
+      // here would run an earlier design's program.
       if (isa<AIE4TargetModel>(targetModel) && !coreOp.getElfFile())
         continue;
       TxnLocBracket bracket(*this, coreOp.getLoc());
@@ -1305,10 +1291,9 @@ LogicalResult xilinx::AIE::AIERTControl::addAieElf(uint8_t col, uint8_t row,
 // aiex.npu.maskpoll and cert MASK_POLL_32 carry no timeout.
 static constexpr uint32_t kResetPollTimeoutUs = 1000;
 
-// The reset of an AIE4 partition, which aiex.npu.write_reset writes. Every tile
-// in the partition is visited, not only those the device declares: a previous
-// design may have left cores running or DMA channels armed on tiles this one
-// does not use. Each phase completes over all tiles before the next starts.
+// Every tile in the partition is reset, not only declared ones: a previous
+// design may have left cores running or channels armed on unused tiles. Each
+// phase completes over all tiles before the next starts.
 LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
                                                            DeviceOp incoming) {
   if (!isa<AIE4TargetModel>(targetModel))
@@ -1320,8 +1305,7 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
 
   int numCols = targetModel.columns();
   int numRows = targetModel.rows();
-  // Register offsets are tile-relative and identical in every column, so
-  // resolve them once on column 0's first tile of each kind.
+  // Register offsets are identical in every column; resolve them on column 0.
   auto firstRow = [&](auto isKind) -> std::optional<TileID> {
     for (int row = 0; row < numRows; row++)
       if (isKind(0, row))
@@ -1332,7 +1316,6 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
       [&](int col, int row) { return targetModel.isCoreTile(col, row); });
   std::optional<TileID> memTile = firstRow(
       [&](int col, int row) { return targetModel.isMemTile(col, row); });
-  // Only NOC shims have DMA channels; PL shims have none to quiesce.
   std::optional<TileID> shimTile = firstRow(
       [&](int col, int row) { return targetModel.isShimNOCTile(col, row); });
   if (!coreTile || !memTile || !shimTile)
@@ -1362,10 +1345,8 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
         "Core_Control Reset value does not fit in the register field");
   uint32_t corePollMask = *coreResetMask | *coreEnableMask;
 
-  // The number of data channels in each direction of `tile`'s kind, counted
-  // from the register database's DMA_{S2MM,MM2S}_<n>_Ctrl registers.
-  // aie-codegen numbers the shim's control-packet and trace channels after the
-  // data channels, so only these may be reset.
+  // Data channels counted from DMA_{S2MM,MM2S}_<n>_Ctrl. aie-codegen numbers
+  // the shim's control-packet and trace channels after them.
   struct DmaChannels {
     int s2mm = 0, mm2s = 0;
   };
@@ -1384,10 +1365,8 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
     }
     return success();
   };
-  // The memtile MM2S channels' DMA_MM2S_<n>_Constant_Pad_Value registers.
-  // Starting a BD queue entry only writes the pad value when it is non-zero,
-  // so a previous design's pad would otherwise leak into this one. Probed by
-  // name like the Ctrl registers and checked against the MM2S Ctrl count.
+  // Memtile MM2S constant pad values: a BD queue start only writes a non-zero
+  // pad, so a previous design's pad would otherwise leak into this one.
   SmallVector<uint32_t> memPadValue;
   for (int n = 0;; n++) {
     std::string name =
@@ -1411,23 +1390,15 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
     return targetOp.emitOpError(
         "register database has a different number of memory tile MM2S "
         "channels and constant pad value registers");
-  // The registers the reset zeroes in each stream switch: those of both the
-  // 512b data switch and the 32b switch (port configuration, packet slots,
-  // deterministic merge; see getStreamSwitchRegisters). All reset to 0, which
-  // disables every port, slot and arbiter, so writing 0 returns the switch to
-  // its fresh-context state. Grouped into runs of consecutive offsets; a run
-  // never covers an offset without a register (the address map has holes,
-  // and an access to one is a slave error).
+  // Stream switch registers (512b and 32b switches) all reset to 0, so
+  // writing 0 restores a fresh switch. Runs of consecutive offsets never
+  // cover a hole: accessing one is a slave error.
   struct SwitchRun {
     uint32_t offset;
     uint32_t words;
   };
-  //
-  // A packet slot matters only on a subordinate port in packet mode, and S
-  // takes every port out of packet mode. With the incoming device known, the
-  // slots are cleared only on the tiles where its configuration puts ports in
-  // packet mode again (it has packet rules there, the control-packet overlay's
-  // included); elsewhere a stale slot stays inert.
+  // Slots matter only on ports in packet mode, which S clears, so they need
+  // clearing only where the incoming device has packet rules.
   auto collectSwitchRuns =
       [&](TileID tile, StringRef kind, bool slots,
           SmallVectorImpl<SwitchRun> &runs) -> LogicalResult {
@@ -1478,11 +1449,8 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
       failed(countDmaChannels(*shimTile, "shim", shimChannels)))
     return failure();
 
-  // Tiles, column-major with rows ascending.
   SmallVector<XAie_LocType> coreTiles, memTiles, shimTiles;
-  // The core and memory tiles, with their data channel counts.
   SmallVector<std::pair<XAie_LocType, DmaChannels>> dmaTiles;
-  // Every tile, with its stream switch register runs.
   SmallVector<std::pair<XAie_LocType, ArrayRef<SwitchRun>>> switchTiles;
   for (int col = 0; col < numCols; col++) {
     for (int row = 0; row < numRows; row++) {
@@ -1496,8 +1464,7 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
         dmaTiles.push_back({tile, memChannels});
         switchTiles.push_back({tile, memSwitch[clearsSlots(col, row)]});
       } else if (targetModel.isShimNOCTile(col, row)) {
-        // Only NoC shim tiles: the register layout of a PL shim tile may
-        // differ, and a write to an undefined offset is a slave error.
+        // PL shim layouts may differ; undefined offsets are slave errors.
         shimTiles.push_back(tile);
         switchTiles.push_back({tile, shimSwitch[clearsSlots(col, row)]});
       }
@@ -1511,9 +1478,7 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
           return failure();
     return success();
   };
-  // Writing a channel's default descriptor clears its Reset field and returns
-  // every other field of its control register, such as out-of-order mode, to
-  // its reset value (as AIERTControl::resetDmaChannels does for a teardown).
+  // The default descriptor clears Reset and every other control field.
   auto writeDefaultChannel = [&](XAie_LocType tile, u8 ch,
                                  XAie_DmaDirection dir) -> LogicalResult {
     XAie_DmaChannelDesc defaults;
@@ -1524,31 +1489,26 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
     return success();
   };
 
-  // Hold every core in reset with its enable clear.
+  // Hold every core in reset, disabled.
   for (XAie_LocType tile : coreTiles) {
     TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_CoreReset, &aiert->devInst, tile);
     TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_CoreDisable, &aiert->devInst, tile);
   }
-  // Read each Core_Control back, so the core resets have reached the
-  // array before any channel is reset.
+  // Read back Core_Control so core resets land before channel resets.
   for (XAie_LocType tile : coreTiles)
     TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_MaskPoll, &aiert->devInst,
                             targetModel.getTileAddress(tile.Col, tile.Row) +
                                 coreCtl->offset,
                             corePollMask, *coreAssert, kResetPollTimeoutUs);
-  // Clear every stream switch in the partition, one block set per run of
-  // consecutive registers. The configuration reinstalls this device's routes
-  // (control-packet overlay included) in configureSwitches. Stream data left
-  // in switch FIFOs is not removed: the outgoing design must have drained its
-  // streams.
+  // Clear every stream switch. Data left in switch FIFOs is not removed:
+  // the outgoing design must have drained its streams.
   for (auto [tile, runs] : switchTiles)
     for (const SwitchRun &run : runs)
       TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_BlockSet32, &aiert->devInst,
                               targetModel.getTileAddress(tile.Col, tile.Row) +
                                   run.offset,
                               0, run.words);
-  // Assert the reset of every core-tile and memtile data channel, and only
-  // then release them, writing each channel's default mode.
+  // Reset every core-tile and memtile data channel, then release it.
   for (auto [entryTile, channels] : dmaTiles) {
     auto tile = entryTile;
     if (failed(forEachChannel(
@@ -1568,8 +1528,7 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
             })))
       return failure();
   }
-  // Clear every memtile MM2S channel's constant pad value, which the
-  // channel descriptor does not cover.
+  // Clear memtile MM2S constant pad values.
   for (XAie_LocType tile : memTiles)
     for (uint32_t offset : memPadValue)
       TRY_XAIE_API_EMIT_ERROR(
@@ -1582,8 +1541,7 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
               return writeDefaultChannel(tile, ch, dir);
             })))
       return failure();
-  // Release the cores' reset and leave them disabled; the configuration
-  // that follows enables the cores it loads.
+  // Release core resets; the configuration enables the cores it loads.
   for (XAie_LocType tile : coreTiles)
     TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_CoreUnreset, &aiert->devInst, tile);
   return success();

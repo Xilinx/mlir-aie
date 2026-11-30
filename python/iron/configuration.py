@@ -642,9 +642,8 @@ class DeviceConfiguration(DeviceResources):
                     if worker.trace is not None
                 ]
             if self._trace_size is not None and self._trace_size > 0:
-                # On AIE4 hardware, traces gated on the default broadcast
-                # channels (start 15, stop 14) have not been seen to start;
-                # channels 3 and 4 work.
+                # On AIE4 hw, traces gated on the default channels 15/14
+                # never start; 3/4 work.
                 trace_broadcasts = (
                     {"start_broadcast": 3, "stop_broadcast": 4}
                     if current_device.arch == AIEArch.AIE4

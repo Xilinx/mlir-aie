@@ -5,9 +5,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-// The AIE4 cascade is 512 bits wide. Both directions take an enable operand,
-// as on AIE2, and other 512-bit types are bitcast to the vector<16xi32> the
-// intrinsics take.
+// AIE4 cascade lowering: both directions take an enable operand, and other
+// 512-bit types are bitcast to vector<16xi32>.
 
 // RUN: aie-opt --aie-localize-locks --aie-standard-lowering --split-input-file %s | FileCheck %s
 

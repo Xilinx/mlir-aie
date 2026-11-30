@@ -5,10 +5,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-// AIE4 stream intrinsic names and types. The write width selects the put
-// intrinsic; the read width selects get.ss (1024 bits) or getl.wss (512 bits),
-// which take the input stream index. Invalid accesses are rejected by the
-// verifier: see lower_stream_aie4_invalid.mlir.
+// AIE4 stream intrinsic names and types: the access width selects the put
+// intrinsic, and get.ss (1024 bits) or getl.wss (512 bits).
 
 // RUN: aie-opt --aie-standard-lowering --split-input-file %s | FileCheck %s
 

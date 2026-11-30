@@ -526,9 +526,6 @@ def AIE_CertSectionOp
     The section contains one or more jobs and can be loaded/executed by referencing
     its symbol.
 
-    `aie-cert-assign-pdi-ids` derives the PDI id of a loaded section from its
-    contents, not from its name.
-
     Example:
     ```
       cert.section @pdi0 {
@@ -556,14 +553,12 @@ def AIE_CertLoadPdiOp : AIEX_Op<"cert.load_pdi", [HasParent<"CertJobOp">]> {
     It can be loaded by other control code at any time. The `symbol` operand refers to
     a cert.section containing the PDI jobs.
 
-    The `pdi_id` identifies the PDI. The microcontroller skips a load whose `pdi_id`
-    equals the id of the PDI it loaded last, and that holds across every ELF dispatched
-    on a hardware context, so equal ids must mean the same PDI across compilations, not
-    just within one ELF. `aie-npu-to-cert` assigns provisional per-module ids (1, 2, ...);
-    `aie-cert-assign-pdi-ids` replaces them with ids derived from the section contents.
-    See that pass for the hash contract and collision limits. It avoids 0xFFFFFFFF,
-    which a microcontroller holds as its last id after a reset, before any load, and 0,
-    which it can hold after restoring a preempted command whose saved state is zero.
+    The microcontroller skips a load whose `pdi_id` equals that of the PDI it
+    loaded last, across every ELF on a hardware context, so equal ids must mean
+    the same PDI across compilations. `aie-npu-to-cert` assigns provisional ids;
+    `aie-cert-assign-pdi-ids` replaces them with content-derived ones. Ids 0 and
+    0xFFFFFFFF are reserved: a uC can hold them as its last id after a reset or
+    a restored preemption.
 
     This opcode should take one whole job which in turn should take one whole page.
 

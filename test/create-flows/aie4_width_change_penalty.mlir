@@ -7,8 +7,8 @@
 
 // RUN: aie-opt --split-input-file --aie-create-pathfinder-flows %s | FileCheck %s
 
-// A wide detour is available for this otherwise restricted DMA loopback.
-// Do not downsize it merely to save hops or win a tie.
+// A wide detour is available for this restricted DMA loopback; do not
+// downsize it to save hops or win a tie.
 // CHECK-LABEL: aie.device(npu3_1col)
 // CHECK-NOT: aie.connect<{{.*}}Switch
 // CHECK: aie.switchbox(%mem_tile_0_1) {
@@ -101,9 +101,8 @@ module {
 
 // -----
 
-// IDs 1/2 stay wide through a shim loopback, while ID 3 crosses once at
-// the shim. Sharing a source with an intentional crossing must not make
-// the data destinations pay for an unnecessary narrow detour.
+// IDs 1/2 stay wide through a shim loopback while ID 3, from the same source,
+// crosses once at the shim.
 // CHECK-LABEL: aie.device(npu3_1col)
 // CHECK: aie.switchbox(%mem_tile_0_1) {
 // CHECK: aie.masterset(DMA : 2, %[[DMA_AMSEL:[a-zA-Z0-9_]+]])

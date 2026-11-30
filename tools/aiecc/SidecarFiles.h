@@ -356,15 +356,10 @@ makeFullElfConfigJson(const Node<OpInModule<xilinx::AIE::DeviceOp>> &devices,
   return O{{"xrt-kernels", std::move(xrtKernels)}};
 }
 
-// Full-ELF config.json for aiebu's aie4_config assembler (in-process, or
-// `aiebu-asm -t aie4_config`). An AIE4 full ELF holds one CERT program, the
-// control code of `entry` (see getAie4CertPipeline): the runtime sequences
-// `keep` keeps run in it in order, and every device they load is one of its
-// sections, so there are no PDIs. The config has one xrt-kernel, named after
-// `entry`, with an instance per kept sequence, each running `certAsmPath`, so
-// each instance runs every kept sequence: aiecc keeps one. As in
-// makeFullElfConfigJson, the argument count is max(3, max runtime-sequence
-// arity); aie4_config names the arguments by number.
+// Full-ELF config.json for aiebu's aie4_config assembler: one xrt-kernel
+// named after `entry`, an instance per kept sequence, each running
+// `certAsmPath` (so every instance runs every kept sequence: aiecc keeps one).
+// Arguments are named by number; count as in makeFullElfConfigJson.
 inline llvm::json::Value makeAie4ConfigJson(
     xilinx::AIE::DeviceOp entry,
     llvm::function_ref<bool(xilinx::AIE::RuntimeSequenceOp)> keep,

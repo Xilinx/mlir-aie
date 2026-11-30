@@ -5,10 +5,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-// Outside AIE4 the control word's address field holds the low 20 bits of the
-// absolute address, not the address within the tile's window. On AIE1, whose
-// tile window is 256 KiB, that keeps two bits of the row (tile (1, 3) here).
-// This pins that encoding.
+// Outside AIE4 the address field holds the low 20 bits of the absolute
+// address; with AIE1's 256 KiB tile window that keeps two row bits.
 
 // RUN: aie-translate --aie-ctrlpkt-to-bin -aie-output-binary=false %s | FileCheck %s
 
