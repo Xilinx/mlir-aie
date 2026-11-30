@@ -13,11 +13,14 @@
 // host does anything next, configuring the next device included. Loaded as
 // control packets, @b's configuration comes after @a's await, and @a's after
 // nothing of @b's. A change that overlaps them (a true OVERLAPPED) must drop
-// scoped proofs there; this test trips first.
+// scoped proofs there; this test trips first. None of @b's packets (its lock
+// 1 at 1835024, its BD word 131088) comes before @a's await.
 
 // CHECK-LABEL: aie.runtime_sequence @dispatch
+// CHECK-NOT:   {{address = 1835024 |131088}}
 // CHECK:       aiex.control_packet
-// CHECK:       aiex.set_lock
+// CHECK-NOT:   {{address = 1835024 |131088}}
+// CHECK:       aiex.set_lock(%barrier_a
 // CHECK-NOT:   {{aiex.control_packet|aiex.npu.load_pdi}}
 // CHECK:       aiex.dma_await_task
 // CHECK:       aiex.control_packet
