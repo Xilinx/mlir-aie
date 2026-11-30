@@ -86,6 +86,36 @@ def LockBlocking : I32EnumAttr<"LockBlocking", "lock operation is blocking",
   let cppNamespace = "xilinx::AIE";
 }
 
+def LockAcquireAttr : AttrDef<AIE_Dialect, "LockAcquire", []> {
+  let mnemonic = "lock_acquire";
+  let summary = "An acquire condition on a physical lock";
+  let description = [{
+    Identifies a lock by its owner tile and lock ID. The action uses the same
+    `Acquire` and `AcquireGreaterEqual` cases as `aie.use_lock`. The value
+    records the requested count; teardown checks whether a writable counter
+    value can satisfy it.
+  }];
+  let parameters = (ins "int32_t":$column, "int32_t":$row, "int32_t":$lock_id,
+      EnumParameter<LockAction>:$action, "int32_t":$value);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+
+def CoreLockAcquiresAttr : AttrDef<AIE_Dialect, "CoreLockAcquires", []> {
+  let mnemonic = "core_lock_acquires";
+  let summary = "The known acquire conditions of a core";
+  let description = [{
+    Retains acquire conditions after core compilation removes `aie.use_lock`
+    operations. `complete = true` declares that the list covers every acquire
+    the core can issue. An empty complete list declares no acquires.
+    `complete = false` records that some acquires are unknown.
+  }];
+  let parameters = (ins "bool":$complete,
+      OptionalArrayRefParameter<"LockAcquireAttr">:$acquires);
+  let assemblyFormat = "`<` `complete` `=` $complete `,` `acquires` `=` "
+                       "`[` (`]`) : ($acquires^ `]`)? `>`";
+}
+
 def AIEArch
     : I32EnumAttr<"AIEArch", "AIE Architecture",
                   [I32EnumAttrCase<"AIE1", 1>, I32EnumAttrCase<"AIE2", 2>,
@@ -140,27 +170,23 @@ def BDDimLayoutAttr : AttrDef<AIE_Dialect, "BDDimLayout", []> {
     buffer descriptor;
   }];
 
-  let parameters = (ins
-    "uint32_t" : $size,
-    "uint32_t" : $stride
-  );
+  let parameters = (ins "uint32_t":$size, "uint32_t":$stride);
 
   let assemblyFormat = "`<` struct(params) `>`";
 }
 
 def BDDimLayoutArrayAttr : ArrayOfAttr<
-    /*dialect*/AIE_Dialect,
-    /*attrName*/"BDDimLayoutArray",
-    /*attrMnemonic*/"bd_dim_layout_array",
-    /*eltName*/BDDimLayoutAttr.cppClassName
->;
+                               /*dialect*/ AIE_Dialect,
+                               /*attrName*/ "BDDimLayoutArray",
+                               /*attrMnemonic*/ "bd_dim_layout_array",
+                               /*eltName*/ BDDimLayoutAttr.cppClassName>;
 
-def BDDimLayoutArrayArrayAttr : ArrayOfAttr<
-    /*dialect*/AIE_Dialect,
-    /*attrName*/"BDDimLayoutArrayArray",
-    /*attrMnemonic*/"bd_dim_layout_array_array",
-    /*eltName*/BDDimLayoutArrayAttr.cppClassName
->;
+def BDDimLayoutArrayArrayAttr
+    : ArrayOfAttr<
+          /*dialect*/ AIE_Dialect,
+          /*attrName*/ "BDDimLayoutArrayArray",
+          /*attrMnemonic*/ "bd_dim_layout_array_array",
+          /*eltName*/ BDDimLayoutArrayAttr.cppClassName>;
 
 def BDPadLayoutAttr : AttrDef<AIE_Dialect, "BDPadLayout", []> {
   let mnemonic = "bd_pad_layout";
@@ -169,20 +195,17 @@ def BDPadLayoutAttr : AttrDef<AIE_Dialect, "BDPadLayout", []> {
     n-dimensional buffer descriptor;
   }];
 
-  let parameters = (ins
-    "uint16_t" : $const_pad_before,
-    "uint16_t" : $const_pad_after
-  );
+  let parameters = (ins "uint16_t":$const_pad_before,
+      "uint16_t":$const_pad_after);
 
   let assemblyFormat = "`<` struct(params) `>`";
 }
 
 def BDPadLayoutArrayAttr : ArrayOfAttr<
-    /*dialect*/AIE_Dialect,
-    /*attrName*/"BDPadLayoutArray",
-    /*attrMnemonic*/"bd_pad_layout_array",
-    /*eltName*/BDPadLayoutAttr.cppClassName
->;
+                               /*dialect*/ AIE_Dialect,
+                               /*attrName*/ "BDPadLayoutArray",
+                               /*attrMnemonic*/ "bd_pad_layout_array",
+                               /*eltName*/ BDPadLayoutAttr.cppClassName>;
 
 // Per-segment, per-dimension padding for an objectFifo DMA endpoint.
 def BDPadLayoutArrayArrayAttr
@@ -235,6 +258,48 @@ def PacketInfoAttr : AttrDef<AIE_Dialect, "PacketInfo", []> {
 def PacketInfoArrayAttr
     : TypedArrayAttrBase<PacketInfoAttr, "array of packet headers">;
 
+def ConsumedByAttr : AttrDef<AIE_Dialect, "ConsumedBy", []> {
+  let mnemonic = "consumed_by";
+  let summary = "An output whose progress proves a shim input consumed";
+  let description = [{
+    Held in the `consumed_by` of a shim input: its `aie.route_endpoint` until
+    `--aie-objectfifo-allocate`, its `aie.shim_dma_allocation` after.
+    `--aie-objectfifo-verify` records one where the design proves that, once
+    the host has received `R` bytes through `output` since the array was
+    loaded, the input's first `G(R) * input_bytes / output_bytes` bytes have
+    left the shim, taken by the tile they went to, so the transfers that sent
+    them have finished. `G(R)` is `R`, or with a nonzero `granule_bytes` `g`,
+    `R` rounded down to a multiple of `g`: the input's bytes then reach the
+    output through a later segment of a join, whose drainer takes it only
+    after the segments ahead of it in each object.
+    `--aie-assign-runtime-sequence-bd-ids` credits that completion when an
+    await retires a transfer on `output`.
+
+    The proof describes the array of the device holding it, or of `device`:
+    `--aie-materialize-runtime-sequences` sets that on the copies it makes in
+    another device, and BD id assignment credits it only while that device's
+    PDI is loaded.
+
+    ```
+      aie.shim_dma_allocation @in(%shim, MM2S, 0) {consumed_by = [
+          #aie.consumed_by<output = @out, input_bytes = 256,
+                           output_bytes = 6144>]}
+    ```
+  }];
+
+  let parameters = (ins "::mlir::FlatSymbolRefAttr":$output,
+      "int64_t":$input_bytes, "int64_t":$output_bytes,
+      DefaultValuedParameter<"int64_t", "0">:$granule_bytes,
+      OptionalParameter<"::mlir::FlatSymbolRefAttr">:$device);
+
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+
+def ConsumedByArrayAttr
+    : TypedArrayAttrBase<ConsumedByAttr,
+                         "outputs whose progress proves a shim input consumed">;
+
 def BDIterationAttr : AttrDef<AIE_Dialect, "BDIteration", []> {
   let mnemonic = "bd_iteration";
   let summary = [{
@@ -242,11 +307,8 @@ def BDIterationAttr : AttrDef<AIE_Dialect, "BDIteration", []> {
     true (element) values;
   }];
 
-  let parameters = (ins
-    "uint32_t" : $size,
-    "uint32_t" : $stride,
-    "uint32_t" : $current
-  );
+  let parameters = (ins "uint32_t":$size, "uint32_t":$stride,
+      "uint32_t":$current);
 
   let assemblyFormat = "`<` struct(params) `>`";
 }
@@ -304,7 +366,7 @@ def TraceSliceArrayAttr
     : TypedArrayAttrBase<TraceSliceAttr, "array of trace buffer slices">;
 
 def InitValuesArrayAttr
-  : OptionalAttr<TypedArrayAttrBase<ElementsAttr, "array of ElementsAttr">>;
+    : OptionalAttr<TypedArrayAttrBase<ElementsAttr, "array of ElementsAttr">>;
 
 //===----------------------------------------------------------------------===//
 // ObjectFifo pools and endpoints
@@ -443,6 +505,30 @@ def ObjectFifoTransportAttr : AttrDef<AIE_Dialect, "ObjectFifoTransport", []> {
   let assemblyFormat = "`<` $mode (`,` struct($packet, $out_of_order)^)? `>`";
 
   let genVerifyDecl = 1;
+}
+
+def TileAttr : AttrDef<AIE_Dialect, "Tile", []> {
+  let mnemonic = "tile";
+  let summary = "A tile, by column and row";
+  let description = [{
+    Stores physical tile coordinates in attribute metadata. The
+    `aie.ctrl_pkt_multicast` attribute on an overlay device uses these
+    coordinates to list destination tiles. Attribute metadata cannot contain
+    references to `aie.tile` SSA values.
+
+    Example:
+    ```
+      #aie.tile<0, 2>
+    ```
+  }];
+
+  let parameters = (ins "int32_t":$col, "int32_t":$row);
+
+  let assemblyFormat = "`<` $col `,` $row `>`";
+
+  let extraClassDeclaration = [{
+    TileID getTileID() const { return {getCol(), getRow()}; }
+  }];
 }
 
 def ObjectFifoEndPortAttr : AttrDef<AIE_Dialect, "ObjectFifoEndPort", []> {

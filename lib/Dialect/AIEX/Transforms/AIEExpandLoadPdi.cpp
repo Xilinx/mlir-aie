@@ -146,6 +146,15 @@ struct CtrlPktReload {
   AIE::DeviceOp overlay;
 };
 
+// The ops of `block` strictly between `after` and `end`, where null means the
+// block's start or end.
+static iterator_range<Block::iterator>
+opsBetween(Block *block, Operation *after, Operation *end) {
+  return llvm::make_range(after ? std::next(after->getIterator())
+                                : block->begin(),
+                          end ? end->getIterator() : block->end());
+}
+
 // Set `builder` at the next load_pdi, or at the block's end if there is none.
 static void setInsertionPointToSegmentEnd(OpBuilder &builder,
                                           NpuLoadPdiOp loadPdiOp) {
@@ -248,12 +257,11 @@ static LogicalResult transformLoadPdi(
     loadPdiOp.emitError("Failed to generate configuration operations");
     return failure();
   }
-  if (failed(verifyOverlayReachesTiles(
-          loadPdiOp, overlay,
-          {beforeConfig ? std::next(beforeConfig->getIterator())
-                        : loadPdiOp->getBlock()->begin(),
-           loadPdiOp->getIterator()})))
+  auto config = opsBetween(loadPdiOp->getBlock(), beforeConfig, loadPdiOp);
+  if (failed(verifyOverlayReachesTiles(loadPdiOp, overlay, config)))
     return failure();
+  builder.setInsertionPoint(loadPdiOp->getBlock(), config.begin());
+  SetDeviceOp::create(builder, loadPdiOp.getLoc(), deviceRefAttr);
 
   // Erase the load_pdi before inserting the teardown, so the teardown's masked
   // writes fold onto the configuration's writes instead of stopping at it.
@@ -266,6 +274,7 @@ static LogicalResult transformLoadPdi(
     emitError(loc, "Failed to generate teardown operations");
     return failure();
   }
+  ControlPacketBarrierOp::create(builder, loc);
   return success();
 }
 
@@ -274,7 +283,7 @@ static LogicalResult transformLoadPdi(
 static LogicalResult
 verifyExpansion(ModuleOp module, ArrayRef<NpuLoadPdiOp> loadPdiOps,
                 function_ref<AIEX::ExpandMode(NpuLoadPdiOp)> expandMode,
-                bool teardown, bool initEntry) {
+                ArrayRef<bool> keepPreloads, bool teardown, bool initEntry) {
   if (initEntry && !teardown)
     return module.emitError(
         "aie-expand-load-pdi: init-entry requires teardown");
@@ -284,9 +293,33 @@ verifyExpansion(ModuleOp module, ArrayRef<NpuLoadPdiOp> loadPdiOps,
         return existing->emitOpError()
                << "is named '" << initEntrySequenceName
                << "', which aie-expand-load-pdi reserves under init-entry";
+  // A load left alone is a PDI load; an expanded one resets only through the
+  // preload it gets.
+  llvm::MapVector<AIE::RuntimeSequenceOp, SmallVector<AIEX::ConfigStep>> steps;
+  for (auto [load, keepPreload] : llvm::zip_equal(loadPdiOps, keepPreloads)) {
+    NpuLoadPdiOp loadPdiOp = load;
+    if (auto seq = loadPdiOp->getParentOfType<AIE::RuntimeSequenceOp>()) {
+      FlatSymbolRefAttr ref = loadPdiOp.getDeviceRefAttr();
+      bool expanded = expandMode(loadPdiOp) != AIEX::ExpandMode::none;
+      steps[seq].push_back(
+          {loadPdiOp, expanded ? NpuLoadPdiOp() : loadPdiOp,
+           expanded && keepPreload,
+           ref ? module.lookupSymbol<AIE::DeviceOp>(ref) : nullptr});
+    }
+  }
+  for (auto &[seq, seqSteps] : steps)
+    if (failed(AIEX::checkResidentsSurvive(seq, seqSteps)))
+      return failure();
   if (!teardown)
     return success();
   for (NpuLoadPdiOp loadPdiOp : loadPdiOps) {
+    // A configuration is torn down before its block's next load_pdi, which a
+    // load in a loop or branch may skip or repeat.
+    Operation *parent = loadPdiOp->getParentOp();
+    if (!isa<AIE::RuntimeSequenceOp>(parent))
+      return loadPdiOp.emitOpError("with teardown, must be in the runtime "
+                                   "sequence's body, not inside ")
+             << parent->getName();
     if (expandMode(loadPdiOp) == AIEX::ExpandMode::none)
       continue;
     // write_teardown's verifier checks this too, but inline-config leaves no
@@ -404,17 +437,11 @@ struct AIEExpandLoadPdiPass
       }
     }
 
-    if (failed(verifyExpansion(module, loadPdiOps, expandMode, clTeardown,
-                               clInitEntry)))
-      return signalPassFailure();
-
-    OverlayCopies copies;
-    SmallVector<CtrlPktReload> ctrlPktReloads;
-    llvm::DenseMap<AIE::DeviceOp, AIEX::BlockwriteData> configData,
-        teardownData;
-    // The kind of each sequence's last load, which left the array as it is.
+    // A load gets a reset or overlay preload unless a teardown of the same kind
+    // left the array ready for it.
+    SmallVector<bool> keepPreloads;
     llvm::DenseMap<Operation *, std::optional<ArrayState>> arrayState;
-    for (auto [idx, loadPdiOp] : llvm::enumerate(loadPdiOps)) {
+    for (NpuLoadPdiOp loadPdiOp : loadPdiOps) {
       auto seq = loadPdiOp->getParentOfType<AIE::RuntimeSequenceOp>();
       std::optional<ArrayState> start;
       if (seq)
@@ -423,17 +450,28 @@ struct AIEExpandLoadPdiPass
           start = it->second;
       std::optional<ArrayState> &state =
           arrayState.try_emplace(seq, start).first->second;
-      // We need to insert a reset/overlay `load_pdi` if the last configuration
-      // was configured using a different mode, or if we did not insert a
-      // teardown.
       auto dev =
-          module.lookupSymbol<AIE::DeviceOp>(loadPdiOp.getDeviceRefAttr());
+          loadPdiOp.getDeviceRefAttr()
+              ? module.lookupSymbol<AIE::DeviceOp>(loadPdiOp.getDeviceRefAttr())
+              : AIE::DeviceOp();
       auto mode = expandMode(loadPdiOp);
       ArrayState next = {mode, dev && mode == AIEX::ExpandMode::ctrlpkt
                                    ? dev.getOverlayAttr()
                                    : FlatSymbolRefAttr{}};
-      bool keepPreload = !clTeardown || state != next;
+      keepPreloads.push_back(!clTeardown || state != next);
       state = next;
+    }
+
+    if (failed(verifyExpansion(module, loadPdiOps, expandMode, keepPreloads,
+                               clTeardown, clInitEntry)))
+      return signalPassFailure();
+
+    OverlayCopies copies;
+    SmallVector<CtrlPktReload> ctrlPktReloads;
+    llvm::DenseMap<AIE::DeviceOp, AIEX::BlockwriteData> configData,
+        teardownData;
+    for (auto [idx, loadPdiOp] : llvm::enumerate(loadPdiOps)) {
+      bool keepPreload = keepPreloads[idx];
       AIEX::BlockwriteData *config = nullptr, *teardown = nullptr;
       if (clTeardown && expandMode(loadPdiOp) == AIEX::ExpandMode::ctrlpkt) {
         auto device = loadPdiOp->getParentOfType<AIE::DeviceOp>();
@@ -449,7 +487,6 @@ struct AIEExpandLoadPdiPass
         return;
       }
     }
-
     SmallVector<std::pair<Operation *, AIE::DeviceOp>> ctrlPktSites;
     for (CtrlPktReload &reload : ctrlPktReloads)
       ctrlPktSites.emplace_back(reload.load, reload.device);
@@ -459,16 +496,19 @@ struct AIEExpandLoadPdiPass
       return;
     }
     for (CtrlPktReload &reload : ctrlPktReloads) {
-      if (failed(verifyOverlayReachesTiles(
-              reload.load, reload.overlay,
-              {std::next(reload.preload->getIterator()),
-               reload.load->getIterator()}))) {
+      auto config =
+          opsBetween(reload.load->getBlock(), reload.preload, reload.load);
+      if (failed(
+              verifyOverlayReachesTiles(reload.load, reload.overlay, config))) {
         signalPassFailure();
         return;
       }
+      OpBuilder builder(reload.load->getBlock(), config.begin());
+      SetDeviceOp::create(
+          builder, reload.load.getLoc(),
+          FlatSymbolRefAttr::get(reload.device.getSymNameAttr()));
       reload.load.erase();
     }
-
     for (auto [device, kind] : initEntries) {
       FlatSymbolRefAttr preloadRef =
           kind.first == AIEX::ExpandMode::ctrlpkt

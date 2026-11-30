@@ -52,7 +52,7 @@ def AIEAssignCoreLinkFiles : Pass<"aie-assign-core-link-files", "DeviceOp"> {
   ];
 }
 
-def AIEPlaceTiles : Pass<"aie-place-tiles", "DeviceOp"> {
+def AIEPlaceTiles : Pass<"aie-place-tiles", "mlir::ModuleOp"> {
   let summary = "Place logical tiles onto physical AIE tiles";
   let description = [{
     The sequential placer maps cores column-major and FIFO-connected Shim/Mem
@@ -72,6 +72,12 @@ def AIEPlaceTiles : Pass<"aie-place-tiles", "DeviceOp"> {
     declared in another order or under other names is placed alike. Logical
     tiles whose flows name the same DMA channel by index never share a
     physical tile.
+
+    The pass places a module's devices one after another, so a device's
+    placement may read the devices placed before it (a control overlay's
+    channels). They go in an order set by each device's structure, not module
+    order or names; devices alike in structure keep module order, which then
+    only decides which of two indistinguishable devices goes first.
   }];
 
   let constructor = "xilinx::AIE::createAIEPlaceTilesPass()";
@@ -113,10 +119,49 @@ def AIEPlaceTiles : Pass<"aie-place-tiles", "DeviceOp"> {
               /*default=*/"1.0",
               "Scales the SA placer's moves per temperature step and its "
               "greedy tail. Below 1.0 trades placement cost for compile "
-              "time.">];
+              "time.">,
+       ListOption<"clSAWalkedFifos", "sa-walked-fifos", "std::string",
+                  "ObjectFIFOs whose mem tile pools the SA placer counts as "
+                  "walked whole, one buffer each, as allocation lays out "
+                  "the pools a turn-sharing walk takes, as "
+                  "@<device>::@<fifo> (MLIR symbol references, quoted where "
+                  "a name needs it)">,
+       ListOption<"clSACoreDataSizes", "sa-core-data-sizes", "std::string",
+                  "Bytes the SA placer reserves for a core's own sections, "
+                  "as @<device>:<core>=<bytes>[@<align>], <core> counting the "
+                  "device's aie.core ops in order and <align> the alignment "
+                  "the sections start at (1 when absent). A "
+                  "core's declared data_size or measured_data_size still "
+                  "wins">,
+       Option<"clPlacementBudget", "placement-budget", "int64_t",
+              /*default=*/"::xilinx::AIE::kDefaultPlacementBudget",
+              "Search budget per tile; the SA uses it to lay out core tiles "
+              "as aie-assign-buffer-addresses will.">,
+       Option<"clCtrlPktOverlay", "ctrl-pkt-overlay", "bool",
+              /*default=*/"false",
+              "Reserve on each shim the MM2S channel the configuration "
+              "overlay of aie-generate-column-control-overlay will take">,
+       Option<"clCtrlPktOverlayAdaptive", "ctrl-pkt-overlay-adaptive", "bool",
+              /*default=*/"true",
+              "With ctrl-pkt-overlay, where the overlay's MM2S channel goes, "
+              "as aie-generate-column-control-overlay's adaptive option "
+              "says: on, any channel no circuit holds; off, channel 0">,
+       Option<"clPacketSwObjectFifos", "packet-sw-objFifos", "bool",
+              /*default=*/"false",
+              "Count every route that asks for no packet header as packet "
+              "switched, as aie-assign-packet-ids' packet-sw-objFifos makes "
+              "it">];
 
   let statistics = [Statistic<"saFinalCost", "sa-final-cost",
                               "SA placer cost of the placement it kept">,
+                    Statistic<"saLockGroups", "sa-lock-groups",
+                              "Lock groups the SA counts on the placement it "
+                              "kept">,
+                    Statistic<"saLockPenalty", "sa-lock-penalty",
+                              "SA lock penalty of the placement it kept">,
+                    Statistic<"saLockStopped", "sa-lock-stopped",
+                              "Devices whose kept placement's lock packing "
+                              "search stopped before it decided">,
   ];
 }
 
@@ -155,7 +200,7 @@ def AIEAssignBufferAddresses : Pass<"aie-assign-buffer-addresses", "DeviceOp"> {
   let constructor = "xilinx::AIE::createAIEAssignBufferAddressesPass()";
 
   let options = [Option<"clPlacementBudget", "placement-budget", "int64_t",
-                        /*default=*/"100000",
+                        /*default=*/"::xilinx::AIE::kDefaultPlacementBudget",
                         "Placements each search, ranked then exhaustive, may "
                         "try per tile before it gives up. A node count rather "
                         "than a time limit, so a build stays reproducible; "
@@ -629,6 +674,11 @@ def AIEObjectFifoVerify : Pass<"aie-objectfifo-verify", "DeviceOp"> {
 
     These are completeness rules, so a design that is deliberately partial --
     one whose other half is supplied elsewhere -- may decline to run this pass.
+
+    On a design that passes, it also records on each shim input the outputs
+    whose progress proves it consumed (`#aie.consumed_by`), replacing any
+    earlier proof; a design that declines this pass keeps its inputs' buffer
+    descriptor IDs apart.
   }];
 
   let constructor = "xilinx::AIE::createAIEObjectFifoVerifyPass()";
@@ -884,6 +934,20 @@ def AIEGenerateColumnControlOverlay
     routes the overlay once, before importing its fixed resources.
     Adaptive placement avoids application reservations; fixed placement uses
     shim MM2S channel zero. Supplied overlays must be explicitly referenced.
+
+    With configuration and `multicast-span=w` for `w > 0`, the pass groups core
+    tiles into spans of `w` consecutive columns. The first span begins at the
+    lowest column containing a core. The pass creates a multicast route for
+    each span containing at least two core tiles. The route starts at the
+    overlay's control shim DMA channel in the span's lowest occupied column.
+    It reaches the TileControl ports of all core tiles in that span.
+
+    All routes use the same packet ID. The pass selects the highest ID unused
+    by application devices and tile controllers. It records each route's
+    shim DMA allocation symbol, packet ID, and destination tiles in
+    `aie.ctrl_pkt_multicast` on the overlay's `aie.device` operation.
+    A control packet's `multicast_id` indexes that array.
+    The pass retains unicast delivery when no multicast packet ID remains.
   }];
   let constructor = "xilinx::AIE::createAIEGenerateColumnControlOverlayPass()";
   let dependentDialects = ["xilinx::AIE::AIEDialect",
@@ -894,7 +958,13 @@ def AIEGenerateColumnControlOverlay
        Option<"adaptive", "adaptive", "bool", "true",
               "Place configuration transport around application resources">,
        ListOption<"coverColumns", "cover-columns", "int",
-                  "Additional columns touched by application routing">];
+                  "Additional columns touched by application routing">,
+       Option<"packetSwitched", "packet-sw-objFifos", "bool", "false",
+              "Count route ends with no packet header as packet switched, "
+              "as aie-assign-packet-ids does with this option">,
+       Option<"multicastSpan", "multicast-span", "unsigned", "0",
+              "With configuration, the columns of each control multicast; 0 "
+              "adds none">];
 }
 
 def AIEAnnotateShimSharing

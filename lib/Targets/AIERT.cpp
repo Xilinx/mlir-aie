@@ -14,21 +14,10 @@
 #include "llvm/ADT/SmallSet.h"
 
 extern "C" {
-#include "xaiengine/xaie_core.h"
-#include "xaiengine/xaie_dma.h"
-#include "xaiengine/xaie_elfloader.h"
-#include "xaiengine/xaie_interrupt.h"
-#include "xaiengine/xaie_locks.h"
-#include "xaiengine/xaie_mem.h"
-#include "xaiengine/xaie_perfcnt.h"
-#include "xaiengine/xaie_plif.h"
-#include "xaiengine/xaie_reset.h"
-#include "xaiengine/xaie_ss.h"
-#include "xaiengine/xaie_txn.h"
-#include "xaiengine/xaiegbl.h"
-#include "xaiengine/xaiegbl_defs.h"
+#include "aie_codegen.h"
 }
 
+#include <algorithm>
 #include <filesystem>
 
 #define AIERC_STR(x) x, #x
@@ -215,8 +204,8 @@ struct xilinx::AIE::AIERTControl::AIERtImpl {
 
 // Walk DevInst->TxnList to find the active XAie_TxnInst (single-threaded
 // compilation: at most one). Returns null if no transaction is being
-// recorded. The XAie_TxnInst struct and TxnList layout are part of aie-rt's
-// public xaiegbl.h, so this only depends on the public header.
+// recorded. The XAie_TxnInst struct and TxnList layout are part of
+// aie-codegen's public xaiegbl.h, so this only depends on the public header.
 static XAie_TxnInst *getActiveTxnInst(XAie_DevInst &devInst) {
   XAie_List *node = devInst.TxnList.Next;
   if (!node)
@@ -264,7 +253,7 @@ xilinx::AIE::AIERTControl::AIERTControl(const AIE::AIETargetModel &tm)
     devGen = XAIE_DEV_GEN_AIE;
     break;
   case AIEArch::AIE2:
-    // FIXME: What if we don't have an IPU?  aie-rt
+    // FIXME: What if we don't have an IPU?  aie-codegen
     // models non-IPU devices differently.
     devGen = XAIE_DEV_GEN_AIE2IPU;
     break;
@@ -273,10 +262,11 @@ xilinx::AIE::AIERTControl::AIERTControl(const AIE::AIETargetModel &tm)
     break;
   case AIEArch::AIE2ps:
     // AIE2PS configures the array through a CERT ELF instead of CDO or an
-    // xclbin (see AIE2PSTargetModel), so it has no aie-rt device generation.
-    // Listed here so that a new AIEArch still raises -Wswitch.
-    llvm::report_fatal_error("aie-rt configuration is not supported for the "
-                             "AIE2PS architecture");
+    // xclbin (see AIE2PSTargetModel), so it has no aie-codegen device
+    // generation. Listed here so that a new AIEArch still raises -Wswitch.
+    llvm::report_fatal_error(
+        "aie-codegen configuration is not supported for the "
+        "AIE2PS architecture");
   }
   aiert->configPtr = XAie_Config{
       /*AieGen*/ devGen,
@@ -293,7 +283,8 @@ xilinx::AIE::AIERTControl::AIERTControl(const AIE::AIETargetModel &tm)
       /*AieTileNumRows*/
       static_cast<uint8_t>(tm.rows() - tm.getNumMemTileRows() - 1),
       /*PartProp*/ {},
-      /*Backend*/ XAIE_IO_BACKEND_CDO};
+      /*ShimTileNumRowsNorth*/ 0,
+      /*ShimTileNumRowsSouth*/ 0};
   XAie_InstDeclare(_devInst, &aiert->configPtr);
   aiert->devInst = _devInst;
   TRY_XAIE_API_FATAL_ERROR(XAie_SetupPartitionConfig, &aiert->devInst,
@@ -333,19 +324,23 @@ configureLocksInBdBlock(const AIE::AIETargetModel &targetModel,
   std::optional<int> acqValue, relValue, acqLockId, relLockId;
   bool acqEn = false;
 
-  // switch (lock->getAc)
-  AIE::LockOp lock;
+  // A memtile BD may use locks of its neighbours, so each lock ID is offset
+  // by the base index of the tile that owns that lock.
+  auto lockIdFor = [&](AIE::LockOp lock) {
+    int id = lock.getLockIDValue();
+    if (targetModel.isMemTile(col, row))
+      if (auto offset = targetModel.getLockLocalBaseIndex(
+              col, row, lock.colIndex(), lock.rowIndex()))
+        id += *offset;
+    return id;
+  };
   for (auto op : block.getOps<AIE::UseLockOp>()) {
-    // Only dyn_cast if you are going to check if it was of the type
-    // expected; if you aren't checking use cast instead as it will at
-    // least assert in debug mode with an easier to understand error than
-    // dereferencing.
-    lock = cast<AIE::LockOp>(op.getLock().getDefiningOp());
+    auto lock = cast<AIE::LockOp>(op.getLock().getDefiningOp());
     switch (op.getAction()) {
     case AIE::LockAction::Acquire:
     case AIE::LockAction::AcquireGreaterEqual: {
       acqEn = op.getAcqEn();
-      acqLockId = lock.getLockIDValue();
+      acqLockId = lockIdFor(lock);
       auto value = op.getConstantValue();
       if (failed(value))
         return failure();
@@ -356,7 +351,7 @@ configureLocksInBdBlock(const AIE::AIETargetModel &targetModel,
       break;
     }
     case AIE::LockAction::Release: {
-      relLockId = lock.getLockIDValue();
+      relLockId = lockIdFor(lock);
       auto value = op.getConstantValue();
       if (failed(value))
         return failure();
@@ -364,15 +359,6 @@ configureLocksInBdBlock(const AIE::AIETargetModel &targetModel,
       break;
     }
     }
-  }
-
-  if (targetModel.isMemTile(col, row)) {
-    auto lockOffset = targetModel.getLockLocalBaseIndex(
-        col, row, lock.colIndex(), lock.rowIndex());
-    if (lockOffset && acqLockId)
-      acqLockId.value() += lockOffset.value();
-    if (lockOffset && relLockId)
-      relLockId.value() += lockOffset.value();
   }
 
   // no RelEn in the arch spec even though the API requires you to set it?
@@ -533,7 +519,10 @@ static LogicalResult configureBdInBlock(const AIE::AIETargetModel &targetModel,
       bdOp.getPadDimensions();
 
   if (padDims) {
-    llvm::SmallVector<XAie_PadDesc, 4> padDescs(padDims->size());
+    // The verifier leaves the dims past the tile's pad fields unpadded.
+    llvm::SmallVector<XAie_PadDesc, 3> padDescs(
+        std::min(padDims->size(),
+                 targetModel.getDmaBdLayout(col, row)->padFields().size()));
     XAie_DmaPadTensor dmaPadTensor = {};
     dmaPadTensor.NumDim = padDescs.size();
     dmaPadTensor.PadDesc = padDescs.data();
@@ -543,6 +532,8 @@ static LogicalResult configureBdInBlock(const AIE::AIETargetModel &targetModel,
     for (size_t i = 0; i < padDims->size(); i++) {
       // Pass down dimensions in reverse order.
       int j = padDims->size() - i - 1;
+      if (j >= static_cast<int>(padDescs.size()))
+        continue;
       uint8_t before;
       uint8_t after;
       if (j > 0) {
@@ -1023,39 +1014,48 @@ xilinx::AIE::AIERTControl::addInitConfig(DeviceOp &targetOp,
           return failure();
       }
     }
+  }
+  return success();
+}
 
-    if (!dmaOps.empty())
+LogicalResult xilinx::AIE::AIERTControl::addDmaActivation(DeviceOp &targetOp) {
+  auto memOps = llvm::to_vector_of<TileElement>(targetOp.getOps<MemOp>());
+  llvm::append_range(memOps, targetOp.getOps<MemTileDMAOp>());
+  llvm::append_range(memOps, targetOp.getOps<ShimDMAOp>());
+  for (TileElement memOp : memOps) {
+    int col = memOp.getTileID().col;
+    int row = memOp.getTileID().row;
+    auto dmaOps = memOp.getOperation()->getRegion(0).getOps<DMAOp>();
+    if (!dmaOps.empty()) {
       for (auto dmaOp : dmaOps) {
-        auto &block = dmaOp.getBds().front().getBlocks().front();
-        DMABDOp bd = *block.getOps<DMABDOp>().begin();
+        DMABDOp bd = *dmaOp.getBds().front().front().getOps<DMABDOp>().begin();
         auto bdId = bd.getBdId();
-        assert(bdId.has_value() &&
-               "bd_id assigned by configureLocksAndBd above");
+        if (!bdId)
+          return bd.emitOpError("requires a BD ID before DMA activation");
         if (failed(pushToBdQueueAndEnable(
                 *dmaOp.getOperation(), col, row, dmaOp.getChannelIndex(),
-                dmaOp.getChannelDir(), bdId.value(), dmaOp.getRepeatCount(),
+                dmaOp.getChannelDir(), *bdId, dmaOp.getRepeatCount(),
                 dmaOp.getPadValue(), dmaOp.getOutOfOrder())))
           return failure();
       }
-    else
-      for (Block *block : blockVector) {
+    } else {
+      for (Block *block :
+           getOrderedChainOfBlocks(&memOp.getOperation()->getRegion(0))) {
         for (auto op : block->getOps<DMAStartOp>()) {
           DMABDOp bd = *op.getDest()->getOps<DMABDOp>().begin();
-          int chNum = op.getChannelIndex();
-          auto channelDir = op.getChannelDir();
           auto bdId = bd.getBdId();
-          assert(bdId.has_value() &&
-                 "bd_id assigned by configureLocksAndBd above");
+          if (!bdId)
+            return bd.emitOpError("requires a BD ID before DMA activation");
           if (failed(pushToBdQueueAndEnable(
-                  *bd.getOperation(), col, row, chNum, channelDir, bdId.value(),
-                  op.getRepeatCount(), op.getPadValue(), op.getOutOfOrder(),
-                  /*configureChannel=*/true,
-                  /*pushTask=*/!op.getCorePushes())))
+                  *bd.getOperation(), col, row, op.getChannelIndex(),
+                  op.getChannelDir(), *bdId, op.getRepeatCount(),
+                  op.getPadValue(), op.getOutOfOrder(),
+                  /*configureChannel=*/true, /*pushTask=*/!op.getCorePushes())))
             return failure();
         }
       }
+    }
   }
-
   return success();
 }
 
@@ -1082,21 +1082,11 @@ LogicalResult xilinx::AIE::AIERTControl::addCoreEnable(DeviceOp &targetOp) {
 LogicalResult xilinx::AIE::AIERTControl::addAieElf(uint8_t col, uint8_t row,
                                                    const StringRef elfPath,
                                                    bool aieSim) {
-  TRY_XAIE_API_LOGICAL_RESULT(XAie_CoreDisable, &aiert->devInst,
-                              XAie_TileLoc(col, row));
-  TRY_XAIE_API_LOGICAL_RESULT(XAie_DmaChannelResetAll, &aiert->devInst,
-                              XAie_TileLoc(col, row),
-                              XAie_DmaChReset::DMA_CHANNEL_RESET);
-
   // loadSym: Load symbols from .map file. This argument is not used when
   // __AIESIM__ is not defined.
   TRY_XAIE_API_LOGICAL_RESULT(XAie_LoadElf, &aiert->devInst,
                               XAie_TileLoc(col, row), elfPath.str().c_str(),
                               /*loadSym*/ aieSim);
-
-  TRY_XAIE_API_LOGICAL_RESULT(XAie_DmaChannelResetAll, &aiert->devInst,
-                              XAie_TileLoc(col, row),
-                              XAie_DmaChReset::DMA_CHANNEL_UNRESET);
 
   return success();
 }
@@ -1235,6 +1225,25 @@ LogicalResult xilinx::AIE::AIERTControl::resetPerfCounters(int col, int row) {
 LogicalResult xilinx::AIE::AIERTControl::addAieElfs(DeviceOp &targetOp,
                                                     const StringRef elfPath,
                                                     bool aieSim) {
+  auto reset = [&](bool asserted) -> LogicalResult {
+    for (auto core : targetOp.getOps<CoreOp>()) {
+      if (!core.getElfFile())
+        continue;
+      auto tile = core.getTileOp();
+      auto tileLoc = XAie_TileLoc(tile.colIndex(), tile.rowIndex());
+      TxnLocBracket bracket(*this, core.getLoc());
+      if (asserted)
+        TRY_XAIE_API_EMIT_ERROR(core, XAie_CoreDisable, &aiert->devInst,
+                                tileLoc);
+      TRY_XAIE_API_EMIT_ERROR(core, XAie_DmaChannelResetAll, &aiert->devInst,
+                              tileLoc,
+                              asserted ? XAie_DmaChReset::DMA_CHANNEL_RESET
+                                       : XAie_DmaChReset::DMA_CHANNEL_UNRESET);
+    }
+    return success();
+  };
+  if (failed(reset(true)))
+    return failure();
   for (auto tileOp : targetOp.getOps<TileOp>())
     if (tileOp.isShimNOCorPLTile()) {
       // Resets no needed with V2 kernel driver
@@ -1264,7 +1273,7 @@ LogicalResult xilinx::AIE::AIERTControl::addAieElfs(DeviceOp &targetOp,
           return failure();
       }
     }
-  return success();
+  return reset(false);
 }
 
 void xilinx::AIE::AIERTControl::dmaUpdateBdAddr(int col, int row, size_t addr,
@@ -1281,13 +1290,17 @@ void xilinx::AIE::AIERTControl::startTransaction() {
                            XAIE_TRANSACTION_DISABLE_AUTO_FLUSH);
 }
 
+void xilinx::AIE::AIERTControl::clearTransaction() {
+  TRY_XAIE_API_FATAL_ERROR(XAie_ClearTransaction, &aiert->devInst);
+}
+
 // Project the per-XAie_TxnCmd locations in `cmdLocs` onto the operations
-// aie-rt's serializer actually emits, mirroring _XAie_TxnExportSerialized's
-// command-to-operation mapping. That mapping is not 1:1: the serializer
-// buffers block writes and collapses a run of address-contiguous
-// XAIE_IO_BLOCKWRITE commands into a single block-write operation, holds that
-// pending run across intervening DDR-patch commands (so a patch is emitted
-// *before* the block write it follows in CmdBuf), and drops
+// aie-codegen's serializer actually emits, mirroring
+// _XAie_TxnExportSerialized's command-to-operation mapping. That mapping is not
+// 1:1: the serializer buffers block writes and collapses a run of
+// address-contiguous XAIE_IO_BLOCKWRITE commands into a single block-write
+// operation, holds that pending run across intervening DDR-patch commands (so a
+// patch is emitted *before* the block write it follows in CmdBuf), and drops
 // XAIE_IO_LOAD_PM_END_INTERNAL entirely. Everything else emits one operation
 // in command order.
 static std::vector<mlir::Location>

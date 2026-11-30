@@ -761,6 +761,10 @@ def AIE_NpuDmaMemcpyNdOp
     call to DataLayout */
     uint64_t getElementTypeBitwidth();
 
+    // Bytes the transfer moves; nullopt for runtime sizes or a length a
+    // scratchpad parameter sets.
+    std::optional<int64_t> getStaticBytesStreamed();
+
     /* Verifies the supported scope and bounds for a transfer carrying runtime
        (SSA) sizes/strides using the allocation resolved by verifySymbolUses(). */
     llvm::LogicalResult verifyDynamicSizesStrides(
@@ -931,7 +935,7 @@ def AIE_NpuMaskPollOp
     precondition.
 
     The poll timeout is not encoded in the transaction; the firmware applies its
-    own default (see `XAIE_IO_MASKPOLL` in aie-rt's xaie_txn.c). A condition
+    own default (see `XAIE_IO_MASKPOLL` in aie-codegen's xaie_txn.c). A condition
     that never becomes true therefore surfaces as a dispatch timeout rather
     than hanging forever.
 
@@ -1064,6 +1068,7 @@ def AIE_NpuSyncOp : AIEX_Op<"npu.sync", []> {
     If this operation appears to deadlock, ensure that at least one buffer descriptor is configured to issue a TCT on the channel you expect.
     By default, `dma_memcpy_nd` operations only issue tokens for `S2MM` channels, and `issue_token` must be set to `true` to issue tokens for `MM2S` channels.
   }];
+  let hasVerifier = 1;
 }
 
 // XAIE_IO_CUSTOM_OP_BEGIN + 1 (address patch)
@@ -1268,23 +1273,160 @@ def AIE_NpuControlPacketOp : AIEX_Op<"control_packet", []> {
   let summary = "AIE control packet";
   let arguments = (ins UI32Attr:$address, OptionalAttr<I32Attr>:$length,
       I32Attr:$opcode, I32Attr:$stream_id,
-      OptionalAttr<DenseI32ArrayAttr>:$data);
+      OptionalAttr<DenseI32ArrayAttr>:$data,
+      OptionalAttr<I32Attr>:$multicast_id);
   let results = (outs);
   let assemblyFormat = [{ attr-dict }];
   let description = [{
     The control_packet operation represents a low-level AIE control packet header
     and payload.
+
+    `opcode` is 0 (write), 1 (read), or 2 (write with response); 3 is
+    reserved. A write carries its payload in `data`. A read carries no `data`;
+    `length` gives the number of words to read, at most 4. A write payload may
+    be longer than 4 words: `aie-legalize-control-packet` splits it.
+
+    Ordinary storage writes have final-value semantics within each consecutive
+    run. Each 32-bit word retains the value from its last write in IR order
+    when the run's delivery completes. Optimizers may remove overwritten
+    writes, reorder disjoint writes, coalesce adjacent writes, and use multicast
+    for matching writes. Every destination must retain its final value.
+
+    A program must not depend on an intermediate value within the run.
+    Unsynchronized cores and DMA tasks must not rely on observing such a
+    value. The program must prevent concurrent modification of that storage.
+    A consumer of the final value requires synchronization with delivery.
+
+    The target model classifies ordinary storage. Program memory, data memory,
+    BD words, and selected switch configuration words qualify. An action
+    register write, read, write with response, unknown register write, barrier,
+    or other operation ends the run. Queue pushes, resets, lock actions, and
+    enables retain their multiplicity and per-destination order. These action
+    boundaries restrict optimization; they do not imply array-wide completion.
+
+    `aiecc --ctrlpkt-optimize=false` disables optional packet transformations
+    and parallel delivery for programs that require the original writes.
+    Packet legalization and required synchronization remain enabled.
+    The option does not supply missing synchronization for observers.
+
+    `multicast_id` selects an entry by zero-based index in the active overlay's
+    `aie.ctrl_pkt_multicast` array. `aiex.set_device` selects the configuration
+    and its overlay. Each entry contains `allocation`, `packet_id`, and `tiles`.
+    The allocation symbol identifies the MM2S shim DMA source. `packet_id`
+    supplies the stream packet ID. `multicast_id` is not a stream packet ID.
+
+    The address encodes the first destination in column-then-row order.
+    Every destination applies the write at the address's tile-local offset.
+    A multicast write qualifies as ordinary only when every payload word
+    targets ordinary storage at every declared destination.
+    The source allocation may occupy a different column. The DMA lowerer retains
+    final values and action order when multicast destination lists overlap.
   }];
+  let hasVerifier = 1;
+  let builders = [OpBuilder<
+      (ins "::mlir::IntegerAttr":$address, "::mlir::IntegerAttr":$length,
+          "::mlir::IntegerAttr":$opcode, "::mlir::IntegerAttr":$stream_id,
+          "::mlir::DenseI32ArrayAttr":$data),
+      [{
+      build($_builder, $_state, address, length, opcode, stream_id, data,
+            /*multicast_id=*/nullptr);
+    }]>];
   let extraClassDeclaration = [{
     uint32_t getRowFromAddr();
     uint32_t getColumnFromAddr();
+    bool isOrdinaryWrite();
+    bool isOrdinaryWrite(const ::xilinx::AIE::AIETargetModel &target);
+    /// The tile the address names.
+    AIE::TileID getTileFromAddr();
+    /// The address within that tile.
+    uint32_t getLocalAddress();
 
     /// Most words -- data payload, or read length when there is no data --
     /// one packet can carry on the wire (the header's beat count field is 2
-    /// bits). Enforced where the header is packed, not here -- see
-    /// AIETranslateControlPacketsToUI32Vec.
+    /// bits). The verifier bounds read lengths; write payloads are bounded
+    /// where the header is packed (AIETranslateControlPacketsToUI32Vec), since
+    /// `aie-legalize-control-packet` splits them first.
     static constexpr unsigned getMaxDataWords() { return 4; }
   }];
+}
+
+def AIE_SetDeviceOp
+    : AIEX_Op<
+          "set_device", [HasParent<"AIE::RuntimeSequenceOp">,
+                         DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "Identify static BD reservations for a device configuration";
+  let description = [{
+    Identifies the device configuration whose static BD IDs the allocator
+    must reserve for subsequent operations, including nested operations.
+    Reservations begin before the transfers that install the configuration.
+    Other loaded resources and live runtime tasks retain their reservations.
+    Packet optimizers also use `device_ref` to resolve the overlay's multicast
+    destination declarations.
+
+    The marker must be a direct child of a single-block runtime sequence.
+    The allocator handles a retained `aiex.npu.load_pdi` directly: that load
+    changes the loaded-device state and clears this marker's context. A PDI
+    load needs no companion `set_device` operation.
+
+    The operation emits no hardware instruction. The sequence must complete
+    the outgoing application's use of shared resources before replacing its
+    configuration. Explicit synchronization orders configuration delivery.
+  }];
+  let arguments = (ins FlatSymbolRefAttr:$device_ref);
+  let assemblyFormat = [{ $device_ref attr-dict }];
+  let hasVerifier = 1;
+}
+
+def AIE_ControlPacketBarrierOp
+    : AIEX_Op<
+          "control_packet_barrier", [HasAncestor<"AIE::RuntimeSequenceOp">]> {
+  let summary = "Order the control packets around it";
+  let description = [{
+    A hardware barrier completes preceding control-packet delivery before
+    subsequent packets start. With `compiler_only`, the operation separates
+    packet optimization intervals without requesting an unconditional hardware
+    wait. DMA lowering still inserts waits required by packet dependencies.
+
+    `independent` permits delivery of following control packets to different
+    tiles in any order. It grants no permission for packets before this
+    barrier. Each destination retains its action order and multiplicity.
+    A deferred DMA group must obey this scope for every packet it contains.
+    The permission ends at the next hardware barrier or non-packet runtime
+    operation. Compiler-only barriers retain this permission. The producer
+    guarantees that application traffic cannot prevent the remaining packets
+    from arriving. The operation has no tile or address-range selector.
+
+    Ordinary writes use the final-value semantics of `aiex.control_packet`
+    without an annotation. Action writes end ordinary-write optimization runs.
+    They do not implicitly require array-wide delivery completion. A hardware
+    barrier supplies that requirement. `independent` permits cross-tile
+    delivery, including actions, within the phase; it does not permit removing
+    actions or reversing their order at one destination.
+
+    A barrier completes packet delivery, not application execution.
+    The producer must supply a control overlay that permits delivery within
+    each hardware-barrier interval. Packet optimizers do not infer stream
+    activity or repair the supplied routes.
+
+    Configuration generation emits hardware barriers before setup, between
+    setup and activation, and after activation. The first two barriers carry
+    `independent` for the following phase. Register classification separates
+    ordinary-write runs from reset, enable, and other action writes.
+
+    Teardown generation emits an `independent` hardware barrier before its
+    writes. It emits another before lock-drain writes, after the core-disable
+    status polls. Status polls and the final teardown barrier require
+    completion of preceding packet delivery. The producer must establish
+    application quiescence separately.
+  }];
+  let arguments = (ins UnitAttr:$compiler_only, UnitAttr:$independent);
+  let assemblyFormat = [{ attr-dict }];
+  let builders = [OpBuilder<(ins), [{
+    build($_builder, $_state, ::mlir::UnitAttr{}, nullptr);
+  }]>,
+                  OpBuilder<(ins "::mlir::UnitAttr":$compilerOnly), [{
+    build($_builder, $_state, compilerOnly, nullptr);
+  }]>];
 }
 
 // NPU Bd Write operation
@@ -1351,6 +1493,9 @@ def AIE_NpuLoadPdiOp
     The easiest workaround is to create an empty `aie.device(npu2) @empty {}` and load that before the main device load.
   }];
   let hasCanonicalizeMethod = 1;
+  let extraClassDeclaration = [{
+    bool loadsSamePdi(NpuLoadPdiOp other);
+  }];
 }
 
 def AIE_NpuWriteConfigOp
@@ -1400,7 +1545,7 @@ def AIE_NpuWriteTeardownOp
     Disables the stream-switch circuits, packet ports and cores the
     configuration of `device_ref` enabled and resets its DMA channels, so the
     next `aiex.npu.write_config` needs no reset. A shim DMA channel has no
-    reset (aie-rt's `xaie_dma.c`), so `device_ref` must not start one itself.
+    reset (aie-codegen's `xaie_dma.c`), so `device_ref` must not start one itself.
 
     It must follow the `aiex.npu.write_config` of `device_ref`, with no
     `load_pdi` between, and is translated and inlined as that op is.
@@ -1421,7 +1566,9 @@ def AIE_NpuWriteTeardownOp
 
 def AIE_DMAConfigureTaskOp
     : AIEX_Op<"dma_configure_task", [HasAncestor<"AIE::RuntimeSequenceOp">,
-                                     TileElement, DMAConfigureTaskLike]>,
+                                     TileElement, DMAConfigureTaskLike,
+                                     DeclareOpInterfaceMethods<
+                                         SymbolUserOpInterface>]>,
       Results<(outs Index:$result)> {
   let summary = "Concrete Instantiation of a Buffer Descriptor Chain as a Task "
                 "on a Channel and Direction on a Tile";
@@ -1433,6 +1580,9 @@ def AIE_DMAConfigureTaskOp
     Once configured, a task can be submitted for execution using `aiex.dma_start_configured_task`, after which its execution completion can be awaited using `aiex.dma_await_task`.
 
     An `aie.dma_bd` in a task may give more than 4 dimensions when all are constant; `aie-decompose-large-dma-bd` iterates every one past the innermost three.
+
+    `alloc` names the `aie.shim_dma_allocation` the task serves, on its tile,
+    direction and channel, whose `consumed_by` proofs then cover its pushes.
   }];
 
   let arguments = (ins Index:$tile, DMAChannelDir:$direction, I32Attr:$channel,
@@ -1442,7 +1592,7 @@ def AIE_DMAConfigureTaskOp
       Optional<AnySignlessIntegerOrIndex>:$repeat_count_val,
       OptionalAttr<PacketInfoAttr>:$packet,
       // Put the channel into out-of-order mode (S2MM only).
-      UnitAttr:$out_of_order);
+      UnitAttr:$out_of_order, OptionalAttr<FlatSymbolRefAttr>:$alloc);
 
   let regions = (region AnyRegion:$body);
 
@@ -1486,7 +1636,7 @@ def AIE_DMAConfigureTaskOp
             xilinx::AIE::DMAChannelDirAttr::get(odsBuilder.getContext(), dir),
             $_builder.getI32IntegerAttr(channel_index), $_builder.getBoolAttr(token),
             $_builder.getI32IntegerAttr(repeat), /*repeat_count_val=*/nullptr,
-            /*packet=*/nullptr, /*out_of_order=*/nullptr);
+            /*packet=*/nullptr, /*out_of_order=*/nullptr, /*alloc=*/nullptr);
     }]>];
 }
 
@@ -1555,6 +1705,10 @@ def AIE_DMAConfigureTaskForOp
       return mlir::IntegerAttr::get(
           mlir::IntegerType::get(getContext(), 32), getRepeatCount());
     }
+    // Bytes the task streams each time its block runs, counting each start
+    // and the chain reachable from the body's entry; nullopt when any extent,
+    // repeat or start count is not static, or the total overflows.
+    std::optional<int64_t> getStaticBytesStreamed();
   }];
 }
 
@@ -1587,8 +1741,17 @@ def AIE_DMAStartTaskOp
     : AIEX_Op<"dma_start_task", [HasAncestor<"AIE::RuntimeSequenceOp">]> {
   let summary = "Submit a Preconfigured Task to the Task Queue";
   let description = [{
-    Submits the referenced task for execution on the tile, channel and direction it has been configured to run on.
-    Once submitted, if the task is configured to issue a token, you can await completion of the task using `aiex.await_task`.
+    Submits the referenced task to its configured tile, channel, and direction.
+    `aiex.dma_await_task` waits for completion if the task issues a token.
+
+    Each channel executes queue pushes in FIFO order. Unsynchronized starts
+    on different channels establish no cross-channel execution or completion
+    order. A program must not depend on their relative progress or on observing
+    particular intermediate buffer values without synchronization. Different
+    channels do not imply independent data effects. Buffer and descriptor
+    dependencies, lock protocols, and explicit synchronization remain binding.
+    `defer_completion` on an await grants the bounded scheduling permissions
+    described by `aiex.dma_await_task`.
 
     A task may be started more than once; each start is one queue push. For
     this start only, `repeat_count` (or the runtime `repeat_count_val`)
@@ -1653,6 +1816,15 @@ def AIE_DMAStartTaskOp
     bool getPushIssueToken(DMAConfigureTaskOp task) {
       return task.getIssueToken() && !getNoToken();
     }
+    // The alignment the head buffer descriptor id of `task` needs: a push
+    // whose repeat count is a parameter writes that id with an update that
+    // clears its low two bits.
+    static uint32_t headBdIdAlignment(mlir::Value task) {
+      return llvm::any_of(task.getUsers(), [](mlir::Operation *user) {
+        auto start = llvm::dyn_cast<DMAStartTaskOp>(user);
+        return start && start.hasRepeatParameter();
+      }) ? 4 : 1;
+    }
   }];
 
   let extraClassDefinition = [{
@@ -1674,25 +1846,61 @@ def AIE_DMAAwaitTaskOp
     : AIEX_Op<"dma_await_task", [HasAncestor<"AIE::RuntimeSequenceOp">]> {
   let summary = "Await Completion of a Previously Submitted DMA Task";
   let description = [{
-    This operation blocks execution of the runtime sequence until a previously
-    started DMA task completes, by waiting on its task-completion token (TCT).
-    To be able to wait on a task, it must issue a token (`issue_token = true`).
+    This operation blocks the runtime sequence until the referenced DMA task
+    completes. It consumes the task-completion token (TCT). The task must issue
+    a token (`issue_token = true`). `aiex.dma_start_task` submits the task.
 
-    DMA tasks can be started using `aiex.start_task` using abstract BD chains
-    declared using `aie.bd_chain`, or using `aiex.start_configured_task` using a
-    manually configured task.
+    The `$task` SSA value identifies the task's configure operation. The dynamic
+    BD allocator requires the configure operation to dominate the await.
+    A branch-local configure requires an await inside that branch.
 
-    The task is identified by its `$task` SSA value, which must resolve to the
-    configure that set it up. Under the dynamic BD pool path this configure must
-    dominate the await; an await after an `scf.if` on a task configured inside a
-    branch is rejected (move the await inside the branch that configures it).
+    `defer_completion` permits the static BD allocator to schedule a bounded
+    group of consecutive configure/start/await triples. The producer emits
+    all three operations. The group starts at a triple with a marked await.
+    Each marked await permits inclusion of the next eligible triple.
+    The first unmarked await closes the group, including its task. Another
+    operation, an ineligible triple, or the block end closes the group before
+    that boundary. Every group transfer completes before the next operation
+    outside the group.
+
+    Run `aie-normalize-dma-task-groups` before rewrites that can remove
+    implicit group boundaries. The pass removes `defer_completion` from
+    each group's last await. `aiecc` runs this pass before placement.
+
+    The allocator may reorder configure/start pairs across channels and delay
+    marked awaits within the group. It may wait for a subset before starting
+    more tasks to respect descriptor and queue limits. The `chain-tasks` option
+    permits compatible same-channel tasks to form one BD chain, one start,
+    and one await. The allocator may replace A0, B0, A1 with a chain A0 -> A1
+    plus B0. Each channel retains FIFO order. Each descriptor precedes its
+    start. The allocator retains every transfer's data effects. It may replace
+    intermediate tokens with a chain token.
+
+    The producer guarantees independent data effects across channels for the
+    entire group. No observer may require a separate memory observation or
+    token at an intermediate await that the allocator removes.
+    Each started transfer must make progress without a later start on another
+    channel or an operation outside the group. Different channels do not
+    establish these guarantees. The allocator checks structure and
+    resources; it does not infer these application dependencies.
+
+    An eligible triple has one token-issuing, single-BD task with one start
+    and one await as its only handle uses. Explicit BD IDs, repeats, locks,
+    out-of-order execution, and start overrides exclude a triple. Ineligible
+    triples retain their operations. An unmarked await retains its completion
+    boundary outside a deferred group. `dma_free_task` retains its separate
+    contract: it releases descriptor IDs without waiting or consuming a token.
   }];
 
-  let arguments = (ins Index:$task);
+  let arguments = (ins Index:$task, UnitAttr:$defer_completion);
 
   let assemblyFormat = [{
     `(` $task `)` attr-dict
   }];
+
+  let builders = [OpBuilder<(ins "::mlir::Value":$task), [{
+    build($_builder, $_state, task, /*defer_completion=*/nullptr);
+  }]>];
 
   let extraClassDeclaration = [{
     DMAConfigureTaskOp getTaskOp();
@@ -1727,10 +1935,15 @@ def AIE_DMABdPoolPopOp
     this op in place of the implicit allocation a `dma_configure_task` performs.
     If the pool is empty at runtime, the generated builder yields no stream
     (`std::nullopt`).
+
+    With `id`, it takes that ID out of the pool for the rest of the sequence
+    and returns it: something outside the pool programs that ID, a static DMA
+    program or an `aiex.npu.dma_memcpy_nd`, so the pool must never hand it
+    out. `aie-lower-dynamic-bd-pool` emits one for each such ID.
   }];
 
   let arguments = (ins I32Attr:$column, I32Attr:$row, I32Attr:$bd_begin,
-      I32Attr:$bd_end);
+      I32Attr:$bd_end, OptionalAttr<I32Attr>:$id);
 
   let assemblyFormat = [{
     `(` $column `,` $row `)` `partition` ` ` `[` $bd_begin `,` $bd_end `)`
@@ -1888,10 +2101,10 @@ def AIEX_DmaChannelResetOp
     channel count in that direction
     (`AIETargetModel::getNumSourceSwitchboxConnections` /
     `getNumDestSwitchboxConnections` with `WireBundle::DMA`, the same query this
-    op's verifier uses to bound `channel`). That is exactly what aie-rt's
+    op's verifier uses to bound `channel`). That is exactly what aie-codegen's
     `XAie_DmaChannelResetAll` is -- a bare loop over `XAie_DmaChannelReset` with
     no tile-wide reset-all bit underneath it. Resetting a channel that was never
-    configured is safe: aie-rt gates the reset only on the channel index being
+    configured is safe: aie-codegen gates the reset only on the channel index being
     in range for the tile and direction, not on configuration state.
 
     Example:
@@ -1922,7 +2135,7 @@ def AIEX_CoreResetOp
     Pulses the reset bit of the CORE_CONTROL register on `tile`. The pulse is two
     `npu.maskwrite32` writes masked to the reset bit (assert, then deassert), so
     it preserves the ENABLE field packed in the same CORE_CONTROL word instead of
-    clobbering it. This mirrors aie-rt's XAie_CoreReset followed by
+    clobbering it. This mirrors aie-codegen's XAie_CoreReset followed by
     XAie_CoreUnreset. The operation is non blocking and offers no synchronization
     guarantees.
 
@@ -1934,7 +2147,7 @@ def AIEX_CoreResetOp
     ENABLE bit also needs a re-enable, which this op does not emit.
 
     Only core tiles have a CORE_CONTROL register; mem and shim tiles are rejected
-    by the verifier because they have no core to reset. This matches aie-rt's
+    by the verifier because they have no core to reset. This matches aie-codegen's
     XAie_CoreReset, which errors on non core tiles.
 
     `tile` is an SSA `aie.tile` value, so the target is named the same way as
@@ -2048,6 +2261,8 @@ def AIEX_ScratchpadParameterOp : AIEX_Op<"scratchpad_parameter", [AIESymbol]> {
     A transfer whose offset and length are two different parameters also adds a
     `#aiex.joint_bound` to the length parameter's `joint_bounds`, which the host library
     checks when it syncs the scratchpad.
+    A parameter used as a DMA offset may get `offset_multiple`, the element count its values
+    must be a multiple of; the host library rejects others.
 
     The `type` attribute specifies the data type of the parameter (`bf16` or an integer type up to `i32`).
     For `kind == addr`, and for any parameter used as a `length_parameter`, the `type` must be `i32`.
@@ -2077,7 +2292,8 @@ def AIEX_ScratchpadParameterOp : AIEX_Op<"scratchpad_parameter", [AIESymbol]> {
       OptionalAttr<ScratchpadParameterKind>:$kind,
       OptionalAttr<I32Attr>:$min_value, OptionalAttr<I32Attr>:$max_value,
       OptionalAttr<TypedArrayAttrBase<AIEX_JointBoundAttr,
-                                      "joint bounds">>:$joint_bounds);
+                                      "joint bounds">>:$joint_bounds,
+      OptionalAttr<ConfinedAttr<I32Attr, [IntPositive]>>:$offset_multiple);
   let results = (outs);
   let assemblyFormat = [{ $sym_name `:` $type attr-dict }];
 }
