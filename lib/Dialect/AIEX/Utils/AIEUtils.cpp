@@ -465,6 +465,7 @@ LogicalResult AIEX::checkResidentsSurvive(AIE::RuntimeSequenceOp seq,
   struct Cleared {
     AIE::BufferOp holder;
     Operation *reset;
+    Operation *undrained;
   };
   llvm::MapVector<FlatSymbolRefAttr, AIE::BufferOp> held;
   llvm::DenseMap<FlatSymbolRefAttr, Cleared> cleared;
@@ -481,7 +482,8 @@ LogicalResult AIEX::checkResidentsSurvive(AIE::RuntimeSequenceOp seq,
       lastLoad = step.load;
     if (resets) {
       for (auto [resident, holder] : held)
-        cleared.try_emplace(resident, Cleared{holder, step.op});
+        cleared.try_emplace(resident,
+                            Cleared{holder, step.op, step.undrained});
       held.clear();
     }
     if (!step.configures)
@@ -491,14 +493,21 @@ LogicalResult AIEX::checkResidentsSurvive(AIE::RuntimeSequenceOp seq,
       if (!resident)
         continue;
       if (auto it = cleared.find(resident); it != cleared.end()) {
-        auto [holder, reset] = it->second;
+        auto [holder, reset, undrained] = it->second;
         InFlightDiagnostic diag =
             reset->emitOpError("resets the array between @")
             << holder->getParentOfType<AIE::DeviceOp>().getSymName() << " and @"
             << step.configures.getSymName()
             << ", which both hold a buffer resident on " << resident
-            << (again ? " when the sequence runs again" : "")
-            << "; needs --reconfig-teardown";
+            << (again ? " when the sequence runs again" : "");
+        if (undrained) {
+          diag << "; teardown cannot drain @"
+               << undrained->getParentOfType<AIE::DeviceOp>().getSymName()
+               << ", which sends without end";
+          diag.attachNote(undrained->getLoc()) << "sends without end here";
+        } else {
+          diag << "; needs --reconfig-teardown";
+        }
         diag.attachNote(holder.getLoc()) << "resident here";
         if (buffer != holder)
           diag.attachNote(buffer.getLoc()) << "resident here";

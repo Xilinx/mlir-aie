@@ -886,9 +886,20 @@ def AIEExpandLoadPdi : Pass<"aie-expand-load-pdi", "mlir::ModuleOp"> {
     incompatible values, or multiple possible core waiters on one lock.
     These cases require explicit PDI resets.
 
+    A teardown cannot drain a DMA that sends without end: a tile or memtile
+    MM2S channel whose BD chain loops, where every lock count the loop takes is
+    given back by such loops (a lockless loop, as a buffer kept on chip
+    streams, takes none). When a run ends, the stream switches and DMAs still
+    hold words it sent that nothing took, and they reach whatever the next
+    configuration routes through them. So under teardown a configuration
+    holding such a DMA is not torn down, and the configuration after it keeps
+    its reset or overlay load, of the copy the firmware did not load last; a
+    sequence whose last configuration holds one ends with one, and a device
+    with a sequence loading one gets no `reconfig_init`.
+
     A sequence whose first and last reset (or overlay load) name the same PDI
     gets one more of the other, so the next dispatch's first load is not skipped
-    as cached. Under teardown no sequence needs this.
+    as cached. Under teardown no other sequence needs this.
 
     A reset between two configurations that each hold a buffer `resident` on
     the same `memref.global` is an error, as it clears the array underneath

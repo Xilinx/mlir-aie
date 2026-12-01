@@ -199,6 +199,9 @@ struct ConfigStep {
   // A reset the firmware never skips.
   bool resets = false;
   AIE::DeviceOp configures;
+  // The DMA sending without end that keeps this reset under teardown, which
+  // cannot drain it.
+  Operation *undrained = nullptr;
 };
 
 // Verifies that a buffer resident on a global finds the data the last
