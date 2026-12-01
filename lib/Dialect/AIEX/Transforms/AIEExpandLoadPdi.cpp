@@ -685,9 +685,10 @@ struct AIEExpandLoadPdiPass
         teardown = &teardownData.try_emplace(device, device, "teardown_")
                         .first->second;
       }
+      FlatSymbolRefAttr ref = loadPdiOp.getDeviceRefAttr();
       bool undrained =
-          clTeardown && endlessSend(module.lookupSymbol<AIE::DeviceOp>(
-                            loadPdiOp.getDeviceRefAttr()));
+          clTeardown && ref &&
+          endlessSend(module.lookupSymbol<AIE::DeviceOp>(ref));
       if (failed(transformLoadPdi(loadPdiOp, module, parities[idx],
                                   defaultMode, keepPreload, afters[idx],
                                   clTeardown, undrained, config, teardown,
