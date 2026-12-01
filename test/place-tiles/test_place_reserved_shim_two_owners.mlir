@@ -15,8 +15,9 @@
 // placers refuse by name: %s0's ids 3..8 for the whole sequence and %s1's
 // 1..4 for a span, where the one column puts them together; and two
 // Gather-like feeds pinned to (0, 0), each reserving 0..3 for its sequence.
-// CHECK: error: no ShimNOCTile with DMA channels to spare has the buffer descriptor ids its runtime tasks need beside those reserved there; the nearest is (0, 0), where ids 3..8 are reserved by @sequence; ids 1..4 are reserved by @sequence
-// CHECK: error: the buffer descriptor ids its runtime tasks need are not free on (0, 0), where ids 0..3 are reserved by @sequence; ids 0..3 are reserved by @sequence
+// Each owner is named by the objectFIFO its shim ends.
+// CHECK: error: no ShimNOCTile with DMA channels to spare has the buffer descriptor ids its runtime tasks need beside those reserved there; the nearest is (0, 0), where ids 3..8 are reserved by @sequence for the shim of @f0; ids 1..4 are reserved by @sequence for the shim of @f1{{$}}
+// CHECK: error: the buffer descriptor ids its runtime tasks need are not free on (0, 0), where ids 0..3 are reserved by @sequence for the shim of @a; ids 0..3 are reserved by @sequence for the shim of @b{{$}}
 module @two_owners_span {
   aie.device(npu2_1col) {
     %c0 = aie.logical_tile<CoreTile>(?, ?)

@@ -2378,6 +2378,22 @@ LogicalResult Placer::emitReservedBdIds(Operation *logicalTile, TileID tile,
         }
         auto seq = reserve->getParentOfType<RuntimeSequenceOp>();
         diag << " are reserved by @" << seq.getSymName();
+        // Two owners' reservations of one sequence read apart by the
+        // objectFIFOs and shim DMA allocations each owner ends.
+        SmallVector<StringRef> ends;
+        for (Operation *user :
+             cast<AIEX::ReserveBdIdsOp>(reserve).getTile().getUsers()) {
+          if (auto fifo = dyn_cast<ObjectFifoCreateOp>(user))
+            ends.push_back(fifo.getSymName());
+          else if (auto alloc = dyn_cast<ShimDMAAllocationOp>(user))
+            ends.push_back(alloc.getSymName());
+        }
+        llvm::sort(ends);
+        ends.erase(llvm::unique(ends), ends.end());
+        if (!ends.empty())
+          diag << " for the shim of ";
+        llvm::interleave(
+            ends, diag, [&](StringRef end) { diag << "@" << end; }, ", ");
       },
       "; ");
   for (Operation *reserve : reserves)
