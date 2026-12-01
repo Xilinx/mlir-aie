@@ -5251,12 +5251,18 @@ sequence at overlapping writes to retain their order.</p>
 </code></pre></div>
 <h3 id="-aie-reserve-runtime-bd-ids"><code>-aie-reserve-runtime-bd-ids</code><a class="headerlink" href="#-aie-reserve-runtime-bd-ids" title="Permanent link">&para;</a></h3>
 <p><em>Reserve runtime-sequence pinned BD ids for the static allocator</em></p>
-<p>Records the compile-time BD ids the runtime sequence pins, per tile, as an
-<code>aiex.reserved_bd_ids</code> attribute on each <code>aie.tile</code>: the <code>bd_id</code>s of
-<code>aiex.dma_configure_task</code> and <code>aiex.dma_configure_task_for</code> BDs, and the
-<code>id</code> of each <code>aiex.npu.dma_memcpy_nd</code>. The static allocator (<code>aie-assign-bd-ids</code>) runs in the AIE
-dialect and cannot walk AIEX ops, so it reads this attribute to keep its
-auto-assignment off ids the runtime sequence already claimed.</p>
+<p>Records the compile-time BD ids the runtime sequence pins, per tile, on
+each <code>aie.tile</code>: the <code>bd_id</code>s of <code>aiex.dma_configure_task</code> and
+<code>aiex.dma_configure_task_for</code> BDs, and the <code>id</code> of each
+<code>aiex.npu.dma_memcpy_nd</code>. An id goes in <code>aiex.reserved_bd_ids</code> when it is
+reserved in every BD pool of the tile that holds it, which is the case on
+tiles with a single pool, for ids only one pool holds (an AIE4 shim bank),
+and for ids whose channel is unknown. An id only
+the pinning channel's private pool should give up goes in
+<code>aiex.reserved_channel_bd_ids</code>, a dictionary from <code>&lt;direction&gt;_&lt;channel&gt;</code>
+(e.g. <code>MM2S_0</code>) to ids. The static allocator (<code>aie-assign-bd-ids</code>) runs in
+the AIE dialect and cannot walk AIEX ops, so it reads these attributes to
+keep its auto-assignment off ids the runtime sequence already claimed.</p>
 <h3 id="-aie-resolve-address-patch-buffers"><code>-aie-resolve-address-patch-buffers</code><a class="headerlink" href="#-aie-resolve-address-patch-buffers" title="Permanent link">&para;</a></h3>
 <p><em>Resolve an address patch's buffer operand to a buffer index</em></p>
 <p>Rewrites each <code>aiex.npu.address_patch</code> that names its host buffer by SSA
