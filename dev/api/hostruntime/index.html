@@ -19403,6 +19403,23 @@ mkdocstrings, for example:</p>
 </tr>
 </tbody>
 </table>
+<p>The encoding itself needs no device or runtime:</p>
+<table>
+<thead>
+<tr>
+<th>Symbol</th>
+<th>Module</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ParameterScratchpad</code></td>
+<td><a href="https://github.com/Xilinx/mlir-aie/blob/main/python/utils/hostruntime/parameter_scratchpad.py"><code>parameter_scratchpad</code></a></td>
+<td>A command's scratchpad as host words (<code>table</code>), encoded as firmware reads them, with each parameter's <code>slot</code> (index, shift, kind, type) for a runtime that stages the table itself.</td>
+</tr>
+</tbody>
+</table>
 
 
 

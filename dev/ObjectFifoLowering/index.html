@@ -4761,7 +4761,7 @@ object and N endpoints each drain one segment.</p>
 <p>A 1:1 link at a MemTile may cut overlapping windows out of its input stream.
 The output fifo's <code>dimensionsToStream</code> then walks the whole stream of input
 objects instead of one object (IRON: <code>forward(to_stream=...)</code>, see
-<a href="../programming_guide/section-2/section-2c/README.md#overlapping-windows-over-a-forwarded-stream">Section 2c</a>):</p>
+<a href="../programming_guide/section-2/section-2c/#overlapping-windows-over-a-forwarded-stream">Section 2c</a>):</p>
 <ul>
 <li>the outer dimension enumerates the outputs and steps whole input objects;
   its stride over the input object's size is how far each window advances;</li>
