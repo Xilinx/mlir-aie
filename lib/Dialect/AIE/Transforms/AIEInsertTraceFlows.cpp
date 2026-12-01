@@ -107,6 +107,12 @@ struct AIEInsertTraceFlowsPass
     if (traces.empty())
       return;
 
+    // The trace DMA program and register writes below are AIE2-shaped.
+    if (isa<AIE4TargetModel>(targetModel)) {
+      traces.front().emitOpError("trace is not yet supported on AIE4");
+      return signalPassFailure();
+    }
+
     // The trace DMA program below targets one of the two shim S2MM channels
     // and a shim BD; reject options it cannot encode.
     int shimChannel = clShimChannel;
@@ -535,7 +541,7 @@ struct AIEInsertTraceFlowsPass
     auto usedChannels = scanUsedS2MMChannels(device);
     auto s2mmChannels = [&](int col) {
       return static_cast<int>(
-          targetModel.getNumDestShimMuxConnections(col, 0, WireBundle::DMA));
+          targetModel.getNumDMAChannels(col, 0, DMAChannelDir::S2MM));
     };
 
     for (auto &[col, shimInfo] : shimInfos) {
@@ -865,7 +871,8 @@ struct AIEInsertTraceFlowsPass
             clTraceBurstLength, // burst_length
             // axcache left unset: the blockwrite lowering resolves the
             // target default, so baking it here would only duplicate it.
-            mlir::IntegerAttr());
+            mlir::IntegerAttr(), /*channel=*/mlir::IntegerAttr(),
+            /*direction=*/DMAChannelDirAttr());
 
         // 4d. Address patch -- the channels split the buffer between them, so
         // channel i starts bufferSizeBytes past channel i-1.

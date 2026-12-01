@@ -422,8 +422,10 @@ buildObjectSubgraph(EdgeWithTypedOutput<ModRef> &lowered,
                 }
                 // AIELLVMLink takes module *contents*, not paths (its `Files`
                 // parameter is a misnomer). parseIR sniffs each buffer, so a
-                // `.bc` artifact works the same as a `.ll`.
-                std::vector<std::string> modules{ir.asString()};
+                // `.bc` artifact works the same as a `.ll`. Both the downgraded
+                // core IR and a Peano `.ll` are Peano's text.
+                std::vector<std::string> modules{
+                    upgradeIRFromPeano(ir.asString())};
                 for (const std::string &link : links.get()) {
                   auto buf = llvm::MemoryBuffer::getFile(link);
                   if (!buf) {
@@ -433,7 +435,7 @@ buildObjectSubgraph(EdgeWithTypedOutput<ModRef> &lowered,
                         << link << "': " << buf.getError().message() << "\n";
                     return mlir::failure();
                   }
-                  modules.push_back((*buf)->getBuffer().str());
+                  modules.push_back(upgradeIRFromPeano((*buf)->getBuffer()));
                 }
                 std::string merged;
                 llvm::raw_string_ostream mergedOs(merged);
@@ -1127,6 +1129,14 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
         out.value = asModule(in, ctx);
         if (!out.value->get()) {
           return mlir::failure();
+        }
+        // The configuration, ELF and core-compile flows below are AIE2-shaped.
+        for (DeviceOp device : out.value->get().getOps<DeviceOp>()) {
+          if (llvm::isa<xilinx::AIE::AIE4TargetModel>(
+                  device.getTargetModel())) {
+            return device.emitOpError(
+                "aiecc does not yet support the AIE4 architecture");
+          }
         }
         if (stackSize > 0) {
           populateDefaultStackSize(out.value->get(), stackSize);
@@ -3101,8 +3111,9 @@ int main(int argc, char **argv) {
   mlir::registerAllExtensions(registry);
   xilinx::aievec::registerTransformDialectExtension(registry);
   registerLLVMIRTranslations(registry);
-  // -j bounds the threads that run the per-device pass pipelines as well. The
-  // pinned MLIR wheel is built without threading, so they run on one for now.
+  // -j bounds the threads that run the per-device pass pipelines as well, on an
+  // MLIR built with MLIR_ENABLE_THREADS (utils/mlir_wheels/setup.py); without
+  // it they run on one.
   llvm::DefaultThreadPool mlirThreads(llvm::hardware_concurrency(numThreads));
   mlir::MLIRContext context(registry, mlir::MLIRContext::Threading::DISABLED);
   if (numThreads != 1)
