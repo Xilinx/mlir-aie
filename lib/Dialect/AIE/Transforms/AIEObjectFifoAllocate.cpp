@@ -62,6 +62,8 @@ struct AIEObjectFifoAllocatePass
   /// The flows each route endpoint is the source of, by its symbol name,
   /// gathered before any flow is lowered.
   DenseMap<StringAttr, SmallVector<RouteOp>> sourcedFlows;
+  /// A runtime sender's receiving tags, out of order, for its shim allocation.
+  DenseMap<Operation *, DenseI32ArrayAttr> runtimeSendTags;
   llvm::MapVector<ObjectFifoDmaEndpointOp, llvm::StringMap<PacketInfoAttr>>
       dispatchHeaders;
   /// Ends that take another end's channel, by the end they take it from:
@@ -2699,7 +2701,10 @@ struct AIEObjectFifoAllocatePass
             builder.getI64IntegerAttr(*channel),
             builder.getBoolAttr(endpoint.getRouteBundle() == WireBundle::PLIO),
             endpoint->getAttrOfType<PacketInfoAttr>("packet"),
-            routeEndpoint ? routeEndpoint.getConsumedByAttr() : ArrayAttr());
+            routeEndpoint ? routeEndpoint.getConsumedByAttr() : ArrayAttr(),
+            routeEndpoint ? runtimeSendTags.lookup(routeEndpoint)
+                          : DenseI32ArrayAttr(),
+            DenseI32ArrayAttr());
       }
       // The runtime sequence reaches the fifo through this record.
       (void)SymbolTable::replaceAllSymbolUses(
@@ -2794,6 +2799,7 @@ struct AIEObjectFifoAllocatePass
     lastPlaced.clear();
     loweredFlows.clear();
     sourcedFlows.clear();
+    runtimeSendTags.clear();
     localPools.clear();
     poolUsers.clear();
     lockUsers.clear();
@@ -3021,7 +3027,10 @@ struct AIEObjectFifoAllocatePass
       auto src = sender
                      ? dyn_cast<ObjectFifoDmaEndpointOp>(sender.getOperation())
                      : nullptr;
-      if (!src || !src.getOutOfOrder())
+      // The runtime sequence's own sender: its shim allocation records them.
+      auto runtime =
+          sender ? dyn_cast<RouteEndpointOp>(sender.getOperation()) : nullptr;
+      if ((!src || !src.getOutOfOrder()) && !runtime)
         continue;
       for (auto destName : flow.getDestinationNames()) {
         RouteEndpoint receiver = lookupEndpoint(destName);
@@ -3030,7 +3039,10 @@ struct AIEObjectFifoAllocatePass
                 ? dyn_cast<ObjectFifoDmaEndpointOp>(receiver.getOperation())
                 : nullptr;
         if (dst && dst.getOutOfOrder()) {
-          src.setOutOfOrderTagsAttr(dst.getOutOfOrderTagsAttr());
+          if (src)
+            src.setOutOfOrderTagsAttr(dst.getOutOfOrderTagsAttr());
+          else
+            runtimeSendTags[runtime] = dst.getOutOfOrderTagsAttr();
           break;
         }
       }

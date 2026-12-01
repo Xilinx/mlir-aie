@@ -10,6 +10,7 @@
 #include "aie/Dialect/AIE/IR/AIEEnums.h"
 #include "aie/Dialect/AIE/IR/AIETargetModel.h"
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h"
+#include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
@@ -536,9 +537,125 @@ struct AIEAssignBufferDescriptorIDsPass
       }
     }
 
-    if (failed(resolveOutOfOrderTags(targetOp)))
+    if (failed(resolveOutOfOrderTags(targetOp)) ||
+        failed(verifyRuntimeOutOfOrderIds(targetOp)))
       return signalPassFailure();
     populateRearmBindings(targetOp);
+  }
+
+  /// A runtime transfer into an out-of-order flow names, in each packet's
+  /// header, the receiving descriptor the packet fills: an
+  /// aiex.npu.dma_memcpy_nd always 0 (aie-dma-to-npu stamps none), a task's
+  /// descriptor its out_of_order_id, 0 when unset. Each must name a receiving
+  /// descriptor of its own flow, on every receiver alike, and two senders
+  /// must not name the same one on one receiving channel.
+  LogicalResult verifyRuntimeOutOfOrderIds(DeviceOp device) {
+    using Channel = std::tuple<int, int, int>;
+    std::set<Channel> outOfOrder;
+    device.walk([&](DMAStartOp start) {
+      auto element = start->getParentOfType<TileElement>();
+      auto tile = element ? element.getTile().getDefiningOp<TileOp>() : nullptr;
+      if (tile && start.getChannelDir() == DMAChannelDir::S2MM &&
+          start.getOutOfOrder())
+        outOfOrder.insert(
+            {tile.getCol(), tile.getRow(), start.getChannelIndex()});
+    });
+    if (outOfOrder.empty())
+      return success();
+    // Each packet sender's out-of-order receiving channels, by its tile,
+    // channel and packet id.
+    std::map<std::tuple<int, int, int, int>, SmallVector<Channel>> receiving;
+    for (auto flow : device.getOps<PacketFlowOp>()) {
+      Block &ports = flow.getPorts().front();
+      for (auto source : ports.getOps<PacketSourceOp>()) {
+        auto from = source.getTile().getDefiningOp<TileOp>();
+        if (!from || source.getBundle() != WireBundle::DMA)
+          continue;
+        for (auto dest : ports.getOps<PacketDestOp>()) {
+          auto to = dest.getTile().getDefiningOp<TileOp>();
+          if (!to || dest.getBundle() != WireBundle::DMA)
+            continue;
+          Channel channel{to.getCol(), to.getRow(), dest.channelIndex()};
+          if (outOfOrder.count(channel))
+            receiving[{from.getCol(), from.getRow(), source.channelIndex(),
+                       flow.getID()}]
+                .push_back(channel);
+        }
+      }
+    }
+    std::map<std::pair<Channel, int32_t>, std::pair<ShimDMAAllocationOp,
+                                                    Operation *>>
+        named;
+    auto check = [&](Operation *transfer, SymbolRefAttr symbol,
+                     ArrayRef<int32_t> ids) -> LogicalResult {
+      auto alloc = symbol ? ShimDMAAllocationOp::getForSymbol(
+                                device, symbol.getRootReference().getValue())
+                          : ShimDMAAllocationOp();
+      TileOp tile = alloc ? alloc.getTileOp() : TileOp();
+      std::optional<uint16_t> packet =
+          alloc && alloc.getPacket() ? alloc.getPacket()->getPktId()
+                                     : std::nullopt;
+      if (!tile || !packet || alloc.getChannelDir() != DMAChannelDir::MM2S)
+        return success();
+      auto it = receiving.find(
+          {tile.getCol(), tile.getRow(),
+           static_cast<int>(alloc.getChannelIndex()), *packet});
+      if (it == receiving.end())
+        return success();
+      std::optional<ArrayRef<int32_t>> allowed = alloc.getOutOfOrderIds();
+      for (int32_t id : ids) {
+        if (allowed && !llvm::is_contained(*allowed, id)) {
+          InFlightDiagnostic diag =
+              transfer->emitOpError("sends packets naming receiving buffer "
+                                    "descriptor ")
+              << id << " into out-of-order flow @" << alloc.getSymName()
+              << ", whose receivers hold its packets in descriptor"
+              << (allowed->size() > 1 ? "s " : " ");
+          llvm::interleaveComma(*allowed, diag);
+          diag << "; set out_of_order_id on each aie.dma_bd of an "
+                  "aiex.dma_configure_task_for (an aiex.npu.dma_memcpy_nd "
+                  "always names 0)";
+          diag.attachNote(alloc.getLoc()) << "the flow's shim allocation";
+          return diag;
+        }
+        for (const Channel &channel : it->second) {
+          auto [entry, inserted] =
+              named.try_emplace({channel, id}, alloc, transfer);
+          if (inserted || entry->second.first == alloc)
+            continue;
+          InFlightDiagnostic diag =
+              transfer->emitOpError("sends packets naming receiving buffer "
+                                    "descriptor ")
+              << id << " on tile (" << std::get<0>(channel) << ","
+              << std::get<1>(channel) << ") S2MM channel "
+              << std::get<2>(channel) << ", which @"
+              << entry->second.first.getSymName()
+              << "'s packets also name there; each sender into an "
+                 "out-of-order channel needs descriptors of its own";
+          diag.attachNote(entry->second.second->getLoc())
+              << "the other sender";
+          return diag;
+        }
+      }
+      return success();
+    };
+    WalkResult walked = device.walk([&](Operation *op) {
+      if (auto copy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op))
+        return failed(check(op, copy.getMetadataAttr(), {0}))
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      auto task = dyn_cast<AIEX::DMAConfigureTaskForOp>(op);
+      if (!task)
+        return WalkResult::advance();
+      SmallVector<int32_t> ids;
+      task.walk([&](DMABDOp bd) {
+        ids.push_back(bd.getOutOfOrderId().value_or(0));
+      });
+      return failed(check(op, task.getAllocAttr(), ids))
+                 ? WalkResult::interrupt()
+                 : WalkResult::advance();
+    });
+    return failure(walked.wasInterrupted());
   }
 
   /// Resolve BD tags after hardware ID assignment.
@@ -564,6 +681,22 @@ struct AIEAssignBufferDescriptorIDsPass
     });
     if (receivers.wasInterrupted())
       return failure();
+    for (auto alloc : device.getOps<ShimDMAAllocationOp>()) {
+      DenseI32ArrayAttr tags = alloc.getOutOfOrderTagsAttr();
+      if (!tags)
+        continue;
+      SmallVector<int32_t> ids;
+      for (int32_t tag : tags.asArrayRef()) {
+        auto it = idOfTag.find(tag);
+        if (it == idOfTag.end())
+          return alloc.emitOpError("sends out of order into a descriptor that "
+                                   "no receiving tile holds");
+        ids.push_back(it->second);
+      }
+      alloc.setOutOfOrderIdsAttr(
+          DenseI32ArrayAttr::get(device.getContext(), ids));
+      alloc.removeOutOfOrderTagsAttr();
+    }
     WalkResult walked = device.walk([&](DMABDOp bd) {
       std::optional<int32_t> tag = bd.getOutOfOrderTag();
       if (!tag)

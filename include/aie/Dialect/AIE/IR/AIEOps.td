@@ -2549,7 +2549,12 @@ def AIE_ShimDMAAllocationOp
       OptionalAttr<PacketInfoAttr>:$packet,
       // On an input, the outputs whose progress proves it consumed; see
       // #aie.consumed_by.
-      OptionalAttr<ConsumedByArrayAttr>:$consumed_by);
+      OptionalAttr<ConsumedByArrayAttr>:$consumed_by,
+      // On an input sending out of order, the receiving descriptors its
+      // packets may name: as tags from aie-objectfifo-allocate, and as the
+      // descriptors' hardware ids once aie-assign-bd-ids resolves them.
+      OptionalAttr<DenseI32ArrayAttr>:$out_of_order_tags,
+      OptionalAttr<DenseI32ArrayAttr>:$out_of_order_ids);
 
   let results = (outs);
 
