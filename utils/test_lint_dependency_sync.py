@@ -79,6 +79,25 @@ class LintDependencySyncTests(unittest.TestCase):
             ".pre-commit-config.yaml should pin clang-format with a frozen version comment",
         )
 
+    def test_npu_dma_memcpy_budget_hook_in_pre_commit(self):
+        self.assertIn("check-npu-dma-memcpy-budget", self.pre_commit)
+        self.assertIn("check_npu_dma_memcpy_budget.py", self.pre_commit)
+
+    def test_npu_dma_memcpy_budget_check_in_license_compliance_job(self):
+        require(
+            r"Check deprecated DMA op budget",
+            self.workflow,
+            "lintAndFormat.yml license-compliance job should run check_npu_dma_memcpy_budget.py",
+        )
+        self.assertIn("check_npu_dma_memcpy_budget.py", self.workflow)
+
+    def test_npu_dma_memcpy_budget_unit_tests_in_comment_slop_job(self):
+        require(
+            r"python utils/test_check_npu_dma_memcpy_budget\.py -v",
+            self.workflow,
+            "lintAndFormat.yml comment-slop job should run test_check_npu_dma_memcpy_budget.py -v",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

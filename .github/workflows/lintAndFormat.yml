@@ -463,6 +463,9 @@ jobs:
       - name: Run the submodule regression check unit tests
         run: python utils/test_check_submodule_regression.py -v
 
+      - name: Run the npu dma memcpy budget unit tests
+        run: python utils/test_check_npu_dma_memcpy_budget.py -v
+
       - name: Install pre-commit
         run: python -m pip install --require-hashes -r python/requirements_dev.lock
 
@@ -501,6 +504,9 @@ jobs:
 
       - name: Check copyright notice format
         run: python utils/check_copyright_format.py
+
+      - name: Check deprecated DMA op budget (ratchet)
+        run: python utils/check_npu_dma_memcpy_budget.py
 
   docs-build:
     name: Docs site build (mkdocs --strict)
