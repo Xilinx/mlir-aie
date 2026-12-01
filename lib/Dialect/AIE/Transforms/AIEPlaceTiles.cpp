@@ -365,22 +365,10 @@ struct AIEPlaceTilesPass
     std::shared_ptr<Placer> placer;
     std::shared_ptr<SAPlacer> saPlacer;
     std::shared_ptr<SequentialPlacer> sequentialPlacer;
-    // SA has nothing to anneal on a device of placed tiles only, and builds
-    // no lock model there: the sequential placer homes the locks only cores
-    // use and declares the free tiles they need, as allocation requires.
-    PlacerType placerType = clPlacerType;
-    if (device.getOps<LogicalTileOp>().empty())
-      placerType = PlacerType::SequentialPlacer;
-    switch (placerType) {
-    case PlacerType::SequentialPlacer: {
-      std::optional<int> coresPerCol = std::nullopt;
-      if (clCoresPerCol >= 0)
-        coresPerCol = clCoresPerCol;
-      placer = sequentialPlacer = std::make_shared<SequentialPlacer>(
-          coresPerCol, clMergeLogicalTiles, clSpreadUnanchoredTiles);
-      break;
-    }
-    case PlacerType::SAPlacer: {
+    // SA's options are checked whenever SA is asked for, also on a device it
+    // then leaves to the sequential placer.
+    SAConfig config;
+    if (clPlacerType == PlacerType::SAPlacer) {
       double effort = clSAEffort.getValue();
       if (!std::isfinite(effort) || effort <= 0) {
         device.emitError("sa-effort must be positive and finite, got ")
@@ -392,7 +380,6 @@ struct AIEPlaceTilesPass
         device.emitError("placement-budget must be positive, got ") << budget;
         return failure();
       }
-      SAConfig config;
       config.effort = effort;
       config.placementBudget = budget;
       // A device another device's entry names is reported once, by the
@@ -439,9 +426,26 @@ struct AIEPlaceTilesPass
         config.coreDataCharges.insert_or_assign(
             index, SAConfig::CoreDataCharge(size, align));
       }
-      placer = saPlacer = std::make_shared<SAPlacer>(clSASeed, config);
+    }
+
+    // SA has nothing to anneal on a device of placed tiles only, and builds
+    // no lock model there: the sequential placer homes the locks only cores
+    // use and declares the free tiles they need, as allocation requires.
+    PlacerType placerType = clPlacerType;
+    if (device.getOps<LogicalTileOp>().empty())
+      placerType = PlacerType::SequentialPlacer;
+    switch (placerType) {
+    case PlacerType::SequentialPlacer: {
+      std::optional<int> coresPerCol = std::nullopt;
+      if (clCoresPerCol >= 0)
+        coresPerCol = clCoresPerCol;
+      placer = sequentialPlacer = std::make_shared<SequentialPlacer>(
+          coresPerCol, clMergeLogicalTiles, clSpreadUnanchoredTiles);
       break;
     }
+    case PlacerType::SAPlacer:
+      placer = saPlacer = std::make_shared<SAPlacer>(clSASeed, config);
+      break;
     }
 
     placer->initialize(
