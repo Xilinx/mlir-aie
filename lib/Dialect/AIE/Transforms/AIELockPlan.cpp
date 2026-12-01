@@ -8,6 +8,7 @@
 #include "aie/Dialect/AIE/Transforms/AIELockPlan.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/IntEqClasses.h"
@@ -31,6 +32,18 @@ LockPlan::lockOwners(const AIETargetModel &target, ObjectFifoPoolOp pool) {
     if (!(segment.getProduceLock() && segment.getConsumeLock()))
       owners.push_back(segment);
   return owners;
+}
+
+bool LockPlan::coreOnly(LockOp lock) {
+  if (lock.getLockID() || lock.getSymName() ||
+      lock.getTileLike().getTileType() != AIETileType::CoreTile)
+    return false;
+  return llvm::all_of(lock->getUsers(), [&](mlir::Operation *user) {
+    if (mlir::isa<AIEX::SetLockOp>(user))
+      return true;
+    auto core = user->getParentOfType<CoreOp>();
+    return core && core.getTile() == lock.getTile();
+  });
 }
 
 LockPlan::Assignment LockPlan::assign(llvm::ArrayRef<Group> groups, Memo *memo,

@@ -4124,19 +4124,31 @@ void SequentialPlacer::buildTileFootprints(
   for (auto [at, bytes] : residentBytes)
     if (targetModel->isMemTile(at.col, at.row))
       memTileBytesUsed[at] += bytes;
-  // Barriers and other locks a design declares, and the lock each core
-  // waiting for the host's scratchpad parameters gets.
-  for (LockOp lock : device.getOps<LockOp>())
-    charge(lock.getTile().getDefiningOp(), 0, 1);
-  for (CoreOp core : device.getOps<CoreOp>())
-    if (AIEX::emitsParameterSyncPreamble(core))
-      charge(core.getTile().getDefiningOp(), 0, 1);
   // A fifo kept in shared memory wherever it is placed (in its core's own),
   // or between two cores placed in reach, takes a pair only its cores use:
   // a core LTO's own, homed where it lands (locksPlacing); placed cores',
-  // here, once every pinned lock is counted.
-  llvm::DenseSet<Operation *> sharedFifos;
+  // here, once every pinned lock is counted. A barrier only its core and the
+  // runtime sequence use (LockPlan::coreOnly), as the lock each core waiting
+  // for the host's scratchpad parameters gets, is homed so as a pair of one.
   SmallVector<std::pair<SmallVector<TileID, 2>, int64_t>> placedPairs;
+  auto pairOfOne = [&](Operation *op) {
+    auto tile = cast<TileLike>(op);
+    if (isa<LogicalTileOp>(op))
+      selfPairLocks[op].push_back(1);
+    else
+      placedPairs.push_back(
+          {{TileID{*tile.tryGetCol(), *tile.tryGetRow()}}, 1});
+  };
+  for (LockOp lock : device.getOps<LockOp>()) {
+    if (LockPlan::coreOnly(lock))
+      pairOfOne(lock.getTile().getDefiningOp());
+    else
+      charge(lock.getTile().getDefiningOp(), 0, 1);
+  }
+  for (CoreOp core : device.getOps<CoreOp>())
+    if (AIEX::emitsParameterSyncPreamble(core))
+      pairOfOne(core.getTile().getDefiningOp());
+  llvm::DenseSet<Operation *> sharedFifos;
   for (ObjectFifoCreateOp fifo : objectFifos) {
     if (fifo.dmaReason() || fifo.getConsumerTiles().size() != 1)
       continue;

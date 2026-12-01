@@ -25,6 +25,7 @@ class Operation;
 
 namespace xilinx::AIE {
 
+class LockOp;
 class ObjectFifoPoolOp;
 
 /// Lock placement shared by aie-objectfifo-allocate and the SA placer, on
@@ -84,6 +85,11 @@ public:
       return {};
     return {static_cast<int>(depth)};
   }
+
+  /// Whether `lock` may take any tile its core tile's core reaches, as a pair
+  /// only cores use does: neither an ID nor a name pins it, and only that
+  /// core and runtime sequences' set_locks, which write any tile, use it.
+  static bool coreOnly(LockOp lock);
 
   /// Whether a DMA on a tile of `type` uses only its own tile's locks: every
   /// DMA does but a mem tile's.

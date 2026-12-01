@@ -135,8 +135,9 @@ struct AIEObjectFifoAllocatePass
   SmallVector<TileOp> spillTiles;
   Value lockFailure;
   Operation *lockAccessFailure = nullptr;
-  /// The pool whose lock group the packing search was stopped on.
-  ObjectFifoPoolOp lockSearchStoppedOn;
+  /// The pool, or core-only lock, whose lock group the packing search was
+  /// stopped on.
+  Operation *lockSearchStoppedOn = nullptr;
   /// See LockPlan::groupCounts for what this changes.
   bool semaphoreLocks = false;
   bool walkSearchStopped = false;
@@ -495,11 +496,17 @@ struct AIEObjectFifoAllocatePass
       }
       return at->second;
     };
-    for (auto lock : device.getOps<LockOp>())
+    SmallVector<LockOp> coreOnlyLocks;
+    for (auto lock : device.getOps<LockOp>()) {
+      if (LockPlan::coreOnly(lock)) {
+        coreOnlyLocks.push_back(lock);
+        continue;
+      }
       if (!plan.reserve(indexOf(lock.getTile()), 1)) {
         lockFailure = lock.getTile();
         return failure();
       }
+    }
     // Neighbours created to weigh a spill take no locks: the placers count
     // locks only on the tiles that exist before allocation.
     SmallVector<TileLike> tiles(device.getOps<TileLike>());
@@ -546,12 +553,22 @@ struct AIEObjectFifoAllocatePass
                                              pool.getDepth(), owners.size())))
         add(pool, owner, count);
     }
+    // A lock only its core and the runtime sequence use, homed as a pair only
+    // cores use is: on its tile, else on any its core reaches.
+    for (LockOp lock : coreOnlyLocks) {
+      unsigned tile = indexOf(lock.getTile());
+      groups.push_back(LockPlan::group(1, tile, /*local=*/false, {},
+                                       {{tile, /*localOnly=*/false}}, ranked));
+      groupOps.push_back(lock);
+      groupPools.push_back(nullptr);
+    }
     LockPlan::Assignment assignment = plan.assign(groups);
     if (assignment.failed) {
       Operation *group = groupOps[*assignment.failed];
       const LockPlan::Placed &missed = assignment.failure;
       lockSearchStopped = assignment.stopped;
-      lockSearchStoppedOn = groupPools[*assignment.failed];
+      ObjectFifoPoolOp pool = groupPools[*assignment.failed];
+      lockSearchStoppedOn = pool ? pool.getOperation() : group;
       lockFailure = missed.full ? tileValues[*missed.full] : Value();
       if (!missed.reachable && !lockUsers[group].empty())
         lockAccessFailure = lockUsers[group].front();
@@ -2825,11 +2842,13 @@ struct AIEObjectFifoAllocatePass
       } else if (failed(planLocks(pools))) {
         if (lockSearchStopped) {
           InFlightDiagnostic error =
-              lockSearchStoppedOn.emitOpError(
+              lockSearchStoppedOn->emitOpError(
                   "could not decide whether the locks fit: the lock packing "
                   "search stopped after ")
               << LockPlan::kPackBudget << " steps";
-          if (std::optional<StringRef> fifo = lockSearchStoppedOn.getFifoName())
+          auto pool = dyn_cast<ObjectFifoPoolOp>(lockSearchStoppedOn);
+          if (std::optional<StringRef> fifo =
+                  pool ? pool.getFifoName() : std::nullopt)
             error << " for objectFIFO "
                   << SymbolRefAttr::get(
                          device.getSymNameAttr(),
@@ -2852,6 +2871,14 @@ struct AIEObjectFifoAllocatePass
     for (ObjectFifoPoolOp pool : pools) {
       allocateBuffers(pool);
       allocateLocks(pool);
+    }
+    for (auto lock : llvm::make_early_inc_range(device.getOps<LockOp>())) {
+      Value home = lockPlacements.lookup(lock);
+      if (!home || home == lock.getTile())
+        continue;
+      lock.getTileMutable().assign(home);
+      if (!home.getDefiningOp()->isBeforeInBlock(lock))
+        lock->moveAfter(home.getDefiningOp());
     }
     for (TileOp tile : spillTiles)
       if (tile->use_empty())

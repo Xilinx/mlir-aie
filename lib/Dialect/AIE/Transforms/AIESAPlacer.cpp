@@ -2566,12 +2566,17 @@ LogicalResult SAPlacer::collectAndBuildModel(DeviceOp device) {
       coreContents[tile].buffers.push_back(buffer);
   }
 
+  // A lock only its core and the runtime sequence use takes any tile the core
+  // reaches, as allocation homes it: a group of one.
   for (LogicalTileOp tile : logicalTiles)
     for (Operation *user : tile->getUsers())
-      if (isa<LockOp>(user))
+      if (auto lock = dyn_cast<LockOp>(user); lock && !LockPlan::coreOnly(lock))
         ++fixedLocks[tile];
   device.walk([&](LockOp lock) {
-    if (auto placed = dyn_cast_or_null<TileOp>(lock.getTile().getDefiningOp()))
+    Operation *tile = lock.getTile().getDefiningOp();
+    if (LockPlan::coreOnly(lock))
+      inputLockGroups.push_back({tile, {{tile, false}}, 1});
+    else if (auto placed = dyn_cast_or_null<TileOp>(tile))
       ++placedLocks[placed.getTileID()];
   });
   for (auto tile : device.getOps<TileOp>())

@@ -125,3 +125,93 @@ module @c2c_both_full_pinned {
     }
   }
 }
+
+// -----
+
+// A core's barrier, a pair of one only it and the runtime sequence use, has
+// no tile it reaches with room: its own 16 locks are pinned wherever it
+// lands, and every other core tile holds 16 too.
+
+// CHECK: error: no available compute tiles for placement (lock capacity unsatisfiable)
+module @barrier_no_room {
+  aie.device(npu2_1col) {
+    %t03 = aie.tile(0, 3)
+    %t04 = aie.tile(0, 4)
+    %t05 = aie.tile(0, 5)
+    %c = aie.logical_tile<CoreTile>(?, ?)
+    %n0 = aie.lock(%t03, 0) {sym_name = "n0"}
+    %n1 = aie.lock(%t03, 1) {sym_name = "n1"}
+    %n2 = aie.lock(%t03, 2) {sym_name = "n2"}
+    %n3 = aie.lock(%t03, 3) {sym_name = "n3"}
+    %n4 = aie.lock(%t03, 4) {sym_name = "n4"}
+    %n5 = aie.lock(%t03, 5) {sym_name = "n5"}
+    %n6 = aie.lock(%t03, 6) {sym_name = "n6"}
+    %n7 = aie.lock(%t03, 7) {sym_name = "n7"}
+    %n8 = aie.lock(%t03, 8) {sym_name = "n8"}
+    %n9 = aie.lock(%t03, 9) {sym_name = "n9"}
+    %n10 = aie.lock(%t03, 10) {sym_name = "n10"}
+    %n11 = aie.lock(%t03, 11) {sym_name = "n11"}
+    %n12 = aie.lock(%t03, 12) {sym_name = "n12"}
+    %n13 = aie.lock(%t03, 13) {sym_name = "n13"}
+    %n14 = aie.lock(%t03, 14) {sym_name = "n14"}
+    %n15 = aie.lock(%t03, 15) {sym_name = "n15"}
+    %m0 = aie.lock(%t04, 0) {sym_name = "m0"}
+    %m1 = aie.lock(%t04, 1) {sym_name = "m1"}
+    %m2 = aie.lock(%t04, 2) {sym_name = "m2"}
+    %m3 = aie.lock(%t04, 3) {sym_name = "m3"}
+    %m4 = aie.lock(%t04, 4) {sym_name = "m4"}
+    %m5 = aie.lock(%t04, 5) {sym_name = "m5"}
+    %m6 = aie.lock(%t04, 6) {sym_name = "m6"}
+    %m7 = aie.lock(%t04, 7) {sym_name = "m7"}
+    %m8 = aie.lock(%t04, 8) {sym_name = "m8"}
+    %m9 = aie.lock(%t04, 9) {sym_name = "m9"}
+    %m10 = aie.lock(%t04, 10) {sym_name = "m10"}
+    %m11 = aie.lock(%t04, 11) {sym_name = "m11"}
+    %m12 = aie.lock(%t04, 12) {sym_name = "m12"}
+    %m13 = aie.lock(%t04, 13) {sym_name = "m13"}
+    %m14 = aie.lock(%t04, 14) {sym_name = "m14"}
+    %m15 = aie.lock(%t04, 15) {sym_name = "m15"}
+    %s0 = aie.lock(%t05, 0) {sym_name = "s0"}
+    %s1 = aie.lock(%t05, 1) {sym_name = "s1"}
+    %s2 = aie.lock(%t05, 2) {sym_name = "s2"}
+    %s3 = aie.lock(%t05, 3) {sym_name = "s3"}
+    %s4 = aie.lock(%t05, 4) {sym_name = "s4"}
+    %s5 = aie.lock(%t05, 5) {sym_name = "s5"}
+    %s6 = aie.lock(%t05, 6) {sym_name = "s6"}
+    %s7 = aie.lock(%t05, 7) {sym_name = "s7"}
+    %s8 = aie.lock(%t05, 8) {sym_name = "s8"}
+    %s9 = aie.lock(%t05, 9) {sym_name = "s9"}
+    %s10 = aie.lock(%t05, 10) {sym_name = "s10"}
+    %s11 = aie.lock(%t05, 11) {sym_name = "s11"}
+    %s12 = aie.lock(%t05, 12) {sym_name = "s12"}
+    %s13 = aie.lock(%t05, 13) {sym_name = "s13"}
+    %s14 = aie.lock(%t05, 14) {sym_name = "s14"}
+    %s15 = aie.lock(%t05, 15) {sym_name = "s15"}
+    %p0 = aie.lock(%c, 0) {sym_name = "p0"}
+    %p1 = aie.lock(%c, 1) {sym_name = "p1"}
+    %p2 = aie.lock(%c, 2) {sym_name = "p2"}
+    %p3 = aie.lock(%c, 3) {sym_name = "p3"}
+    %p4 = aie.lock(%c, 4) {sym_name = "p4"}
+    %p5 = aie.lock(%c, 5) {sym_name = "p5"}
+    %p6 = aie.lock(%c, 6) {sym_name = "p6"}
+    %p7 = aie.lock(%c, 7) {sym_name = "p7"}
+    %p8 = aie.lock(%c, 8) {sym_name = "p8"}
+    %p9 = aie.lock(%c, 9) {sym_name = "p9"}
+    %p10 = aie.lock(%c, 10) {sym_name = "p10"}
+    %p11 = aie.lock(%c, 11) {sym_name = "p11"}
+    %p12 = aie.lock(%c, 12) {sym_name = "p12"}
+    %p13 = aie.lock(%c, 13) {sym_name = "p13"}
+    %p14 = aie.lock(%c, 14) {sym_name = "p14"}
+    %p15 = aie.lock(%c, 15) {sym_name = "p15"}
+    %b = aie.lock(%c)
+    aie.core(%c) {
+      %one = arith.constant 1 : i32
+      aie.use_lock(%b, AcquireGreaterEqual, %one)
+      aie.end
+    }
+    aie.runtime_sequence() {
+      %one = arith.constant 1 : i32
+      aiex.set_lock(%b, %one)
+    }
+  }
+}

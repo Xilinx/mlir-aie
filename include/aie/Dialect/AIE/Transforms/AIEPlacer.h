@@ -908,20 +908,21 @@ private:
   // neighbours have the room together.
   llvm::DenseMap<mlir::Operation *, int64_t> memTileBytes;
   llvm::DenseMap<TileID, int64_t> memTileBytesUsed;
-  // Likewise the locks each unplaced LTO's pools, lock ops and parameter
-  // sync take, and those each tile holds. As LockPlan places them, only a
-  // segment a DMA walks pins its locks to its pool's tile; a pair of locks
-  // only cores use (a core's fifo in its own memory, two cores' in reach of
-  // each other) takes a core tile each of them reaches, declared or not: a
-  // free one the count relies on is declared once placement is done
-  // (lockedPositions), as LockPlan takes locks only on declared tiles. A fifo
-  // between compute peers counts as the placer puts them (locksPlacing).
-  // Homing is greedy, so a tile's count bounds its locks from below only
-  // summed with the other tiles the same cores reach.
+  // Likewise the locks each unplaced LTO's pools and pinned lock ops take,
+  // and those each tile holds. As LockPlan places them, only a segment a DMA
+  // walks pins its locks to its pool's tile; a pair of locks only cores use
+  // (a core's fifo in its own memory, two cores' in reach of each other, or a
+  // core-only lock, a pair of one) takes a core tile each of them reaches,
+  // declared or not: a free one the count relies on is declared once
+  // placement is done (lockedPositions), as LockPlan takes locks only on
+  // declared tiles. A fifo between compute peers counts as the placer puts
+  // them (locksPlacing). Homing is greedy, so a tile's count bounds its locks
+  // from below only summed with the other tiles the same cores reach.
   llvm::DenseMap<mlir::Operation *, int64_t> tileLocks;
   llvm::DenseMap<TileID, int64_t> tileLocksUsed;
-  // The core-only pairs each core LTO's fifos in its own memory take, and
-  // the positions the device has a tile op at, placed or physical.
+  // The core-only pairs each core LTO's fifos in its own memory and its
+  // core-only locks take, and the positions the device has a tile op at,
+  // placed or physical.
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int64_t, 2>>
       selfPairLocks;
   llvm::DenseSet<TileID> declaredTiles;
