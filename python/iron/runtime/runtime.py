@@ -50,7 +50,12 @@ from ..dataflow.objectfifo import ObjectFifoHandle, ObjectFifoLink
 from ..dataflow.objectfifopool import ObjectFifoPoolHandle
 from ..resolvable import DeviceResources, Resolvable
 from ..scratchpad_parameter import ScratchpadParameter
-from ._context import active_configuration, active_sequence, active_sequence_scope
+from ._context import (
+    _active_sequence,
+    active_configuration,
+    active_sequence,
+    active_sequence_scope,
+)
 from .data import RuntimeData
 from .dmatask import DMATask
 from .endpoint import RuntimeEndpoint
@@ -494,11 +499,15 @@ class Runtime(Declared, DeviceResources, Resolvable):
                 f"Runtime {self._name!r} belongs to configuration {owner!r}, "
                 f"not {configuration.name!r}."
             )
-        if configuration._enable_ctrl_pkts and configuration._trace_size:
-            raise ValueError(
-                "enable_ctrl_pkts does not support Runtime.call(): the called "
-                "sequence takes a control packet buffer that the call does not pass."
-            )
+        sequence = _active_sequence.get()
+        caller = sequence.runtime._configuration if sequence is not None else None
+        for config in (configuration, caller):
+            if config is not None and config._enable_ctrl_pkts and config._trace_size:
+                raise ValueError(
+                    "enable_ctrl_pkts does not support Runtime.call() in either the "
+                    "caller or the called configuration: the control packet buffer "
+                    "and the trace buffer layout do not carry across the call."
+                )
         values = [arg.op if isinstance(arg, RuntimeData) else arg for arg in args]
         run(self._name, values)
 

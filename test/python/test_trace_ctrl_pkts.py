@@ -207,6 +207,25 @@ def test_control_packets_reject_runtime_call():
         Program.compose([main, child_config], entry=entry).resolve_program()
 
 
+@pytest.mark.parametrize("child_trace_size", [None, 16384])
+def test_control_packets_reject_runtime_call_from_a_caller_with_them(child_trace_size):
+    host_ty = np.ndarray[(16,), np.dtype[np.int32]]
+    child = Runtime(lambda host: None, [host_ty], name="child")
+    child_config = DeviceConfiguration("child_dev", NPU2(), runtimes=[child])
+
+    def entry_sequence(host):
+        with child_config.configure():
+            child.call(host)
+
+    entry = Runtime(entry_sequence, [host_ty])
+    main = DeviceConfiguration("main", NPU2(), runtimes=[entry])
+    main._enable_ctrl_pkts = True
+    main._trace_size = 8192
+    child_config._trace_size = child_trace_size
+    with pytest.raises(ValueError, match="Runtime.call"):
+        Program.compose([main, child_config], entry=entry).resolve_program()
+
+
 def test_responses_follow_both_trace_channels():
     host_ty = np.ndarray[(16,), np.dtype[np.int32]]
     mlir = emit_with_ctrl_pkts([host_ty], lambda host: None)
