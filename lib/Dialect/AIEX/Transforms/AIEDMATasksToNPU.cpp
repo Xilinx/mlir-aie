@@ -44,6 +44,21 @@ using namespace xilinx::AIEX;
 // This pass emits absolute tile coordinates, so it cannot run before placement
 // has substituted a concrete `aie.tile` for an `aie.logical_tile`.  Report that
 // instead of calling getTileOp(), which fatally errors on an unplaced tile.
+// The offset of a dma_bd. The offset is unsigned, like the runtime values
+// buildArgPlusValue and guardWithinHostBuffer zero-extend, but a constant held
+// in fewer than 64 bits reads back sign-extended: zero-extend it here, or an
+// offset of 2^31 elements or more would point before the start of the buffer.
+static OpFoldResult unsignedOffset(OpBuilder &builder, AIE::DMABDOp bd_op) {
+  Value offset = bd_op.getOffset();
+  if (!offset)
+    return builder.getI64IntegerAttr(
+        static_cast<uint32_t>(bd_op.getConstantOffset().value_or(0)));
+  APInt c;
+  if (matchPattern(offset, m_ConstantInt(&c)) && c.getBitWidth() < 64)
+    return builder.getI64IntegerAttr(c.getZExtValue());
+  return offset;
+}
+
 static LogicalResult emitUnplacedTileError(Operation *op,
                                            DMAConfigureTaskOp task_op) {
   auto err = op->emitOpError(
@@ -371,10 +386,7 @@ struct AIEDMATasksToNPUPass
       // offset (stride 1); a constant folds to a constant (byte-identical to
       // before), a runtime offset operand is built with arith. `offset` here is
       // the constant subview base in bytes.
-      OpFoldResult offsetOfr =
-          bd_op.getOffset() ? OpFoldResult(bd_op.getOffset())
-                            : OpFoldResult(builder.getI32IntegerAttr(
-                                  bd_op.getConstantOffset().value_or(0)));
+      OpFoldResult offsetOfr = unsignedOffset(builder, bd_op);
       OpFoldResult oneStride = builder.getI32IntegerAttr(1);
       Value argPlus =
           buildArgPlusValue(builder, bd_op.getLoc(), {offsetOfr}, {oneStride},
@@ -767,10 +779,7 @@ struct AIEDMATasksToNPUPass
 
     // The walk must stay inside the host buffer it reads or writes.
     if (auto trace = traceSubviewToBlockArgument(bd_op.getBuffer())) {
-      OpFoldResult offsetOfr =
-          bd_op.getOffset() ? OpFoldResult(bd_op.getOffset())
-                            : OpFoldResult(builder.getI32IntegerAttr(
-                                  bd_op.getConstantOffset().value_or(0)));
+      OpFoldResult offsetOfr = unsignedOffset(builder, bd_op);
       if (failed(guardWithinHostBuffer(
               builder, loc, cast<BaseMemRefType>(trace->rootArg.getType()),
               trace->offsetInBytes, elemWidth / 8, {offsetOfr}, {one}, sizes4,
