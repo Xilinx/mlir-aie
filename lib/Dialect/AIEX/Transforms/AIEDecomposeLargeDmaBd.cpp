@@ -348,9 +348,20 @@ static void splitIntoTasks(RewriterBase &rewriter, AIE::DMABDOp bd,
       continue;
     }
     if (auto free = dyn_cast<DMAFreeTaskOp>(user)) {
+      // Another task's dependency, it is the last slice, whose token an await
+      // of the task now takes.
+      if (free.getTask() != taskOp->getResult(0)) {
+        rewriter.modifyOpInPlace(free, [&]() {
+          for (OpOperand &dependency : free.getDependenciesMutable())
+            if (dependency.get() == taskOp->getResult(0))
+              dependency.set(tasks.back()->getResult(0));
+        });
+        continue;
+      }
       rewriter.setInsertionPointAfter(free);
       for (DMAConfigureTaskLike task : llvm::drop_begin(tasks))
-        DMAFreeTaskOp::create(rewriter, free.getLoc(), task->getResult(0));
+        DMAFreeTaskOp::create(rewriter, free.getLoc(), task->getResult(0),
+                              free.getDependencies());
       continue;
     }
     auto start = cast<DMAStartTaskOp>(user);

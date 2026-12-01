@@ -2154,6 +2154,32 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     return recycleCompletedTasks(op);
   }
 
+  // A free's dependencies, each finished at the free, show its task finished:
+  // the producer vouches that their completion implies it. The verifier saw an
+  // await of each before the free; an await takes its channel's oldest token,
+  // which may be an earlier push's, so the tokens decide.
+  LogicalResult creditDependencies(DMAFreeTaskOp freeOp) {
+    DMAConfigureTaskOp cfg = freeOp.getTaskOp();
+    if (!cfg || freeOp.getDependencies().empty())
+      return success();
+    for (Value dependency : freeOp.getDependencies()) {
+      auto task =
+          dyn_cast_or_null<DMAConfigureTaskOp>(dependency.getDefiningOp());
+      if (task &&
+          (knownComplete.contains(task) || provenFinished.contains(task)))
+        continue;
+      InFlightDiagnostic diag = freeOp.emitOpError(
+          "lists a task after `after` whose transfers its channel's tokens "
+          "do not show finished at the free; an await before the free took "
+          "an earlier push's token");
+      if (Operation *def = dependency.getDefiningOp())
+        diag.attachNote(def->getLoc()) << "the task is configured here";
+      return diag;
+    }
+    provenFinished.insert(cfg);
+    return success();
+  }
+
   LogicalResult recycleCompletedTasks(Operation *op) {
     SmallVector<Operation *, 8> pending(pendingAwaitReleases.begin(),
                                         pendingAwaitReleases.end());
@@ -2539,6 +2565,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
           if (failed(recycleTask(await.getTask(), await, /*isAwait=*/true)))
             return WalkResult::interrupt();
         } else if (auto freeOp = dyn_cast<DMAFreeTaskOp>(op)) {
+          if (failed(creditDependencies(freeOp)))
+            return WalkResult::interrupt();
           if (failed(recycleTask(freeOp.getTask(), freeOp, /*isAwait=*/false)))
             return WalkResult::interrupt();
           frees.push_back(freeOp);

@@ -58,4 +58,14 @@ with mlir_mod_ctx() as ctx:
             # CHECK: aiex.dma_free_task(%[[tsk1]])
             dma_free_task(tsk1)
 
+            # CHECK: %[[tsk2:.+]] = aiex.dma_configure_task_for @of0 {
+            tsk2 = dma_configure_task_for(of0)
+            with bds(tsk2) as bd:
+                with bd[0]:
+                    dma_bd(a)
+                    EndOp()
+
+            # CHECK: aiex.dma_free_task(%[[tsk2]]) after [%[[tsk0]]]
+            dma_free_task(tsk2, after=[tsk0])
+
     print(ctx.module)

@@ -384,6 +384,9 @@ def AIEAssignRuntimeSequenceBDIDs
     `aiex.npu.dma_memcpy_nd` that reprograms an id an earlier copy on the tile
     may still have in flight.
 
+    A free's `after` dependencies, each finished at the free by its channel's
+    tokens, show its task finished too; one not finished there is an error.
+
     An await on an output also finishes the input pushes its
     `#aie.consumed_by` proofs cover; a task carries its allocation's proofs
     through `alloc`.

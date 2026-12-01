@@ -1,5 +1,6 @@
 # Copyright (C) 2022 Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+from collections.abc import Sequence
 from contextlib import contextmanager
 import itertools
 from operator import index as _index, itemgetter
@@ -522,13 +523,28 @@ def dma_await_task(*args: DMAConfigureTaskForOp):
 _orig_dma_free_task = dma_free_task
 
 
-def dma_free_task(*args: DMAConfigureTaskForOp):
+def dma_free_task(
+    *args: DMAConfigureTaskForOp,
+    after: Sequence[DMAConfigureTaskForOp] = (),
+):
+    """Free each task's buffer descriptor ids.
+
+    Args:
+        *args: The tasks to free.
+        after: The frees' dependencies: tasks awaited before them whose
+            completion implies each freed task's, as an output whose data its
+            cores compute from what the freed tasks moved; see
+            `aiex.dma_free_task`.
+
+    Raises:
+        ValueError: No task is given.
+    """
     if len(args) == 0:
         raise ValueError(
             "dma_free_task must receive at least one DMAConfigureTaskForOp to free"
         )
     for dma_task in args:
-        _orig_dma_free_task(dma_task)
+        _orig_dma_free_task(dma_task, list(after))
 
 
 _orig_dma_start_task = dma_start_task

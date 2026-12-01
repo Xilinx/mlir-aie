@@ -152,7 +152,7 @@ compiler allocates the BD ids for you.
 | `aiex.dma_configure_task_for` | As `dma_configure_task`, but the tile/direction/channel are taken from a referenced `aie.shim_dma_allocation` symbol. | shim (via allocation) | `%t = aiex.dma_configure_task_for @alloc { /* ... */ }` |
 | `aiex.dma_start_task` | Submit a previously configured task to its channel's queue for execution. | the task's tile/channel | `aiex.dma_start_task(%t)` |
 | `aiex.dma_await_task` | Block the sequence until a submitted task completes. The task must have been configured with `issue_token = true`. | the task's tile/channel | `aiex.dma_await_task(%t)` |
-| `aiex.dma_free_task` | Tell the BD allocator the task's BD ids may be reused. Only safe once the task is known complete. | the task's tile/channel | `aiex.dma_free_task(%t)` |
+| `aiex.dma_free_task` | Tell the BD allocator the task's BD ids may be reused. Only safe once the task is known complete; `after` lists awaited tasks whose completion implies it. | the task's tile/channel | `aiex.dma_free_task(%t)`, `aiex.dma_free_task(%t) after [%drain]` |
 | `aiex.dma_start_bd_chain` | Materialize an abstract `aie.bd_chain` with concrete arguments as a task on `tile`/`direction`/`channel` and start it immediately. | any tile; `MM2S` / `S2MM` | `%t = aiex.dma_start_bd_chain @chain(%a) : (memref<32xi32>) on (%tile, MM2S, 0)` |
 | `aiex.dma_start_bd_chain_for` | As `dma_start_bd_chain`, but the endpoint is a referenced `aie.shim_dma_allocation` symbol. | shim (via allocation) | `%t = aiex.dma_start_bd_chain_for @chain(%a) : (memref<32xi32>) for @alloc` |
 | `aiex.dma_bd_pool_pop` *(compiler-emitted)* | Draw a free BD id from a tile's runtime free-list pool for the ids `[bd_begin, bd_end)` and return it as an SSA value: the dynamic counterpart to the static BD-id allocator, inserted by the `aie-lower-dynamic-bd-pool` pass inside a runtime-bound `scf.for`. | any tile (dynamic-BD path) | `%bd = aiex.dma_bd_pool_pop(0, 1) partition [0, 24) : i32` |
@@ -1729,12 +1729,22 @@ def AIE_DMAFreeTaskOp
     With the `reclaim-bds` option of `aie-assign-runtime-sequence-bd-ids`, freeing is optional for a started task: when a tile runs out of BD ids, the pass takes them back from a started task that was never freed, once a poll of its channel's status proves it finished. A later `dma_free_task` of such a task is a no-op. The pass cannot see dependencies through cores or other tiles, so a task it may have to wait on must not depend on a push issued after it.
 
     Potential future implementations of dynamic buffer descriptor allocators may lower this to a `free` instruction.
+
+    `aie-assign-runtime-sequence-bd-ids` warns where a later transfer reuses an id that a free released while nothing the pass can see proves its task finished (`warn-unsafe-bd-reuse`). It sees an await on the task's channel, a status poll, and an output's await that `#aie.consumed_by` proofs credit. It cannot see completion established through cores or other tiles. The free's `dependencies`, listed after `after` as upstream's `async.execute` lists its own, are tasks whose completion implies this one's, such as an output whose data its cores compute from what this task moved. An `aiex.dma_await_task` of each must precede the free on every path: in its block or an enclosing one, not only inside an `scf.if` or a loop body. Each must come from the free's own runtime sequence and differ from its task. `aie-assign-runtime-sequence-bd-ids` then requires each to be finished at the free by its channel's tokens, and counts the task finished there. The implication itself is the producer's claim: no pass can check it.
+
+    Example:
+    ```mlir
+    aiex.dma_await_task(%drain)
+    aiex.dma_free_task(%fill) after [%drain]
+    ```
   }];
-  let arguments = (ins Index:$task);
+  let arguments = (ins Index:$task, Variadic<Index>:$dependencies);
 
   let assemblyFormat = [{
-    `(` $task `)` attr-dict
+    `(` $task `)` (`after` ` ` `[` $dependencies^ `]`)? attr-dict
   }];
+
+  let hasVerifier = 1;
 
   let extraClassDeclaration = [{
     DMAConfigureTaskOp getTaskOp();

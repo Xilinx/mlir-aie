@@ -1836,6 +1836,32 @@ LogicalResult AIEX::DMAStartTaskOp::verify() {
   return success();
 }
 
+LogicalResult AIEX::DMAFreeTaskOp::verify() {
+  auto sequence = (*this)->getParentOfType<AIE::RuntimeSequenceOp>();
+  for (Value dependency : getDependencies()) {
+    if (dependency == getTask())
+      return emitOpError("lists its own task after `after`; an await of the "
+                         "task itself releases its ids");
+    Operation *owner = dependency.getParentRegion()->getParentOp();
+    if (owner != sequence.getOperation() &&
+        owner->getParentOfType<AIE::RuntimeSequenceOp>() != sequence)
+      return emitOpError("lists after `after` a value from outside its "
+                         "runtime sequence");
+    // Awaited on every path: in this free's block or an enclosing one, before
+    // the op holding the free there.
+    if (llvm::none_of(dependency.getUsers(), [&](Operation *user) {
+          auto await = dyn_cast<DMAAwaitTaskOp>(user);
+          if (!await)
+            return false;
+          Operation *held = await->getBlock()->findAncestorOpInBlock(**this);
+          return held && await->isBeforeInBlock(held);
+        }))
+      return emitOpError("lists a task after `after` that no "
+                         "aiex.dma_await_task before it awaits on every path");
+  }
+  return success();
+}
+
 std::optional<int64_t> AIEX::DMAConfigureTaskForOp::getStaticBytesStreamed() {
   int64_t starts = 0;
   for (Operation *user : getResult().getUsers()) {
