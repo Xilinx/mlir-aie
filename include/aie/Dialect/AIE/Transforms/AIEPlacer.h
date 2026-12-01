@@ -945,9 +945,8 @@ private:
       const;
   // The tile a core-only lock of the core on `core` takes, given `used`, as
   // aie-objectfifo-allocate homes it: its own when it has room, else the core
-  // tile north of it, then south, both in its column, so the runtime's
-  // set_lock rides the control path of the parameters it guards. Nothing when
-  // none has room.
+  // tile north of it, so the runtime's set_lock rides the control path of the
+  // parameters it guards, behind them. Nothing when neither has room.
   std::optional<TileID>
   coreOnlyLockHome(TileID core,
                    const llvm::DenseMap<TileID, int64_t> &used) const;
@@ -1443,8 +1442,8 @@ private:
     llvm::SmallVector<std::pair<mlir::Operation *, bool>, 2> users;
     int locks;
     // A core-only lock (LockPlan::coreOnly): fixed on its home whenever the
-    // locks that cannot move leave it room, else homed in its core's column,
-    // as aie-objectfifo-allocate does.
+    // locks that cannot move leave it room, else homed on the core tile north
+    // of it, as aie-objectfifo-allocate does.
     bool coreOnly = false;
   };
   llvm::SmallVector<InputLockGroup> inputLockGroups;

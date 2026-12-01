@@ -556,9 +556,9 @@ struct AIEObjectFifoAllocatePass
     // A lock only its core and the runtime sequence use stays on its tile
     // whenever the groups that cannot move, those every user reaches on one
     // tile only, leave it room. Only else, or when no assignment fits with it
-    // kept, is it homed, and then only in its core's column, north first: the
-    // runtime's set_lock and the parameters it guards then travel one
-    // column's control path.
+    // kept, is it homed, and then only on the core tile north of it: the
+    // runtime's set_lock then rides the control path of the parameters it
+    // guards, behind them, which a write south of them would not be.
     DenseMap<unsigned, int> immovable;
     for (const LockPlan::Group &group : groups) {
       llvm::SmallSetVector<unsigned, 2> reached;
@@ -586,10 +586,10 @@ struct AIEObjectFifoAllocatePass
       SmallVector<unsigned> column{tile};
       if (auto like = cast<TileLike>(lock.getTile().getDefiningOp());
           like.tryGetCol() && like.tryGetRow())
-        for (int row : {*like.tryGetRow() + 1, *like.tryGetRow() - 1})
-          if (auto home = declaredAt.find({*like.tryGetCol(), row});
-              home != declaredAt.end())
-            column.push_back(home->second);
+        if (auto north = declaredAt.find({*like.tryGetCol(),
+                                          *like.tryGetRow() + 1});
+            north != declaredAt.end())
+          column.push_back(north->second);
       LockPlan::Group homing{1, column, {{tile, /*localOnly=*/false}}};
       homedGroups.push_back(homing);
       homedOps.push_back(lock);

@@ -4288,7 +4288,7 @@ SequentialPlacer::lockPairReach(ArrayRef<TileID> users) const {
 
 std::optional<TileID> SequentialPlacer::coreOnlyLockHome(
     TileID core, const DenseMap<TileID, int64_t> &used) const {
-  for (int row : {core.row, core.row + 1, core.row - 1}) {
+  for (int row : {core.row, core.row + 1}) {
     TileID at{core.col, row};
     if (row < 0 || row >= targetModel->rows() ||
         targetModel->getTileType(at.col, at.row) != AIETileType::CoreTile ||

@@ -1579,9 +1579,8 @@ int SAPlacer::computeLockPenalty(bool *stopped,
         if (std::optional<TileID> at = positionOf(group.home)) {
           llvm::append_values(key, at->col, at->row);
           reached.set(at->col * rows + at->row);
-          for (int row : {at->row + 1, at->row - 1})
-            if (row >= 0 && row < rows)
-              reached.set(at->col * rows + row);
+          if (at->row + 1 < rows)
+            reached.set(at->col * rows + at->row + 1);
         }
     key.push_back(-1);
     for (auto &[tile, locks] : fixedLocks) {
@@ -1634,7 +1633,7 @@ int SAPlacer::computeLockPenalty(bool *stopped,
   // come from the first user's reach, not from every position. One every
   // user reaches on one position only, occupied or free, cannot move: a
   // core-only lock stays home whenever such groups leave it room, else it is
-  // homed in its core's column, north first, among the occupied positions.
+  // homed on the occupied core tile north of it.
   SmallVector<LockPlan::Group> planned;
   DenseMap<unsigned, int> immovable;
   for (auto &[locks, users] : groups) {
@@ -1690,13 +1689,12 @@ int SAPlacer::computeLockPenalty(bool *stopped,
     LockPlan::Group homing;
     homing.count = 1;
     homing.candidates.push_back(home);
-    for (int row : {at->row + 1, at->row - 1})
-      if (TileID next{at->col, row};
-          index.contains(next) &&
-          targetModel->getTileType(next.col, next.row) ==
-              AIETileType::CoreTile &&
-          LockPlan::reaches(*targetModel, *at, next, /*localOnly=*/false))
-        homing.candidates.push_back(index.lookup(next));
+    if (TileID north{at->col, at->row + 1};
+        index.contains(north) &&
+        targetModel->getTileType(north.col, north.row) ==
+            AIETileType::CoreTile &&
+        LockPlan::reaches(*targetModel, *at, north, /*localOnly=*/false))
+      homing.candidates.push_back(index.lookup(north));
     homing.users.push_back({home, /*localOnly=*/false});
     planned.push_back(std::move(homing));
     coreOnlyHomes.push_back(*at);
@@ -3526,15 +3524,15 @@ void SAPlacer::homeLocksOnFreeTiles() {
   // A free tile in a group's first user's column before one in another,
   // which widens the columns the device takes.
   llvm::SetVector<TileID> ownColumn, otherColumns;
-  // A core-only lock is homed only in its core's column, north first.
+  // A core-only lock is homed only on the core tile north of it.
   for (const InputLockGroup &group : inputLockGroups)
     if (group.coreOnly)
-      if (std::optional<TileID> at = positionOf(group.home))
-        for (int row : {at->row + 1, at->row - 1})
-          if (row >= 0 && row < targetModel->rows() &&
-              targetModel->getTileType(at->col, row) == AIETileType::CoreTile &&
-              !occupied.contains({at->col, row}))
-            ownColumn.insert({at->col, row});
+      if (std::optional<TileID> at = positionOf(group.home);
+          at && at->row + 1 < targetModel->rows() &&
+          targetModel->getTileType(at->col, at->row + 1) ==
+              AIETileType::CoreTile &&
+          !occupied.contains({at->col, at->row + 1}))
+        ownColumn.insert({at->col, at->row + 1});
   for (auto &[locks, users] : lockGroups()) {
     if (users.empty() || users.front().second)
       continue;
