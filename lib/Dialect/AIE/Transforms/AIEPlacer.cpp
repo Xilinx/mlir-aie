@@ -4098,6 +4098,7 @@ void SequentialPlacer::buildTileFootprints(
   tileLocks.clear();
   tileLocksUsed.clear();
   selfPairLocks.clear();
+  coreOnlyLocks.clear();
   declaredTiles.clear();
   for (TileOp tile : device.getOps<TileOp>())
     declaredTiles.insert(tile.getTileID());
@@ -4131,13 +4132,13 @@ void SequentialPlacer::buildTileFootprints(
   // runtime sequence use (LockPlan::coreOnly), as the lock each core waiting
   // for the host's scratchpad parameters gets, is homed so as a pair of one.
   SmallVector<std::pair<SmallVector<TileID, 2>, int64_t>> placedPairs;
+  SmallVector<TileID> placedCoreOnly;
   auto pairOfOne = [&](Operation *op) {
     auto tile = cast<TileLike>(op);
     if (isa<LogicalTileOp>(op))
-      selfPairLocks[op].push_back(1);
+      ++coreOnlyLocks[op];
     else
-      placedPairs.push_back(
-          {{TileID{*tile.tryGetCol(), *tile.tryGetRow()}}, 1});
+      placedCoreOnly.push_back({*tile.tryGetCol(), *tile.tryGetRow()});
   };
   for (LockOp lock : device.getOps<LockOp>()) {
     if (LockPlan::coreOnly(lock))
@@ -4236,6 +4237,10 @@ void SequentialPlacer::buildTileFootprints(
         locks += count;
     charge(at.first, pool.bytes, locks);
   }
+  // Core-only locks before the pairs, as allocation takes them home first.
+  for (TileID core : placedCoreOnly)
+    if (std::optional<TileID> home = coreOnlyLockHome(core, tileLocksUsed))
+      tileLocksUsed[*home] += 1;
   for (auto &[users, locks] : placedPairs)
     if (std::optional<TileID> home = lockPairHome(users, locks, tileLocksUsed))
       tileLocksUsed[*home] += locks;
@@ -4279,6 +4284,23 @@ SequentialPlacer::lockPairReach(ArrayRef<TileID> users) const {
       reach.push_back(at);
   });
   return reach;
+}
+
+std::optional<TileID> SequentialPlacer::coreOnlyLockHome(
+    TileID core, const DenseMap<TileID, int64_t> &used) const {
+  for (int row : {core.row, core.row + 1, core.row - 1}) {
+    TileID at{core.col, row};
+    if (row < 0 || row >= targetModel->rows() ||
+        targetModel->getTileType(at.col, at.row) != AIETileType::CoreTile ||
+        (at != core &&
+         !LockPlan::reaches(*targetModel, core, at, /*localOnly=*/false)))
+      continue;
+    if (static_cast<int64_t>(targetModel->getNumLocks(at.col, at.row)) -
+            used.lookup(at) >=
+        1)
+      return at;
+  }
+  return std::nullopt;
 }
 
 std::optional<TileID> SequentialPlacer::lockPairHome(
@@ -4353,6 +4375,11 @@ SequentialPlacer::locksPlacing(Operation *logicalTile, TileID tile, int64_t own,
   for (TileID at : reached)
     roomReached += std::max<int64_t>(0, room(at));
   count.mayFit &= roomReached >= paired;
+  for (int64_t i = 0; i < coreOnlyLocks.lookup(logicalTile); ++i) {
+    std::optional<TileID> home = coreOnlyLockHome(tile, used);
+    count.fits &= home.has_value();
+    used[home.value_or(tile)] += 1;
+  }
   for (auto &[users, locks] : pairs) {
     if (!locks)
       continue;

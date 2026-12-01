@@ -126,12 +126,12 @@ module @core_alone_in_column_1 {
 
 // Four RoPEs on one unpinned core: 12 locks its packet transport pins, a
 // barrier and three pairs of fifos in its own memory, 19 in all. It lands at
-// (0, 2), which its pins and two of its pairs fill; its third pair and its
-// barrier take the free tile north of it.
+// (0, 2) and two of its pairs take the free tile north of it. The barrier,
+// which (0, 2) has room for beside what cannot move, stays there.
 
 // CHECK-LABEL: module
 // CHECK:       %tile_0_3 = aie.tile(0, 3)
-// CHECK-COUNT-3: aie.lock(%tile_0_3)
+// CHECK-COUNT-4: aie.lock(%tile_0_3)
 // CHECK-NOT:     aie.lock(%tile_0_3)
 
 module attributes {iron.configuration_count = 1 : i32, iron.entry = "locks:sequence", iron.provenance = {}} {

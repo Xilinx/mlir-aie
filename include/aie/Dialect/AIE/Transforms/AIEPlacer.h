@@ -920,11 +920,12 @@ private:
   // from below only summed with the other tiles the same cores reach.
   llvm::DenseMap<mlir::Operation *, int64_t> tileLocks;
   llvm::DenseMap<TileID, int64_t> tileLocksUsed;
-  // The core-only pairs each core LTO's fifos in its own memory and its
-  // core-only locks take, and the positions the device has a tile op at,
-  // placed or physical.
+  // The core-only pairs each core LTO's fifos in its own memory take, its
+  // core-only locks (LockPlan::coreOnly, and a parameter sync), and the
+  // positions the device has a tile op at, placed or physical.
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int64_t, 2>>
       selfPairLocks;
+  llvm::DenseMap<mlir::Operation *, int64_t> coreOnlyLocks;
   llvm::DenseSet<TileID> declaredTiles;
   void buildTileFootprints(DeviceOp device,
                            llvm::ArrayRef<ObjectFifoCreateOp> objectFifos,
@@ -942,6 +943,14 @@ private:
                                      int64_t locks,
                                      const llvm::DenseMap<TileID, int64_t> &used)
       const;
+  // The tile a core-only lock of the core on `core` takes, given `used`, as
+  // aie-objectfifo-allocate homes it: its own when it has room, else the core
+  // tile north of it, then south, both in its column, so the runtime's
+  // set_lock rides the control path of the parameters it guards. Nothing when
+  // none has room.
+  std::optional<TileID>
+  coreOnlyLockHome(TileID core,
+                   const llvm::DenseMap<TileID, int64_t> &used) const;
   // Each tile's locks with core `logicalTile` placed on `tile`, `own` more of
   // its own there: its fifos with placed compute peers apart take each end's
   // pool on its tile, those in reach and those in its own memory a pair
@@ -1433,6 +1442,10 @@ private:
     mlir::Operation *home;
     llvm::SmallVector<std::pair<mlir::Operation *, bool>, 2> users;
     int locks;
+    // A core-only lock (LockPlan::coreOnly): fixed on its home whenever the
+    // locks that cannot move leave it room, else homed in its core's column,
+    // as aie-objectfifo-allocate does.
+    bool coreOnly = false;
   };
   llvm::SmallVector<InputLockGroup> inputLockGroups;
 

@@ -126,6 +126,15 @@ public:
     return true;
   }
 
+  /// The locks `tile` has left, or none where it is not placed yet.
+  std::optional<int> room(unsigned tile) const {
+    if (!tiles[tile].at)
+      return std::nullopt;
+    TileID at = *tiles[tile].at;
+    return static_cast<int>(target.getNumLocks(at.col, at.row)) -
+           used.lookup(at);
+  }
+
   /// Whether a tile at one of `user` reaches memory at one of `memory`; with
   /// `localOnly`, only at its own position.
   static bool reaches(const AIETargetModel &target, llvm::ArrayRef<TileID> user,
