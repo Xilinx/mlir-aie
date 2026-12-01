@@ -616,11 +616,10 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
                 "all constant and that has no padding";
     return success();
   }
-  if (countTaskBds(taskOp) != 1) {
-    if (tooManyDims)
-      return cannotReduce() << "a task's only descriptor";
-    return success();
-  }
+  // A descriptor of a chain is refactored or sliced in its place, between
+  // the descriptors around it.
+  unsigned chainBds = countTaskBds(taskOp);
+  bool chained = chainBds != 1;
   // A descriptor takes its locks once per execution, which decomposition
   // regroups, and a slice of its own would take none.
   bool takesLocks = false;
@@ -676,6 +675,11 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
 
     IterationScale scale = iterationScale(iterations, sub);
     int64_t runs = 0;
+    if (!scale.isOne() && chained)
+      return op.emitOpError()
+             << "cannot decompose a buffer descriptor of a chain: its walk "
+                "scales the task's repeat count by "
+             << scale.str() << ", which every descriptor of the chain shares";
     if (!scale.isOne()) {
       if (taskOp.getRepeatCountVal())
         return op.emitOpError()
@@ -760,11 +764,24 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
   bool sharedRepeat = llvm::all_of(bds, [&](const NdDmaPattern &sub) {
     return iterationScale(iterations, sub).isOne();
   });
+  if (chained) {
+    unsigned reach = targetModel.getNumBDsForChannel(col, row, channel, dir);
+    if (!sharedRepeat)
+      return op.emitOpError()
+             << "cannot split this buffer descriptor of a chain: its slices "
+                "need per-descriptor repeat counts, which a chain shares";
+    if (chainBds - 1 + bds.size() > reach)
+      return op.emitOpError()
+             << "cannot split this buffer descriptor of a chain: its "
+             << bds.size() << " slices and the chain's " << chainBds - 1
+             << " other descriptors outnumber the " << reach
+             << " buffer descriptors its channel reaches";
+  }
   bool chainFits =
       sharedRepeat &&
       bds.size() <= targetModel.getNumBDsForChannel(col, row, channel, dir);
   uint32_t depth = targetModel.getDmaTaskQueueDepth();
-  if (!chainFits || (depth > 0 && bds.size() > depth)) {
+  if (!chained && (!chainFits || (depth > 0 && bds.size() > depth))) {
     // The dynamic BD pool allocates a chain under runtime control flow, but
     // separate tasks there are left whole.
     if (isUnderRuntimeControlFlow(op)) {
@@ -807,7 +824,8 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
   SmallVector<Block *> blocks;
   blocks.push_back(op->getBlock());
   for (unsigned i = 1; i < bds.size(); ++i)
-    blocks.push_back(rewriter.createBlock(body));
+    blocks.push_back(rewriter.createBlock(
+        body, std::next(blocks.back()->getIterator())));
 
   for (auto [idx, subPattern] : llvm::enumerate(bds)) {
     Block *block = blocks[idx];
@@ -821,24 +839,24 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
         updateTaskBdInPlace(op, static_cast<int32_t>(flatOffset), len,
                             outerSizes, outerStrides);
       });
-      Operation *oldTerm = block->getTerminator();
-      rewriter.setInsertionPoint(oldTerm);
-      if (idx + 1 < bds.size())
-        AIE::NextBDOp::create(rewriter, op.getLoc(), blocks[idx + 1]);
-      else
-        AIE::EndOp::create(rewriter, op.getLoc());
-      rewriter.eraseOp(oldTerm);
+      rewriter.setInsertionPoint(block->getTerminator());
     } else {
       rewriter.setInsertionPointToStart(block);
       createTaskBd(rewriter, op.getLoc(), op, static_cast<int32_t>(flatOffset),
                    len, outerSizes, outerStrides);
       rewriter.setInsertionPointToEnd(block);
-      if (idx + 1 < bds.size())
-        AIE::NextBDOp::create(rewriter, op.getLoc(), blocks[idx + 1]);
-      else
-        AIE::EndOp::create(rewriter, op.getLoc());
     }
+    if (idx + 1 < bds.size())
+      AIE::NextBDOp::create(rewriter, op.getLoc(), blocks[idx + 1]);
+    else if (!chained)
+      AIE::EndOp::create(rewriter, op.getLoc());
   }
+  // The last slice goes on to whatever followed the descriptor.
+  Operation *oldTerm = blocks.front()->getTerminator();
+  if (chained)
+    rewriter.moveOpBefore(oldTerm, blocks.back(), blocks.back()->end());
+  else
+    rewriter.eraseOp(oldTerm);
 
   return success();
 }
