@@ -654,6 +654,27 @@ struct ExpandedLink {
 
   explicit ExpandedLink(ShellCommand driver) : driver(std::move(driver)) {}
 
+  // Starts expanding the link for `arch` in the background, so the first link
+  // of that target finds the linker command ready instead of waiting for the
+  // driver. Copies of this link share the result.
+  void prefetch(const std::string &arch) const {
+    if (ShellCommand::dryRun) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(expansions->mutex);
+    auto [it, inserted] = expansions->byArch.try_emplace(arch);
+    if (inserted) {
+      // The copy drops the cache, which would otherwise own the task that
+      // owns the copy.
+      ExpandedLink self = *this;
+      self.expansions = nullptr;
+      it->second =
+          std::async(std::launch::async, [self = std::move(self), arch] {
+            return self.expandWithPlaceholders(arch);
+          }).share();
+    }
+  }
+
   template <typename Arch, typename Object, typename Script>
   mlir::LogicalResult operator()(const Arch &arch, const Object &object,
                                  const Script &script,
@@ -683,6 +704,35 @@ struct ExpandedLink {
   }
 
 private:
+  // Stands in for a link's arch, object or script during a prefetch.
+  struct Placeholder : ItemBase {
+    std::string value;
+    const std::string &asFile() const override { return filePath; }
+    std::string asString() const override { return value; }
+  };
+
+  // The expansion marks where the object and script go; the driver only needs
+  // the files to exist, so empty placeholders with the real suffixes do.
+  std::optional<ShellCommand>
+  expandWithPlaceholders(const std::string &arch) const {
+    Placeholder archItem, objectItem, scriptItem;
+    archItem.value = arch;
+    llvm::SmallString<128> objectPath, scriptPath;
+    if (llvm::sys::fs::createTemporaryFile("aiecc-link-object", "o",
+                                           objectPath) ||
+        llvm::sys::fs::createTemporaryFile("aiecc-link-script", "ld.script",
+                                           scriptPath)) {
+      return std::nullopt;
+    }
+    objectItem.filePath = objectPath.str().str();
+    scriptItem.filePath = scriptPath.str().str();
+    std::optional<ShellCommand> link =
+        expand({&archItem, &objectItem, &scriptItem});
+    llvm::sys::fs::remove(objectItem.filePath);
+    llvm::sys::fs::remove(scriptItem.filePath);
+    return link;
+  }
+
   std::optional<ShellCommand>
   expand(std::array<const ItemBase *, 3> sources) const {
     std::string clang = ShellCommand::resolveTool(driver.tool);
