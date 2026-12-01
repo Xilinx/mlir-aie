@@ -270,10 +270,10 @@ module {
 
 // CTRLPKT-LABEL: aie.runtime_sequence @seq
 // CTRLPKT:      aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay,
-// CTRLPKT-NEXT: aiex.npu.load_pdi {device_ref = @endless, expand_mode = 3 : i32}
+// CTRLPKT-NEXT: aiex.set_device @endless
 // CTRLPKT-NOT:  aiex.npu.load_pdi
 // CTRLPKT:      aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay_copy,
-// CTRLPKT-NEXT: aiex.npu.load_pdi {device_ref = @endless, expand_mode = 3 : i32}
+// CTRLPKT-NEXT: aiex.set_device @endless
 // CTRLPKT-NOT:  aiex.npu.load_pdi
 // CTRLPKT:      aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay,
 // CTRLPKT-NEXT: {{^    }}}
