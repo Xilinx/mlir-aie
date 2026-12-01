@@ -56,7 +56,7 @@ def emit_dynamic_memtile_task():
 
 # CHECK: aie.buffer({{.*}}) {sym_name = "resident"}
 # CHECK: aie.runtime_sequence
-# CHECK: cf.assert %{{.*}}, "All sizes must be >= 1
+# CHECK: cf.assert %{{.*}}, "All runtime sizes must be >= 0
 # CHECK-NEXT: aiex.dma_configure_task(%{{.*}}, MM2S, 0)
 # CHECK-NEXT: aie.dma_bd(%{{.*}} : memref<4096xi32> sizes = [%arg1, 512] strides = [512, 1]) {bd_id = 0 : i32}
 # CHECK: } {issue_token = true}

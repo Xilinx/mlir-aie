@@ -23,6 +23,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include "llvm/Support/MathExtras.h"
@@ -992,12 +993,25 @@ checkTokensConsumed(AIE::RuntimeSequenceOp sequence,
   };
   // Small constant trip counts are followed pass by pass, as unrolling would.
   constexpr int64_t maxFollowedTrips = 64;
+  // Branches on one condition take the same side, as a task that may move
+  // nothing pushes and awaits under one (aie-dma-tasks-to-npu): each
+  // assignment of up to this many of a channel's conditions is followed.
+  constexpr size_t maxCorrelatedConditions = 6;
   bool consumed = true;
+  llvm::SmallPtrSet<mlir::Operation *, 4> reported;
   for (const auto &channel : visits) {
     const DmaQueueModel::ChannelKey &key = channel.first;
     const ChannelVisits &blocks = channel.second;
     using Counts = std::set<int64_t>;
     bool unknown = false;
+    llvm::SetVector<mlir::Value> conditions;
+    for (const auto &visited : blocks)
+      if (auto branch = mlir::dyn_cast_or_null<mlir::scf::IfOp>(
+              visited.first->getParentOp()))
+        conditions.insert(branch.getCondition());
+    if (conditions.size() > maxCorrelatedConditions)
+      conditions.clear();
+    llvm::DenseMap<mlir::Value, bool> assumed;
     std::function<Counts(mlir::Region &, Counts)> analyze;
     analyze = [&](mlir::Region &region, Counts counts) -> Counts {
       if (region.empty())
@@ -1040,18 +1054,27 @@ checkTokensConsumed(AIE::RuntimeSequenceOp sequence,
               return counts;
             if (after == Counts{count})
               continue;
+            consumed = false;
+            unknown = true;
+            if (!reported.insert(loop).second)
+              return counts;
             auto diag = loop.emitOpError("changes how many task-completion "
                                          "tokens are outstanding");
             describe(diag, key);
             diag << " in each pass, so how many it leaves depends on its trip "
                     "count; await as many tokens in each pass as it issues";
-            consumed = false;
-            unknown = true;
             return counts;
           }
           continue;
         }
         if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(&op)) {
+          if (auto side = assumed.find(branch.getCondition());
+              side != assumed.end()) {
+            counts = analyze(side->second ? branch.getThenRegion()
+                                          : branch.getElseRegion(),
+                             counts);
+            continue;
+          }
           Counts taken = analyze(branch.getThenRegion(), counts);
           Counts otherwise = analyze(branch.getElseRegion(), counts);
           taken.insert(otherwise.begin(), otherwise.end());
@@ -1063,7 +1086,14 @@ checkTokensConsumed(AIE::RuntimeSequenceOp sequence,
       }
       return counts;
     };
-    Counts exits = analyze(body, Counts{0});
+    Counts exits;
+    for (uint64_t sides = 0; sides < (uint64_t{1} << conditions.size());
+         ++sides) {
+      for (auto [i, condition] : llvm::enumerate(conditions))
+        assumed[condition] = (sides >> i) & 1;
+      Counts reached = analyze(body, Counts{0});
+      exits.insert(reached.begin(), reached.end());
+    }
     if (unknown || *exits.rbegin() == 0)
       continue;
     int64_t left = *exits.rbegin();

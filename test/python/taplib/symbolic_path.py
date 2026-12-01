@@ -100,7 +100,7 @@ def guards_stage():
     # CHECK: cf.assert %{{.*}}, "a must be a multiple of 4"
     # CHECK: cf.assert %{{.*}}, "slice start must be >= 0 on a runtime dimension"
     # CHECK: cf.assert %{{.*}}, "slice stop exceeds the dimension"
-    # CHECK: cf.assert %{{.*}}, "slice selects no elements"
+    # CHECK: cf.assert %{{.*}}, "slice stop is before its start"
     # CHECK: ['"a must be a multiple of 4"', '"slice stop exceeds the dimension"']
 
 

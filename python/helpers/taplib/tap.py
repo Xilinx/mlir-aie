@@ -423,8 +423,14 @@ class TensorAccessPattern:
                         start >= 0, "slice start must be >= 0 on a runtime dimension"
                     )
                     require(stop <= n, "slice stop exceeds the dimension")
-                    require(stop > start, "slice selects no elements")
-                    extent = (stop - start - 1) // step + 1
+                    if step == 1:
+                        # An empty runtime slice moves nothing; its transfer is
+                        # skipped at dispatch.
+                        require(stop >= start, "slice stop is before its start")
+                        extent = stop - start
+                    else:
+                        require(stop > start, "slice selects no elements")
+                        extent = (stop - start - 1) // step + 1
                 offset = offset + start * s
                 sizes.append(extent)
                 strides.append(s * step)

@@ -581,10 +581,18 @@ def AIELowerDynamicBDPool : Pass<"aie-lower-dynamic-bd-pool", "AIE::DeviceOp"> {
 
 def AIEDMATasksToNPU : Pass<"aie-dma-tasks-to-npu", "AIE::DeviceOp"> {
   let summary = "Lower configured DMA tasks to NPU instructions";
+  let description = [{
+    A task whose one buffer descriptor has a runtime size or length moves
+    nothing when that value is 0, and a 0-length descriptor must not reach
+    the hardware. Where the task's starts and awaits share its block, its
+    descriptor write, queue pushes and syncs go under one `scf.if` on every
+    such value being nonzero, so the dispatch skips them together.
+  }];
 
   let constructor = "xilinx::AIEX::createAIEDMATasksToNPUPass()";
   let dependentDialects = ["mlir::arith::ArithDialect",
                            "mlir::cf::ControlFlowDialect",
+                           "mlir::scf::SCFDialect",
                            "mlir::ub::UBDialect", "xilinx::AIE::AIEDialect",
                            "xilinx::AIEX::AIEXDialect",
   ];
