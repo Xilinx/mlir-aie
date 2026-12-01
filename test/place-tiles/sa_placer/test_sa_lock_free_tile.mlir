@@ -7,13 +7,14 @@
 
 // RUN: aie-opt --aie-place-tiles="placer=sa_placer sa-seed=1" --aie-objectFifo-stateful-transform %s | FileCheck %s
 
-// Four RoPEs on one core take 19 locks, 4 of them pairs only the core uses.
-// The tiles in use cannot hold them, so the annealing placer takes a free
-// tile in the core's column for those pairs, which aie-place-tiles declares
-// and allocation then uses.
+// Four RoPEs on one core take 19 locks: three pairs and a barrier only the
+// core uses. The tiles in use cannot hold them, so the annealing placer takes
+// a free tile in the core's column, which aie-place-tiles declares and
+// allocation then uses for a pair and the barrier.
 
-// CHECK:       %tile_2_3 = aie.tile(2, 3)
-// CHECK-COUNT-4: aie.lock(%tile_2_3)
+// CHECK:       %tile_4_3 = aie.tile(4, 3)
+// CHECK-COUNT-3: aie.lock(%tile_4_3)
+// CHECK-NOT:     aie.lock(%tile_4_3)
 
 module attributes {iron.configuration_count = 1 : i32, iron.entry = "locks:sequence", iron.provenance = {}} {
   aie.device(npu2) @locks {

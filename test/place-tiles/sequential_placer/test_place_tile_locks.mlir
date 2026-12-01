@@ -151,9 +151,12 @@ module @in_place_reader_takes_no_locks {
 
 // A core waiting for the host's scratchpad parameters gets a lock of its own
 // on its tile (aiex-lower-scratchpad-parameters): with 12 held at (0, 2) and
-// its fifos' four, that one would be the 17th, so the core goes to (0, 3).
+// its fifos' four, that one would be the 17th. Allocation homes it on a free
+// tile the core reaches, which placement declares, so the core stays at
+// (0, 2).
 // CHECK-LABEL: module @parameter_sync_lock
-// CHECK: %[[C:.*]] = aie.tile(0, 3)
+// CHECK: aie.tile(0, 3)
+// CHECK: %[[C:.*]] = aie.tile(0, 2)
 // CHECK: aie.core(%[[C]])
 module @parameter_sync_lock {
   aiex.scratchpad_parameter @n : i32
