@@ -47,6 +47,7 @@ struct Channel {
 struct Buffer {
   Coords tile;
   std::optional<int64_t> address, bank;
+  int64_t bytes;
 };
 
 struct Lock {
@@ -57,6 +58,8 @@ struct Lock {
 struct Chain {
   Channel channel;
   SmallVector<int64_t> bdIds;
+  /// Each BD's bytes, in chain order: what the stream's peer end must match.
+  SmallVector<uint64_t> bdBytes;
 };
 
 /// The static allocation of one device, each resource under a name that does
@@ -113,7 +116,8 @@ Allocation allocationOf(DeviceOp device) {
   for (auto buffer : device.getOps<BufferOp>())
     if (std::string name = nameOf(buffer); !name.empty())
       allocation.buffers[name] = {coordsOf(buffer.getTile()),
-                                  buffer.getAddress(), buffer.getMemBank()};
+                                  buffer.getAddress(), buffer.getMemBank(),
+                                  buffer.getAllocationSize()};
   for (auto lock : device.getOps<LockOp>())
     if (std::string name = nameOf(lock); !name.empty())
       allocation.locks[name] = {coordsOf(lock.getTile()), lock.getLockID()};
@@ -123,14 +127,17 @@ Allocation allocationOf(DeviceOp device) {
       for (auto start : block.getOps<DMAStartOp>()) {
         SmallVector<Operation *> ops;
         SmallVector<int64_t> bdIds;
+        SmallVector<uint64_t> bdBytes;
         SmallPtrSet<Block *, 8> seen;
         for (Block *at = start.getDest(); at && seen.insert(at).second;) {
           if (at->getOps<DMABDOp>().empty())
             break;
           for (Operation &op : *at) {
             ops.push_back(&op);
-            if (auto bd = dyn_cast<DMABDOp>(op))
+            if (auto bd = dyn_cast<DMABDOp>(op)) {
               bdIds.push_back(bd.getBdId().value_or(-1));
+              bdBytes.push_back(bd.getLenInBytes());
+            }
           }
           auto next = dyn_cast<NextBDOp>(at->getTerminator());
           at = next ? next.getDest() : nullptr;
@@ -141,7 +148,7 @@ Allocation allocationOf(DeviceOp device) {
         allocation.chains[name] = {{coordsOf(program.getTile()),
                                     start.getChannelDir(),
                                     start.getChannelIndex()},
-                                   bdIds};
+                                   bdIds, bdBytes};
       }
 
   device.walk([&](AIEX::DMAConfigureTaskOp task) {
@@ -262,6 +269,21 @@ SmallVector<std::string> differences(const Allocation &image,
                              shortName(name) + " at " + str(i->channel) +
                              ": image " + ids(i->bdIds) + ", this stream " +
                              ids(s->bdIds));
+           else if (i->bdBytes != s->bdBytes)
+             lines.push_back(
+                 "the bytes each BD of the chain moving " + shortName(name) +
+                 " at " + str(i->channel) + " moves: image " +
+                 llvm::join(llvm::map_range(i->bdBytes,
+                                            [](uint64_t n) {
+                                              return std::to_string(n);
+                                            }),
+                            ", ") +
+                 ", this stream " +
+                 llvm::join(llvm::map_range(s->bdBytes,
+                                            [](uint64_t n) {
+                                              return std::to_string(n);
+                                            }),
+                            ", "));
            return;
          }
          lines.push_back("the DMA channel moving " + shortName(name) +
@@ -286,12 +308,20 @@ SmallVector<std::string> differences(const Allocation &image,
        [&](const std::string &name, const Buffer *i, const Buffer *s) {
          if (i && s && i->tile != s->tile)
            return;
-         if (i && s && i->address == s->address && i->bank == s->bank)
+         if (i && s && i->address == s->address && i->bank == s->bank &&
+             i->bytes == s->bytes)
            return;
          if (!i || !s) {
            lines.push_back("buffer " + name + ": only " +
                            (i ? "the image" : "this stream") + " has it, at " +
                            str(i ? i->tile : s->tile));
+           return;
+         }
+         if (i->address == s->address && i->bank == s->bank) {
+           lines.push_back("buffer " + name + " on " + str(i->tile) +
+                           ": image " + std::to_string(i->bytes) +
+                           " bytes, this stream " + std::to_string(s->bytes) +
+                           "; its shape must be the image's");
            return;
          }
          lines.push_back("buffer " + name + " on " + str(i->tile) +
