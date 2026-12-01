@@ -210,7 +210,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     return it->second;
   }
 
-  void noteConfigured(SetDeviceOp context) {
+  LogicalResult noteConfigured(SetDeviceOp context) {
     llvm::SmallPtrSet<Operation *, 16> pending;
     for (const auto &entry : liveByTile)
       for (DMAConfigureTaskOp task : entry.second)
@@ -235,30 +235,42 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     AIE::DeviceOp device = loadedBy(context);
     resetChannels.clear();
     if (!device || device == configuredDevice)
-      return;
+      return success();
     configuredDevice = device;
+    // The control packets after the marker program the configured device's
+    // static BDs; a transfer still holding one of their ids would run on what
+    // they write.
     for (auto &[tile, gen] : gens) {
       reserveStaticBds(tile, gen);
-      const std::set<uint32_t> &reserved = gen.reserved;
-      for (DMAConfigureTaskOp task : liveByTile.lookup(tile)) {
-        if (releasedTasks.contains(task) || knownComplete.contains(task) ||
-            provenFinished.contains(task))
+      for (uint32_t id : gen.reserved) {
+        DMAConfigureTaskOp task;
+        for (DMAConfigureTaskOp live : liveByTile.lookup(tile))
+          if (!releasedTasks.contains(live) && !knownComplete.contains(live) &&
+              !provenFinished.contains(live))
+            live.walk([&](AIE::DMABDOp bd) {
+              if (bd.getBdId() == id)
+                task = live;
+            });
+        const HeldBy *copy = copyHolding(tile, static_cast<int32_t>(id));
+        if (!task && !copy)
           continue;
-        std::optional<uint32_t> held;
-        task.walk([&](AIE::DMABDOp bd) {
-          if (!held && bd.getBdId() && reserved.count(*bd.getBdId()))
-            held = *bd.getBdId();
-        });
-        if (!held)
-          continue;
-        auto diag = mlir::emitWarning(context.getLoc())
-                    << "configures " << ref
-                    << ", whose static DMAs take buffer descriptor ID " << *held
-                    << " on tile (" << tile.col << "," << tile.row
-                    << "), which a transfer not known to be finished holds";
-        diag.attachNote(task.getLoc()) << "the transfer is configured here";
+        InFlightDiagnostic diag =
+            context.emitOpError("configures ")
+            << ref
+            << " with control packets, whose static DMAs take buffer "
+               "descriptor id "
+            << id << " on tile (" << tile.col << "," << tile.row
+            << ") while an earlier transfer may still hold it; await or free "
+               "that transfer before the configuration.";
+        if (task)
+          diag.attachNote(task.getLoc()) << "the task holding it is here";
+        if (copy)
+          diag.attachNote(copy->copy->getLoc())
+              << "the copy holding it is here";
+        return diag;
       }
     }
+    return success();
   }
 
   // Each device's static aie.dma_starts whose BD chain never ends, by channel.
@@ -2499,7 +2511,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         } else if (auto load = dyn_cast<NpuLoadPdiOp>(op)) {
           noteLoadPdi(load);
         } else if (auto context = dyn_cast<SetDeviceOp>(op)) {
-          noteConfigured(context);
+          if (failed(noteConfigured(context)))
+            return WalkResult::interrupt();
         } else if (auto reset = dyn_cast<DmaChannelResetOp>(op)) {
           resetChannels.insert(DmaQueueModel::keyOf(
               reset.getTileOp(), reset.getDirection(), reset.getChannel()));

@@ -72,8 +72,8 @@ module {
 // -----
 
 // A task still running on (0, 1) holds BD id 0 when control packets configure
-// @three, whose static program takes it: both the transfer in flight and the
-// id it holds warn.
+// @three, whose static program takes it: the configuration is refused, after
+// the warning every transfer still in flight gets.
 module {
   aie.device(npu2_1col) @ctrl_pkt_overlay {
     %t = aie.tile(0, 0)
@@ -106,14 +106,14 @@ module {
     aie.runtime_sequence(%a: memref<16xi32>) {
       aiex.npu.load_pdi {device_ref = @two}
       // expected-note @+2 {{unfinished transfer (1 pending)}}
-      // expected-note @+1 {{the transfer is configured here}}
+      // expected-note @+1 {{the task holding it is here}}
       %0 = aiex.dma_configure_task(%m, MM2S, 0) {
         aie.dma_bd(%buf : memref<64xi32> offset = 32 len = 16)
         aie.end
       } {issue_token = true}
       aiex.dma_start_task(%0)
       // expected-warning @+2 {{configures a device while runtime DMA transfers may still be in flight}}
-      // expected-warning @+1 {{whose static DMAs take buffer descriptor ID 0 on tile (0,1), which a transfer not known to be finished holds}}
+      // expected-error @+1 {{configures @three with control packets, whose static DMAs take buffer descriptor id 0 on tile (0,1) while an earlier transfer may still hold it}}
       aiex.npu.load_pdi {device_ref = @three}
       aiex.dma_await_task(%0)
     }
@@ -215,4 +215,64 @@ module {
       aiex.dma_await_task(%0)
     }
   } {overlay = @ctrl_pkt_overlay}
+}
+
+// -----
+
+// A copy still in flight holds BD id 0 on the shim when @cfg's static program,
+// which takes it, is configured: refused as a task is.
+module {
+  aie.device(npu2_1col) @cfg {
+    %t = aie.tile(0, 0)
+    %buf = aie.external_buffer {sym_name = "buf"} : memref<16xi32>
+    %dma = aie.shim_dma(%t) {
+      %0 = aie.dma_start(S2MM, 1, ^bd0, ^end)
+    ^bd0:
+      aie.dma_bd(%buf : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32, next_bd_id = 0 : i32}
+      aie.next_bd ^bd0
+    ^end:
+      aie.end
+    }
+  }
+  aie.device(npu2_1col) @main {
+    %t = aie.tile(0, 0)
+    aie.shim_dma_allocation @data(%t, MM2S, 1)
+    aie.runtime_sequence(%a: memref<16xi32>) {
+      // expected-note @+2 {{unfinished transfer (1 pending)}}
+      // expected-note @+1 {{the copy holding it is here}}
+      aiex.npu.dma_memcpy_nd(%a[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @data, id = 0 : i64, issue_token = true} : memref<16xi32>
+      // expected-warning @+2 {{configures a device while runtime DMA transfers may still be in flight}}
+      // expected-error @+1 {{configures @cfg with control packets, whose static DMAs take buffer descriptor id 0 on tile (0,0) while an earlier transfer may still hold it}}
+      aiex.set_device @cfg
+    }
+  }
+}
+
+// -----
+
+// Synced first, the copy no longer holds it, and the configuration stands.
+module {
+  aie.device(npu2_1col) @cfg {
+    %t = aie.tile(0, 0)
+    %buf = aie.external_buffer {sym_name = "buf"} : memref<16xi32>
+    %dma = aie.shim_dma(%t) {
+      %0 = aie.dma_start(S2MM, 1, ^bd0, ^end)
+    ^bd0:
+      aie.dma_bd(%buf : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32, next_bd_id = 0 : i32}
+      aie.next_bd ^bd0
+    ^end:
+      aie.end
+    }
+  }
+  aie.device(npu2_1col) @main {
+    %t = aie.tile(0, 0)
+    aie.shim_dma_allocation @data(%t, MM2S, 1)
+    aie.runtime_sequence(%a: memref<16xi32>) {
+      %c0 = arith.constant 0 : i32
+      %c1 = arith.constant 1 : i32
+      aiex.npu.dma_memcpy_nd(%a[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @data, id = 0 : i64, issue_token = true} : memref<16xi32>
+      aiex.npu.sync(%c0, %c0, %c1, %c1, %c1, %c1) : i32, i32, i32, i32, i32, i32
+      aiex.set_device @cfg
+    }
+  }
 }
