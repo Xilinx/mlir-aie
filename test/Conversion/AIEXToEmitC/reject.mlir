@@ -41,19 +41,3 @@ module {
     }
   }
 }
-
-// -----
-
-// A `configured` load_pdi only marks where control packets configured a device
-// for aie-assign-runtime-sequence-bd-ids, which erases it; it loads nothing.
-module {
-  aie.device(npu2) @two {
-    %t = aie.tile(0, 0)
-  }
-  aie.device(npu2) {
-    aie.runtime_sequence @seq_configured_marker(%arg0: memref<8xi32>) {
-      // expected-error @+1 {{only marks where control packets configured @two and loads nothing}}
-      aiex.npu.load_pdi {device_ref = @two, expand_mode = 3 : i32}
-    }
-  }
-}

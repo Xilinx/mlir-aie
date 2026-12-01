@@ -72,7 +72,8 @@ module {
 // -----
 
 // A task still running on (0, 1) holds BD id 0 when control packets configure
-// @three, whose static program takes it.
+// @three, whose static program takes it: both the transfer in flight and the
+// id it holds warn.
 module {
   aie.device(npu2_1col) @ctrl_pkt_overlay {
     %t = aie.tile(0, 0)
@@ -104,13 +105,15 @@ module {
     %buf = aie.buffer(%m) {address = 0 : i32} : memref<64xi32>
     aie.runtime_sequence(%a: memref<16xi32>) {
       aiex.npu.load_pdi {device_ref = @two}
-      // expected-note @+1 {{the task holding it is here}}
+      // expected-note @+2 {{unfinished transfer (1 pending)}}
+      // expected-note @+1 {{the transfer is configured here}}
       %0 = aiex.dma_configure_task(%m, MM2S, 0) {
         aie.dma_bd(%buf : memref<64xi32> offset = 32 len = 16)
         aie.end
       } {issue_token = true}
       aiex.dma_start_task(%0)
-      // expected-error @+1 {{configures @three with control packets, whose static DMAs take buffer descriptor id 0 on tile (0,1) while an earlier transfer may still hold it}}
+      // expected-warning @+2 {{configures a device while runtime DMA transfers may still be in flight}}
+      // expected-warning @+1 {{whose static DMAs take buffer descriptor ID 0 on tile (0,1), which a transfer not known to be finished holds}}
       aiex.npu.load_pdi {device_ref = @three}
       aiex.dma_await_task(%0)
     }
@@ -120,7 +123,7 @@ module {
 // -----
 
 // A task freed with no completion guarantee may still be running when the
-// control packets reprogram its BD for @three's static program.
+// control packets reprogram its BD for @three's static program, and warns.
 module {
   aie.device(npu2_1col) @ctrl_pkt_overlay {
     %t = aie.tile(0, 0)
@@ -152,15 +155,14 @@ module {
     %buf = aie.buffer(%m) {address = 0 : i32} : memref<64xi32>
     aie.runtime_sequence(%a: memref<16xi32>) {
       aiex.npu.load_pdi {device_ref = @two}
+      // expected-note @+1 {{unfinished transfer (1 pending)}}
       %0 = aiex.dma_configure_task(%m, MM2S, 0) {
         aie.dma_bd(%buf : memref<64xi32> offset = 32 len = 16)
         aie.end
       } {issue_token = true}
       aiex.dma_start_task(%0)
-      // expected-note @+1 {{released here}}
       aiex.dma_free_task(%0)
-      // expected-warning @+2 {{reuses buffer descriptor ID 0 on tile (0,1) after it was released by an aiex.dma_free_task that had no completion guarantee}}
-      // expected-note @+1 {{not proven finished}}
+      // expected-warning @+1 {{configures a device while runtime DMA transfers may still be in flight}}
       aiex.npu.load_pdi {device_ref = @three}
     }
   } {overlay = @ctrl_pkt_overlay}

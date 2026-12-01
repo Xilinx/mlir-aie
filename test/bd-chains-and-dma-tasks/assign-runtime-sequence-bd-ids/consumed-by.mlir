@@ -495,9 +495,9 @@ module {
 // -----
 
 // Loaded as control packets (aie-expand-load-pdi's ctrl-pkt mode), the array
-// loads only the overlay's PDI, and a load_pdi of @main in `configured` mode
-// (3) marks where the control packets configure @main. Its proof holds there:
-// the free is safe and no reuse warns. The marker emits nothing and goes.
+// loads only the overlay's PDI, and an aiex.set_device of @main marks where
+// the control packets configure @main. Its proof holds there: the free is
+// safe and no reuse warns. The marker emits nothing and goes.
 module {
   aie.device(npu2) @overlay {
     %t = aie.tile(0, 0)
@@ -508,7 +508,7 @@ module {
     aie.shim_dma_allocation @out(%t, S2MM, 0)
     aie.runtime_sequence @seq(%a: memref<512xi32>, %c: memref<512xi32>) {
       aiex.npu.load_pdi {device_ref = @overlay}
-      aiex.npu.load_pdi {device_ref = @main, expand_mode = 3 : i32}
+      aiex.set_device @main
       %in0 = aiex.dma_configure_task(%t, MM2S, 0) {
         aie.dma_bd(%a : memref<512xi32> offset = 0 len = 64)
         aie.end
@@ -554,7 +554,7 @@ module {
     aie.shim_dma_allocation @out(%t, S2MM, 0)
     aie.runtime_sequence @seq(%a: memref<512xi32>, %c: memref<512xi32>) {
       aiex.npu.load_pdi {device_ref = @overlay}
-      aiex.npu.load_pdi {device_ref = @b, expand_mode = 3 : i32}
+      aiex.set_device @b
       %in0 = aiex.dma_configure_task(%t, MM2S, 0) {
         aie.dma_bd(%a : memref<512xi32> offset = 0 len = 64)
         aie.end

@@ -57,20 +57,3 @@ module {
         }
     }
 }
-
-// -----
-
-module {
-    aie.device(npu2) @dev_a {
-        aie.runtime_sequence @run_a (%x: memref<1xi32>) {
-        }
-    }
-    aie.device(npu2) { // main
-        aie.runtime_sequence (%x : memref<1xi32>) {
-            // expected-error@+1 {{cannot take expand_mode `configured`}}
-            aiex.configure @dev_a {
-                aiex.run @run_a (%x) : (memref<1xi32>)
-            } {expand_mode = 3 : i32}
-        }
-    }
-}

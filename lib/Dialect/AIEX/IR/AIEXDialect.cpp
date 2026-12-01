@@ -25,6 +25,7 @@
 #include "llvm/ADT/STLExtras.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/CheckedArithmetic.h"
 #include "llvm/Support/MathExtras.h"
@@ -865,6 +866,9 @@ LogicalResult AIEX::NpuDmaWaitOp::verify() {
 
 LogicalResult AIEX::NpuPushQueueOp::verify() {
   const auto &targetModel = AIE::getTargetModel(*this);
+  if (failed(AIE::verifyDMAChannel(getOperation(), targetModel, getColumn(),
+                                   getRow(), getDirection(), getChannel())))
+    return failure();
   auto numBds = targetModel.getNumBDs(getColumn(), getRow());
   // bd_id and repeat_count are SSA operands; range-check them only when they
   // are compile-time constants. A runtime repeat_count is checked on the host
@@ -1603,8 +1607,8 @@ verifyTaskBDDimensions(const AIE::AIETargetModel &targetModel, int col, int row,
 }
 
 LogicalResult AIEX::DMAConfigureTaskOp::verify() {
-  if (failed(AIE::verifyDMAChannelIndex(getOperation(), getTileLike(),
-                                        getDirection(), getChannel())))
+  if (failed(AIE::verifyDMAChannel(getOperation(), getTileLike(),
+                                   getDirection(), getChannel())))
     return failure();
   const AIE::AIETargetModel &targetModel = AIE::getTargetModel(getOperation());
   // Skip the per-BD dimension check on an unplaced (logical) tile: the ND limit
@@ -2231,6 +2235,9 @@ AIE::BDChainOp AIEX::DMAStartBdChainOp::getBDChainOp() {
 }
 
 LogicalResult AIEX::DMAStartBdChainOp::verify() {
+  if (failed(AIE::verifyDMAChannel(getOperation(), getTileLike(),
+                                   getDirection(), getChannel())))
+    return failure();
   AIE::BDChainOp chain = getBDChainOp();
   if (!chain) {
     return emitOpError("symbol does not reference valid BD chain");
@@ -2267,6 +2274,27 @@ uint32_t AIEX::NpuControlPacketOp::getColumnFromAddr() {
   uint32_t addr = getAddress();
   uint32_t colInt = (addr >> targetModel.getColumnShift()) & 0x1f;
   return colInt;
+}
+
+bool AIEX::NpuControlPacketOp::isOrdinaryWrite() {
+  return isOrdinaryWrite(AIE::getTargetModel(*this));
+}
+
+bool AIEX::NpuControlPacketOp::isOrdinaryWrite(
+    const AIE::AIETargetModel &target) {
+  auto data = getData();
+  if (getOpcode() != 0 || !data)
+    return false;
+  AIE::TileID tile{
+      static_cast<int>(getAddress() >> target.getColumnShift()),
+      static_cast<int>(
+          (getAddress() >> target.getRowShift()) &
+          ((1u << (target.getColumnShift() - target.getRowShift())) - 1))};
+  uint32_t offset = getAddress() & ((1u << target.getRowShift()) - 1);
+  for (size_t index = 0; index < data->size(); ++index)
+    if (!target.isOrdinaryWriteAddress(tile, offset + 4 * index))
+      return false;
+  return true;
 }
 
 LogicalResult AIEX::NpuControlPacketOp::verify() {
@@ -2307,6 +2335,15 @@ LogicalResult AIEX::NpuControlPacketOp::verify() {
   return success();
 }
 
+AIE::TileID AIEX::NpuControlPacketOp::getTileFromAddr() {
+  return {static_cast<int>(getColumnFromAddr()),
+          static_cast<int>(getRowFromAddr())};
+}
+
+uint32_t AIEX::NpuControlPacketOp::getLocalAddress() {
+  return getAddress() & ((1u << AIE::getTargetModel(*this).getRowShift()) - 1);
+}
+
 //===----------------------------------------------------------------------===//
 // SetLockOp
 //===----------------------------------------------------------------------===//
@@ -2316,6 +2353,9 @@ LogicalResult AIEX::SetLockOp::verify() {
 
   if (targetModel.getTargetArch() == AIE::AIEArch::AIE1)
     return emitOpError("SetLockOp is not supported on AIE1.");
+
+  if (!getLock().getDefiningOp<AIE::LockOp>())
+    return emitOpError("lock operand is not an aie.lock");
 
   if (std::optional<int64_t> value = getConstantIntValue(getValue())) {
     if (*value < 0)
@@ -2605,10 +2645,6 @@ LogicalResult AIEX::ConfigureOp::verify() {
         << AIE::stringifyAIEDevice(referencedDev.getDevice()) << "'";
     return failure();
   }
-  if (getExpandMode() == AIEX::ExpandMode::configured)
-    return emitOpError("cannot take expand_mode `configured`, which only "
-                       "aie-expand-load-pdi leaves on a load_pdi it expanded "
-                       "into control packets");
   return success();
 }
 
@@ -2714,15 +2750,6 @@ bool AIEX::NpuLoadPdiOp::loadsSamePdi(NpuLoadPdiOp other) {
   return getDeviceRefAttr() == other.getDeviceRefAttr() &&
          getId() == other.getId() && getSize() == other.getSize() &&
          getAddress() == other.getAddress();
-}
-
-LogicalResult AIEX::NpuLoadPdiOp::verifyEmittable() {
-  if (getExpandMode() != AIEX::ExpandMode::configured)
-    return success();
-  return emitOpError("only marks where control packets configured ")
-         << getDeviceRefAttr()
-         << " and loads nothing; aie-assign-runtime-sequence-bd-ids reads and "
-            "erases it, so run that pass before lowering the sequence";
 }
 
 LogicalResult AIEX::NpuWriteConfigOp::verify() {
@@ -2833,6 +2860,95 @@ AIEX::NpuWriteTeardownOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
                     << " starts a shim DMA channel, which teardown cannot stop";
   diag.attachNote(shimStart->getLoc()) << "started here";
   return diag;
+}
+
+LogicalResult AIEX::SetDeviceOp::verify() {
+  auto sequence = cast<AIE::RuntimeSequenceOp>((*this)->getParentOp());
+  if (!llvm::hasSingleElement(sequence.getBody()))
+    return emitOpError("requires a single-block runtime sequence");
+  return success();
+}
+
+LogicalResult
+AIEX::SetDeviceOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  Operation *scope = (*this)->getParentOfType<AIE::DeviceOp>()->getParentOp();
+  if (!isa_and_present<AIE::DeviceOp>(
+          symbolTable.lookupSymbolIn(scope, getDeviceRefAttr())))
+    return emitOpError() << getDeviceRefAttr() << " is not a device";
+  return success();
+}
+
+llvm::DenseMap<AIE::TileID, AIE::PacketInfoAttr>
+AIEX::controllerIdsOf(AIE::DeviceOp device) {
+  llvm::DenseMap<AIE::TileID, AIE::PacketInfoAttr> ids;
+  for (auto tile : device.getOps<AIE::TileOp>())
+    if (auto id = tile->getAttrOfType<AIE::PacketInfoAttr>("controller_id");
+        id && id.isAssigned())
+      ids[tile.getTileID()] = id;
+  return ids;
+}
+
+std::set<uint32_t> AIEX::staticBdIds(ArrayRef<AIE::DeviceOp> devices,
+                                     AIE::TileID tile) {
+  std::set<uint32_t> ids;
+  for (AIE::DeviceOp device : devices)
+    for (AIE::DmaBody program : device.getOps<AIE::DmaBody>())
+      if (program.getTileID() == tile)
+        for (uint32_t id : AIE::getAssignedBdIds(program))
+          ids.insert(id);
+  return ids;
+}
+
+FailureOr<SmallVector<AIEX::ControlPacketMulticast>>
+AIEX::controlPacketMulticasts(ModuleOp module, FlatSymbolRefAttr reference) {
+  SmallVector<ControlPacketMulticast> routes;
+  auto device = reference ? module.lookupSymbol<AIE::DeviceOp>(reference)
+                          : AIE::DeviceOp{};
+  auto overlay =
+      device && device.getOverlayAttr()
+          ? module.lookupSymbol<AIE::DeviceOp>(device.getOverlayAttr())
+          : AIE::DeviceOp{};
+  auto groups =
+      overlay ? AIE::AIEDialect::CtrlPktMulticastAttrHelper(module.getContext())
+                    .getAttr(overlay)
+              : ArrayAttr{};
+  if (!groups)
+    return routes;
+  SymbolTable symbols(overlay);
+  for (auto [index, attribute] : llvm::enumerate(groups)) {
+    auto group = dyn_cast<DictionaryAttr>(attribute);
+    auto allocation = group ? group.getAs<FlatSymbolRefAttr>("allocation")
+                            : FlatSymbolRefAttr{};
+    auto packetId =
+        group ? group.getAs<IntegerAttr>("packet_id") : IntegerAttr{};
+    auto tiles = group ? group.getAs<ArrayAttr>("tiles") : ArrayAttr{};
+    if (!allocation || !packetId || !tiles || tiles.empty() ||
+        packetId.getInt() < 0 ||
+        packetId.getInt() > overlay.getTargetModel().getMaxPacketId() ||
+        !llvm::all_of(
+            tiles, [](Attribute tile) { return isa<AIE::TileAttr>(tile); })) {
+      overlay.emitOpError("aie.ctrl_pkt_multicast entry ")
+          << index << " requires allocation, a valid packet_id, and tiles";
+      return failure();
+    }
+    llvm::SmallDenseSet<Attribute> destinations;
+    for (Attribute tile : tiles)
+      if (!destinations.insert(tile).second) {
+        overlay.emitOpError("aie.ctrl_pkt_multicast entry ")
+            << index << " repeats destination " << tile;
+        return failure();
+      }
+    auto alloc =
+        symbols.lookup<AIE::ShimDMAAllocationOp>(allocation.getValue());
+    if (!alloc || alloc.getChannelDir() != AIE::DMAChannelDir::MM2S) {
+      overlay.emitOpError("aie.ctrl_pkt_multicast entry ")
+          << index << " allocation " << allocation
+          << " must reference an MM2S shim DMA allocation in this overlay";
+      return failure();
+    }
+    routes.push_back({alloc, static_cast<uint32_t>(packetId.getInt()), tiles});
+  }
+  return routes;
 }
 
 Operation *AIEX::findShimDmaStart(AIE::DeviceOp device) {

@@ -146,6 +146,15 @@ struct CtrlPktReload {
   AIE::DeviceOp overlay;
 };
 
+// The ops of `block` strictly between `after` and `end`, where null means the
+// block's start or end.
+static iterator_range<Block::iterator>
+opsBetween(Block *block, Operation *after, Operation *end) {
+  return llvm::make_range(after ? std::next(after->getIterator())
+                                : block->begin(),
+                          end ? end->getIterator() : block->end());
+}
+
 // Set `builder` at the next load_pdi, or at the block's end if there is none.
 static void setInsertionPointToSegmentEnd(OpBuilder &builder,
                                           NpuLoadPdiOp loadPdiOp) {
@@ -167,22 +176,6 @@ static void setInsertionPointToSegmentEnd(OpBuilder &builder,
 // `teardownData`, in program order, since masked writes fold onto the control
 // packets before them. Without teardown, control packets go in once every
 // load_pdi is known (`ctrlPktReloads`), so a sequence's loads share them.
-// Leaves, after `before` (or first in the block), a load_pdi of `load`'s
-// device in `configured` mode: the control packets after it configure that
-// device, which aie-assign-runtime-sequence-bd-ids reads and erases.
-static void markConfigured(NpuLoadPdiOp load, Operation *before) {
-  OpBuilder builder(load);
-  if (before)
-    builder.setInsertionPointAfter(before);
-  else
-    builder.setInsertionPointToStart(load->getBlock());
-  NpuLoadPdiOp::create(
-      builder, load.getLoc(), load.getDeviceRefAttr(), /*id=*/nullptr,
-      /*size=*/nullptr, /*address=*/nullptr,
-      AIEX::ExpandModeAttr::get(load.getContext(),
-                                AIEX::ExpandMode::configured));
-}
-
 static LogicalResult transformLoadPdi(
     NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned index,
     AIEX::ExpandMode defaultMode, bool keepPreload, AIE::DeviceOp after,
@@ -199,7 +192,7 @@ static LogicalResult transformLoadPdi(
 
   // Per-op annotation takes precedence; fall back to pass default
   AIEX::ExpandMode mode = loadPdiOp.getExpandMode().value_or(defaultMode);
-  if (mode == AIEX::ExpandMode::none || mode == AIEX::ExpandMode::configured)
+  if (mode == AIEX::ExpandMode::none)
     return success();
   bool ctrlPkt = (mode == AIEX::ExpandMode::ctrlpkt);
 
@@ -269,19 +262,15 @@ static LogicalResult transformLoadPdi(
     loadPdiOp.emitError("Failed to generate configuration operations");
     return failure();
   }
-  if (failed(verifyOverlayReachesTiles(
-          loadPdiOp, overlay,
-          {beforeConfig ? std::next(beforeConfig->getIterator())
-                        : loadPdiOp->getBlock()->begin(),
-           loadPdiOp->getIterator()})))
+  auto config = opsBetween(loadPdiOp->getBlock(), beforeConfig, loadPdiOp);
+  if (failed(verifyOverlayReachesTiles(loadPdiOp, overlay, config)))
     return failure();
+  builder.setInsertionPoint(loadPdiOp->getBlock(), config.begin());
+  SetDeviceOp::create(builder, loadPdiOp.getLoc(), deviceRefAttr);
 
   // Erase the load_pdi before inserting the teardown, so the teardown's masked
-  // writes fold onto the configuration's writes instead of stopping at it. In
-  // its place, ahead of the control packets, BD assignment finds what they
-  // configure.
+  // writes fold onto the configuration's writes instead of stopping at it.
   Location loc = loadPdiOp.getLoc();
-  markConfigured(loadPdiOp, beforeConfig);
   setInsertionPointToSegmentEnd(builder, loadPdiOp);
   loadPdiOp.erase();
   if (failed(xilinx::AIE::generateAndInsertTeardownOps(
@@ -290,6 +279,7 @@ static LogicalResult transformLoadPdi(
     emitError(loc, "Failed to generate teardown operations");
     return failure();
   }
+  ControlPacketBarrierOp::create(builder, loc);
   return success();
 }
 
@@ -328,6 +318,13 @@ verifyExpansion(ModuleOp module, ArrayRef<NpuLoadPdiOp> loadPdiOps,
   if (!teardown)
     return success();
   for (NpuLoadPdiOp loadPdiOp : loadPdiOps) {
+    // A configuration is torn down before its block's next load_pdi, which a
+    // load in a loop or branch may skip or repeat.
+    Operation *parent = loadPdiOp->getParentOp();
+    if (!isa<AIE::RuntimeSequenceOp>(parent))
+      return loadPdiOp.emitOpError("with teardown, must be in the runtime "
+                                   "sequence's body, not inside ")
+             << parent->getName();
     if (expandMode(loadPdiOp) == AIEX::ExpandMode::none)
       continue;
     // write_teardown's verifier checks this too, but inline-config leaves no
@@ -366,12 +363,9 @@ struct AIEExpandLoadPdiPass
         clCtrlPkt ? AIEX::ExpandMode::ctrlpkt : AIEX::ExpandMode::write32;
 
     auto expandMode = [&](NpuLoadPdiOp loadPdiOp) {
-      AIEX::ExpandMode mode =
-          loadPdiOp.getDeviceRefAttr()
-              ? loadPdiOp.getExpandMode().value_or(defaultMode)
-              : AIEX::ExpandMode::none;
-      return mode == AIEX::ExpandMode::configured ? AIEX::ExpandMode::none
-                                                  : mode;
+      return loadPdiOp.getDeviceRefAttr()
+                 ? loadPdiOp.getExpandMode().value_or(defaultMode)
+                 : AIEX::ExpandMode::none;
     };
     // Per enclosing runtime sequence, the parity of the FIRST and LAST of its
     // empty-device resets and of its overlay loads, plus the device type, and
@@ -466,7 +460,9 @@ struct AIEExpandLoadPdiPass
       std::optional<ArrayState> &state =
           arrayState.try_emplace(seq, start).first->second;
       auto dev =
-          module.lookupSymbol<AIE::DeviceOp>(loadPdiOp.getDeviceRefAttr());
+          loadPdiOp.getDeviceRefAttr()
+              ? module.lookupSymbol<AIE::DeviceOp>(loadPdiOp.getDeviceRefAttr())
+              : AIE::DeviceOp();
       auto mode = expandMode(loadPdiOp);
       ArrayState next = {mode, dev && mode == AIEX::ExpandMode::ctrlpkt
                                    ? dev.getOverlayAttr()
@@ -503,7 +499,6 @@ struct AIEExpandLoadPdiPass
         return;
       }
     }
-
     SmallVector<std::pair<Operation *, AIE::DeviceOp>> ctrlPktSites;
     for (CtrlPktReload &reload : ctrlPktReloads)
       ctrlPktSites.emplace_back(reload.load, reload.device);
@@ -513,17 +508,19 @@ struct AIEExpandLoadPdiPass
       return;
     }
     for (CtrlPktReload &reload : ctrlPktReloads) {
-      if (failed(verifyOverlayReachesTiles(
-              reload.load, reload.overlay,
-              {std::next(reload.preload->getIterator()),
-               reload.load->getIterator()}))) {
+      auto config =
+          opsBetween(reload.load->getBlock(), reload.preload, reload.load);
+      if (failed(
+              verifyOverlayReachesTiles(reload.load, reload.overlay, config))) {
         signalPassFailure();
         return;
       }
-      markConfigured(reload.load, reload.preload);
+      OpBuilder builder(reload.load->getBlock(), config.begin());
+      SetDeviceOp::create(
+          builder, reload.load.getLoc(),
+          FlatSymbolRefAttr::get(reload.device.getSymNameAttr()));
       reload.load.erase();
     }
-
     for (auto [device, kind] : initEntries) {
       FlatSymbolRefAttr preloadRef =
           kind.first == AIEX::ExpandMode::ctrlpkt

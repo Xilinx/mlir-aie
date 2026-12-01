@@ -292,6 +292,12 @@ using Port = struct Port {
   }
 };
 
+/// The switchbox input driven by an output's physical wire, with the channel
+/// preserved. Endpoint bundles have no wire and return nullopt. This describes
+/// geometry, not device bounds or port availability, which callers validate.
+std::optional<std::pair<TileID, Port>> getLinkedInput(TileID tile, Port output);
+
+/// getLinkedInput, restricted to tiles on the device.
 std::optional<std::pair<TileID, Port>>
 getConnectingWireEndpoint(const AIETargetModel &targetModel, TileID tile,
                           Port port);
@@ -652,6 +658,15 @@ mlir::LogicalResult verifyAssignedPacket(mlir::Operation *op,
 // AIEX dialect.
 mlir::LogicalResult verifyDMAChannelIndex(mlir::Operation *op, TileLike tile,
                                           DMAChannelDir dir, int64_t channel);
+
+// As verifyDMAChannelIndex, and the tile has a DMA: a shim PL tile has none.
+mlir::LogicalResult verifyDMAChannel(mlir::Operation *op, TileLike tile,
+                                     DMAChannelDir dir, int64_t channel);
+// As above, for the tile at (`col`, `row`).
+mlir::LogicalResult verifyDMAChannel(mlir::Operation *op,
+                                     const AIETargetModel &targetModel, int col,
+                                     int row, DMAChannelDir dir,
+                                     int64_t channel);
 
 // Validate an out-of-order S2MM channel and its receive BDs.
 mlir::LogicalResult

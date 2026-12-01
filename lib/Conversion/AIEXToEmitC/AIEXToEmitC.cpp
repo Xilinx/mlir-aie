@@ -22,6 +22,7 @@
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 #include "aie/Runtime/TxnEncoding.h"
 
+#include "mlir/Conversion/ArithCommon/CeilFloorDivExpansion.h"
 #include "mlir/Conversion/ArithToEmitC/ArithToEmitC.h"
 #include "mlir/Conversion/SCFToEmitC/SCFToEmitC.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -253,10 +254,6 @@ private:
           countOp(b, loc, count);
         })
         .Case<AIEX::NpuLoadPdiOp>([&](auto pdi) {
-          if (failed(pdi.verifyEmittable())) {
-            ok = false;
-            return;
-          }
           Value address = emitc::ConstantOp::create(
               b, loc, emitc::OpaqueType::get(b.getContext(), "uint64_t"),
               emitc::OpaqueAttr::get(b.getContext(),

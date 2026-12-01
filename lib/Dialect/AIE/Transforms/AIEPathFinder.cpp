@@ -68,7 +68,7 @@ static llvm::hash_code hashRouting(const Routing &routing) {
     for (const TreeHop &hop : hops) {
       endpoint(hop.from);
       endpoint(hop.to);
-      h = llvm::hash_combine(h, hop.joined);
+      h = llvm::hash_combine(h, hop.joined, hop.isCrossbar);
     }
   }
   return h;
@@ -141,7 +141,8 @@ void SwitchboxConnect::updateDemand() {
                c.avoidance;
 }
 
-void SwitchboxConnect::bumpDemand(Cell &c) {
+void SwitchboxConnect::bumpDemand(size_t i, size_t j) {
+  Cell &c = at(i, j);
   if (c.usedCapacity >= maxCircuitStreamCapacity)
     c.demand *= c.isPriority ? priorityDemandCoeff : demandCoeff;
 }
@@ -348,7 +349,7 @@ void Pathfinder::initialize(int maxCol, int maxRow,
   auto intraconnect = [&](int col, int row) {
     TileID coords = {col, row};
     SwitchboxConnect &sb =
-        graph.try_emplace({coords, coords}, coords).first->second;
+        graph.try_emplace(crossbarKey(coords), coords).first->second;
 
     for (int i = 0, e = getMaxEnumValForWireBundle() + 1; i < e; ++i) {
       WireBundle bundle = symbolizeWireBundle(i).value();
@@ -393,7 +394,8 @@ void Pathfinder::initialize(int maxCol, int maxRow,
                           WireBundle srcBundle, WireBundle dstBundle) {
     TileID src = {col, row}, dst = {targetCol, targetRow};
     SwitchboxConnect &sb =
-        graph.try_emplace({src, dst}, src, dst).first->second;
+        graph.try_emplace(wireKey(src, dst), src, dst).first->second;
+    sb.isCrossbar = false;
     for (int channel = 0; channel < maxChannels[srcBundle]; channel++) {
       sb.srcPorts.push_back(Port{srcBundle, channel});
       sb.dstPorts.push_back(Port{dstBundle, channel});
@@ -736,7 +738,7 @@ LogicalResult Pathfinder::addFixedConnection(SwitchboxOp switchboxOp) {
   int col = switchboxOp.colIndex();
   int row = switchboxOp.rowIndex();
   TileID coords = {col, row};
-  auto &sb = graph[std::make_pair(coords, coords)];
+  auto &sb = graph[crossbarKey(coords)];
   // Validate every connect against the original connectivity before reserving
   // any resource, so a broadcast (one source fanning out to several dests) does
   // not invalidate its own sibling connects mid-scan. A destination port may be
@@ -769,7 +771,13 @@ LogicalResult Pathfinder::addFixedConnection(SwitchboxOp switchboxOp) {
     if (dstIdx < 0 || !claimedDsts.insert(dstIdx).second) {
       return failure();
     }
-    reservedMasterDsts.push_back(dstIdx);
+    // Packets ending at the overlay's TileControl join its arbiter.
+    if (masterSetOp.getDestBundle() == WireBundle::TileControl &&
+        AIEDialect::IsCtrlPktOverlayAttrHelper(masterSetOp.getContext())
+            .isAttrPresent(masterSetOp))
+      sb.packetJoinDst.set(dstIdx);
+    else
+      reservedMasterDsts.push_back(dstIdx);
   }
   // A circuit-switched ConnectOp monopolizes both its source port (the stream
   // switch input) and its destination port (the output): no other stream may
@@ -822,7 +830,7 @@ LogicalResult Pathfinder::addFixedConnection(SwitchboxOp switchboxOp) {
 }
 
 void Pathfinder::excludeTile(TileID coords) {
-  auto it = graph.find({coords, coords});
+  auto it = graph.find(crossbarKey(coords));
   if (it == graph.end())
     return;
   SwitchboxConnect &sb = it->second;
@@ -832,7 +840,7 @@ void Pathfinder::excludeTile(TileID coords) {
 }
 
 void Pathfinder::avoidPort(TileID coords, Port port) {
-  auto it = graph.find({coords, coords});
+  auto it = graph.find(crossbarKey(coords));
   if (it == graph.end())
     return;
   SwitchboxConnect &sb = it->second;
@@ -881,14 +889,14 @@ void Pathfinder::buildRoutingGraph() {
     PathEndPoint src = nodes[id];
     // The ports the crossbar connects this one to, and the neighbours' ports
     // its wire reaches.
-    std::vector<PathEndPoint> dests;
-    auto intraIt = graph.find({src.coords, src.coords});
+    std::vector<std::pair<PathEndPoint, SwitchboxConnect *>> dests;
+    auto intraIt = graph.find(crossbarKey(src.coords));
     if (intraIt != graph.end()) {
       auto &sb = intraIt->second;
       for (auto [i, pIn] : llvm::enumerate(sb.srcPorts))
         for (auto [j, pOut] : llvm::enumerate(sb.dstPorts))
           if (pIn == src.port && sb.at(i, j).available)
-            dests.emplace_back(src.coords, pOut);
+            dests.push_back({{src.coords, pOut}, &sb});
     }
     std::pair<TileID, Port> neighbors[] = {
         {{src.coords.col, src.coords.row - 1},
@@ -900,18 +908,21 @@ void Pathfinder::buildRoutingGraph() {
         {{src.coords.col + 1, src.coords.row},
          {WireBundle::West, src.port.channel}}};
     for (const auto &[neighborCoords, neighborPort] : neighbors) {
-      auto nIt = graph.find({src.coords, neighborCoords});
+      auto nIt = graph.find(wireKey(src.coords, neighborCoords));
       if (nIt != graph.end() &&
           src.port.bundle == getConnectingBundle(neighborPort.bundle) &&
           llvm::is_contained(nIt->second.dstPorts, neighborPort))
-        dests.emplace_back(neighborCoords, neighborPort);
+        dests.push_back({{neighborCoords, neighborPort}, &nIt->second});
     }
-    llvm::sort(dests);
+    llvm::sort(dests, [](const auto &a, const auto &b) {
+      return std::make_tuple(a.first, !a.second->isCrossbar) <
+             std::make_tuple(b.first, !b.second->isCrossbar);
+    });
 
     std::vector<Edge> edges;
     edges.reserve(dests.size());
-    for (auto &dest : dests) {
-      auto &sb = graph.at({src.coords, dest.coords});
+    for (auto &[dest, link] : dests) {
+      auto &sb = *link;
       int i = sb.srcIndex(src.port);
       int j = sb.dstIndex(dest.port);
       assert(i >= 0 && j >= 0);
@@ -919,9 +930,8 @@ void Pathfinder::buildRoutingGraph() {
       edges.push_back(Edge{destId, &sb, i, j});
     }
     auto wires =
-        std::stable_partition(edges.begin(), edges.end(), [](const Edge &e) {
-          return e.sb->srcCoords == e.sb->dstCoords;
-        });
+        std::stable_partition(edges.begin(), edges.end(),
+                              [](const Edge &e) { return e.sb->isCrossbar; });
     if (wireEdgesBegin.size() < nodes.size())
       wireEdgesBegin.resize(nodes.size());
     wireEdgesBegin[id] = wires - edges.begin();
@@ -955,7 +965,7 @@ double Pathfinder::edgeWeight(const Edge &e, std::optional<int> packetId,
   // only shows once the group is routed.
   if (packetId && cell.packetFlowCount > 0 && cell.packetIds.count(*packetId))
     w *= demandCoeff;
-  if (e.sb->srcCoords == e.sb->dstCoords)
+  if (e.sb->isCrossbar)
     for (const llvm::BitVector *flows : {avoid, avoidBranch})
       if (flows && llvm::any_of(e.sb->unitFlows(e.j),
                                 [&](int f) { return flows->test(f); }))
@@ -1017,7 +1027,8 @@ void Pathfinder::dijkstraShortestPaths(
     const bool isIntra = !sIsOut;
     for (const Edge &e :
          sIsOut ? out.drop_front(wires) : out.take_front(wires)) {
-      if ((isIntra && !packetId && e.sb->packetOnlySrc[e.i]) ||
+      if ((isIntra && !packetId &&
+           (e.sb->packetOnlySrc[e.i] || e.sb->packetJoinDst[e.j])) ||
           (isIntra && packetId && e.sb->circuitOnlyDst[e.j]))
         continue;
       int dst = stateId(e.dst, isIntra ? Out : In);
@@ -1183,7 +1194,7 @@ Pathfinder::RouteState::RouteState(const Pathfinder &pf)
     std::map<PathEndPoint, SmallVector<int, 4>> sets;
     for (const TreeHop &h : tree) {
       auto to = pf.nodeIds.find(h.to);
-      if (h.from.coords == h.to.coords && to != pf.nodeIds.end())
+      if (h.isCrossbar && to != pf.nodeIds.end())
         sets[h.from].push_back(stateId(to->second, Out));
     }
     for (auto &[_, set] : sets) {
@@ -1348,9 +1359,9 @@ int Pathfinder::RouteState::splitPart(int flow, const std::set<int> &ids) {
 // A link with a channel no flow takes and a free master port driving it
 // was overused only by the way the flows went; its flows could spread.
 bool Pathfinder::hasRoom(const SwitchboxConnect &sb) const {
-  if (sb.srcCoords == sb.dstCoords)
+  if (sb.isCrossbar)
     return true;
-  auto xbar = graph.find({sb.srcCoords, sb.srcCoords});
+  auto xbar = graph.find(crossbarKey(sb.srcCoords));
   for (size_t i = 0; i < sb.srcPorts.size(); i++)
     for (size_t j = 0; j < sb.dstPorts.size(); j++) {
       const SwitchboxConnect::Cell &c = sb.at(i, j);
@@ -1373,7 +1384,7 @@ llvm::Error Pathfinder::explainNoRouting(const RouteState &st) const {
   // A prioritized flow keeps the route it takes alone, so the others
   // may have had to fit around it.
   auto overused = [](const SwitchboxConnect &sb) {
-    return sb.srcCoords != sb.dstCoords &&
+    return !sb.isCrossbar &&
            llvm::any_of(sb.cells, [](const SwitchboxConnect::Cell &c) {
              return c.usedCapacity > maxCircuitStreamCapacity;
            });
@@ -1395,7 +1406,7 @@ llvm::Error Pathfinder::explainNoRouting(const RouteState &st) const {
             ", and it holds a channel " + link(*hop.second.sb) +
             " the other flows need.");
       }
-      if (hop.second.sb->srcCoords != hop.second.sb->dstCoords)
+      if (!hop.second.sb->isCrossbar)
         held.insert(hop.second.sb);
     }
   }
@@ -1439,7 +1450,7 @@ llvm::Error Pathfinder::explainNoRouting(const RouteState &st) const {
   }
   if (!worst)
     return llvm::make_error<RoutingFailure>("");
-  bool crossbar = worst->srcCoords == worst->dstCoords;
+  bool crossbar = worst->isCrossbar;
   std::vector<std::string> users;
   for (const auto &[src, settings] : st.routing.settings) {
     auto it = settings.find(worst->srcCoords);
@@ -1486,9 +1497,9 @@ llvm::Error Pathfinder::cutOverflow() const {
   auto onDevice = [&](TileID t) { return t.col < columns && t.row < rows; };
   std::map<std::tuple<bool, int, bool>, size_t> channels;
   for (const auto &[ends, sb] : graph) {
-    const auto &[a, b] = ends;
-    auto xbar = graph.find({a, a});
-    if (a == b || !onDevice(a) || !onDevice(b) || xbar == graph.end())
+    const auto &[a, b, isCrossbar] = ends;
+    auto xbar = graph.find(crossbarKey(a));
+    if (isCrossbar || !onDevice(a) || !onDevice(b) || xbar == graph.end())
       continue;
     std::tuple<bool, int, bool> cut = boundaryOf(a, b);
     const SwitchboxConnect &x = xbar->second;
@@ -1909,8 +1920,7 @@ void Pathfinder::TreeBuilder::meet(int owner) {
                   llvm::any_of(below(k), [&](const auto &hop) {
                     const Edge &e = hop.second.second;
                     return taken(hop.first) ||
-                           (e.sb->srcCoords == e.sb->dstCoords &&
-                            e.sb->circuitOnlyDst[e.j]);
+                           (e.sb->isCrossbar && e.sb->circuitOnlyDst[e.j]);
                   })))
       continue;
     SmallVector<int, 4> leaving;
@@ -1921,7 +1931,7 @@ void Pathfinder::TreeBuilder::meet(int owner) {
         }))
       continue;
     TileID tile = pf.nodes[stateNode(at)].coords;
-    auto sb = pf.graph.find({tile, tile});
+    auto sb = pf.graph.find(crossbarKey(tile));
     if (sb == pf.graph.end())
       continue;
     for (Port port : sb->second.srcPorts) {
@@ -2013,7 +2023,7 @@ void Pathfinder::TreeBuilder::search(const llvm::DenseSet<int> &drop,
   if (avoid)
     for (const auto &[state, hop] : planned) {
       const auto &[from, e] = hop;
-      if (e.sb->srcCoords != e.sb->dstCoords || drop.count(state))
+      if (!e.sb->isCrossbar || drop.count(state))
         continue;
       llvm::BitVector &away =
           branchAvoid.try_emplace(from, st.conflicting.size()).first->second;
@@ -2148,16 +2158,14 @@ llvm::DenseSet<int> Pathfinder::TreeBuilder::trunkOff(int dst) const {
 
 // Lay the tree along the route the flow takes alone.
 llvm::Error Pathfinder::TreeBuilder::placePinned() {
-  for (const auto &[from, to, joined] : *pinned) {
+  for (const auto &[from, to, joined, intra] : *pinned) {
     if (toSelf && from == to)
       continue;
-    bool intra = from.coords == to.coords;
     auto fromId = pf.nodeIds.find(from), toId = pf.nodeIds.find(to);
     const Edge *e = nullptr;
     if (fromId != pf.nodeIds.end() && toId != pf.nodeIds.end())
       for (const Edge &out : pf.adjacency[fromId->second])
-        if (out.dst == toId->second &&
-            (out.sb->srcCoords == out.sb->dstCoords) == intra)
+        if (out.dst == toId->second && out.sb->isCrossbar == intra)
           e = &out;
     if (!e)
       return llvm::make_error<RoutingFailure>(
@@ -2308,7 +2316,8 @@ void Pathfinder::TreeBuilder::claim() {
     switchSettings[part.src.coords].srcs.push_back(part.src.port);
     switchSettings[part.src.coords].dsts.push_back(part.src.port);
     if (part.packetId) {
-      st.routing.packetTrees[part.src].push_back({part.src, part.src, false});
+      st.routing.packetTrees[part.src].push_back(
+          {part.src, part.src, false, true});
       // On the tree too, so a tree that has to meet this one finds the port.
       int srcId = pf.nodeIds.at(part.src);
       for (const Edge &e : ArrayRef<Edge>(pf.adjacency[srcId])
@@ -2347,7 +2356,7 @@ void Pathfinder::TreeBuilder::claim() {
     auto seen =
         packetId ? cell.packetIds.find(*packetId) : cell.packetIds.end();
     auto mergeable = [&] {
-      if (!isDirectional(sb.dstPorts[j].bundle))
+      if (sb.isCrossbar && !getLinkedInput(sb.dstCoords, sb.dstPorts[j]))
         return true;
       auto reached = [&](const Flow &f) {
         std::set<PathEndPoint> dsts;
@@ -2386,8 +2395,8 @@ void Pathfinder::TreeBuilder::claim() {
     }
     // if at capacity, bump demand to discourage using this Channel
     // this means the order matters!
-    SwitchboxConnect::bumpDemand(cell);
-    if (pred.coords == curr.coords) {
+    sb.bumpDemand(i, j);
+    if (sb.isCrossbar) {
       switchSettings[pred.coords].srcs.push_back(pred.port);
       switchSettings[curr.coords].dsts.push_back(curr.port);
       if (packetId) {
@@ -2404,24 +2413,23 @@ void Pathfinder::TreeBuilder::claim() {
   auto takeWire = [](SwitchboxConnect &link, int k) {
     if (k < 0)
       return;
-    SwitchboxConnect::Cell &c = link.at(k, k);
-    c.usedCapacity++;
-    SwitchboxConnect::bumpDemand(c);
+    link.at(k, k).usedCapacity++;
+    link.bumpDemand(k, k);
   };
   // A via's next segment starts where the last one ended, on the wire that
   // one already takes. A packet source's parts share its wire, which the first
   // takes.
   bool takesSource = !packetId || st.partsOf.at(part.src).front() == flow;
-  if (takesSource && isDirectional(part.src.port.bundle))
-    for (auto &[ends, link] : pf.graph) {
-      if (ends.second != part.src.coords || ends.first == ends.second)
+  if (takesSource && getLinkedInput(part.src.coords, part.src.port))
+    for (auto &[_, link] : pf.graph) {
+      if (link.isCrossbar || link.dstCoords != part.src.coords)
         continue;
       int k = link.dstIndex(part.src.port);
-      if (k >= 0 && !st.flowDsts.count({ends.first, link.srcPorts[k]}))
+      if (k >= 0 && !st.flowDsts.count({link.srcCoords, link.srcPorts[k]}))
         takeWire(link, k);
     }
   for (const PathEndPoint &dst : part.dsts)
-    if (!packetId && isDirectional(dst.port.bundle)) {
+    if (!packetId && getLinkedInput(dst.coords, dst.port)) {
       int node = pf.nodeIds.at(dst);
       for (const Edge &e : ArrayRef<Edge>(pf.adjacency[node])
                                .drop_front(pf.wireEdgesBegin[node]))
@@ -2432,7 +2440,8 @@ void Pathfinder::TreeBuilder::claim() {
     st.treeDsts[flow].append(met.begin(), met.end());
     for (const auto &[currId, hop] : planned)
       st.routing.packetTrees[part.src].push_back(
-          {pf.nodes[stateNode(hop.first)], pf.nodes[stateNode(currId)], false});
+          {pf.nodes[stateNode(hop.first)], pf.nodes[stateNode(currId)], false,
+           hop.second.sb->isCrossbar});
   }
 }
 
@@ -2442,8 +2451,9 @@ bool Pathfinder::TreeBuilder::join(int state, int predId, const Edge &e) {
     return false;
   const PathEndPoint &pred = pf.nodes[stateNode(predId)];
   const PathEndPoint &curr = pf.nodes[stateNode(state)];
-  st.routing.packetTrees[part.src].push_back({pred, curr, true});
-  if (pred.coords == curr.coords) {
+  st.routing.packetTrees[part.src].push_back(
+      {pred, curr, true, e.sb->isCrossbar});
+  if (e.sb->isCrossbar) {
     switchSettings[pred.coords].srcs.push_back(pred.port);
     switchSettings[curr.coords].dsts.push_back(curr.port);
     e.sb->addToUnit(e.j, flow);
@@ -2651,7 +2661,7 @@ int Pathfinder::applyRoutingFaults(RouteState &st, const RoutingFaults &faults,
   bool unjoined = false;
   for (const auto &[tile, conn] : faults.connections) {
     illegalEdges++;
-    auto it = graph.find({tile, tile});
+    auto it = graph.find(crossbarKey(tile));
     if (it == graph.end())
       continue;
     SwitchboxConnect &sb = it->second;
@@ -2719,11 +2729,11 @@ llvm::Expected<Routing> Pathfinder::findPaths(const int maxIterations) {
   consulted = Relax::None;
   // initialize all Channel histories to 0
   for (auto &[_, sb] : graph) {
-    if (sb.srcCoords == sb.dstCoords)
+    if (sb.isCrossbar)
       for (auto [j, port] : llvm::enumerate(sb.dstPorts))
         sb.circuitOnlyDst[j] = cappedTiles.contains(sb.srcCoords) &&
                                port.channel >= packetFanoutCap &&
-                               isDirectional(port.bundle);
+                               getLinkedInput(sb.dstCoords, port).has_value();
     for (SwitchboxConnect::Cell &c : sb.cells) {
       c.usedCapacity = 0;
       c.overCapacity = 0;
@@ -2872,16 +2882,16 @@ Pathfinder::negotiate(const int maxIterations,
         return c.packetGroupId >= 0;
       };
       std::set<std::tuple<bool, int, bool>> full;
-      for (const auto &[ends, sb] : graph)
-        if (ends.first != ends.second && llvm::any_of(sb.cells, overused))
-          full.insert(boundaryOf(ends.first, ends.second));
+      for (const auto &[_, sb] : graph)
+        if (!sb.isCrossbar && llvm::any_of(sb.cells, overused))
+          full.insert(boundaryOf(sb.srcCoords, sb.dstCoords));
       packetsFailed =
           !checkReason.empty() || llvm::any_of(graph, [&](const auto &entry) {
-            const auto &[ends, sb] = entry;
+            const SwitchboxConnect &sb = entry.second;
             return llvm::any_of(sb.cells, packets) &&
                    (llvm::any_of(sb.cells, overused) ||
-                    (ends.first != ends.second &&
-                     full.count(boundaryOf(ends.first, ends.second))));
+                    (!sb.isCrossbar &&
+                     full.count(boundaryOf(sb.srcCoords, sb.dstCoords))));
           });
       return explainNoRouting(st);
     }
@@ -2925,14 +2935,16 @@ Pathfinder::negotiate(const int maxIterations,
         if (llvm::Error err = routePart(st, flow))
           return std::move(err);
       for (auto &[_, sb] : graph) {
-        for (SwitchboxConnect::Cell &c : sb.cells) {
-          // fix used capacity for packet flows
-          if (c.packetFlowCount > 0) {
-            c.packetFlowCount = 0;
-            c.usedCapacity++;
+        for (size_t i = 0; i < sb.srcPorts.size(); i++)
+          for (size_t j = 0; j < sb.dstPorts.size(); j++) {
+            SwitchboxConnect::Cell &c = sb.at(i, j);
+            // fix used capacity for packet flows
+            if (c.packetFlowCount > 0) {
+              c.packetFlowCount = 0;
+              c.usedCapacity++;
+            }
+            sb.bumpDemand(i, j);
           }
-          SwitchboxConnect::bumpDemand(c);
-        }
       }
     }
 
@@ -3113,7 +3125,7 @@ Pathfinder::negotiate(const int maxIterations,
       // total path length, across switchboxes
       int totalPathLength = 0;
       for (const auto &[_, sb] : graph)
-        if (sb.srcCoords != sb.dstCoords)
+        if (!sb.isCrossbar)
           for (const SwitchboxConnect::Cell &c : sb.cells)
             totalPathLength += c.usedCapacity;
       llvm::dbgs() << "\t\t---End findPaths iteration #" << iterationCount

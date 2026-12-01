@@ -339,6 +339,8 @@ buildObjectSubgraph(EdgeWithTypedOutput<ModRef> &lowered,
                        }
                        std::string wrapper =
                            getChessIntrinsicWrapperPath(arch, installDir);
+                       if (!dryRun && reportMissingChessWrapper(wrapper, arch))
+                         return mlir::failure();
                        auto cmd = ShellCommand{linkTool}
                                       .input()
                                       .arg(wrapper)
@@ -420,8 +422,10 @@ buildObjectSubgraph(EdgeWithTypedOutput<ModRef> &lowered,
                 }
                 // AIELLVMLink takes module *contents*, not paths (its `Files`
                 // parameter is a misnomer). parseIR sniffs each buffer, so a
-                // `.bc` artifact works the same as a `.ll`.
-                std::vector<std::string> modules{ir.asString()};
+                // `.bc` artifact works the same as a `.ll`. Both the downgraded
+                // core IR and a Peano `.ll` are Peano's text.
+                std::vector<std::string> modules{
+                    upgradeIRFromPeano(ir.asString())};
                 for (const std::string &link : links.get()) {
                   auto buf = llvm::MemoryBuffer::getFile(link);
                   if (!buf) {
@@ -431,7 +435,7 @@ buildObjectSubgraph(EdgeWithTypedOutput<ModRef> &lowered,
                         << link << "': " << buf.getError().message() << "\n";
                     return mlir::failure();
                   }
-                  modules.push_back((*buf)->getBuffer().str());
+                  modules.push_back(upgradeIRFromPeano((*buf)->getBuffer()));
                 }
                 std::string merged;
                 llvm::raw_string_ostream mergedOs(merged);
@@ -655,6 +659,9 @@ buildHostExeSubgraph(EdgeWithTypedOutput<std::string> &aieInc,
                 llvm::sys::path::parent_path(incs.items.front().asFile()));
             const std::string &arch = arches.items.front().get();
 
+            if (!dryRun && reportMissingHostRuntimeLibs(rt, /*aiesim=*/false))
+              return mlir::failure();
+
             // Compilation command
             ShellCommand cmd{"clang++"};
             cmd.arg("-std=c++17");
@@ -781,11 +788,10 @@ buildAiesimSubgraph(mlir::MLIRContext &context,
                 std::string incDir = std::string(
                     llvm::sys::path::parent_path(incs.items.front().asFile()));
 
-                std::string archTag = hostTarget.getValue();
-                if (auto pos = archTag.find('-'); pos != std::string::npos) {
-                  archTag = archTag.substr(0, pos);
-                }
-                std::string rtl = installDir + "/runtime_lib/" + archTag;
+                HostRuntimeLibs rt = getHostRuntimeLibs(installDir, hostTarget);
+                if (!dryRun &&
+                    reportMissingHostRuntimeLibs(rt, /*aiesim=*/true))
+                  return mlir::failure();
 
                 ShellCommand cmd{"clang++"};
                 cmd.arg("-O2")
@@ -806,18 +812,16 @@ buildAiesimSubgraph(mlir::MLIRContext &context,
                     .arg(aieArchDefine(aieTarget))
                     .arg("-I" + incDir)
                     .arg("-I" + aietoolsRoot + "/include")
-                    .arg("-I" + rtl + "/xaiengine/include")
+                    .arg("-I" + rt.xaiengineInclude)
                     .arg("-I" + aietoolsRoot + "/data/osci_systemc/include")
                     .arg("-I" + aietoolsRoot + "/include/xtlm/include")
                     .arg("-I" + aietoolsRoot +
                          "/include/common_cpp/common_cpp_v1_0/include")
-                    .arg("-I" + rtl + "/test_lib/include");
-                std::string memAlloc =
-                    rtl + "/test_lib/lib/libmemory_allocator_sim_aie.a";
-                if (llvm::sys::fs::exists(memAlloc)) {
-                  cmd.arg(memAlloc);
+                    .arg("-I" + rt.testLibInclude);
+                if (llvm::sys::fs::exists(rt.simMemoryAllocator)) {
+                  cmd.arg(rt.simMemoryAllocator);
                 }
-                cmd.arg("-L" + rtl + "/xaiengine/lib")
+                cmd.arg("-L" + rt.xaiengineLib)
                     .arg("-lxaienginecdo")
                     .arg("-L" + aietoolsRoot + "/lib/lnx64.o")
                     .arg("-L" + aietoolsRoot + "/lib/lnx64.o/Ubuntu")
@@ -1168,13 +1172,14 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
        bf16 = bf16Emulation.getValue(),
        skipVerify = skipObjectFifoVerify.getValue(), opt = optLevel.getValue(),
        queueSpace = checkQueueSpace.getValue(),
-       adaptiveOverlay = ctrlpktAdaptiveOverlay.getValue()](
+       adaptiveOverlay = ctrlpktAdaptiveOverlay.getValue(),
+       span = ctrlpktMulticastSpan.getValue()](
           mlir::MLIRContext *ctx, mlir::ModuleOp mod,
           llvm::ArrayRef<int> coverColumns) {
         return getInputWithAddressesPipeline(
             ctx, mod, dyn, pkt, ctrl, bf16, opt, ldpdi, skipVerify,
             /*assignAddresses=*/false, coverColumns, adaptiveOverlay,
-            queueSpace);
+            queueSpace, span);
       };
   auto routedCache = std::make_shared<RoutedCache>();
   using ModEdge = EdgeWithTypedOutput<ModRef>;
@@ -3098,8 +3103,9 @@ int main(int argc, char **argv) {
   mlir::registerAllExtensions(registry);
   xilinx::aievec::registerTransformDialectExtension(registry);
   registerLLVMIRTranslations(registry);
-  // -j bounds the threads that run the per-device pass pipelines as well. The
-  // pinned MLIR wheel is built without threading, so they run on one for now.
+  // -j bounds the threads that run the per-device pass pipelines as well, on an
+  // MLIR built with MLIR_ENABLE_THREADS (utils/mlir_wheels/setup.py); without
+  // it they run on one.
   llvm::DefaultThreadPool mlirThreads(llvm::hardware_concurrency(numThreads));
   mlir::MLIRContext context(registry, mlir::MLIRContext::Threading::DISABLED);
   if (numThreads != 1)

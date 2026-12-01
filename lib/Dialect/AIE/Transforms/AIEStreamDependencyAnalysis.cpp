@@ -109,19 +109,6 @@ std::optional<DmaChannelProgram> makeProgram(Operation *op, DeviceOp device) {
   return std::nullopt;
 }
 
-// Every DMA channel program: aie.dma_start and aie.dma inside the tile DMA
-// ops, and runtime-configured tasks.
-SmallVector<DmaChannelProgram> collectDmaPrograms(DeviceOp device) {
-  SmallVector<DmaChannelProgram> programs;
-  device.walk([&](Operation *op) {
-    if (isa<DMAStartOp, DMAOp, AIEX::DMAConfigureTaskOp,
-            AIEX::DMAConfigureTaskForOp>(op))
-      if (std::optional<DmaChannelProgram> p = makeProgram(op, device))
-        programs.push_back(std::move(*p));
-  });
-  return programs;
-}
-
 template <typename OpT>
 void forEachInProgram(const DmaChannelProgram &p,
                       llvm::function_ref<void(OpT)> fn) {
@@ -266,7 +253,9 @@ public:
           traceFrom({tile, p}, mux, p);
     for (auto &[tile, sb] : switchboxes)
       for (Port p : inputPorts(sb.getConnections()))
-        if (!isDirectional(p.bundle))
+        // A bundle with a wire to another switchbox carries streams both ways,
+        // so its inputs are not where streams enter the fabric.
+        if (!getLinkedInput(tile, p))
           traceFrom({tile, p}, sb, p);
     return std::move(streams);
   }
@@ -317,33 +306,12 @@ private:
           return Hop{sb->second, {WireBundle::South, out.channel}};
       return StreamEndpoint{here, out};
     }
-    if (!isDirectional(out.bundle))
-      return StreamEndpoint{here, out};
     if (out.bundle == WireBundle::South)
       if (auto mux = shimMuxes.find(here); mux != shimMuxes.end())
         return Hop{mux->second, {WireBundle::North, out.channel}};
-    TileID next = here;
-    WireBundle in = WireBundle::South;
-    switch (out.bundle) {
-    case WireBundle::North:
-      next.row++;
-      in = WireBundle::South;
-      break;
-    case WireBundle::South:
-      next.row--;
-      in = WireBundle::North;
-      break;
-    case WireBundle::East:
-      next.col++;
-      in = WireBundle::West;
-      break;
-    default:
-      next.col--;
-      in = WireBundle::East;
-      break;
-    }
-    if (auto sb = switchboxes.find(next); sb != switchboxes.end())
-      return Hop{sb->second, {in, out.channel}};
+    if (auto next = getLinkedInput(here, out))
+      if (auto sb = switchboxes.find(next->first); sb != switchboxes.end())
+        return Hop{sb->second, next->second};
     return StreamEndpoint{here, out};
   }
 
@@ -411,6 +379,17 @@ private:
 };
 
 } // namespace
+
+SmallVector<DmaChannelProgram> AIE::collectDmaPrograms(DeviceOp device) {
+  SmallVector<DmaChannelProgram> programs;
+  device.walk([&](Operation *op) {
+    if (isa<DMAStartOp, DMAOp, AIEX::DMAConfigureTaskOp,
+            AIEX::DMAConfigureTaskForOp>(op))
+      if (std::optional<DmaChannelProgram> p = makeProgram(op, device))
+        programs.push_back(std::move(*p));
+  });
+  return programs;
+}
 
 std::vector<RoutedStream> AIE::traceRoutedStreams(DeviceOp device) {
   return StreamTracer(device).trace();
