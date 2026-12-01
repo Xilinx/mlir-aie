@@ -492,10 +492,18 @@ struct AIEPlaceTilesPass
       return failure();
 
     // Locks only cores use, counted on a free core tile, need it declared:
-    // aie-objectfifo-allocate takes locks only on the device's tiles.
+    // aie-objectfifo-allocate takes locks only on the device's tiles. A pass
+    // between may drop the unused tile op, so the positions are also kept on
+    // the device, for allocation to declare them again.
     OpBuilder builder(device.getContext());
-    for (TileID at : placer->lockedPositions())
+    SmallVector<int32_t> lockHomes;
+    for (TileID at : placer->lockedPositions()) {
       TileOp::getOrCreate(builder, device, at.col, at.row, device.getLoc());
+      llvm::append_values(lockHomes, at.col, at.row);
+    }
+    if (!lockHomes.empty())
+      device->setAttr(kLockHomesAttrName,
+                      builder.getDenseI32ArrayAttr(lockHomes));
 
     // Generate objectfifo.allocate ops right after their respective objectfifo
     auto &allocs = placer->getAllocates();

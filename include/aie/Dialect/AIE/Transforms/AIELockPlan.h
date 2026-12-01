@@ -15,6 +15,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 
 #include <optional>
 #include <vector>
@@ -27,6 +28,10 @@ namespace xilinx::AIE {
 
 class LockOp;
 class ObjectFifoPoolOp;
+
+/// The device attribute aie-place-tiles keeps the free core tiles it counted
+/// core-only locks on in, as (col, row) pairs, for aie-objectfifo-allocate.
+inline constexpr llvm::StringLiteral kLockHomesAttrName = "aie.lock_homes";
 
 /// Lock placement shared by aie-objectfifo-allocate and the SA placer, on
 /// plain records.

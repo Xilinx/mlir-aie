@@ -2701,6 +2701,14 @@ struct AIEObjectFifoAllocatePass
   void runOnOperation() override {
     device = getOperation();
     builder = OpBuilder(device.getContext());
+    // The free tiles placement counted core-only locks on, which a pass since
+    // may have dropped unused.
+    if (auto homes = device->getAttrOfType<DenseI32ArrayAttr>(kLockHomesAttrName)) {
+      for (int64_t i = 0; i + 1 < homes.size(); i += 2)
+        TileOp::getOrCreate(builder, device, homes[i], homes[i + 1],
+                            device.getLoc());
+      device->removeAttr(kLockHomesAttrName);
+    }
     semaphoreLocks =
         device.getTargetModel().hasProperty(AIETargetModel::UsesSemaphoreLocks);
     // One pass instance serves every device in the module, and none of this
