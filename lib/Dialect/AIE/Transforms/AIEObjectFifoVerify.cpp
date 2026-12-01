@@ -1890,21 +1890,26 @@ struct AIEObjectFifoVerifyPass
   /// An out-of-order sender names the descriptor each object lands in, and
   /// one BD carries one such name, so the ends have to hold the same number of
   /// descriptors, each moving as many bytes: a receiver's descriptor may fill
-  /// a segment of a larger buffer (a join's), but naming several from one
-  /// sending descriptor would need the sender split, which nothing does yet.
+  /// a segment of a larger buffer (a join's, several where the source gives
+  /// several objects a round), but naming several from one sending descriptor
+  /// would need the sender split, which nothing does yet.
   LogicalResult verifyOutOfOrderPools(DeviceOp device) {
     auto lookup = [&](FlatSymbolRefAttr name) {
       return dyn_cast_or_null<ObjectFifoDmaEndpointOp>(
           SymbolTable::lookupNearestSymbolFrom(device, name.getAttr()));
     };
+    // A descriptor moves one selected segment, so the ends compare each
+    // segment's bytes: all alike, else none match.
     auto segmentBytes = [](ObjectFifoDmaEndpointOp end) -> int64_t {
       auto type = dyn_cast<MemRefType>(end.getPoolOp().getElemType());
-      if (!type)
-        return 0;
-      int64_t elements = 0;
-      for (ObjectFifoSegmentOp segment : end.getSelectedSegments())
-        elements += segment.getSize();
-      return (elements * type.getElementTypeBitWidth() + 7) / 8;
+      std::vector<ObjectFifoSegmentOp> segments = end.getSelectedSegments();
+      if (!type || segments.empty() ||
+          llvm::any_of(segments, [&](ObjectFifoSegmentOp segment) {
+            return segment.getSize() != segments.front().getSize();
+          }))
+        return -1;
+      return (segments.front().getSize() * type.getElementTypeBitWidth() + 7) /
+             8;
     };
     for (auto flow : device.getOps<RouteOp>()) {
       if (flow.getSources().size() != 1)
@@ -1920,6 +1925,7 @@ struct AIEObjectFifoVerifyPass
         if (!firstReceiver)
           firstReceiver = dst;
         if (firstReceiver.getNumDescriptors() != dst.getNumDescriptors() ||
+            segmentBytes(dst) < 0 ||
             segmentBytes(firstReceiver) != segmentBytes(dst))
           return flow.emitOpError(
               "out-of-order broadcast destinations require matching buffer "
@@ -1927,14 +1933,24 @@ struct AIEObjectFifoVerifyPass
         if (!src || !src.getOutOfOrder() || !src.getPoolOp())
           continue;
         if (src.getNumDescriptors() != dst.getNumDescriptors() ||
-            segmentBytes(src) != segmentBytes(dst))
-          return src.emitOpError("sends out of order from ")
-                 << src.getNumDescriptors() << " buffers of "
-                 << segmentBytes(src) << " bytes into "
-                 << dst.getNumDescriptors() << " of " << segmentBytes(dst)
-                 << "; an out-of-order fifo needs as many descriptors at "
-                    "both ends, each moving as many bytes, because one "
-                    "descriptor names one whole receiving descriptor";
+            segmentBytes(dst) < 0 || segmentBytes(src) != segmentBytes(dst)) {
+          InFlightDiagnostic diag =
+              src.emitOpError("sends out of order from ")
+              << src.getNumDescriptors() << " buffers of " << segmentBytes(src)
+              << " bytes into " << dst.getNumDescriptors() << " of "
+              << segmentBytes(dst)
+              << "; an out-of-order fifo needs as many descriptors at both "
+                 "ends, each moving as many bytes, because one descriptor "
+                 "names one whole receiving descriptor";
+          if (size_t pieces = dst.getSelectedSegments().size(); pieces > 1)
+            diag << ". Its join takes " << pieces
+                 << " of its objects a round, one receiving descriptor each, "
+                    "into "
+                 << dst.getPoolOp().getDepth()
+                 << " buffers, so the sender needs a depth of "
+                 << dst.getNumDescriptors();
+          return diag;
+        }
       }
     }
     return success();

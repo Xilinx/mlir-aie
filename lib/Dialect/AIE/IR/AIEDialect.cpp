@@ -3233,12 +3233,18 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
     std::vector<ObjectFifoCreateOp> side =
         drains ? link.getOutputObjectFifos() : link.getInputObjectFifos();
     size_t index = llvm::find(side, *this) - side.begin();
+    // A join input giving several objects a round takes a descriptor each.
+    int64_t pieces = drains ? 1 : link.getJoinPieces(*this);
     perObject = index < poolSegments.size()
-                    ? chain(poolSegments[index].second, element)
+                    ? pieces * chain(poolSegments[index].second / pieces,
+                                     element)
                     : 1;
   } else {
-    for (auto [offset, size] : poolSegments)
-      perObject += chain(size, element);
+    std::vector<ObjectFifoCreateOp> ins = link.getInputObjectFifos();
+    for (auto [index, segment] : llvm::enumerate(poolSegments)) {
+      int64_t pieces = link.isJoin() ? link.getJoinPieces(ins[index]) : 1;
+      perObject += pieces * chain(segment.second / pieces, element);
+    }
   }
   int64_t descriptors = depth * perObject;
   int64_t contiguousObjects = 0;
@@ -4199,6 +4205,39 @@ SmallVector<std::pair<int64_t, int64_t>> ObjectFifoLinkOp::getPoolSegments() {
     segments.emplace_back(offset, size);
   }
   return segments;
+}
+
+int64_t ObjectFifoLinkOp::getJoinPieces(ObjectFifoCreateOp in) {
+  // The joined object's drain takes the pieces too, so it may not walk,
+  // pad or replay them.
+  if (!isJoin() || !in.getOutOfOrder() || in.getConsumerElemType() ||
+      in.getRepeatCount() || !in.getDimensionsToStream().empty() ||
+      llvm::any_of(in.getDimensionsFromStreamPerConsumer(),
+                   [](BDDimLayoutArrayAttr dims) {
+                     return dims && !dims.empty();
+                   }) ||
+      getRepeatCount() ||
+      llvm::any_of(getOutputObjectFifos(),
+                   [](ObjectFifoCreateOp out) {
+                     return out.getRepeatCount() ||
+                            !out.getDimensionsToStream().empty() ||
+                            out.getPadDimensions();
+                   }) ||
+      !getTargetModel(*this).hasProperty(AIETargetModel::UsesSemaphoreLocks))
+    return 1;
+  std::vector<ObjectFifoCreateOp> inputs = getInputObjectFifos();
+  size_t index = llvm::find(inputs, in) - inputs.begin();
+  SmallVector<std::pair<int64_t, int64_t>> segments = getPoolSegments();
+  if (index >= segments.size())
+    return 1;
+  MemRefType object = cast<AIEObjectFifoType>(in.getElemType()).getElementType();
+  if (object.getElementType() != getLinkedElemType(getPoolOwner())
+                                     .getElementType()
+                                     .getElementType())
+    return 1;
+  int64_t elements = object.getNumElements();
+  int64_t size = segments[index].second;
+  return elements > 0 && size % elements == 0 ? size / elements : 1;
 }
 
 std::vector<ObjectFifoCreateOp> ObjectFifoLinkOp::getInputObjectFifos() {

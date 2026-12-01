@@ -29,7 +29,8 @@ LockPlan::lockOwners(const AIETargetModel &target, ObjectFifoPoolOp pool) {
     return owners;
   }
   for (auto segment : pool.getSegmentOps())
-    if (!(segment.getProduceLock() && segment.getConsumeLock()))
+    if (!(segment.getProduceLock() && segment.getConsumeLock()) &&
+        !segment.getLocksOf())
       owners.push_back(segment);
   return owners;
 }

@@ -47,7 +47,8 @@ struct AIEObjectFifoSplitPass
           builder.getI32IntegerAttr(extent.first),
           builder.getI32IntegerAttr(extent.second),
           /*produceLock=*/FlatSymbolRefAttr(),
-          /*consumeLock=*/FlatSymbolRefAttr());
+          /*consumeLock=*/FlatSymbolRefAttr(), /*manualFill=*/UnitAttr(),
+          /*manualDrain=*/UnitAttr(), /*locksOf=*/FlatSymbolRefAttr());
     }
   }
 
@@ -541,6 +542,28 @@ LogicalResult AIEObjectFifoSplitPass::createLinkPools() {
     builder.setInsertionPoint(owner);
 
     SmallVector<std::pair<int64_t, int64_t>> extents = linkOp.getPoolSegments();
+    // An out-of-order join source whose slot holds several of its objects
+    // fills them one receiving descriptor each, since a sender's descriptor
+    // fills one whole receiving descriptor: its slot becomes that many
+    // object-sized segments, counting on the first's lock pair.
+    SmallVector<SmallVector<int32_t>> inputSegments;
+    SmallVector<std::pair<int32_t, int32_t>> sharedLocks;
+    if (isJoin) {
+      SmallVector<std::pair<int64_t, int64_t>> split;
+      for (auto [index, in] : llvm::enumerate(ins)) {
+        auto [offset, size] = extents[index];
+        int64_t pieces = linkOp.getJoinPieces(in);
+        SmallVector<int32_t> &mine = inputSegments.emplace_back();
+        for (int64_t piece = 0; piece < pieces; ++piece) {
+          if (piece)
+            sharedLocks.push_back(
+                {static_cast<int32_t>(split.size()), mine.front()});
+          mine.push_back(static_cast<int32_t>(split.size()));
+          split.emplace_back(offset + piece * (size / pieces), size / pieces);
+        }
+      }
+      extents = std::move(split);
+    }
     // Filled in place, the pool also holds the owner's other consumers' whole
     // objects, ahead of the distribute's pieces: one segment the broadcast to
     // those off it drains, and one for each draining in place.
@@ -615,10 +638,13 @@ LogicalResult AIEObjectFifoSplitPass::createLinkPools() {
     for (int32_t index = 0; index < (int32_t)extents.size(); ++index) {
       allSegments.push_back(index);
     }
+    std::vector<ObjectFifoSegmentOp> segmentOps = pool.getSegmentOps();
+    for (auto [segment, leader] : sharedLocks)
+      segmentOps[segment].setLocksOfAttr(
+          FlatSymbolRefAttr::get(segmentOps[leader].getSymNameAttr()));
     for (auto [index, in] : llvm::enumerate(ins)) {
-      linkedConsumerEnd[{in, *sharedTile}].push_back(PoolRef{
-          pool, isJoin ? SmallVector<int32_t>{static_cast<int32_t>(index)}
-                       : allSegments});
+      linkedConsumerEnd[{in, *sharedTile}].push_back(
+          PoolRef{pool, isJoin ? inputSegments[index] : allSegments});
     }
     for (auto [index, out] : llvm::enumerate(outs)) {
       int32_t segment = readers + static_cast<int32_t>(index);

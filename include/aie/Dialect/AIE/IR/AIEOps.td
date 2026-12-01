@@ -3220,6 +3220,12 @@ def AIE_ObjectFifoLinkOp : AIE_Op<"objectfifo.link", [HasParent<"DeviceOp">]> {
     // participant on a join's or distribute's many side, else the whole
     // object.
     llvm::SmallVector<std::pair<int64_t, int64_t>> getPoolSegments();
+    // How many of join input `in`'s objects its pool segment takes a round,
+    // one receiving descriptor each: more than one only for an out-of-order
+    // input of rank-1 objects with no walk or repeat, whose segment holds a
+    // whole number of them, joined into an object drained with no walk,
+    // padding or repeat, on a target with semaphore locks.
+    int64_t getJoinPieces(ObjectFifoCreateOp in);
     std::optional<int> getRepeatCount();
     std::vector<int> getJoinTransferLengths();
     std::vector<int> getDistributeTransferLengths();
@@ -3255,6 +3261,11 @@ def AIE_ObjectFifoSegmentOp
 
     `produceLock` and `consumeLock` are filled in by
     `--aie-objectfifo-allocate`, which leaves alone whatever is already named.
+    A segment naming another in `locksOf` counts on that segment's pair, a
+    counting semaphore: each of them takes one count of it per object, so a
+    reader of all of them acquires as many. `--aie-objectfifo-split` makes
+    such runs for a join source that gives several of its objects a round
+    (one segment each), so the join tile holds one pair per source.
 
     `manualFill` and `manualDrain` hand one end of the segment to a DMA
     program the author writes, such as an `aie.mem` whose buffer descriptors
@@ -3274,7 +3285,7 @@ def AIE_ObjectFifoSegmentOp
   let arguments = (ins SymbolNameAttr:$sym_name, AIEI32Attr:$offset,
       AIEI32Attr:$size, OptionalAttr<FlatSymbolRefAttr>:$produceLock,
       OptionalAttr<FlatSymbolRefAttr>:$consumeLock, UnitAttr:$manualFill,
-      UnitAttr:$manualDrain);
+      UnitAttr:$manualDrain, OptionalAttr<FlatSymbolRefAttr>:$locksOf);
 
   let assemblyFormat = [{
     $sym_name attr-dict

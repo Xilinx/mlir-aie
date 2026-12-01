@@ -673,20 +673,33 @@ struct AIEObjectFifoAllocatePass
       return;
     }
 
+    // A segment counting on another's pair adds its objects to that pair.
+    DenseMap<StringAttr, int> sharing;
+    for (auto segment : pool.getSegmentOps())
+      if (FlatSymbolRefAttr leader = segment.getLocksOfAttr())
+        ++sharing[leader.getAttr()];
     for (auto [index, segment] : llvm::enumerate(pool.getSegmentOps())) {
-      if (segment.getProduceLock() && segment.getConsumeLock()) {
+      if ((segment.getProduceLock() && segment.getConsumeLock()) ||
+          segment.getLocksOf()) {
         continue;
       }
+      int share = 1 + sharing.lookup(segment.getSymNameAttr());
       std::string produce = (base + "__prodlock" + std::to_string(index)).str();
       std::string consume = (base + "__conslock" + std::to_string(index)).str();
       Value tile = lockPlacement(pool, segment);
-      createLock(pool, tile, produce, (depth - filled) * repeat);
-      createLock(pool, tile, consume, filled * repeat);
+      createLock(pool, tile, produce, (depth - filled) * repeat * share);
+      createLock(pool, tile, consume, filled * repeat * share);
       segment.setProduceLockAttr(
           FlatSymbolRefAttr::get(builder.getContext(), produce));
       segment.setConsumeLockAttr(
           FlatSymbolRefAttr::get(builder.getContext(), consume));
     }
+    for (auto segment : pool.getSegmentOps())
+      if (FlatSymbolRefAttr leader = segment.getLocksOfAttr()) {
+        auto led = pool.lookupSymbol<ObjectFifoSegmentOp>(leader.getAttr());
+        segment.setProduceLockAttr(led.getProduceLockAttr());
+        segment.setConsumeLockAttr(led.getConsumeLockAttr());
+      }
   }
 
   bool canAccessLocks(Operation *endpoint, Value tile) {
@@ -726,6 +739,9 @@ struct AIEObjectFifoAllocatePass
       return tiles;
     }
     for (auto segment : endpoint.getSelectedSegments()) {
+      if (FlatSymbolRefAttr leader = segment.getLocksOfAttr())
+        segment = cast<ObjectFifoSegmentOp>(
+            SymbolTable::lookupSymbolIn(pool, leader.getAttr()));
       if (poolLocks->needsLocks(pool) &&
           !(segment.getProduceLock() && segment.getConsumeLock())) {
         tiles.push_back(lockPlacement(pool, segment));

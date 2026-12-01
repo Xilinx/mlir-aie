@@ -48,6 +48,9 @@ struct Descriptor {
   /// the last gives it back.
   bool acquires = true;
   bool releases = true;
+  /// Its place among the endpoint's descriptors, where an out-of-order
+  /// receiver names each one apart (several segments an object).
+  int64_t ordinal = -1;
 };
 
 Block *findEndOpBlock(Region &region) {
@@ -185,6 +188,7 @@ struct AIEObjectFifoLowerDMAsPass
               static_cast<int64_t>(index)};
           descriptor.acquires = k == 0;
           descriptor.releases = k + 1 == pieces.size();
+          descriptor.ordinal = static_cast<int64_t>(descriptors.size());
           descriptors.push_back(descriptor);
         }
       }
@@ -268,6 +272,8 @@ struct AIEObjectFifoLowerDMAsPass
                "the allocator names every descriptor of an out-of-order pool");
         int64_t slot = transmittedObject >= 0 && drains
                            ? transmittedObject % tags->size()
+                       : !drains && descriptor.ordinal >= 0
+                           ? descriptor.ordinal
                            : descriptor.object;
         int32_t tag = (*tags)[slot];
         if (endpoint.getRouteDirection() == DMAChannelDir::MM2S)

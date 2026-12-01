@@ -146,7 +146,11 @@ struct AIEObjectFifoInsertCoreQueuePushesPass
           if (receiverTile.getCol() != coreTile.getCol() ||
               receiverTile.getRow() != coreTile.getRow())
             continue;
-          packetsOfChannel[*channel] += release.relNumber();
+          // A receiver filling several segments of an object takes a packet
+          // for each.
+          packetsOfChannel[*channel] +=
+              release.relNumber() *
+              static_cast<int32_t>(receiver.getSelectedSegments().size());
         }
         if (packetsOfChannel.empty())
           return WalkResult::advance();
