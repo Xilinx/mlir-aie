@@ -218,12 +218,11 @@ public:
             shimTile->getAttrOfType<AIE::PacketInfoAttr>("controller_id");
         uint32_t data = controller_id_attr.assignedId() << 8;
         uint32_t mask = 0x00001F00;
-        NpuMaskWrite32Op::create(
-            rewriter, op->getLoc(),
-            createConstantI32(rewriter, op->getLoc(), ctrl_offset),
-            createConstantI32(rewriter, op->getLoc(), data),
-            createConstantI32(rewriter, op->getLoc(), mask), nullptr, nullptr,
-            nullptr);
+        Value addrVal = createConstantI32(rewriter, op->getLoc(), ctrl_offset);
+        Value dataVal = createConstantI32(rewriter, op->getLoc(), data);
+        Value maskVal = createConstantI32(rewriter, op->getLoc(), mask);
+        NpuMaskWrite32Op::create(rewriter, op->getLoc(), addrVal, dataVal,
+                                 maskVal, nullptr, nullptr, nullptr);
       }
     }
 
@@ -627,13 +626,13 @@ public:
 
     // push the patched bd onto the dma task queue. bd_id and repeat_count are
     // SSA operands; materialize them as constants here (the static path).
+    Value repeatVal = createConstantI32(
+        rewriter, op->getLoc(), static_cast<uint32_t>(repeat_count.getInt()));
+    Value bdIdOperand = createConstantI32(
+        rewriter, op->getLoc(), static_cast<uint32_t>(bd_id.getInt()));
     NpuPushQueueOp::create(
         rewriter, op->getLoc(), column, row, infoOp.getChannelDirAttr(),
-        infoOp.getChannelIndexAttr(), issue_token,
-        createConstantI32(rewriter, op->getLoc(),
-                          static_cast<uint32_t>(repeat_count.getInt())),
-        createConstantI32(rewriter, op->getLoc(),
-                          static_cast<uint32_t>(bd_id.getInt())),
+        infoOp.getChannelIndexAttr(), issue_token, repeatVal, bdIdOperand,
         /*repeat_state_table_idx=*/nullptr);
 
     rewriter.eraseOp(op);
@@ -829,15 +828,16 @@ public:
     // Create with `column_num == 1` and `row_num == 1` to check for a single
     // column and row.
     Location loc = op->getLoc();
-    (void)rewriter.replaceOpWithNewOp<NpuSyncOp>(
-        op, createConstantI32(rewriter, loc, shimTile.getCol()),
-        createConstantI32(rewriter, loc, shimTile.getRow()),
-        createConstantI32(
-            rewriter, loc,
-            static_cast<uint32_t>(shimDmaAllocOp.getChannelDir())),
-        createConstantI32(rewriter, loc, shimDmaAllocOp.getChannelIndex()),
-        createConstantI32(rewriter, loc, 1),
-        createConstantI32(rewriter, loc, 1));
+    Value colVal = createConstantI32(rewriter, loc, shimTile.getCol());
+    Value rowVal = createConstantI32(rewriter, loc, shimTile.getRow());
+    Value dirVal = createConstantI32(
+        rewriter, loc, static_cast<uint32_t>(shimDmaAllocOp.getChannelDir()));
+    Value chanVal =
+        createConstantI32(rewriter, loc, shimDmaAllocOp.getChannelIndex());
+    Value colNumVal = createConstantI32(rewriter, loc, 1);
+    Value rowNumVal = createConstantI32(rewriter, loc, 1);
+    (void)rewriter.replaceOpWithNewOp<NpuSyncOp>(op, colVal, rowVal, dirVal,
+                                                 chanVal, colNumVal, rowNumVal);
 
     return success();
   }

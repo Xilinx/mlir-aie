@@ -867,14 +867,13 @@ struct AIEInsertTraceFlowsPass
         return info.traceOp.emitError("Broadcast event does not fit in "
                                       "Timer_Control's Reset_Event field");
 
+      Value timerAddrCst = AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
+                                                   timerReg->offset);
+      Value timerValueCst = AIEX::createConstantI32(
+          builder, runtimeSeq.getLoc(), *timerCtrlValue);
       xilinx::AIEX::NpuWrite32Op::create(
-          builder, runtimeSeq.getLoc(),
-          AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                  timerReg->offset),
-          AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                  *timerCtrlValue),
-          nullptr, builder.getI32IntegerAttr(col),
-          builder.getI32IntegerAttr(row));
+          builder, runtimeSeq.getLoc(), timerAddrCst, timerValueCst, nullptr,
+          builder.getI32IntegerAttr(col), builder.getI32IntegerAttr(row));
     }
 
     // 4c-4f. Insert per-shim configurations
@@ -968,12 +967,15 @@ struct AIEInsertTraceFlowsPass
         if (!ctrlIdMask)
           return shimInfo.shimTile.emitError(
               "Controller_ID field does not fit in 32-bit register");
+        Value ctrlAddrCst =
+            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *ctrlAddr);
+        Value ctrlValueCst =
+            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *ctrlIdValue);
+        Value ctrlMaskCst =
+            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *ctrlIdMask);
         xilinx::AIEX::NpuMaskWrite32Op::create(
-            builder, runtimeSeq.getLoc(),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *ctrlAddr),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *ctrlIdValue),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *ctrlIdMask),
-            nullptr, builder.getI32IntegerAttr(shimCol),
+            builder, runtimeSeq.getLoc(), ctrlAddrCst, ctrlValueCst,
+            ctrlMaskCst, nullptr, builder.getI32IntegerAttr(shimCol),
             builder.getI32IntegerAttr(0));
 
         // Push BD to task queue
@@ -1007,13 +1009,13 @@ struct AIEInsertTraceFlowsPass
               "BD ID does not fit in the Start_BD_ID field of " +
               llvm::Twine(taskQueueRegName));
         uint32_t queueValue = *tokenValue | *bdIdValue;
+        Value queueAddrCst = AIEX::createConstantI32(
+            builder, runtimeSeq.getLoc(), queueReg->offset);
+        Value queueValueCst =
+            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), queueValue);
         xilinx::AIEX::NpuWrite32Op::create(
-            builder, runtimeSeq.getLoc(),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                    queueReg->offset),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), queueValue),
-            nullptr, builder.getI32IntegerAttr(shimCol),
-            builder.getI32IntegerAttr(0));
+            builder, runtimeSeq.getLoc(), queueAddrCst, queueValueCst, nullptr,
+            builder.getI32IntegerAttr(shimCol), builder.getI32IntegerAttr(0));
       }
 
       // 4f. Shim timer and broadcast control (only if start broadcast is used)
@@ -1041,12 +1043,12 @@ struct AIEInsertTraceFlowsPass
           return shimInfo.shimTile.emitError(
               "USER_EVENT_1 does not fit in shim "
               "Timer_Control's Reset_Event field");
+        Value shimTimerAddrCst = AIEX::createConstantI32(
+            builder, runtimeSeq.getLoc(), shimTimerReg->offset);
+        Value shimTimerValueCst = AIEX::createConstantI32(
+            builder, runtimeSeq.getLoc(), *shimTimerCtrlValue);
         xilinx::AIEX::NpuWrite32Op::create(
-            builder, runtimeSeq.getLoc(),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                    shimTimerReg->offset),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                    *shimTimerCtrlValue),
+            builder, runtimeSeq.getLoc(), shimTimerAddrCst, shimTimerValueCst,
             nullptr, builder.getI32IntegerAttr(shimCol),
             builder.getI32IntegerAttr(0));
 
@@ -1058,11 +1060,12 @@ struct AIEInsertTraceFlowsPass
         if (!broadcastReg)
           return shimInfo.shimTile.emitError(llvm::Twine("Failed to lookup ") +
                                              broadcastRegName);
+        Value broadcastAddrCst = AIEX::createConstantI32(
+            builder, runtimeSeq.getLoc(), broadcastReg->offset);
+        Value broadcastValueCst =
+            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent1);
         xilinx::AIEX::NpuWrite32Op::create(
-            builder, runtimeSeq.getLoc(),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                    broadcastReg->offset),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent1),
+            builder, runtimeSeq.getLoc(), broadcastAddrCst, broadcastValueCst,
             nullptr, builder.getI32IntegerAttr(shimCol),
             builder.getI32IntegerAttr(0));
 
@@ -1072,11 +1075,12 @@ struct AIEInsertTraceFlowsPass
         if (!eventGenReg)
           return shimInfo.shimTile.emitError(
               "Failed to lookup Event_Generate register");
+        Value eventGenAddrCst = AIEX::createConstantI32(
+            builder, runtimeSeq.getLoc(), eventGenReg->offset);
+        Value eventGenValueCst =
+            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent1);
         xilinx::AIEX::NpuWrite32Op::create(
-            builder, runtimeSeq.getLoc(),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                    eventGenReg->offset),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent1),
+            builder, runtimeSeq.getLoc(), eventGenAddrCst, eventGenValueCst,
             nullptr, builder.getI32IntegerAttr(shimCol),
             builder.getI32IntegerAttr(0));
       }
@@ -1107,12 +1111,13 @@ struct AIEInsertTraceFlowsPass
       if (!broadcastReg)
         return shimInfo.shimTile.emitError(llvm::Twine("Failed to lookup ") +
                                            broadcastRegName);
+      Value startBroadcastAddrCst = AIEX::createConstantI32(
+          builder, runtimeSeq.getLoc(), broadcastReg->offset);
+      Value startBroadcastValueCst =
+          AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent0);
       xilinx::AIEX::NpuWrite32Op::create(
-          builder, runtimeSeq.getLoc(),
-          AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                  broadcastReg->offset),
-          AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent0),
-          nullptr, builder.getI32IntegerAttr(shimCol),
+          builder, runtimeSeq.getLoc(), startBroadcastAddrCst,
+          startBroadcastValueCst, nullptr, builder.getI32IntegerAttr(shimCol),
           builder.getI32IntegerAttr(0));
 
       const RegisterInfo *stopEventGenReg =
@@ -1120,12 +1125,13 @@ struct AIEInsertTraceFlowsPass
       if (!stopEventGenReg)
         return shimInfo.shimTile.emitError(
             "Failed to lookup Event_Generate register");
+      Value stopEventGenAddrCst = AIEX::createConstantI32(
+          builder, runtimeSeq.getLoc(), stopEventGenReg->offset);
+      Value stopEventGenValueCst =
+          AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent0);
       xilinx::AIEX::NpuWrite32Op::create(
-          builder, runtimeSeq.getLoc(),
-          AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                  stopEventGenReg->offset),
-          AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent0),
-          nullptr, builder.getI32IntegerAttr(shimCol),
+          builder, runtimeSeq.getLoc(), stopEventGenAddrCst,
+          stopEventGenValueCst, nullptr, builder.getI32IntegerAttr(shimCol),
           builder.getI32IntegerAttr(0));
     }
 

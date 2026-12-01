@@ -51,68 +51,68 @@
 // Packed values match aie-codegen's (XAIE_DEV_GEN_AIE4).
 // PIPE-LABEL: aie.runtime_sequence
 // Combo_Event_Inputs_A_D (0xa0400)
-// PIPE: %[[V0:.*]] = arith.constant 17982 : i32
-// PIPE-NEXT: %[[A0:.*]] = arith.constant 656384 : i32
+// PIPE: %[[A0:.*]] = arith.constant 656384 : i32
+// PIPE-NEXT: %[[V0:.*]] = arith.constant 17982 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A0]], %[[V0]]) {column = 0 : i32, row = 2 : i32}
 // Combo_Event_Control_0_2 (0xa0408)
-// PIPE: %[[V1:.*]] = arith.constant 0 : i32
-// PIPE-NEXT: %[[A1:.*]] = arith.constant 656392 : i32
+// PIPE: %[[A1:.*]] = arith.constant 656392 : i32
+// PIPE-NEXT: %[[V1:.*]] = arith.constant 0 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A1]], %[[V1]]) {column = 0 : i32, row = 2 : i32}
 // Edge_Detection_Event_Control_0_1 (0xa0410)
-// PIPE: %[[V2:.*]] = arith.constant 565 : i32
-// PIPE-NEXT: %[[A2:.*]] = arith.constant 656400 : i32
+// PIPE: %[[A2:.*]] = arith.constant 656400 : i32
+// PIPE-NEXT: %[[V2:.*]] = arith.constant 565 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A2]], %[[V2]]) {column = 0 : i32, row = 2 : i32}
 // Trace0_Control0 (0xa00d0)
-// PIPE: %[[V3:.*]] = arith.constant -555941888 : i32
-// PIPE-NEXT: %[[A3:.*]] = arith.constant 655568 : i32
+// PIPE: %[[A3:.*]] = arith.constant 655568 : i32
+// PIPE-NEXT: %[[V3:.*]] = arith.constant -555941888 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A3]], %[[V3]]) {column = 0 : i32, row = 2 : i32}
 // Trace0_Control1 (0xa00d4)
-// PIPE: %[[V4:.*]] = arith.constant 1 : i32
-// PIPE-NEXT: %[[A4:.*]] = arith.constant 655572 : i32
+// PIPE: %[[A4:.*]] = arith.constant 655572 : i32
+// PIPE-NEXT: %[[V4:.*]] = arith.constant 1 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A4]], %[[V4]]) {column = 0 : i32, row = 2 : i32}
 // Trace0_Event0 (0xa00e0)
-// PIPE: %[[V5:.*]] = arith.constant 3491390 : i32
-// PIPE-NEXT: %[[A5:.*]] = arith.constant 655584 : i32
+// PIPE: %[[A5:.*]] = arith.constant 655584 : i32
+// PIPE-NEXT: %[[V5:.*]] = arith.constant 3491390 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A5]], %[[V5]]) {column = 0 : i32, row = 2 : i32}
 // Trace0_Event1 (0xa00e4)
-// PIPE: %[[V6:.*]] = arith.constant 17 : i32
-// PIPE-NEXT: %[[A6:.*]] = arith.constant 655588 : i32
+// PIPE: %[[A6:.*]] = arith.constant 655588 : i32
+// PIPE-NEXT: %[[V6:.*]] = arith.constant 17 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A6]], %[[V6]]) {column = 0 : i32, row = 2 : i32}
 // Trace1_Control1 (0xa00f4)
-// PIPE: %[[V7:.*]] = arith.constant 4098 : i32
-// PIPE-NEXT: %[[A7:.*]] = arith.constant 655604 : i32
+// PIPE: %[[A7:.*]] = arith.constant 655604 : i32
+// PIPE-NEXT: %[[V7:.*]] = arith.constant 4098 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A7]], %[[V7]]) {column = 0 : i32, row = 2 : i32}
 // Trace1_Control0 (0xa00f0)
-// PIPE: %[[V8:.*]] = arith.constant -555941888 : i32
-// PIPE-NEXT: %[[A8:.*]] = arith.constant 655600 : i32
+// PIPE: %[[A8:.*]] = arith.constant 655600 : i32
+// PIPE-NEXT: %[[V8:.*]] = arith.constant -555941888 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A8]], %[[V8]]) {column = 0 : i32, row = 2 : i32}
 // Trace1_Event0 (0xa0100)
-// PIPE: %[[V9:.*]] = arith.constant 155 : i32
-// PIPE-NEXT: %[[A9:.*]] = arith.constant 655616 : i32
+// PIPE: %[[A9:.*]] = arith.constant 655616 : i32
+// PIPE-NEXT: %[[V9:.*]] = arith.constant 155 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A9]], %[[V9]]) {column = 0 : i32, row = 2 : i32}
 // memtile Trace_A_Control1 (0x114)
-// PIPE: %[[V10:.*]] = arith.constant 12291 : i32
-// PIPE-NEXT: %[[A10:.*]] = arith.constant 276 : i32
+// PIPE: %[[A10:.*]] = arith.constant 276 : i32
+// PIPE-NEXT: %[[V10:.*]] = arith.constant 12291 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A10]], %[[V10]]) {column = 0 : i32, row = 1 : i32}
 // memtile Trace_A_Control0 (0x110)
-// PIPE: %[[V11:.*]] = arith.constant -1246494720 : i32
-// PIPE-NEXT: %[[A11:.*]] = arith.constant 272 : i32
+// PIPE: %[[A11:.*]] = arith.constant 272 : i32
+// PIPE-NEXT: %[[V11:.*]] = arith.constant -1246494720 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A11]], %[[V11]]) {column = 0 : i32, row = 1 : i32}
 // memtile Trace_A_Event0 (0x120)
-// PIPE: %[[V12:.*]] = arith.constant 106 : i32
-// PIPE-NEXT: %[[A12:.*]] = arith.constant 288 : i32
+// PIPE: %[[A12:.*]] = arith.constant 288 : i32
+// PIPE-NEXT: %[[V12:.*]] = arith.constant 106 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A12]], %[[V12]]) {column = 0 : i32, row = 1 : i32}
 // shim Trace_A_Control1 (0x4124)
-// PIPE: %[[V13:.*]] = arith.constant 8196 : i32
-// PIPE-NEXT: %[[A13:.*]] = arith.constant 16676 : i32
+// PIPE: %[[A13:.*]] = arith.constant 16676 : i32
+// PIPE-NEXT: %[[V13:.*]] = arith.constant 8196 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A13]], %[[V13]]) {column = 0 : i32, row = 0 : i32}
 // shim Trace_A_Control0 (0x4120)
-// PIPE: %[[V14:.*]] = arith.constant -320143360 : i32
-// PIPE-NEXT: %[[A14:.*]] = arith.constant 16672 : i32
+// PIPE: %[[A14:.*]] = arith.constant 16672 : i32
+// PIPE-NEXT: %[[V14:.*]] = arith.constant -320143360 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A14]], %[[V14]]) {column = 0 : i32, row = 0 : i32}
 // shim Trace_A_Event0 (0x4130)
-// PIPE: %[[V15:.*]] = arith.constant 248 : i32
-// PIPE-NEXT: %[[A15:.*]] = arith.constant 16688 : i32
+// PIPE: %[[A15:.*]] = arith.constant 16688 : i32
+// PIPE-NEXT: %[[V15:.*]] = arith.constant 248 : i32
 // PIPE-NEXT: aiex.npu.write32(%[[A15]], %[[V15]]) {column = 0 : i32, row = 0 : i32}
 
 aie.device(npu3) {

@@ -165,13 +165,15 @@ struct DMAAwaitTaskOpPattern : OpRewritePattern<DMAAwaitTaskOp> {
     if (!tile)
       return emitUnplacedTileError(op, task_op);
     Location loc = op.getLoc();
-    rewriter.replaceOpWithNewOp<NpuSyncOp>(
-        op, createConstantI32(rewriter, loc, tile.getCol()),
-        createConstantI32(rewriter, loc, tile.getRow()),
-        createConstantI32(rewriter, loc, (uint32_t)task_op.getDirection()),
-        createConstantI32(rewriter, loc, task_op.getChannel()),
-        createConstantI32(rewriter, loc, 1),
-        createConstantI32(rewriter, loc, 1));
+    Value colVal = createConstantI32(rewriter, loc, tile.getCol());
+    Value rowVal = createConstantI32(rewriter, loc, tile.getRow());
+    Value dirVal =
+        createConstantI32(rewriter, loc, (uint32_t)task_op.getDirection());
+    Value chanVal = createConstantI32(rewriter, loc, task_op.getChannel());
+    Value colNumVal = createConstantI32(rewriter, loc, 1);
+    Value rowNumVal = createConstantI32(rewriter, loc, 1);
+    rewriter.replaceOpWithNewOp<NpuSyncOp>(op, colVal, rowVal, dirVal, chanVal,
+                                           colNumVal, rowNumVal);
     return success();
   }
 };

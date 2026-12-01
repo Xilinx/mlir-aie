@@ -357,10 +357,10 @@ Value getBdRegisterBase(OpBuilder &builder, Location loc,
                       addrForFirst;
   uint64_t addrForId0 = addrForFirst - first * bdStride;
   Value bdIdVal = getAsValue(builder, loc, bdId, i32ty);
-  return arith::AddIOp::create(
-      builder, loc, createConstantI32(builder, loc, addrForId0),
-      arith::MulIOp::create(builder, loc, bdIdVal,
-                            createConstantI32(builder, loc, bdStride)));
+  Value baseVal = createConstantI32(builder, loc, addrForId0);
+  Value offsetVal = arith::MulIOp::create(
+      builder, loc, bdIdVal, createConstantI32(builder, loc, bdStride));
+  return arith::AddIOp::create(builder, loc, baseVal, offsetVal);
 }
 
 LogicalResult verifyRuntimeBdTarget(Operation *op,
@@ -429,7 +429,6 @@ LogicalResult emitChannelPacketType(OpBuilder &builder, Operation *op,
   Location loc = op->getLoc();
   uint32_t ctrlAddr = targetModel.getLocalDmaControlAddress(
       tileCol, tileRow, channel, AIE::DMAChannelDir::MM2S);
-  // Created in order: argument evaluation order is unspecified.
   Value addrVal = createConstantI32(builder, loc, ctrlAddr);
   Value dataVal = createConstantI32(builder, loc, *value);
   Value maskVal = createConstantI32(builder, loc, *mask);

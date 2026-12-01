@@ -20,8 +20,8 @@
 // CHECK: %[[CTRL:.*]] = arith.constant 99656 : i32
 // CHECK: aiex.npu.maskwrite32(%[[CTRL]],
 // Task queue: DMA_Trace_S2MM_Task_Queue = 0x1854c; token issue | BD3.
-// CHECK: %[[VALUE:.*]] = arith.constant -2147483645 : i32
 // CHECK: %[[QUEUE:.*]] = arith.constant 99660 : i32
+// CHECK-NEXT: %[[VALUE:.*]] = arith.constant -2147483645 : i32
 // CHECK: aiex.npu.write32(%[[QUEUE]], %[[VALUE]])
 // CHECK-NOT: aiex.npu.writebd
 // CHECK: aie.packet_dest<%{{.*}}, DMATrace : 0>
@@ -32,14 +32,14 @@
 // BD0-SAME: channel = 0 : i32,
 // BD0-SAME: direction = 3 : i32,
 // BD0: aiex.npu.address_patch({{.*}}) buffer %{{.*}} {addr = 99460 : ui32}
-// BD0: %[[V0:.*]] = arith.constant -2147483648 : i32
-// BD0-NEXT: %[[Q0:.*]] = arith.constant 99660 : i32
+// BD0: %[[Q0:.*]] = arith.constant 99660 : i32
+// BD0-NEXT: %[[V0:.*]] = arith.constant -2147483648 : i32
 // BD0-NEXT: aiex.npu.write32(%[[Q0]], %[[V0]])
 // BD2: aiex.npu.writebd {bd_id = 2 : i32,
 // BD2-SAME: direction = 3 : i32,
 // BD2: aiex.npu.address_patch({{.*}}) buffer %{{.*}} {addr = 99556 : ui32}
-// BD2: %[[V2:.*]] = arith.constant -2147483646 : i32
-// BD2-NEXT: %[[Q2:.*]] = arith.constant 99660 : i32
+// BD2: %[[Q2:.*]] = arith.constant 99660 : i32
+// BD2-NEXT: %[[V2:.*]] = arith.constant -2147483646 : i32
 // BD2-NEXT: aiex.npu.write32(%[[Q2]], %[[V2]])
 // BLOCK: aiex.npu.blockwrite({{.*}}) {address = 99600 : ui32}
 
