@@ -64,6 +64,7 @@ from aie.ir import (  # pyright: ignore[reportMissingImports]
 from aie.ir import (  # pyright: ignore[reportMissingImports]
     Module as _Module,  # pyright: ignore[reportAttributeAccessIssue]
 )
+from aie.utils import config
 from aie.utils.compile import (
     NPU_CACHE_HOME,
     compile_external_kernels,
@@ -743,7 +744,10 @@ class CompilableDesign:
         (``aiecc --check-against-image``), and where they differ the compile
         fails, listing each differing resource and what to pin, rather than
         producing a stream that would program resources the image does not
-        have.
+        have. An instructions-only design with ``DispatchTime[T]`` parameters
+        builds no stream but its dispatch library, generating the stream per
+        call for that image, and returns ``(None, None)``; retrieve it with
+        ``get_dispatch_lib_path()``. It takes no ``inst_path``.
         """
         try:
             has_dispatch = bool(self.dispatch_params)
@@ -757,11 +761,6 @@ class CompilableDesign:
                     "buffer argument to swap in a per-call one -- unlike the "
                     "xclbin + insts.bin path. Compile without full_elf for a "
                     "design with DispatchTime[T] parameters."
-                )
-            if self.insts_only and has_dispatch:
-                raise NotImplementedError(
-                    "insts_only=True with DispatchTime[T] parameters: an "
-                    "instructions-only design has no static stream to emit."
                 )
             if has_dispatch and (inst_path is not None or elf_path is not None):
                 raise ValueError(
@@ -1141,8 +1140,6 @@ class CompilableDesign:
                     # entry's is the design's.
                     entry_libraries: dict[str, Path] = {}
                     if has_dispatch:
-                        from aie.utils import config
-
                         entry_libraries = {
                             name: compile_dispatch_bridge(
                                 kernel_dir,
@@ -1398,7 +1395,7 @@ class CompilableDesign:
 
     def _compile_insts_only(
         self, inst_path: Path | str | None, image: Path | None = None
-    ) -> tuple[None, Path]:
+    ) -> tuple[None, Path | None]:
         """Lower the runtime sequence alone to an instruction stream.
 
         With ``inst_path`` the stream is written there, and rebuilt only when
@@ -1406,7 +1403,13 @@ class CompilableDesign:
         ``<hash>/insts.bin``. Returns ``(None, inst_path)``: there is no image.
         With ``image``, the resolved module of the image the stream runs on,
         the stream is checked against it, and its content is part of the key.
+
+        With ``DispatchTime[T]`` parameters there is no static stream: the
+        sequence is lowered to its dispatch library alone, in the JIT cache,
+        which generates the stream per call (``get_dispatch_lib_path()``), and
+        ``(None, None)`` is returned.
         """
+        has_dispatch = bool(self.dispatch_params)
         if not isinstance(self.mlir_generator, Path):
             self._bind_generation_device()
 
@@ -1445,10 +1448,15 @@ class CompilableDesign:
                     self._record_artifacts(kernel_dir, insts=inst_path)
                     return None, inst_path
 
+            # What the build leaves: the stream, or the library generating it.
+            library = (
+                _manifest.resolve_dispatch_library(kernel_dir) if has_dispatch else None
+            )
+            built = library is not None if has_dispatch else inst_path.exists()
             if (
                 not explicit_path
                 and self.use_cache
-                and inst_path.exists()
+                and built
                 and not _manifest.is_valid(kernel_dir)
             ):
                 logger.debug(
@@ -1457,12 +1465,15 @@ class CompilableDesign:
                 )
                 _cleanup_failed_compilation(kernel_dir)
 
-            if not explicit_path and self.use_cache and inst_path.exists():
+            if not explicit_path and self.use_cache and built:
                 logger.debug(
                     "Insts-only cache hit for '%s' (hash=%s)",
                     self.generator_name,
                     cache_hash,
                 )
+                if has_dispatch:
+                    self._record_artifacts(kernel_dir, dispatch_library=library)
+                    return None, None
                 self._record_artifacts(kernel_dir, insts=inst_path)
                 return None, inst_path
 
@@ -1482,7 +1493,7 @@ class CompilableDesign:
 
                 compile_mlir_module(
                     mlir_module=generated.mlir_text,
-                    insts_path=inst_path,
+                    insts_path=None if has_dispatch else inst_path,
                     work_dir=kernel_dir,
                     use_chess=use_chess,
                     fold_ddr_addr_offset=self._resolve_fold_ddr_addr_offset(),
@@ -1490,8 +1501,14 @@ class CompilableDesign:
                         *self.aiecc_flags,
                         *generated.entry_stream_options,
                         *check,
+                        *(["--get=npu_lowered.mlir"] if has_dispatch else []),
                     ]
                     or None,
+                    # A DispatchTime[T] design's stream is its bridge's, per call.
+                    npu_cpp_path=(
+                        kernel_dir / "dispatch_gen.cpp" if has_dispatch else None
+                    ),
+                    npu_cpp_emit_dispatch_shim=has_dispatch,
                     device_cache_dir=self._device_cache_dir(),
                     # The stream addresses the buffers where the image's build
                     # placed them, and that placement reserves each bank's
@@ -1504,17 +1521,27 @@ class CompilableDesign:
                         generated.devices,
                     ),
                 )
-                if not inst_path.exists():
+                sources = list(self.source_files)
+                if has_dispatch:
+                    library = compile_dispatch_bridge(
+                        kernel_dir, self.dispatch_params, self.dispatch_param_types
+                    )
+                    sources.append(
+                        Path(config.runtime_header_path()) / "aie/Runtime/TxnEncoding.h"
+                    )
+                made = library if has_dispatch else inst_path
+                if made is None or not made.exists():
                     raise RuntimeError(
                         "[aiecc] Instructions-only compilation appeared to "
                         "succeed (exit code 0) but the expected output file was "
-                        f"not created: {inst_path}"
+                        f"not created: {made}"
                     )
                 _manifest.record(
                     kernel_dir,
                     external_kernels,
-                    self.source_files,
+                    sources,
                     used_chess=use_chess,
+                    dispatch_library=library.name if has_dispatch else None,
                     digests=digests,
                 )
                 if explicit_path:
@@ -1525,6 +1552,9 @@ class CompilableDesign:
                 _cleanup_failed_compilation(kernel_dir)
                 raise
 
+        if has_dispatch:
+            self._record_artifacts(kernel_dir, dispatch_library=library)
+            return None, None
         self._record_artifacts(kernel_dir, insts=inst_path)
         return None, inst_path
 
