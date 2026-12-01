@@ -1,8 +1,8 @@
 {
  "npu": "npu1",
  "arch": "aie2",
- "commit": "90226ad006b1a9297d7e86c6fa3b8a7884bb0eee",
- "date": "2026-11-30T07:12:34.827004+00:00",
+ "commit": "04e049f3e6e60fb77b9fe3a759e9315bab105610",
+ "date": "2026-12-01T08:21:15.741895+00:00",
  "swept": true,
  "kernels": [
   {
@@ -531,7 +531,7 @@
   {
    "factory": "flm_gemma4_swa_prefill",
    "family": "flm_gemma4",
-   "summary": "Sliding-window causal flash-attention prefill at a head dim of 256, from flm_gemma4/prefill.cc.",
+   "summary": "Sliding-window causal flash-attention prefill at a head dim of 256 or 128, from flm_gemma4/prefill.cc.",
    "sources": [],
    "builds": [],
    "passed": 0,
@@ -2322,9 +2322,9 @@
    "builds": [
     "prefill_fv"
    ],
-   "passed": 2,
+   "passed": 3,
    "failed": [],
-   "timed": 2,
+   "timed": 3,
    "timing_failed": [],
    "untimed": [],
    "flaky": []

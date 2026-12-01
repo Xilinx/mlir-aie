@@ -1,8 +1,8 @@
 {
  "npu": "npu2",
  "arch": "aie2p",
- "commit": "90226ad006b1a9297d7e86c6fa3b8a7884bb0eee",
- "date": "2026-11-30T07:10:51.271447+00:00",
+ "commit": "04e049f3e6e60fb77b9fe3a759e9315bab105610",
+ "date": "2026-12-01T08:13:31.722239+00:00",
  "swept": true,
  "kernels": [
   {
@@ -543,16 +543,17 @@
   {
    "factory": "flm_gemma4_swa_prefill",
    "family": "flm_gemma4",
-   "summary": "Sliding-window causal flash-attention prefill at a head dim of 256, from flm_gemma4/prefill.cc.",
+   "summary": "Sliding-window causal flash-attention prefill at a head dim of 256 or 128, from flm_gemma4/prefill.cc.",
    "sources": [
     "flm_gemma4/prefill.cc"
    ],
    "builds": [
-    "flm_gemma4_swa_prefill"
+    "flm_gemma4_swa_prefill",
+    "flm_gemma4_swa_prefill/head_dim=128"
    ],
-   "passed": 1,
+   "passed": 2,
    "failed": [],
-   "timed": 1,
+   "timed": 2,
    "timing_failed": [],
    "untimed": [],
    "flaky": []
@@ -566,7 +567,8 @@
    ],
    "builds": [
     "flm_gemma4_prefill_block_begin",
-    "flm_gemma4_prefill_block_begin/head_dim=256"
+    "flm_gemma4_prefill_block_begin/head_dim=256",
+    "flm_gemma4_prefill_block_begin/head_dim=128"
    ],
    "passed": 2,
    "failed": [],
@@ -587,7 +589,8 @@
    ],
    "builds": [
     "flm_gemma4_prefill_block_end",
-    "flm_gemma4_prefill_block_end/head_dim=256"
+    "flm_gemma4_prefill_block_end/head_dim=256",
+    "flm_gemma4_prefill_block_end/head_dim=128"
    ],
    "passed": 2,
    "failed": [],
@@ -608,7 +611,8 @@
    ],
    "builds": [
     "flm_gemma4_prefill_rounds",
-    "flm_gemma4_prefill_rounds/head_dim=256"
+    "flm_gemma4_prefill_rounds/head_dim=256",
+    "flm_gemma4_prefill_rounds/head_dim=128"
    ],
    "passed": 2,
    "failed": [],
@@ -629,7 +633,8 @@
    ],
    "builds": [
     "flm_gemma4_prefill_blocks",
-    "flm_gemma4_prefill_blocks/head_dim=256"
+    "flm_gemma4_prefill_blocks/head_dim=256",
+    "flm_gemma4_prefill_blocks/head_dim=128"
    ],
    "passed": 4,
    "failed": [],
@@ -652,7 +657,8 @@
    ],
    "builds": [
     "flm_gemma4_prefill_finalize",
-    "flm_gemma4_prefill_finalize/head_dim=256"
+    "flm_gemma4_prefill_finalize/head_dim=256",
+    "flm_gemma4_prefill_finalize/head_dim=128"
    ],
    "passed": 2,
    "failed": [],
@@ -670,11 +676,12 @@
    ],
    "builds": [
     "flm_gemma4_prefill_round_begin",
-    "flm_gemma4_prefill_round_begin/head_dim=256"
+    "flm_gemma4_prefill_round_begin/head_dim=256",
+    "flm_gemma4_prefill_round_begin/head_dim=128"
    ],
-   "passed": 2,
+   "passed": 3,
    "failed": [],
-   "timed": 2,
+   "timed": 3,
    "timing_failed": [],
    "untimed": [],
    "flaky": []
@@ -688,11 +695,12 @@
    ],
    "builds": [
     "flm_gemma4_prefill_qk_core",
-    "flm_gemma4_prefill_qk_core/head_dim=256"
+    "flm_gemma4_prefill_qk_core/head_dim=256",
+    "flm_gemma4_prefill_qk_core/head_dim=128"
    ],
-   "passed": 2,
+   "passed": 3,
    "failed": [],
-   "timed": 2,
+   "timed": 3,
    "timing_failed": [],
    "untimed": [],
    "flaky": []
@@ -706,11 +714,12 @@
    ],
    "builds": [
     "flm_gemma4_prefill_fv_core",
-    "flm_gemma4_prefill_fv_core/head_dim=256"
+    "flm_gemma4_prefill_fv_core/head_dim=256",
+    "flm_gemma4_prefill_fv_core/head_dim=128"
    ],
-   "passed": 2,
+   "passed": 3,
    "failed": [],
-   "timed": 2,
+   "timed": 3,
    "timing_failed": [],
    "untimed": [],
    "flaky": []
@@ -724,11 +733,12 @@
    ],
    "builds": [
     "flm_gemma4_prefill_block_mid_core",
-    "flm_gemma4_prefill_block_mid_core/head_dim=256"
+    "flm_gemma4_prefill_block_mid_core/head_dim=256",
+    "flm_gemma4_prefill_block_mid_core/head_dim=128"
    ],
-   "passed": 2,
+   "passed": 3,
    "failed": [],
-   "timed": 2,
+   "timed": 3,
    "timing_failed": [],
    "untimed": [],
    "flaky": []
@@ -2608,9 +2618,9 @@
    "builds": [
     "prefill_fv"
    ],
-   "passed": 2,
+   "passed": 3,
    "failed": [],
-   "timed": 2,
+   "timed": 3,
    "timing_failed": [],
    "untimed": [],
    "flaky": []
