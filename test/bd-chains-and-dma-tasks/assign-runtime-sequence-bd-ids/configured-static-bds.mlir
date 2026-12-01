@@ -123,7 +123,7 @@ module {
 // -----
 
 // A task freed with no completion guarantee may still be running when the
-// control packets reprogram its BD for @three's static program, and warns.
+// control packets reprogram its BD for @three's static program: refused too.
 module {
   aie.device(npu2_1col) @ctrl_pkt_overlay {
     %t = aie.tile(0, 0)
@@ -155,14 +155,17 @@ module {
     %buf = aie.buffer(%m) {address = 0 : i32} : memref<64xi32>
     aie.runtime_sequence(%a: memref<16xi32>) {
       aiex.npu.load_pdi {device_ref = @two}
-      // expected-note @+1 {{unfinished transfer (1 pending)}}
+      // expected-note @+2 {{unfinished transfer (1 pending)}}
+      // expected-note @+1 {{the task holding it is here}}
       %0 = aiex.dma_configure_task(%m, MM2S, 0) {
         aie.dma_bd(%buf : memref<64xi32> offset = 32 len = 16)
         aie.end
       } {issue_token = true}
       aiex.dma_start_task(%0)
+      // expected-note @+1 {{freed here, with nothing proving it finished}}
       aiex.dma_free_task(%0)
-      // expected-warning @+1 {{configures a device while runtime DMA transfers may still be in flight}}
+      // expected-warning @+2 {{configures a device while runtime DMA transfers may still be in flight}}
+      // expected-error @+1 {{configures @three with control packets, whose static DMAs take buffer descriptor id 0 on tile (0,1) while an earlier transfer may still hold it}}
       aiex.npu.load_pdi {device_ref = @three}
     }
   } {overlay = @ctrl_pkt_overlay}

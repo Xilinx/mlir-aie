@@ -239,7 +239,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     configuredDevice = device;
     // The control packets after the marker program the configured device's
     // static BDs; a transfer still holding one of their ids would run on what
-    // they write.
+    // they write, also one a free released with nothing proving it finished.
     for (auto &[tile, gen] : gens) {
       reserveStaticBds(tile, gen);
       for (uint32_t id : gen.reserved) {
@@ -252,7 +252,15 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                 task = live;
             });
         const HeldBy *copy = copyHolding(tile, static_cast<int32_t>(id));
-        if (!task && !copy)
+        ReleasedTask *freed = nullptr;
+        if (auto ids = freedInFlight.find({tile.col, tile.row});
+            ids != freedInFlight.end())
+          if (auto it = ids->second.find(id);
+              it != ids->second.end() &&
+              !knownComplete.contains(it->second.configure) &&
+              !provenFinished.contains(it->second.configure))
+            freed = &it->second;
+        if (!task && !copy && !freed)
           continue;
         InFlightDiagnostic diag =
             context.emitOpError("configures ")
@@ -260,13 +268,19 @@ struct AIEAssignRuntimeSequenceBDIDsPass
             << " with control packets, whose static DMAs take buffer "
                "descriptor id "
             << id << " on tile (" << tile.col << "," << tile.row
-            << ") while an earlier transfer may still hold it; await or free "
-               "that transfer before the configuration.";
+            << ") while an earlier transfer may still hold it; await that "
+               "transfer before the configuration.";
         if (task)
           diag.attachNote(task.getLoc()) << "the task holding it is here";
         if (copy)
           diag.attachNote(copy->copy->getLoc())
               << "the copy holding it is here";
+        if (freed) {
+          diag.attachNote(freed->configure.getLoc())
+              << "the task holding it is here";
+          diag.attachNote(freed->freeOp->getLoc())
+              << "freed here, with nothing proving it finished";
+        }
         return diag;
       }
     }
