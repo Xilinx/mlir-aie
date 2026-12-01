@@ -14,10 +14,11 @@
 // BD assignment refuses it ("reserves buffer descriptor id 3 ... while an
 // earlier transfer may still hold it"), whichever shim holds the id. No
 // other shim's task meets the reservation, yet the placer refuses by name
-// rather than place the shims for BD assignment to fail. (%s1 alone would
-// hold id 1 when it reserves: which shim the error names decides whether it
-// reads as a clash with itself or as the tile's.)
-// CHECK: error: {{.*}}(0, 0), where ids 1..4 are reserved by @sequence
+// rather than place the shims for BD assignment to fail. %s1 alone would
+// hold id 1 when it reserves, so it clashes with itself: both placers name
+// it, in those words, whichever shim they were placing when they refused.
+// CHECK: error: its runtime sequence reserves buffer descriptor ids that its own transfers or reservations still hold on (0, 0), where ids 1..4 are reserved by @sequence
+// CHECK-NEXT: %s1 = aie.logical_tile<ShimNOCTile>
 module @own_task {
   aie.device(npu2_1col) {
     %c0 = aie.logical_tile<CoreTile>(?, ?)
@@ -85,6 +86,7 @@ module @own_task {
 // its reservation of 1..4 opens: it clashes with itself, wherever placed,
 // and the error says so rather than that the tile is short.
 // CHECK: error: its runtime sequence reserves buffer descriptor ids that its own transfers or reservations still hold on ({{[01]}}, 0), where ids 1..4 are reserved by @sequence
+// CHECK-NEXT: %s1 = aie.logical_tile<ShimNOCTile>
 module @own_task_2col {
   aie.device(npu2_2col) {
     %c0 = aie.logical_tile<CoreTile>(?, ?)

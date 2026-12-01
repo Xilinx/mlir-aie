@@ -2335,10 +2335,20 @@ LogicalResult Placer::emitReservedBdIds(Operation *logicalTile, TileID tile,
     with.push_back(placed);
   with.push_back(logicalTile);
   // A shim whose reservations clash with its own transfers or reservations,
-  // whatever shares its tile, is told so, not that the tile is short.
-  SmallVector<Operation *> reserves = llvm::to_vector(
-      runtimeBdIds.replay({logicalTile}, tile, /*withPlaced=*/false).reserves);
-  InFlightDiagnostic diag = logicalTile->emitError();
+  // whatever shares its tile, is told so, not that the tile is short; the
+  // refused shim first, then the others on its tile, so either placer names
+  // the same shim whichever it was placing.
+  SmallVector<Operation *> reserves;
+  Operation *refused = logicalTile;
+  for (Operation *shim : llvm::reverse(with)) {
+    reserves = llvm::to_vector(
+        runtimeBdIds.replay({shim}, tile, /*withPlaced=*/false).reserves);
+    if (!reserves.empty()) {
+      refused = shim;
+      break;
+    }
+  }
+  InFlightDiagnostic diag = refused->emitError();
   if (!reserves.empty()) {
     diag << "its runtime sequence reserves buffer descriptor ids that its "
             "own transfers or reservations still hold on ("
