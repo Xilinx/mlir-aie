@@ -487,6 +487,45 @@ static std::optional<uint64_t> lockTokens(UseLockOp use) {
 
 constexpr int maxBDSteps = 1024;
 
+// The most bytes a runtime-sequence transfer's runtime length adds, at
+// `unitBytes` a unit: the largest value of the parameter it reads, as
+// --aie-lower-scratchpad-parameters records it (max_value), whether the
+// transfer still names the parameter or holds its state-table slot. Commands
+// may share a slot, so where the sequence does not list what it reads, every
+// parameter on the slot counts. Zero without a runtime length; nullopt where a
+// parameter it may read has no recorded bound.
+static std::optional<uint64_t>
+runtimeLengthBytes(Operation *op, FlatSymbolRefAttr parameter,
+                   std::optional<uint8_t> slot, uint64_t unitBytes) {
+  if (!parameter && !slot)
+    return 0;
+  auto module = op->getParentOfType<ModuleOp>();
+  if (!module)
+    return std::nullopt;
+  auto sequence = op->getParentOfType<RuntimeSequenceOp>();
+  ArrayAttr reads = sequence ? sequence.getScratchpadParametersAttr() : nullptr;
+  std::optional<int64_t> most;
+  for (auto p : module.getOps<AIEX::ScratchpadParameterOp>()) {
+    bool read =
+        parameter
+            ? p.getSymName() == parameter.getValue()
+            : p.getStateTableIdx() == slot &&
+                  (!reads ||
+                   llvm::is_contained(
+                       reads.getAsValueRange<FlatSymbolRefAttr>(),
+                       p.getSymName()));
+    if (!read)
+      continue;
+    std::optional<int32_t> max = p.getMaxValue();
+    if (!max)
+      return std::nullopt;
+    most = std::max<int64_t>(most.value_or(0), *max);
+  }
+  if (!most)
+    return std::nullopt;
+  return static_cast<uint64_t>(*most) * unitBytes;
+}
+
 std::optional<uint64_t>
 StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
   if (stream.src.port.bundle != WireBundle::DMA)
@@ -507,12 +546,18 @@ StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
   if (auto it = programs.find(dma); it != programs.end()) {
     for (const DmaChannelProgram &p : it->second) {
       bool carried = false;
-      uint64_t bytes = 0;
+      // A BD with a runtime length counts at its parameter's largest value.
+      std::optional<uint64_t> bytes = 0;
       forEachInProgram<DMABDOp>(p, [&](DMABDOp bd) {
         if (!stream.carries(bd.getPacket()))
           return;
         carried = true;
-        bytes += bytesOf(bd);
+        std::optional<uint64_t> added = runtimeLengthBytes(
+            bd, bd.getLengthParameterAttr(), bd.getLengthStateTableIdx(),
+            static_cast<uint64_t>(bd.getLengthUnit().value_or(0)) *
+                bd.getBufferElementTypeWidthInBytes());
+        bytes = bytes && added ? std::optional(*bytes + bytesOf(bd) + *added)
+                               : std::nullopt;
       });
       known = true;
       if (!carried)
@@ -545,7 +590,9 @@ StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
           runs += p.passes;
         }
       }
-      total += bytes * runs;
+      if (!bytes)
+        return std::nullopt;
+      total += *bytes * runs;
     }
   }
   if (auto it = memcpys.find(dma); it != memcpys.end()) {
@@ -572,9 +619,17 @@ StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
       // The outermost dimension re-runs the BD (as iterations, or as repeats
       // when its stride is 0), and each run sends its own header.
       uint64_t runs = sizes->front();
+      std::optional<uint64_t> added = runtimeLengthBytes(
+          memcpy, memcpy.getLengthParameterAttr(),
+          memcpy.getLengthStateTableIdx(),
+          static_cast<uint64_t>(memcpy.getLengthUnit().value_or(0)) *
+              type.getElementTypeBitWidth() / 8);
+      if (!added)
+        return std::nullopt;
       known = true;
+      // Each run adds its runtime length too.
       total += elements * type.getElementTypeBitWidth() / 8 +
-               runs * headerBytes(packet);
+               runs * (headerBytes(packet) + *added);
     }
   }
   if (!known)
