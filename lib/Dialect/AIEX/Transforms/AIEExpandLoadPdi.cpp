@@ -421,6 +421,24 @@ static LogicalResult transformLoadPdi(
   return success();
 }
 
+// Both expansions rely on a PDI load to reset the array, which AIE4 does
+// not do.
+static LogicalResult
+verifyPdiLoadResets(ModuleOp module, ArrayRef<NpuLoadPdiOp> loadPdiOps,
+                    function_ref<AIEX::ExpandMode(NpuLoadPdiOp)> expandMode) {
+  for (NpuLoadPdiOp loadPdiOp : loadPdiOps) {
+    if (expandMode(loadPdiOp) == AIEX::ExpandMode::none)
+      continue;
+    auto dev = module.lookupSymbol<AIE::DeviceOp>(loadPdiOp.getDeviceRefAttr());
+    if (dev && isa<AIE::AIE4TargetModel>(dev.getTargetModel()))
+      return loadPdiOp.emitOpError()
+             << "cannot be expanded on "
+             << AIE::stringifyAIEArch(dev.getTargetModel().getTargetArch())
+             << ": a PDI load does not reset the array";
+  }
+  return success();
+}
+
 // The checks that need no expansion, so the pass fails before it changes the
 // IR.
 static LogicalResult
@@ -514,6 +532,9 @@ struct AIEExpandLoadPdiPass
                  ? loadPdiOp.getExpandMode().value_or(defaultMode)
                  : AIEX::ExpandMode::none;
     };
+    if (failed(verifyPdiLoadResets(module, loadPdiOps, expandMode)))
+      return signalPassFailure();
+
     // No teardown clears the words a DMA sending without end left in the stream
     // switches and DMAs, so its configuration is not torn down, and a reset
     // follows it as without teardown.

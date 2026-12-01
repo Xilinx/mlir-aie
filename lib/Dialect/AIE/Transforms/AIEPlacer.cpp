@@ -2472,9 +2472,10 @@ Placer::OverlayFit Placer::overlayAt(TileID at, const PinnedChannelUse &pins,
   for (const PinnedChannels::End &end : extra)
     if (end.sends)
       onChannel[end.channel].push_back(end);
-  int count = adaptiveOverlay ? targetModel->getNumSourceShimMuxConnections(
-                                    at.col, at.row, WireBundle::DMA)
-                              : 1;
+  int count =
+      adaptiveOverlay
+          ? targetModel->getNumDMAChannels(at.col, at.row, DMAChannelDir::MM2S)
+          : 1;
   std::optional<int> chosen;
   size_t fewest = std::numeric_limits<size_t>::max();
   for (int channel = 0; channel < count; ++channel) {
@@ -3876,8 +3877,9 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile,
   if (Operation *shim = placed.lookup(tile); shim && withPlaced)
     add(shim);
   // Lowest-free ids never fragment, so peaks that fit together always do.
-  if (!constrained &&
-      live <= static_cast<int>(targetModel->getNumBDs(tile.col, tile.row)))
+  // Count one channel's pool: an AIE4 shim banks its BDs by channel.
+  if (!constrained && live <= static_cast<int>(targetModel->getNumBDsForChannel(
+                                  tile.col, tile.row, 0, DMAChannelDir::MM2S)))
     return none;
   auto [cached, added] = shortfallOf.try_emplace(key);
   if (!added)
@@ -3886,7 +3888,8 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile,
   int &missing = result.missing;
 
   // aie-assign-bd-ids: runtime-pinned ids are reserved, then static BDs take
-  // theirs.
+  // theirs. Unpinned ids count against MM2S channel 0's pool, so on an AIE4
+  // shim (two banks) the count errs towards a shortfall.
   BdIdGenerator assigned(tile.col, tile.row, *targetModel);
   for (unsigned shim : key.set_bits())
     for (unsigned task : shims[shim].tasks)
@@ -3907,14 +3910,20 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile,
   }
   for (unsigned shim : key.set_bits())
     for (int i = 0, e = statics.lookup(shims[shim].op).unpinned; i < e; ++i) {
-      if (std::optional<uint32_t> id = assigned.nextBdId(0))
+      if (std::optional<uint32_t> id =
+              assigned.nextBdId(0, DMAChannelDir::MM2S))
         staticIds.push_back(*id);
       else
         ++missing;
     }
 
   SmallVector<unsigned> mine, merged;
-  DenseMap<unsigned, SmallVector<uint32_t>> held;
+  // Pinned ids are taken tile-wide and allocated ones from MM2S 0's pool, so
+  // each is released the way it was taken.
+  struct Held {
+    SmallVector<uint32_t> pinned, allocated;
+  };
+  DenseMap<unsigned, Held> held;
   DenseSet<uint32_t> copied;
   // The open reservations holding each id. A reservation nested in its own
   // shim's takes those ids again, and they are free once none holds them;
@@ -3953,7 +3962,8 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile,
         continue;
       }
       if (!configured) {
-        for (uint32_t id : held.lookup(index)) {
+        Held released = held.lookup(index);
+        for (uint32_t id : released.pinned) {
           if (task.reserve) {
             SmallVector<unsigned, 2> &holders = reservedBy[id];
             llvm::erase(holders, index);
@@ -3962,10 +3972,12 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile,
           }
           ids.freeBdId(id);
         }
+        for (uint32_t id : released.allocated)
+          ids.freeBdId(0, DMAChannelDir::MM2S, id);
         held.erase(index);
         continue;
       }
-      SmallVector<uint32_t> &taken = held[index];
+      Held &taken = held[index];
       for (std::optional<uint32_t> pinned : task.bdIds) {
         if (!pinned)
           continue;
@@ -3978,7 +3990,7 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile,
                         cast<AIEX::ReserveBdIdsOp>(task.reserve).getRelease());
               })) {
             holders.push_back(index);
-            taken.push_back(*pinned);
+            taken.pinned.push_back(*pinned);
             continue;
           }
         }
@@ -3992,16 +4004,16 @@ Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile,
           continue;
         }
         ids.assignBdId(*pinned);
-        taken.push_back(*pinned);
+        taken.pinned.push_back(*pinned);
         if (task.reserve)
           reservedBy[*pinned] = {index};
       }
       for (auto [i, pinned] : llvm::enumerate(task.bdIds)) {
         if (pinned)
           continue;
-        if (std::optional<uint32_t> id =
-                ids.nextBdId(0, i == 0 ? task.headAlignment : 1))
-          taken.push_back(*id);
+        if (std::optional<uint32_t> id = ids.nextBdId(
+                0, DMAChannelDir::MM2S, i == 0 ? task.headAlignment : 1))
+          taken.allocated.push_back(*id);
         else
           ++missing;
       }

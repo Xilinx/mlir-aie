@@ -183,7 +183,21 @@ bool aieTargetModelGetBdIdRangeForChannel(AieTargetModel targetModel, int col,
           std::max(tm.getNumDMAChannels(col, row, DMAChannelDir::MM2S),
                    tm.getNumDMAChannels(col, row, DMAChannelDir::S2MM)))
     return false;
-  std::tie(*first, *last) = tm.getBdIdRangeForChannel(col, row, channel);
+  // The ids the channel submits in every direction it has, as the
+  // direction-free isBdChannelAccessible counts them.
+  std::optional<std::pair<uint32_t, uint32_t>> range;
+  for (DMAChannelDir dir : {DMAChannelDir::MM2S, DMAChannelDir::S2MM}) {
+    if (!tm.isDmaChannelSupported({col, row}, dir, channel))
+      continue;
+    auto [lo, hi] = tm.getBdIdRangeForChannel(col, row, channel, dir);
+    range = range ? std::pair(std::max(range->first, lo),
+                              std::min(range->second, hi))
+                  : std::pair(lo, hi);
+  }
+  if (!range)
+    return false;
+  *first = range->first;
+  *last = std::max(range->first, range->second);
   return true;
 }
 
@@ -428,6 +442,13 @@ uint32_t aieTargetModelGetNumSourceShimMuxConnections(
       .getNumSourceShimMuxConnections(col, row, wireBundle);
 }
 
+uint32_t aieTargetModelGetNumDMAChannels(AieTargetModel targetModel, int col,
+                                         int row, uint32_t dir) {
+  return unwrap(targetModel)
+      .getNumDMAChannels(col, row,
+                         static_cast<xilinx::AIE::DMAChannelDir>(dir));
+}
+
 bool aieTargetModelIsNPU(AieTargetModel targetModel) {
   return unwrap(targetModel).hasProperty(xilinx::AIE::AIETargetModel::IsNPU);
 }
@@ -447,4 +468,24 @@ uint32_t aieTargetModelGetColumnShift(AieTargetModel targetModel) {
 
 uint32_t aieTargetModelGetRowShift(AieTargetModel targetModel) {
   return unwrap(targetModel).getRowShift();
+}
+
+uint32_t aieTargetModelGetTileAddress(AieTargetModel targetModel, int col,
+                                      int row) {
+  return unwrap(targetModel).getTileAddress(col, row);
+}
+
+uint32_t aieTargetModelGetColumnFromAddress(AieTargetModel targetModel,
+                                            uint32_t address) {
+  return unwrap(targetModel).getColumnFromAddress(address);
+}
+
+uint32_t aieTargetModelGetRowFromAddress(AieTargetModel targetModel,
+                                         uint32_t address) {
+  return unwrap(targetModel).getRowFromAddress(address);
+}
+
+uint32_t aieTargetModelGetDataMemoryOffset(AieTargetModel targetModel, int col,
+                                           int row) {
+  return unwrap(targetModel).getDataMemoryOffset(col, row);
 }
