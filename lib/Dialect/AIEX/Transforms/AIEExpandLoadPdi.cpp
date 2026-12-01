@@ -30,6 +30,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Pass/Pass.h"
 
@@ -37,6 +38,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/CheckedArithmetic.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -141,26 +143,33 @@ static AIE::DeviceOp getOrCreateEmptyDevice(ModuleOp moduleOp,
 
 // The first `aie.dma_start` or `aie.dma` sending from one of `device`'s tile or
 // memtile DMAs whose BD chain loops without end, or null. A loop runs without
-// end when no lock it waits on runs short: every lock count its BDs take, the
-// BDs of such loops give back (a lockless loop, as a buffer kept on chip
-// streams, takes none). When a run ends, the stream switches and DMAs still
-// hold words such a loop sent that nothing took, and no teardown clears them.
+// end when no lock it waits on runs short: every lock count it takes, the BDs
+// of such loops and the cores' loops without end give back (a lockless loop,
+// as a buffer kept on chip streams, takes none; a core looping on what a DMA
+// that runs out gives runs out too). When a run ends, the stream switches and
+// DMAs still hold words such a loop sent that nothing took, and no teardown
+// clears them.
 static Operation *findEndlessSend(AIE::DeviceOp device) {
+  // `start` is the DMA's sending op; a core's loop has none.
   struct Loop {
     Operation *start;
     llvm::DenseMap<Value, int64_t> net;
   };
   SmallVector<Loop> loops;
-  auto count = [](Loop &loop, Block &bd) {
-    for (auto use : bd.getOps<AIE::UseLockOp>()) {
-      APInt value;
-      if (!matchPattern(use.getValue(), m_ConstantInt(&value)))
-        continue;
-      if (use.release())
-        loop.net[use.getLock()] += value.getSExtValue();
-      else if (use.acquireGE() && use.getAcqEn())
-        loop.net[use.getLock()] -= value.getSExtValue();
-    }
+  auto count = [](Loop &loop, AIE::UseLockOp use, int64_t times) {
+    APInt value;
+    if (!matchPattern(use.getValue(), m_ConstantInt(&value)))
+      return;
+    bool takes = use.acquireGE() && use.getAcqEn();
+    if (!use.release() && !takes)
+      return;
+    std::optional<int64_t> moved =
+        llvm::checkedMul(times, takes ? -value.getSExtValue()
+                                      : value.getSExtValue());
+    int64_t &net = loop.net[use.getLock()];
+    if (std::optional<int64_t> sum = moved ? llvm::checkedAdd(net, *moved)
+                                           : std::nullopt)
+      net = *sum;
   };
   device.walk([&](Operation *op) {
     if (!isa<AIE::MemOp, AIE::MemTileDMAOp>(op->getParentOp()))
@@ -170,7 +179,8 @@ static Operation *findEndlessSend(AIE::DeviceOp device) {
         return;
       Loop &loop = loops.emplace_back(Loop{op, {}});
       for (Region &bd : dma.getBds())
-        count(loop, bd.front());
+        for (auto use : bd.front().getOps<AIE::UseLockOp>())
+          count(loop, use, 1);
       return;
     }
     auto start = dyn_cast<AIE::DMAStartOp>(op);
@@ -186,8 +196,50 @@ static Operation *findEndlessSend(AIE::DeviceOp device) {
       return;
     Loop &loop = loops.emplace_back(Loop{op, {}});
     for (Block *looped : llvm::make_range(llvm::find(chain, bd), chain.end()))
-      count(loop, *looped);
+      for (auto use : looped->getOps<AIE::UseLockOp>())
+        count(loop, use, 1);
   });
+  // A core loops without end on blocks each branching only to the next, as a
+  // BD chain loops, or in an scf.while whose condition is a constant true. One
+  // pass runs a use_lock in those blocks once, or as often as the scf.for of
+  // constant trips around it say; one under anything else may not run, so it
+  // is not counted.
+  auto countPass = [&](ArrayRef<Block *> pass) {
+    Loop &loop = loops.emplace_back(Loop{nullptr, {}});
+    for (Block *block : pass)
+      block->walk([&](AIE::UseLockOp use) {
+        int64_t times = 1;
+        for (Operation *cur = use; !llvm::is_contained(pass, cur->getBlock());
+             cur = cur->getParentOp()) {
+          auto forOp = dyn_cast<scf::ForOp>(cur->getParentOp());
+          std::optional<APInt> trips =
+              forOp && cur->getBlock() == forOp.getBody()
+                  ? forOp.getStaticTripCount()
+                  : std::nullopt;
+          std::optional<int64_t> product =
+              trips && !trips->isNegative()
+                  ? llvm::checkedMul(times, trips->getSExtValue())
+                  : std::nullopt;
+          if (!product)
+            return;
+          times = *product;
+        }
+        count(loop, use, times);
+      });
+  };
+  for (AIE::CoreOp core : device.getOps<AIE::CoreOp>()) {
+    llvm::SetVector<Block *> chain;
+    Block *block = &core.getBody().front();
+    while (block && chain.insert(block))
+      block = block->getNumSuccessors() == 1 ? block->getSuccessor(0) : nullptr;
+    if (block)
+      countPass(SmallVector<Block *>(
+          llvm::make_range(llvm::find(chain, block), chain.end())));
+    core.walk([&](scf::WhileOp loop) {
+      if (matchPattern(loop.getConditionOp().getCondition(), m_One()))
+        countPass({&loop.getBefore().front(), &loop.getAfter().front()});
+    });
+  }
   // Drop each loop that takes more of a lock than the remaining loops give,
   // until every lock the rest take, they give back.
   for (size_t kept = 0; kept != loops.size();) {
@@ -202,7 +254,8 @@ static Operation *findEndlessSend(AIE::DeviceOp device) {
       });
     });
   }
-  return loops.empty() ? nullptr : loops.front().start;
+  auto sending = llvm::find_if(loops, [](Loop &loop) { return loop.start; });
+  return sending == loops.end() ? nullptr : sending->start;
 }
 
 // Ends `seq` with a load of `preload`, which the pass leaves alone.

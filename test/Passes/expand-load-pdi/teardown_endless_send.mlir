@@ -263,6 +263,184 @@ module {
   }
 }
 
+// -----
+
+// A core looping without end gives back what a DMA's loop takes, as another
+// DMA's loop would: a generator core takes nothing a DMA that runs out gives,
+// so its MM2S sends without end. The core loops on a branch back to its own
+// block, or in an scf.while whose condition is true, as IRON's workers do,
+// where an scf.for of constant trips multiplies its counts. Each keeps the
+// reset after it.
+
+// CHECK-LABEL: aie.runtime_sequence @core_fed
+// CHECK:      aiex.npu.write_config @core_fed{{$}}
+// CHECK-NEXT: aiex.npu.load_pdi {device_ref = @empty_
+// CHECK-NEXT: aiex.npu.write_config @ends{{$}}
+
+// CHECK-LABEL: aie.runtime_sequence @core_while
+// CHECK:      aiex.npu.write_config @core_while{{$}}
+// CHECK-NEXT: aiex.npu.load_pdi {device_ref = @empty_
+// CHECK-NEXT: aiex.npu.write_config @ends{{$}}
+
+// A core looping on a count only a DMA that runs out gives runs out too, and
+// so does a core whose loop ends: their MM2S ends, and the teardown leaves the
+// array ready.
+
+// CHECK-LABEL: aie.runtime_sequence @core_from_finite
+// CHECK:      aiex.npu.write_config @core_from_finite{{$}}
+// CHECK-NEXT: aiex.npu.write_teardown @core_from_finite
+// CHECK-NEXT: aiex.npu.write_config @ends after @core_from_finite
+
+// CHECK-LABEL: aie.runtime_sequence @core_ends
+// CHECK:      aiex.npu.write_config @core_ends{{$}}
+// CHECK-NEXT: aiex.npu.write_teardown @core_ends
+// CHECK-NEXT: aiex.npu.write_config @ends after @core_ends
+
+module {
+  aie.device(npu2_1col) @core_fed {
+    %t = aie.tile(0, 2)
+    %buf = aie.buffer(%t) : memref<16xi32>
+    %full = aie.lock(%t, 0) {init = 0 : i32}
+    %empty = aie.lock(%t, 1) {init = 1 : i32}
+    %c = aie.core(%t) {
+      %one = arith.constant 1 : i32
+      cf.br ^loop
+    ^loop:
+      aie.use_lock(%empty, AcquireGreaterEqual, %one)
+      aie.use_lock(%full, Release, %one)
+      cf.br ^loop
+    }
+    aie.mem(%t) {
+      %one = arith.constant 1 : i32
+      %0 = aie.dma_start(MM2S, 0, ^bd0, ^end)
+    ^bd0:
+      aie.use_lock(%full, AcquireGreaterEqual, %one)
+      aie.dma_bd(%buf : memref<16xi32> offset = 0 len = 16)
+      aie.use_lock(%empty, Release, %one)
+      aie.next_bd ^bd0
+    ^end:
+      aie.end
+    }
+  }
+  // Two objects a pass of the core, which the MM2S takes two at a time.
+  aie.device(npu2_1col) @core_while {
+    %t = aie.tile(0, 2)
+    %buf = aie.buffer(%t) : memref<16xi32>
+    %full = aie.lock(%t, 0) {init = 0 : i32}
+    %empty = aie.lock(%t, 1) {init = 2 : i32}
+    %c = aie.core(%t) {
+      %one = arith.constant 1 : i32
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c2 = arith.constant 2 : index
+      scf.while : () -> () {
+        %true = arith.constant true
+        scf.condition(%true)
+      } do {
+        scf.for %i = %c0 to %c2 step %c1 {
+          aie.use_lock(%empty, AcquireGreaterEqual, %one)
+          aie.use_lock(%full, Release, %one)
+        }
+        scf.yield
+      }
+      aie.end
+    }
+    aie.mem(%t) {
+      %two = arith.constant 2 : i32
+      %0 = aie.dma_start(MM2S, 0, ^bd0, ^end)
+    ^bd0:
+      aie.use_lock(%full, AcquireGreaterEqual, %two)
+      aie.dma_bd(%buf : memref<16xi32> offset = 0 len = 16)
+      aie.use_lock(%empty, Release, %two)
+      aie.next_bd ^bd0
+    ^end:
+      aie.end
+    }
+  }
+  // The core takes what an S2MM that receives once gives.
+  aie.device(npu2_1col) @core_from_finite {
+    %t = aie.tile(0, 2)
+    %buf = aie.buffer(%t) : memref<16xi32>
+    %in = aie.buffer(%t) : memref<16xi32>
+    %full = aie.lock(%t, 0) {init = 0 : i32}
+    %empty = aie.lock(%t, 1) {init = 1 : i32}
+    %arrived = aie.lock(%t, 2) {init = 0 : i32}
+    %free = aie.lock(%t, 3) {init = 1 : i32}
+    %c = aie.core(%t) {
+      %one = arith.constant 1 : i32
+      cf.br ^loop
+    ^loop:
+      aie.use_lock(%arrived, AcquireGreaterEqual, %one)
+      aie.use_lock(%empty, AcquireGreaterEqual, %one)
+      aie.use_lock(%full, Release, %one)
+      cf.br ^loop
+    }
+    aie.mem(%t) {
+      %0 = aie.dma(S2MM, 0) {loop = false} [{
+        %one = arith.constant 1 : i32
+        aie.use_lock(%free, AcquireGreaterEqual, %one)
+        aie.dma_bd(%in : memref<16xi32>)
+        aie.use_lock(%arrived, Release, %one)
+      }]
+      %1 = aie.dma(MM2S, 0) [{
+        %one = arith.constant 1 : i32
+        aie.use_lock(%full, AcquireGreaterEqual, %one)
+        aie.dma_bd(%buf : memref<16xi32>)
+        aie.use_lock(%empty, Release, %one)
+      }]
+      aie.end
+    }
+  }
+  aie.device(npu2_1col) @core_ends {
+    %t = aie.tile(0, 2)
+    %buf = aie.buffer(%t) : memref<16xi32>
+    %full = aie.lock(%t, 0) {init = 0 : i32}
+    %empty = aie.lock(%t, 1) {init = 1 : i32}
+    %c = aie.core(%t) {
+      %one = arith.constant 1 : i32
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c4 = arith.constant 4 : index
+      scf.for %i = %c0 to %c4 step %c1 {
+        aie.use_lock(%empty, AcquireGreaterEqual, %one)
+        aie.use_lock(%full, Release, %one)
+      }
+      aie.end
+    }
+    aie.mem(%t) {
+      %one = arith.constant 1 : i32
+      %0 = aie.dma_start(MM2S, 0, ^bd0, ^end)
+    ^bd0:
+      aie.use_lock(%full, AcquireGreaterEqual, %one)
+      aie.dma_bd(%buf : memref<16xi32> offset = 0 len = 16)
+      aie.use_lock(%empty, Release, %one)
+      aie.next_bd ^bd0
+    ^end:
+      aie.end
+    }
+  }
+  aie.device(npu2_1col) @ends {
+  }
+  aie.device(npu2_1col) @main {
+    aie.runtime_sequence @core_fed() {
+      aiex.npu.load_pdi {device_ref = @core_fed}
+      aiex.npu.load_pdi {device_ref = @ends}
+    }
+    aie.runtime_sequence @core_while() {
+      aiex.npu.load_pdi {device_ref = @core_while}
+      aiex.npu.load_pdi {device_ref = @ends}
+    }
+    aie.runtime_sequence @core_from_finite() {
+      aiex.npu.load_pdi {device_ref = @core_from_finite}
+      aiex.npu.load_pdi {device_ref = @ends}
+    }
+    aie.runtime_sequence @core_ends() {
+      aiex.npu.load_pdi {device_ref = @core_ends}
+      aiex.npu.load_pdi {device_ref = @ends}
+    }
+  }
+}
+
 //--- ctrlpkt.mlir
 
 // Streamed as control packets, the same: no teardown packets for @endless, and

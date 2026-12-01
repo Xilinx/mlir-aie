@@ -888,8 +888,10 @@ def AIEExpandLoadPdi : Pass<"aie-expand-load-pdi", "mlir::ModuleOp"> {
 
     A teardown cannot drain a DMA that sends without end: a tile or memtile
     MM2S channel whose BD chain loops, where every lock count the loop takes is
-    given back by such loops (a lockless loop, as a buffer kept on chip
-    streams, takes none). When a run ends, the stream switches and DMAs still
+    given back by such loops or by cores looping without end (a branch back to
+    its own blocks, or an scf.while whose condition is true) on counts such
+    loops give (a lockless loop, as a buffer kept on chip streams, takes
+    none). When a run ends, the stream switches and DMAs still
     hold words it sent that nothing took, and they reach whatever the next
     configuration routes through them. So under teardown a configuration
     holding such a DMA is not torn down, and the configuration after it keeps
