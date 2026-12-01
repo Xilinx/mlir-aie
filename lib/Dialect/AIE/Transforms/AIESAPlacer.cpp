@@ -1628,44 +1628,15 @@ int SAPlacer::computeLockPenalty(bool *stopped,
   SmallVector<unsigned> ranked;
   for (TileID at : positions)
     ranked.push_back(tileAt(at));
-  // A core-only lock stays home whenever the groups that cannot move, a DMA
-  // reaching only its own tile, leave it room; else it is homed in its
-  // core's column, north first, among the occupied positions.
-  DenseMap<TileID, int> immovable;
-  for (auto &[locks, users] : groups)
-    for (auto [at, localOnly] : users)
-      if (localOnly) {
-        immovable[at] += locks;
-        break;
-      }
-  SmallVector<std::pair<TileID, SmallVector<unsigned, 3>>> coreOnlyHoming;
-  for (const InputLockGroup &group : inputLockGroups) {
-    if (!group.coreOnly)
-      continue;
-    std::optional<TileID> at = positionOf(group.home);
-    if (!at)
-      continue;
-    unsigned home = tileAt(*at);
-    if (std::optional<int> room = plan.room(home);
-        room && *room >= immovable.lookup(*at) + 1) {
-      (void)plan.reserve(home, 1);
-      continue;
-    }
-    SmallVector<unsigned, 3> column{home};
-    for (int row : {at->row + 1, at->row - 1})
-      if (TileID next{at->col, row};
-          index.contains(next) &&
-          targetModel->getTileType(next.col, next.row) ==
-              AIETileType::CoreTile &&
-          LockPlan::reaches(*targetModel, *at, next, /*localOnly=*/false))
-        column.push_back(index.lookup(next));
-    coreOnlyHoming.push_back({*at, column});
-  }
   if (ranked.empty())
     return penalty;
   // A group may take the occupied positions all its users reach, so those
-  // come from the first user's reach, not from every position.
+  // come from the first user's reach, not from every position. One every
+  // user reaches on one position only, occupied or free, cannot move: a
+  // core-only lock stays home whenever such groups leave it room, else it is
+  // homed in its core's column, north first, among the occupied positions.
   SmallVector<LockPlan::Group> planned;
+  DenseMap<unsigned, int> immovable;
   for (auto &[locks, users] : groups) {
     SmallVector<LockPlan::User> records;
     for (auto [at, localOnly] : users)
@@ -1680,11 +1651,17 @@ int SAPlacer::computeLockPenalty(bool *stopped,
       eligible = ranked;
     } else {
       auto [first, localOnly] = users.front();
+      SmallVector<TileID, 1> reached;
       for (TileID at : localOnly ? ArrayRef<TileID>(first)
                                  : ArrayRef(lockReach.find(first)->second))
-        if (index.contains(at) &&
-            llvm::all_of(users, [&](auto user) { return reachesAt(user, at); }))
-          eligible.push_back(index.lookup(at));
+        if (llvm::all_of(users,
+                         [&](auto user) { return reachesAt(user, at); })) {
+          reached.push_back(at);
+          if (index.contains(at))
+            eligible.push_back(index.lookup(at));
+        }
+      if (reached.size() == 1 && index.contains(reached.front()))
+        immovable[index.lookup(reached.front())] += locks;
     }
 #ifdef EXPENSIVE_CHECKS
     for (unsigned tile : ranked)
@@ -1697,12 +1674,32 @@ int SAPlacer::computeLockPenalty(bool *stopped,
 #endif
     planned.push_back({locks, std::move(eligible), std::move(records)});
   }
-  for (auto &[at, column] : coreOnlyHoming) {
-    LockPlan::Group group;
-    group.count = 1;
-    group.candidates.assign(column.begin(), column.end());
-    group.users.push_back({tileAt(at), /*localOnly=*/false});
-    planned.push_back(std::move(group));
+  SmallVector<TileID> coreOnlyHomes;
+  for (const InputLockGroup &group : inputLockGroups) {
+    if (!group.coreOnly)
+      continue;
+    std::optional<TileID> at = positionOf(group.home);
+    if (!at)
+      continue;
+    unsigned home = tileAt(*at);
+    if (std::optional<int> room = plan.room(home);
+        room && *room >= immovable.lookup(home) + 1) {
+      (void)plan.reserve(home, 1);
+      continue;
+    }
+    LockPlan::Group homing;
+    homing.count = 1;
+    homing.candidates.push_back(home);
+    for (int row : {at->row + 1, at->row - 1})
+      if (TileID next{at->col, row};
+          index.contains(next) &&
+          targetModel->getTileType(next.col, next.row) ==
+              AIETileType::CoreTile &&
+          LockPlan::reaches(*targetModel, *at, next, /*localOnly=*/false))
+        homing.candidates.push_back(index.lookup(next));
+    homing.users.push_back({home, /*localOnly=*/false});
+    planned.push_back(std::move(homing));
+    coreOnlyHomes.push_back(*at);
   }
   // Allocation places in its own order first, which the SA cannot know; the
   // canonical order alone fits only where allocation fits too.
@@ -1721,12 +1718,12 @@ int SAPlacer::computeLockPenalty(bool *stopped,
   }
   ArrayRef<std::optional<unsigned>> homed =
       ArrayRef(assignment.tiles).drop_front(groups.size());
-  for (auto [homing, tile] : llvm::zip(coreOnlyHoming, homed)) {
+  for (auto [at, tile] : llvm::zip(coreOnlyHomes, homed)) {
     if (tile)
       continue;
     penalty += config.dmaPenaltyPerChannel;
     if (charged)
-      charged->push_back(homing.first);
+      charged->push_back(at);
   }
 #ifdef EXPENSIVE_CHECKS
   assert((known == lockVerdicts.end() ||

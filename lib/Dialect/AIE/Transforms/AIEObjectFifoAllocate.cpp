@@ -554,17 +554,22 @@ struct AIEObjectFifoAllocatePass
         add(pool, owner, count);
     }
     // A lock only its core and the runtime sequence use stays on its tile
-    // whenever the locks that cannot move leave it room: a pool's group of a
-    // DMA reaching only its own tile, or kept local. Only else is it homed,
-    // and then only in its core's column, north first: the runtime's set_lock
-    // and the parameters it guards then travel one column's control path.
+    // whenever the groups that cannot move, those every user reaches on one
+    // tile only, leave it room. Only else, or when no assignment fits with it
+    // kept, is it homed, and then only in its core's column, north first: the
+    // runtime's set_lock and the parameters it guards then travel one
+    // column's control path.
     DenseMap<unsigned, int> immovable;
-    for (const LockPlan::Group &group : groups)
-      if (group.candidates.size() == 1 ||
-          llvm::any_of(group.users, [](const LockPlan::User &user) {
-            return user.localOnly;
-          }))
-        immovable[group.candidates.front()] += group.count;
+    for (const LockPlan::Group &group : groups) {
+      llvm::SmallSetVector<unsigned, 2> reached;
+      for (unsigned tile : group.candidates)
+        if (llvm::all_of(group.users, [&](const LockPlan::User &user) {
+              return plan.reaches(user, tile);
+            }))
+          reached.insert(tile);
+      if (reached.size() == 1)
+        immovable[reached.front()] += group.count;
+    }
     DenseMap<TileID, unsigned> declaredAt;
     for (unsigned tile : ranked) {
       auto like = cast<TileLike>(tileValues[tile].getDefiningOp());
@@ -572,13 +577,12 @@ struct AIEObjectFifoAllocatePass
           like.tryGetRow())
         declaredAt.try_emplace({*like.tryGetCol(), *like.tryGetRow()}, tile);
     }
+    LockPlan unkept = plan;
+    SmallVector<LockPlan::Group> homedGroups(groups);
+    SmallVector<Operation *> homedOps(groupOps);
+    bool kept = false;
     for (LockOp lock : coreOnlyLocks) {
       unsigned tile = indexOf(lock.getTile());
-      std::optional<int> room = plan.room(tile);
-      if (room && *room >= immovable.lookup(tile) + 1) {
-        (void)plan.reserve(tile, 1);
-        continue;
-      }
       SmallVector<unsigned> column{tile};
       if (auto like = cast<TileLike>(lock.getTile().getDefiningOp());
           like.tryGetCol() && like.tryGetRow())
@@ -586,11 +590,27 @@ struct AIEObjectFifoAllocatePass
           if (auto home = declaredAt.find({*like.tryGetCol(), row});
               home != declaredAt.end())
             column.push_back(home->second);
-      groups.push_back({1, column, {{tile, /*localOnly=*/false}}});
+      LockPlan::Group homing{1, column, {{tile, /*localOnly=*/false}}};
+      homedGroups.push_back(homing);
+      homedOps.push_back(lock);
+      if (std::optional<int> room = plan.room(tile);
+          room && *room >= immovable.lookup(tile) + 1) {
+        (void)plan.reserve(tile, 1);
+        kept = true;
+        continue;
+      }
+      groups.push_back(std::move(homing));
       groupOps.push_back(lock);
       groupPools.push_back(nullptr);
     }
     LockPlan::Assignment assignment = plan.assign(groups);
+    if (assignment.failed && kept) {
+      LockPlan::Assignment homed = unkept.assign(homedGroups);
+      if (!homed.failed) {
+        assignment = std::move(homed);
+        groupOps = std::move(homedOps);
+      }
+    }
     if (assignment.failed) {
       Operation *group = groupOps[*assignment.failed];
       const LockPlan::Placed &missed = assignment.failure;
