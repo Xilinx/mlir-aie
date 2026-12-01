@@ -1449,6 +1449,40 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "yolo26n-hw",
+   "id": "46593961403",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46593961403",
+   "date": "2026-12-01T06:53:28+00:00",
+   "commit": {
+    "id": "04e049f3e6e60fb77b9fe3a759e9315bab105610",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/04e049f3e6e60fb77b9fe3a759e9315bab105610",
+    "message": "[AIE] npu3 target model and related target-model API changes (#4108)",
+    "timestamp": "2026-11-30T22:49:36Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "04e049f3e6",
+    "peano": "22.0.0+4f5df13d",
+    "kernels": "9735b0db428a",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 68,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
