@@ -889,6 +889,7 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
         repeat_parameter: ScratchpadParameter | str | None = None,
         out_of_order_id: int | None = None,
         burst_length: int = 0,
+        taps: Sequence[TensorAccessPattern] | None = None,
     ):
         """Shared body for fill()/drain().
 
@@ -912,11 +913,16 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
             self.endpoint = RuntimeEndpoint(self._shim_tile)
         active_sequence().note_fifo(self)
         if (recording := active_recording()) is not None:
-            recording.transferred(
-                self,
-                rt_data.default_tap() if tap is None else tap,
-                length_parameter is not None or repeat_parameter is not None,
-            )
+            for walk in (
+                [rt_data.default_tap() if tap is None else tap]
+                if taps is None
+                else taps
+            ):
+                recording.transferred(
+                    self,
+                    walk,
+                    length_parameter is not None or repeat_parameter is not None,
+                )
 
         assert self.name is not None
         return emit_shim_transfer(
@@ -933,6 +939,7 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
             repeat_parameter=repeat_parameter,
             out_of_order_id=out_of_order_id,
             burst_length=burst_length,
+            taps=None if taps is None else list(taps),
         )
 
     def fill(
@@ -949,6 +956,7 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
         repeat_parameter: ScratchpadParameter | str | None = None,
         out_of_order_id: int | None = None,
         burst_length: int = 0,
+        taps: Sequence[TensorAccessPattern] | None = None,
     ):
         """Fill this producer ObjectFifo with data from the ``source`` runtime buffer.
 
@@ -960,6 +968,8 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
         Call from within a [`Runtime`][aie.iron.Runtime] sequence body on a producer
         handle. See ``_emit_transfer`` for the shared arguments; returns a
         [`Task`][aie.iron.runtime.dmataskhandle.Task] handle to the transfer.
+        ``taps``, in place of ``tap``, moves each walk in turn as one task of
+        chained buffer descriptors (``emit_shim_transfer``).
         """
         if not self._is_prod:
             raise ValueError("fill() is only valid on a producer ObjectFifoHandle")
@@ -1017,6 +1027,7 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
             repeat_parameter,
             out_of_order_id,
             burst_length,
+            taps,
         )
 
     def drain(
@@ -1032,12 +1043,15 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
         length_unit: int | None = None,
         repeat_parameter: ScratchpadParameter | str | None = None,
         burst_length: int = 0,
+        taps: Sequence[TensorAccessPattern] | None = None,
     ):
         """Drain this consumer ObjectFifo, writing data to the ``dest`` runtime buffer.
 
         Call from within a [`Runtime`][aie.iron.Runtime] sequence body on a consumer
         handle. See ``_emit_transfer`` for the shared arguments; returns a
         [`Task`][aie.iron.runtime.dmataskhandle.Task] handle to the transfer.
+        ``taps``, in place of ``tap``, moves each walk in turn as one task of
+        chained buffer descriptors (``emit_shim_transfer``).
         """
         if self._is_prod:
             raise ValueError("drain() is only valid on a consumer ObjectFifoHandle")
@@ -1054,6 +1068,7 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
             length_unit,
             repeat_parameter,
             burst_length=burst_length,
+            taps=taps,
         )
 
     def all_of_endpoints(self) -> list[ObjectFifoEndpoint]:

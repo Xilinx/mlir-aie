@@ -6,7 +6,11 @@
 """DMATask: a RuntimeTask that generates a shim DMA transfer operation."""
 
 from ... import ir  # pyright: ignore[reportMissingImports, reportAttributeAccessIssue]
-from ...dialects.aiex import dma_start_task, shim_dma_single_bd_task
+from ...dialects.aiex import (
+    dma_start_task,
+    shim_dma_chained_bd_task,
+    shim_dma_single_bd_task,
+)
 from ...helpers.sourceloc import iron_name, relocate
 from ...helpers.taplib import TensorAccessPattern
 from ..scratchpad_parameter import ScratchpadParameter
@@ -22,7 +26,7 @@ class DMATask(RuntimeTask):
         self,
         alloc: str,
         rt_data: RuntimeData,
-        tap: TensorAccessPattern,
+        tap: TensorAccessPattern | None,
         task_group: TaskGroup | None = None,
         wait: bool = False,
         offset_parameter: str | None = None,
@@ -32,6 +36,7 @@ class DMATask(RuntimeTask):
         repeat_parameter: str | None = None,
         out_of_order_id: int | None = None,
         burst_length: int = 0,
+        taps: list[TensorAccessPattern] | None = None,
     ):
         """Construct a RuntimeTask that will resolve to a DMA Operation.
 
@@ -42,7 +47,7 @@ class DMATask(RuntimeTask):
                 allocation of its own name; a [`Flow`][aie.iron.Flow] generates one
                 for its ``shim_symbol``.
             rt_data (RuntimeData): The Runtime buffer associated with the operation.
-            tap (TensorAccessPattern): The walk over ``rt_data``; its values may be staged.
+            tap (TensorAccessPattern | None): The walk over ``rt_data``; its values may be staged. None where ``taps`` is given.
             task_group (TaskGroup | None, optional): The task group associated with the operation. Defaults to None.
             wait (bool, optional): Whether this task should conclude with a call to await or a call to free. Defaults to False.
             offset_parameter (str | None, optional): Name of a ScratchpadParameter whose
@@ -70,6 +75,11 @@ class DMATask(RuntimeTask):
             burst_length (int, optional): The shim DMA's burst length in
                 bytes, one the target model lists
                 (``get_shim_burst_lengths``); 0 for the longest. Defaults to 0.
+            taps (list[TensorAccessPattern] | None, optional): Walks over
+                ``rt_data`` moved in turn as one task of chained buffer
+                descriptors (``shim_dma_chained_bd_task``), in place of
+                ``tap``; each within one descriptor's three dimensions, with
+                no per-call parameter or out-of-order id. Defaults to None.
         """
         self._alloc = alloc
         self._rt_data = rt_data
@@ -82,6 +92,7 @@ class DMATask(RuntimeTask):
         self._repeat_parameter = repeat_parameter
         self._packet = packet
         self._burst_length = burst_length
+        self._taps = taps
         self._task = None
         RuntimeTask.__init__(self, task_group)
 
@@ -110,19 +121,29 @@ class DMATask(RuntimeTask):
         # reduces an op to its sym_name anyway). That keeps building the task
         # independent of the op that declares the allocation, so this code does
         # not have to hold or thread one.
-        self._task = shim_dma_single_bd_task(
-            self._alloc,
-            self._rt_data.op,
-            tap=self._tap,
-            transfer_len=0 if self._length_parameter is not None else None,
-            issue_token=self._wait,
-            offset_parameter=self._offset_parameter,
-            length_parameter=self._length_parameter,
-            length_unit=self._length_unit,
-            packet=self._packet,  # pyright: ignore[reportArgumentType]
-            out_of_order_id=self._out_of_order_id,
-            burst_length=self._burst_length,
-        )
+        if self._taps is not None:
+            self._task = shim_dma_chained_bd_task(
+                self._alloc,
+                self._rt_data.op,
+                self._taps,
+                issue_token=self._wait,
+                burst_length=self._burst_length,
+                packet=self._packet,  # pyright: ignore[reportArgumentType]
+            )
+        else:
+            self._task = shim_dma_single_bd_task(
+                self._alloc,
+                self._rt_data.op,
+                tap=self._tap,
+                transfer_len=0 if self._length_parameter is not None else None,
+                issue_token=self._wait,
+                offset_parameter=self._offset_parameter,
+                length_parameter=self._length_parameter,
+                length_unit=self._length_unit,
+                packet=self._packet,  # pyright: ignore[reportArgumentType]
+                out_of_order_id=self._out_of_order_id,
+                burst_length=self._burst_length,
+            )
         dma_start_task(self._task, repeat_parameter=self._repeat_parameter)
         # Named after the buffer and the channel it moves through
         # ("iron:A@of_in"), so the sequence's tasks and BDs read like the source.
@@ -149,6 +170,7 @@ def emit_shim_transfer(
     repeat_parameter: ScratchpadParameter | str | None = None,
     out_of_order_id: int | None = None,
     burst_length: int = 0,
+    taps: list[TensorAccessPattern] | None = None,
 ) -> Task:
     """Emit one shim DMA transfer on the ``alloc`` channel, inside the active sequence.
 
@@ -172,8 +194,16 @@ def emit_shim_transfer(
     ``repeat_parameter`` n runs it n + 1 times; see DMATask, which also
     takes ``burst_length``.
 
+    ``taps``, in place of ``tap``, moves each walk in turn as one task of
+    chained buffer descriptors: one push, one token, each walk within one
+    descriptor's three dimensions (``shim_dma_chained_bd_task``).
+
     Returns:
         Task: A handle to the transfer.
+
+    Raises:
+        ValueError: ``taps`` is given beside ``tap``, a per-call parameter or
+            an out-of-order id, or is empty.
     """
     active = active_sequence()
     rt = active.runtime
@@ -185,7 +215,22 @@ def emit_shim_transfer(
             f"{rt_data} is not a RuntimeData object declared by sequence()"
         )
 
-    if tap is None:
+    if taps is not None:
+        given = {
+            "tap": tap,
+            "offset_parameter": offset_parameter,
+            "length_parameter": length_parameter,
+            "repeat_parameter": repeat_parameter,
+            "out_of_order_id": out_of_order_id,
+        }
+        beside = [name for name, value in given.items() if value is not None]
+        if beside:
+            raise ValueError(
+                f"taps= moves constant walks as one chain; it takes no {beside[0]}"
+            )
+        if not taps:
+            raise ValueError("taps= needs at least one walk")
+    elif tap is None:
         tap = rt_data.default_tap()
 
     if not managed and group is not None:
@@ -207,6 +252,7 @@ def emit_shim_transfer(
         repeat_parameter=rt.register_parameter(repeat_parameter),
         out_of_order_id=out_of_order_id,
         burst_length=burst_length,
+        taps=None if taps is None else list(taps),
     )
     if managed:
         active.emit_transfer(task, group)
