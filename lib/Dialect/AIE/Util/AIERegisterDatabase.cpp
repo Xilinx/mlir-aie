@@ -24,7 +24,7 @@ using namespace llvm;
 
 const BitFieldInfo *RegisterInfo::getField(StringRef fieldName) const {
   for (const auto &field : bit_fields) {
-    if (field.name == fieldName) {
+    if (StringRef(field.name).equals_insensitive(fieldName)) {
       return &field;
     }
   }
@@ -32,71 +32,85 @@ const BitFieldInfo *RegisterInfo::getField(StringRef fieldName) const {
 }
 
 namespace {
-std::optional<std::string> findRegDBFile(llvm::StringRef fileName) {
-  auto checkDirectory = [&](llvm::StringRef dir) -> std::optional<std::string> {
-    if (dir.empty())
-      return std::nullopt;
-    llvm::SmallString<256> candidate(dir);
-    llvm::sys::path::append(candidate, fileName);
-    if (llvm::sys::fs::exists(candidate))
-      return std::string(candidate.str());
-    return std::nullopt;
-  };
-
+/// Candidate register database directories, in lookup priority order.
+llvm::SmallVector<std::string> getRegDBDirs() {
+  llvm::SmallVector<std::string> dirs;
   if (const char *installDir = std::getenv("MLIR_AIE_INSTALL_DIR")) {
     llvm::SmallString<256> dir(installDir);
     llvm::sys::path::append(dir, "lib", "regdb");
-    if (auto path = checkDirectory(dir))
-      return path;
+    dirs.push_back(std::string(dir));
   }
 
   std::string mainExecutable = llvm::sys::fs::getMainExecutable(
-      nullptr, reinterpret_cast<void *>(&findRegDBFile));
+      nullptr, reinterpret_cast<void *>(&getRegDBDirs));
   if (!mainExecutable.empty()) {
     llvm::SmallString<256> dir(mainExecutable);
     llvm::sys::path::remove_filename(dir);
     llvm::sys::path::append(dir, "..", "lib", "regdb");
     llvm::sys::path::remove_dots(dir, true);
-    if (auto path = checkDirectory(dir))
-      return path;
+    dirs.push_back(std::string(dir));
   }
-
-  return std::nullopt;
+  return dirs;
 }
 } // namespace
 
-std::unique_ptr<RegisterDatabase> RegisterDatabase::loadAIE2() {
-  auto registerPath = findRegDBFile("aie_registers_aie2.json");
-  auto eventPath = findRegDBFile("events_database.json");
+std::unique_ptr<RegisterDatabase> RegisterDatabase::load(StringRef registerFile,
+                                                         StringRef archKey) {
+  // Take both files from the same directory so that two installs are never
+  // mixed, and fall through to the next directory if loading fails there.
+  // Diagnostics of a failed directory are only reported if all fail.
+  bool found = false;
+  std::string failures;
+  for (const std::string &dir : getRegDBDirs()) {
+    llvm::SmallString<256> registerPath(dir);
+    llvm::sys::path::append(registerPath, registerFile);
+    llvm::SmallString<256> eventPath(dir);
+    llvm::sys::path::append(eventPath, "events_database.json");
+    if (!llvm::sys::fs::exists(registerPath) ||
+        !llvm::sys::fs::exists(eventPath))
+      continue;
+    found = true;
 
-  if (!registerPath || !eventPath) {
+    std::string diagnostics;
+    llvm::raw_string_ostream diag(diagnostics);
+    auto db = std::unique_ptr<RegisterDatabase>(new RegisterDatabase());
+    if (db->loadFromJSON(registerPath, eventPath, archKey, diag)) {
+      llvm::errs() << diag.str();
+      db->buildOffsetIndex();
+      return db;
+    }
+    failures += diag.str();
+  }
+
+  if (!found)
     llvm::errs() << "Failed to locate AIE register database resources. "
                  << "Set MLIR_AIE_INSTALL_DIR to the "
                  << "MLIR-AIE installation path.\n";
-    return nullptr;
-  }
-
-  auto db = std::unique_ptr<RegisterDatabase>(new RegisterDatabase());
-  if (!db->loadFromJSON(*registerPath, *eventPath))
-    return nullptr;
-  db->buildOffsetIndex();
-
-  return db;
+  else
+    llvm::errs() << failures;
+  return nullptr;
 }
 
-bool RegisterDatabase::loadFromJSON(StringRef registerPath,
-                                    StringRef eventPath) {
+std::unique_ptr<RegisterDatabase> RegisterDatabase::loadAIE2() {
+  return load("aie_registers_aie2.json", "aie2");
+}
+
+std::unique_ptr<RegisterDatabase> RegisterDatabase::loadAIE4() {
+  return load("aie_registers_aie4.json", "aie4");
+}
+
+bool RegisterDatabase::loadFromJSON(StringRef registerPath, StringRef eventPath,
+                                    StringRef archKey, raw_ostream &diag) {
   // Load register database
   auto registerBuf = MemoryBuffer::getFile(registerPath);
   if (!registerBuf) {
-    llvm::errs() << "Failed to load register database: " << registerPath
-                 << "\n";
+    diag << "Failed to load register database: " << registerPath << "\n";
     return false;
   }
 
   auto registerJSON = json::parse(registerBuf.get()->getBuffer());
   if (!registerJSON) {
-    llvm::errs() << "Failed to parse register JSON\n";
+    diag << "Failed to parse register JSON\n";
     return false;
   }
 
@@ -141,8 +155,8 @@ bool RegisterDatabase::loadFromJSON(StringRef registerPath,
 
         uint64_t offsetVal;
         if (offsetStr.getAsInteger(16, offsetVal)) {
-          llvm::errs() << "Warning: Failed to parse offset '" << *offset
-                       << "' for register " << regInfo.name << "\n";
+          diag << "Warning: Failed to parse offset '" << *offset
+               << "' for register " << regInfo.name << "\n";
         } else {
           regInfo.offset = static_cast<uint32_t>(offsetVal);
         }
@@ -196,28 +210,29 @@ bool RegisterDatabase::loadFromJSON(StringRef registerPath,
   // Load event database
   auto eventBuf = MemoryBuffer::getFile(eventPath);
   if (!eventBuf) {
-    llvm::errs() << "Failed to load event database: " << eventPath << "\n";
+    diag << "Failed to load event database: " << eventPath << "\n";
     return false;
   }
 
   auto eventJSON = json::parse(eventBuf.get()->getBuffer());
   if (!eventJSON) {
-    llvm::errs() << "Failed to parse event JSON\n";
+    diag << "Failed to parse event JSON\n";
     return false;
   }
 
-  // Parse event database for aie2
+  // Parse the event database section for this architecture
   auto *eventRoot = eventJSON->getAsObject();
   if (!eventRoot)
     return false;
 
-  auto *aie2 = eventRoot->getObject("aie2");
-  if (!aie2) {
-    llvm::errs() << "Failed to find 'aie2' architecture in event database\n";
+  auto *arch = eventRoot->getObject(archKey);
+  if (!arch) {
+    diag << "Failed to find '" << archKey
+         << "' architecture in event database\n";
     return false;
   }
 
-  auto *eventModules = aie2->getObject("modules");
+  auto *eventModules = arch->getObject("modules");
   if (!eventModules)
     return false;
 

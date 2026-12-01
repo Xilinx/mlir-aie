@@ -154,6 +154,8 @@ translateToCDODirect(ModuleOp m, llvm::StringRef workDirPath,
   assert((targetModel.hasProperty(AIETargetModel::IsNPU) ||
           targetModel.getTargetArch() == AIEArch::AIE2) &&
          "Only NPU and AIE-ML (AIE2) devices currently supported");
+  if (failed(AIERTControl::isSupported(targetOp, targetModel)))
+    return failure();
 
   AIERTControl ctl(targetModel);
   if (failed(ctl.setIOBackend(aieSim, xaieDebug)))

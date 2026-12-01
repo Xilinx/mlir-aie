@@ -70,8 +70,16 @@ struct AIEGenerateColumnControlOverlayPass
   void runOnOperation() override {
     llvm::MapVector<AIEDevice, SmallVector<DeviceOp>> groups;
     for (DeviceOp device : getOperation().getOps<DeviceOp>())
-      if (getsColumnControlOverlay(device, configuration))
+      if (getsColumnControlOverlay(device, configuration)) {
+        // AIE4 overlays are fed by the shim ControlMM2S DMA and differ in
+        // packet headers and task-completion routes.
+        if (isa<AIE4TargetModel>(device.getTargetModel())) {
+          device.emitOpError("the column control overlay is not yet "
+                             "supported on AIE4");
+          return signalPassFailure();
+        }
         groups[device.getDevice()].push_back(device);
+      }
     for (auto &[target, users] : groups)
       if (failed(generate(users)))
         return signalPassFailure();
@@ -166,9 +174,7 @@ struct AIEGenerateColumnControlOverlayPass
       int channel = -1;
       unsigned best = std::numeric_limits<unsigned>::max();
       int count =
-          adaptive
-              ? model.getNumSourceShimMuxConnections(col, 0, WireBundle::DMA)
-              : 1;
+          adaptive ? model.getNumDMAChannels(col, 0, DMAChannelDir::MM2S) : 1;
       for (int ch = 0; ch < count; ++ch)
         if (!fixedCircuits.lookup(col).contains(ch) &&
             packetDemand.lookup({col, ch}) < best) {

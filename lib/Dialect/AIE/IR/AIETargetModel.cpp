@@ -37,6 +37,9 @@ std::string getModuleForTileEvents(const AIETargetModel &model, TileID tile,
   if (model.isMemTile(tile.col, tile.row))
     return "mem_tile"; // Events database uses "mem_tile" instead of
                        // "memory_tile"
+  // AIE4 compute tiles number memory and DMA events in the core module.
+  if (isMem && model.getTargetArch() == AIEArch::AIE4)
+    return "core";
   return isMem ? std::string("memory") : std::string("core");
 }
 
@@ -320,8 +323,7 @@ uint64_t AIE1TargetModel::getDmaBdAddress(int col, int row, uint32_t bd_id,
     llvm_unreachable(
         "AIE1TargetModel::getDmaBdAddress called for non-DMA tile");
   }
-  return ((col & 0xff) << getColumnShift()) | ((row & 0xff) << getRowShift()) |
-         offset;
+  return getTileAddress(col, row) | offset;
 }
 
 uint32_t AIE1TargetModel::getDmaBdAddressOffset(int col, int row) const {
@@ -347,8 +349,7 @@ AIE1TargetModel::getDmaControlAddress(int col, int row, int channel,
   if (direction == AIE::DMAChannelDir::MM2S)
     offset += 010;
 
-  return ((col & 0xff) << getColumnShift()) | ((row & 0xff) << getRowShift()) |
-         offset;
+  return getTileAddress(col, row) | offset;
 }
 
 uint32_t
@@ -885,8 +886,7 @@ uint64_t AIE2TargetModel::getDmaBdAddress(int col, int row, uint32_t bd_id,
         "AIE2TargetModel::getDmaBdAddress called for non-DMA tile");
   }
   // NOLINTEND(bugprone-branch-clone)
-  return ((col & 0xff) << getColumnShift()) | ((row & 0xff) << getRowShift()) |
-         offset;
+  return getTileAddress(col, row) | offset;
 }
 
 static DmaBdLayout makeAIE2ShimBdLayout() {
@@ -1027,8 +1027,7 @@ AIE2TargetModel::getDmaControlAddress(int col, int row, int channel,
         "AIE2TargetModel::getDmaControlAddress called for non-DMA tile");
   }
 
-  return ((col & 0xff) << getColumnShift()) | ((row & 0xff) << getRowShift()) |
-         offset;
+  return getTileAddress(col, row) | offset;
 }
 
 std::optional<uint32_t>
@@ -1053,8 +1052,7 @@ AIE2TargetModel::getDmaStatusAddress(int col, int row, int channel,
     return std::nullopt;
   }
 
-  return ((col & 0xff) << getColumnShift()) | ((row & 0xff) << getRowShift()) |
-         offset;
+  return getTileAddress(col, row) | offset;
 }
 
 uint32_t
@@ -1783,12 +1781,17 @@ AIETargetModel::getMemLocalBaseAddress(int localCol, int localRow, int memCol,
 
 uint32_t AIETargetModel::getNumDMAChannels(int col, int row,
                                            AIE::DMAChannelDir dir) const {
-  bool mm2s = dir == AIE::DMAChannelDir::MM2S;
-  if (isShimNOCorPLTile(col, row))
-    return mm2s ? getNumSourceShimMuxConnections(col, row, WireBundle::DMA)
-                : getNumDestShimMuxConnections(col, row, WireBundle::DMA);
-  return mm2s ? getNumSourceSwitchboxConnections(col, row, WireBundle::DMA)
-              : getNumDestSwitchboxConnections(col, row, WireBundle::DMA);
+  // The C API may pass an invalid tile or direction.
+  if (!isValidTile({col, row}) ||
+      !symbolizeDMAChannelDir(static_cast<uint32_t>(dir)))
+    return 0;
+  bool mm2s = isMM2S(dir);
+  WireBundle bundle = getDMAChannelBundle(dir);
+  if (hasShimMux(col, row))
+    return mm2s ? getNumSourceShimMuxConnections(col, row, bundle)
+                : getNumDestShimMuxConnections(col, row, bundle);
+  return mm2s ? getNumSourceSwitchboxConnections(col, row, bundle)
+              : getNumDestSwitchboxConnections(col, row, bundle);
 }
 
 bool AIETargetModel::isSupportedBlockFormat(std::string const &format) const {
@@ -1817,8 +1820,7 @@ AIE2PSTargetModel::getDmaBdAddress(int col, int row, uint32_t bd_id,
                                    AIE::DMAChannelDir direction) const {
   if (isShimNOCTile(col, row)) {
     uint64_t offset = 0x00009000 + bd_id * 0x30;
-    return ((col & 0xff) << getColumnShift()) |
-           ((row & 0xff) << getRowShift()) | offset;
+    return getTileAddress(col, row) | offset;
   }
   // Memtile and core tile use same addresses as AIE2.
   return AIE2TargetModel::getDmaBdAddress(col, row, bd_id, channel, direction);
@@ -1831,8 +1833,7 @@ AIE2PSTargetModel::getDmaControlAddress(int col, int row, int channel,
     uint32_t offset = 0x00009300 + (channel * 0x8);
     if (direction == AIE::DMAChannelDir::MM2S)
       offset += 0x10;
-    return ((col & 0xff) << getColumnShift()) |
-           ((row & 0xff) << getRowShift()) | offset;
+    return getTileAddress(col, row) | offset;
   }
   // Memtile and core tile use same addresses as AIE2.
   return AIE2TargetModel::getDmaControlAddress(col, row, channel, direction);
@@ -1877,6 +1878,989 @@ std::optional<uint32_t> AIE2PSTargetModel::getStreamSwitchPortIndex(
   }
   return AIE2TargetModel::getStreamSwitchPortIndex(col, row, bundle, channel,
                                                    master);
+}
+
+///
+/// AIE4 TargetModel
+///
+
+std::unique_ptr<RegisterDatabase>
+AIE4TargetModel::loadRegisterDatabase() const {
+  return RegisterDatabase::loadAIE4();
+}
+
+AIEArch AIE4TargetModel::getTargetArch() const { return AIEArch::AIE4; }
+
+uint32_t AIE4TargetModel::getTileAddress(int col, int row) const {
+  uint32_t addressRow = static_cast<uint32_t>(row);
+  if (isCoreTile(col, row))
+    addressRow += 4 * getNumMemTileRows();
+  else if (isMemTile(col, row))
+    addressRow = 5 * addressRow - 4; // memtile row m: address rows 5m-4 .. 5m
+  return (static_cast<uint32_t>(col & 0xff) << getColumnShift()) |
+         ((addressRow & 0xff) << getRowShift());
+}
+
+uint32_t AIE4TargetModel::getRowFromAddress(uint32_t address) const {
+  uint32_t addressRow = (address >> getRowShift()) & getRowFieldMask();
+  uint32_t memTileRows = getNumMemTileRows();
+  if (addressRow == 0)
+    return 0;
+  if (addressRow <= 5 * memTileRows)
+    return 1 + (addressRow - 1) / 5;
+  return addressRow - 4 * memTileRows;
+}
+
+uint32_t AIE4TargetModel::getDataMemoryOffset(int col, int row) const {
+  return isMemTile(col, row) ? 0x00100000 : 0;
+}
+
+std::optional<TileID> AIE4TargetModel::getMemEast(TileID src) const {
+  std::optional ret = src;
+  if (!isValidTile(*ret))
+    ret.reset();
+  return ret;
+}
+
+bool AIE4TargetModel::isMemWest(int srcCol, int srcRow, int dstCol,
+                                int dstRow) const {
+  return isWest(srcCol, srcRow, dstCol, dstRow);
+}
+
+bool AIE4TargetModel::isMemEast(int srcCol, int srcRow, int dstCol,
+                                int dstRow) const {
+  return isInternal(srcCol, srcRow, dstCol, dstRow);
+}
+
+bool AIE4TargetModel::isMemNorth(int srcCol, int srcRow, int dstCol,
+                                 int dstRow) const {
+  return isNorth(srcCol, srcRow, dstCol, dstRow);
+}
+
+bool AIE4TargetModel::isMemSouth(int srcCol, int srcRow, int dstCol,
+                                 int dstRow) const {
+  return isSouth(srcCol, srcRow, dstCol, dstRow);
+}
+
+bool AIE4TargetModel::isLegalMemAffinity(int coreCol, int coreRow, int memCol,
+                                         int memRow) const {
+  if (isMemTile(coreCol, coreRow))
+    return isEast(coreCol, coreRow, memCol, memRow) ||
+           isInternal(coreCol, coreRow, memCol, memRow) ||
+           isWest(coreCol, coreRow, memCol, memRow);
+  return isMemEast(coreCol, coreRow, memCol, memRow);
+}
+
+// Shim pools: 0 and 1 are the data BD banks, then one private pool per
+// ControlMM2S channel and one for the TraceS2MM channel.
+static constexpr uint32_t aie4ShimControlPool = 2;
+static constexpr uint32_t aie4ShimNumControlChannels = 2;
+static constexpr uint32_t aie4ShimTracePool =
+    aie4ShimControlPool + aie4ShimNumControlChannels;
+
+uint32_t AIE4TargetModel::getBdPoolId(int col, int row, int channel,
+                                      DMAChannelDir dir) const {
+  bool mm2s = isMM2S(dir);
+  if (isMemTile(col, row))
+    return 2 * channel + (mm2s ? 0 : 1);
+  if (isShimNOCTile(col, row)) {
+    if (dir == DMAChannelDir::ControlMM2S)
+      return aie4ShimControlPool + channel;
+    if (dir == DMAChannelDir::TraceS2MM)
+      return aie4ShimTracePool + channel;
+    return channel >= (mm2s ? 2 : 1) ? 1 : 0;
+  }
+  return 0;
+}
+
+uint32_t AIE4TargetModel::getBdPoolStartId(int col, int row,
+                                           uint32_t poolId) const {
+  return isShimNOCTile(col, row) && poolId == 1 ? 16 : 0;
+}
+
+uint32_t AIE4TargetModel::getNumBDsInPool(int col, int row,
+                                          uint32_t poolId) const {
+  if (isShimNOCTile(col, row) && poolId >= aie4ShimTracePool)
+    return 4;
+  if (isShimNOCTile(col, row) && poolId >= aie4ShimControlPool)
+    return 8;
+  return 16;
+}
+
+static void aie4ChannelOutOfRange(StringRef what, int col, int row,
+                                  int channel) {
+  report_fatal_error(Twine("AIE4TargetModel::") + what + ": DMA channel " +
+                     Twine(channel) + " is not available on tile (" +
+                     Twine(col) + ", " + Twine(row) + ")");
+}
+
+// AIE4 BD layouts, from aie-codegen's xaie4gbl_params.h. Fields no lowering
+// programs (TLAST suppression; on the shim high address bits, AXI
+// user/key/QoS, compression, data reuse, IO coherence) are left out.
+static DmaBdLayout makeAIE4CoreTileBdLayout() {
+  DmaBdLayout l;
+  l.numWords = 6;
+  l.stepBias = 0;
+  l.bufferOffset = {0, 16, 15};
+  l.bufferLength = {0, 0, 15};
+  l.enablePacket = {1, 30, 1};
+  l.outOfOrderId = {1, 24, 4};
+  l.packetId = {1, 19, 5};
+  l.packetType = {1, 16, 3};
+  l.d1Stride = {2, 16, 15};
+  l.iterationCurrent = {3, 26, 6};
+  l.d0Size = {3, 17, 9};
+  l.d2Stride = {3, 0, 15};
+  l.d1Size = {4, 23, 9};
+  l.iterationSize = {4, 17, 6};
+  l.iterationStride = {4, 0, 15};
+  l.nextBd = {5, 27, 4};
+  l.useNextBd = {5, 26, 1};
+  l.lockRelValue = {5, 18, 7};
+  l.lockRelId = {5, 13, 4};
+  l.lockAcqEnable = {5, 12, 1};
+  l.lockAcqValue = {5, 5, 7};
+  l.lockAcqId = {5, 0, 4};
+  return l;
+}
+
+// The packet type is a channel setting on a memtile. The pads are MM2S-only.
+static DmaBdLayout makeAIE4MemTileBdLayout() {
+  DmaBdLayout l;
+  l.numWords = 11;
+  l.stepBias = 0;
+  l.bufferOffset = {0, 0, 24};
+  l.lockAcqValue = {1, 25, 7};
+  l.bufferLength = {1, 0, 23};
+  l.lockAcqId = {2, 20, 10};
+  l.lockRelValue = {2, 11, 7};
+  l.lockRelId = {2, 1, 10};
+  l.lockAcqEnable = {2, 0, 1};
+  l.d1Stride = {3, 0, 23};
+  l.d2Stride = {4, 0, 23};
+  l.d3Stride = {5, 0, 23};
+  l.iterationStride = {6, 0, 23};
+  l.iterationCurrent = {7, 22, 8};
+  l.enablePacket = {7, 21, 1};
+  l.packetId = {7, 16, 5};
+  l.d0ZeroAfter = {7, 8, 8};
+  l.d0ZeroBefore = {7, 0, 8};
+  l.d2ZeroAfter = {8, 24, 8};
+  l.d2ZeroBefore = {8, 16, 8};
+  l.d1ZeroAfter = {8, 8, 8};
+  l.d1ZeroBefore = {8, 0, 8};
+  l.d1Size = {9, 19, 12};
+  l.d0Size = {9, 5, 12};
+  l.outOfOrderId = {9, 0, 4};
+  l.nextBd = {10, 27, 4};
+  l.useNextBd = {10, 26, 1};
+  l.d2Size = {10, 14, 12};
+  l.iterationSize = {10, 0, 8};
+  return l;
+}
+
+// Word 1 holds address bits [31:2] in place, so the byte offset goes there
+// as on AIE2. The packet type is a channel setting on a shim.
+static DmaBdLayout makeAIE4ShimBdLayout() {
+  DmaBdLayout l;
+  l.numWords = 9;
+  l.stepBias = 0;
+  l.bufferOffset = {1, 0, 32};
+  l.bufferLength = {2, 0, 32};
+  l.lockAcqId = {3, 27, 5};
+  l.lockAcqEnable = {3, 26, 1};
+  l.burstLength = {3, 24, 2};
+  l.d1Size = {3, 12, 12};
+  l.d2Size = {3, 0, 12};
+  l.d0Size = {4, 19, 12};
+  l.lockRelValue = {4, 12, 7};
+  l.lockRelId = {4, 7, 5};
+  l.lockAcqValue = {4, 0, 7};
+  l.enablePacket = {5, 31, 1};
+  l.nextBd = {5, 27, 4};
+  l.useNextBd = {5, 26, 1};
+  l.d1Stride = {5, 0, 22};
+  l.iterationCurrent = {6, 24, 6};
+  l.d2Stride = {6, 0, 22};
+  l.axcache = {7, 28, 4};
+  l.iterationSize = {7, 22, 6};
+  l.iterationStride = {7, 0, 22};
+  l.d3Stride = {8, 10, 22};
+  l.outOfOrderId = {8, 5, 4};
+  l.packetId = {8, 0, 5};
+  return l;
+}
+
+// Control/trace BDs: data BD word positions, no dimensions or locks; control
+// length is 24 bits, trace has no packet fields.
+static DmaBdLayout makeAIE4ShimLinearBdLayout(bool control) {
+  DmaBdLayout l;
+  l.numWords = 9;
+  l.stepBias = 0;
+  l.bufferOffset = {1, 0, 32};
+  l.bufferLength = {2, 0, uint8_t(control ? 24 : 32)};
+  l.burstLength = {3, 24, 2};
+  l.nextBd = {5, 27, 4};
+  l.useNextBd = {5, 26, 1};
+  l.iterationCurrent = {6, 24, 6};
+  l.axcache = {7, 28, 4};
+  l.iterationSize = {7, 22, 6};
+  l.iterationStride = {7, 0, 22};
+  if (control) {
+    l.enablePacket = {5, 31, 1};
+    l.outOfOrderId = {8, 5, 4};
+    l.packetId = {8, 0, 5};
+  }
+  return l;
+}
+
+const DmaBdLayout *AIE4TargetModel::getDmaBdLayout(AIETileType tileType) const {
+  static const DmaBdLayout shim = makeAIE4ShimBdLayout();
+  static const DmaBdLayout mem = makeAIE4MemTileBdLayout();
+  static const DmaBdLayout core = makeAIE4CoreTileBdLayout();
+  switch (tileType) {
+  case AIETileType::ShimNOCTile:
+    return &shim;
+  case AIETileType::MemTile:
+    return &mem;
+  case AIETileType::CoreTile:
+    return &core;
+  default:
+    return nullptr;
+  }
+}
+
+const DmaBdLayout *
+AIE4TargetModel::getDmaBdLayout(AIETileType tileType,
+                                DMAChannelDir direction) const {
+  static const DmaBdLayout control = makeAIE4ShimLinearBdLayout(true);
+  static const DmaBdLayout trace = makeAIE4ShimLinearBdLayout(false);
+  if (direction == DMAChannelDir::ControlMM2S)
+    return tileType == AIETileType::ShimNOCTile ? &control : nullptr;
+  if (direction == DMAChannelDir::TraceS2MM)
+    return tileType == AIETileType::ShimNOCTile ? &trace : nullptr;
+  return getDmaBdLayout(tileType);
+}
+
+uint64_t AIE4TargetModel::getDmaBdAddress(int col, int row, uint32_t bd_id,
+                                          int channel,
+                                          AIE::DMAChannelDir direction) const {
+  bool mm2s = isMM2S(direction);
+  uint64_t offset = 0;
+  if (isShimNOCTile(col, row) && channel < 0) {
+    // A data BD id is global across the two 16-BD banks.
+    if (getDMAChannelBundle(direction) != WireBundle::DMA)
+      report_fatal_error("AIE4TargetModel::getDmaBdAddress: a shim control "
+                         "or trace BD's address depends on its channel");
+    if (bd_id >= getNumBDs(AIETileType::ShimNOCTile))
+      report_fatal_error("AIE4TargetModel::getDmaBdAddress: shim BD " +
+                         Twine(bd_id) + " does not exist");
+    offset = (bd_id < 16 ? 0x00018000 : 0x00058000) + (bd_id % 16) * 0x30;
+  } else if (isShimNOCTile(col, row)) {
+    if (channel >= static_cast<int>(getNumDMAChannels(col, row, direction)))
+      aie4ChannelOutOfRange("getDmaBdAddress", col, row, channel);
+    if (!isBdChannelAccessible(col, row, bd_id, channel, direction))
+      report_fatal_error("AIE4TargetModel::getDmaBdAddress: shim BD " +
+                         Twine(bd_id) + " is not in the pool of channel " +
+                         Twine(channel));
+    if (direction == AIE::DMAChannelDir::ControlMM2S) {
+      // ControlMM2S channel 1 is in the upper application bank.
+      offset = (channel == 0 ? 0x00018300 : 0x00058300) + bd_id * 0x30;
+    } else if (direction == AIE::DMAChannelDir::TraceS2MM) {
+      offset = 0x00018480 + bd_id * 0x30;
+    } else {
+      // bd_id is global across the two 16-BD banks; the register is indexed
+      // bank-locally.
+      bool upper = getBdPoolId(col, row, channel, direction) == 1;
+      offset = (upper ? 0x00058000 : 0x00018000) + (bd_id % 16) * 0x30;
+    }
+  } else if (isMemTile(col, row)) {
+    if (channel < 0)
+      report_fatal_error("AIE4TargetModel::getDmaBdAddress: a memtile BD's "
+                         "pool depends on its channel and direction");
+    if (channel >= static_cast<int>(getNumDMAChannels(col, row, direction)))
+      aie4ChannelOutOfRange("getDmaBdAddress", col, row, channel);
+    // Each of the two application banks has five MM2S and four S2MM channels;
+    // every channel owns 16 BDs at a 0x30-byte stride.
+    int channelsPerBank = mm2s ? 5 : 4;
+    offset = mm2s ? 0x00008C00 : 0x00008000;
+    offset += (channel % channelsPerBank) * 16 * 0x30 + bd_id * 0x30;
+    if (channel >= channelsPerBank)
+      offset += 0x40000;
+  } else if (isCoreTile(col, row)) {
+    offset = 0x000AC000 + bd_id * 0x20;
+  } else {
+    llvm_unreachable("AIE4TargetModel::getDmaBdAddress called for non-DMA "
+                     "tile");
+  }
+  return getTileAddress(col, row) | offset;
+}
+
+uint32_t AIE4TargetModel::getDmaBdAddressOffset(int col, int row) const {
+  if (isShimNOCTile(col, row))
+    return 0x4;
+  return 0x0;
+}
+
+uint32_t
+AIE4TargetModel::getDmaControlAddress(int col, int row, int channel,
+                                      AIE::DMAChannelDir direction) const {
+  bool mm2s = isMM2S(direction);
+  if (channel < 0 ||
+      channel >= static_cast<int>(getNumDMAChannels(col, row, direction)))
+    aie4ChannelOutOfRange("getDmaControlAddress", col, row, channel);
+  uint32_t offset = 0;
+  if (isShimNOCTile(col, row)) {
+    static constexpr uint32_t s2mm[] = {0x00018540, 0x00058540};
+    static constexpr uint32_t mm2s4[] = {0x00018550, 0x00018558, 0x00058550,
+                                         0x00058558};
+    static constexpr uint32_t control[] = {0x00018560, 0x00058560};
+    if (direction == AIE::DMAChannelDir::ControlMM2S)
+      offset = control[channel];
+    else if (direction == AIE::DMAChannelDir::TraceS2MM)
+      offset = 0x00018548;
+    else
+      offset = mm2s ? mm2s4[channel] : s2mm[channel];
+  } else if (isMemTile(col, row)) {
+    int channelsPerBank = mm2s ? 5 : 4;
+    offset = mm2s ? 0x00009E60 : 0x00009E00;
+    offset += (channel % channelsPerBank) * 0x8;
+    if (channel >= channelsPerBank)
+      offset += 0x40000;
+  } else if (isCoreTile(col, row)) {
+    offset = (mm2s ? 0x000ACE10 : 0x000ACE00) + channel * 0x8;
+  } else {
+    llvm_unreachable("AIE4TargetModel::getDmaControlAddress called for "
+                     "non-DMA tile");
+  }
+  return getTileAddress(col, row) | offset;
+}
+
+std::optional<uint32_t>
+AIE4TargetModel::getLocalLockAddress(uint32_t lockId, TileID tile) const {
+  constexpr uint32_t lockAddrOffset = 0x10;
+  if (lockId >= getNumLocks(tile.col, tile.row))
+    return std::nullopt;
+  // Compute-tile locks live in the memory module.
+  if (isCoreTile(tile.col, tile.row))
+    return 0x000AE000 + lockAddrOffset * lockId;
+  // Memtile (2 x 32) and shim (2 x 16) locks are split over two banks; the
+  // offsets restart in the upper bank.
+  uint32_t bankSize = getNumLocks(tile.col, tile.row) / 2;
+  if (isMemTile(tile.col, tile.row) || isShimNOCTile(tile.col, tile.row)) {
+    if (lockId < bankSize)
+      return 0x00010000 + lockAddrOffset * lockId;
+    return 0x00050000 + lockAddrOffset * (lockId - bankSize);
+  }
+  return std::nullopt;
+}
+
+// Window index of memtile (memCol, memRow) seen from (localCol, localRow):
+// 0 = seven columns west, 7 = local, 14 = seven columns east.
+static std::optional<uint32_t> aie4MemTileWindow(const AIETargetModel &tm,
+                                                 int localCol, int localRow,
+                                                 int memCol, int memRow) {
+  constexpr int reach = 7;
+  if (!tm.isValidTile({memCol, memRow}) || !tm.isMemTile(memCol, memRow) ||
+      localRow != memRow)
+    return std::nullopt;
+  int delta = memCol - localCol;
+  if (delta < -reach || delta > reach)
+    return std::nullopt;
+  return delta + reach;
+}
+
+std::optional<uint32_t>
+AIE4TargetModel::getLockLocalBaseIndex(int localCol, int localRow, int lockCol,
+                                       int lockRow) const {
+  if (!isMemTile(localCol, localRow))
+    return AIETargetModel::getLockLocalBaseIndex(localCol, localRow, lockCol,
+                                                 lockRow);
+  if (auto window =
+          aie4MemTileWindow(*this, localCol, localRow, lockCol, lockRow))
+    return *window * getNumLocks(lockCol, lockRow);
+  return std::nullopt;
+}
+
+std::optional<uint32_t>
+AIE4TargetModel::getMemLocalBaseAddress(int localCol, int localRow, int memCol,
+                                        int memRow) const {
+  if (!isMemTile(localCol, localRow))
+    return AIETargetModel::getMemLocalBaseAddress(localCol, localRow, memCol,
+                                                  memRow);
+  constexpr uint32_t memTileWindowBase = 0x00B00000;
+  if (auto window =
+          aie4MemTileWindow(*this, localCol, localRow, memCol, memRow))
+    return memTileWindowBase + *window * getMemTileSize();
+  return std::nullopt;
+}
+
+std::vector<std::pair<uint32_t, uint32_t>>
+AIE4TargetModel::getShimBurstEncodingsAndLengths() const {
+  return {std::pair(0, 64), std::pair(1, 128), std::pair(2, 256),
+          std::pair(3, 512)};
+}
+
+// Manager ports
+uint32_t
+AIE4TargetModel::getNumDestSwitchboxConnections(int col, int row,
+                                                WireBundle bundle) const {
+  if (isMemTile(col, row))
+    switch (bundle) {
+    case WireBundle::DMA:
+    case WireBundle::North:
+      return 8;
+    case WireBundle::South:
+      return 4;
+    case WireBundle::TileControl:
+      return 1;
+    case WireBundle::NorthControl:
+    case WireBundle::Switch32:
+    // 32 bit ports
+    case WireBundle::South32:
+    case WireBundle::North32:
+    case WireBundle::Switch512:
+      return 2;
+    case WireBundle::West32:
+    case WireBundle::East32:
+    default:
+      return 0;
+    }
+
+  if (isShimNOCTile(col, row))
+    switch (bundle) {
+    case WireBundle::DMATrace:
+      return 1;
+    case WireBundle::DMA:
+      return 2;
+    case WireBundle::North:
+      return 4;
+    case WireBundle::West: {
+      if (col == 0)
+        return 0;
+      return 2;
+    }
+    case WireBundle::East: {
+      if (col == columns() - 1)
+        return 0;
+      return 2;
+    }
+    case WireBundle::TileControl:
+      return 1;
+    case WireBundle::NorthControl:
+    case WireBundle::Switch32:
+    // 32 bit ports
+    case WireBundle::North32:
+    case WireBundle::Switch512:
+    case WireBundle::Controller32:
+      return 2;
+    case WireBundle::West32:
+      if (col == 0)
+        return 0;
+      return 1;
+    case WireBundle::East32:
+      if (col == columns() - 1)
+        return 0;
+      return 1;
+    case WireBundle::PLIO32:
+    default:
+      return 0;
+    }
+
+  switch (bundle) {
+  case WireBundle::Core:
+  case WireBundle::DMA:
+  case WireBundle::NorthControl:
+    return 2;
+  case WireBundle::North: {
+    if (row == rows() - 1)
+      return 0;
+    return 8;
+  }
+  case WireBundle::West: {
+    if (col == 0)
+      return 0;
+    return 2;
+  }
+  case WireBundle::South:
+    return 4;
+  case WireBundle::East: {
+    if (col == columns() - 1)
+      return 0;
+    return 2;
+  }
+  case WireBundle::TileControl:
+  case WireBundle::Switch32:
+    return 1;
+  // 32 bit ports
+  case WireBundle::South32:
+  case WireBundle::North32:
+    return 2;
+  case WireBundle::West32:
+  case WireBundle::East32:
+  case WireBundle::Switch512:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+// Subordinate ports
+uint32_t
+AIE4TargetModel::getNumSourceSwitchboxConnections(int col, int row,
+                                                  WireBundle bundle) const {
+
+  if (isMemTile(col, row))
+    switch (bundle) {
+    case WireBundle::DMA:
+      return 10;
+    case WireBundle::North:
+    case WireBundle::South:
+      return 4;
+    case WireBundle::SouthControl:
+    case WireBundle::Switch32:
+      return 2;
+    // 32-bit ports
+    case WireBundle::Trace32:
+      return 1;
+    case WireBundle::Control32:
+    case WireBundle::South32:
+    case WireBundle::North32:
+    case WireBundle::Switch512:
+      return 2;
+    case WireBundle::West32:
+    case WireBundle::East32:
+    default:
+      return 0;
+    }
+
+  if (isShimNOCTile(col, row))
+    switch (bundle) {
+    case WireBundle::DMA:
+    case WireBundle::North:
+      return 4;
+    case WireBundle::West: {
+      if (col == 0)
+        return 0;
+      return 2;
+    }
+    case WireBundle::East: {
+      if (col == columns() - 1)
+        return 0;
+      return 2;
+    }
+    case WireBundle::DMAControl:
+    case WireBundle::Switch32:
+      return 2;
+    // 32-bit ports
+    case WireBundle::Trace32:
+      return 1;
+    case WireBundle::Control32:
+    case WireBundle::North32:
+    case WireBundle::Switch512:
+    case WireBundle::Controller32:
+      return 2;
+    case WireBundle::West32:
+      if (col == 0)
+        return 0;
+      return 1;
+    case WireBundle::East32:
+      if (col == columns() - 1)
+        return 0;
+      return 1;
+    default:
+      return 0;
+    }
+
+  // compute/core tile
+  switch (bundle) {
+  case WireBundle::Core:
+  case WireBundle::DMA:
+    return 1;
+  case WireBundle::North: {
+    if (row == rows() - 1)
+      return 0;
+    return 4;
+  }
+  case WireBundle::West: {
+    if (col == 0)
+      return 0;
+    return 2;
+  }
+  case WireBundle::South:
+    return 8;
+  case WireBundle::East: {
+    if (col == columns() - 1)
+      return 0;
+    return 2;
+  }
+  case WireBundle::SouthControl:
+    return 2;
+  case WireBundle::Switch32:
+    return 1;
+  // 32-bit ports
+  case WireBundle::Trace32:
+  case WireBundle::South32:
+  case WireBundle::North32:
+    return 2;
+  case WireBundle::Control32:
+  case WireBundle::West32:
+  case WireBundle::East32:
+  case WireBundle::Switch512:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+uint32_t AIE4TargetModel::getNumDestShimMuxConnections(int, int,
+                                                       WireBundle) const {
+  return 0;
+}
+
+uint32_t AIE4TargetModel::getNumSourceShimMuxConnections(int, int,
+                                                         WireBundle) const {
+  return 0;
+}
+
+// src == subordinate
+// dst == manager
+bool AIE4TargetModel::isLegalTileConnection(int col, int row,
+                                            WireBundle srcBundle, int srcChan,
+                                            WireBundle dstBundle,
+                                            int dstChan) const {
+  if (srcChan >= int(getNumSourceSwitchboxConnections(col, row, srcBundle)))
+    return false;
+  if (dstChan >= int(getNumDestSwitchboxConnections(col, row, dstBundle)))
+    return false;
+
+  auto isBundleInList = [](WireBundle bundle,
+                           std::initializer_list<WireBundle> bundles) -> bool {
+    return llvm::is_contained(bundles, bundle);
+  };
+
+  auto isBundle32 = [&](WireBundle bundle) -> bool {
+    return isBundleInList(
+        bundle,
+        {WireBundle::Control32, WireBundle::Controller32, WireBundle::Trace32,
+         WireBundle::South32, WireBundle::West32, WireBundle::North32,
+         WireBundle::East32, WireBundle::Switch512, WireBundle::PLIO32});
+  };
+
+  // 32-bit switch is fully connected
+  if (isBundle32(srcBundle) && isBundle32(dstBundle))
+    return true;
+
+  // Crossing between the 32-bit and 512-bit switches is a bridge wire.
+  if (isBundle32(srcBundle) != isBundle32(dstBundle))
+    return false;
+
+  // Memtile
+  if (isMemTile(col, row)) {
+
+    // DMA Subordinate
+    if (srcBundle == WireBundle::DMA) {
+      // DMA -> DMA
+      if ((dstBundle == WireBundle::DMA) &&
+          ((srcChan <= 3) || (srcChan >= 6 && srcChan <= 9)))
+        return srcChan == dstChan;
+      // DMA -> South
+      if (dstBundle == WireBundle::South) {
+        switch (srcChan) {
+        case 0:
+        case 2:
+          return dstChan == 0;
+        case 1:
+        case 3:
+          return dstChan == 1;
+        case 5:
+        case 7:
+          return dstChan == 2;
+        case 6:
+        case 8:
+          return dstChan == 3;
+        case 4:
+        case 9:
+          return true;
+        default:
+          return false;
+        }
+      }
+      // DMA -> North
+      if (dstBundle == WireBundle::North) {
+        if (srcChan == 4)
+          return dstChan == 0;
+        if (srcChan == 9)
+          return dstChan == 4;
+        return true;
+      }
+      // DMA -> Switch32
+      if (dstBundle == WireBundle::Switch32)
+        return true;
+      // DMA -> NorthControl, Control
+      if (isBundleInList(dstBundle,
+                         {WireBundle::NorthControl, WireBundle::TileControl})) {
+        if (srcChan == 3 || srcChan == 4)
+          return dstChan == 0;
+        if (srcChan == 9 || srcChan == 10)
+          return dstChan == 1;
+      }
+      return false;
+    }
+
+    // South Subordinate
+    if (srcBundle == WireBundle::South) {
+      // South -> DMA
+      if (dstBundle == WireBundle::DMA) {
+        if (srcChan == 0)
+          return dstChan == 0 || dstChan == 2 || dstChan == 3;
+        if (srcChan == 1)
+          return dstChan == 1 || dstChan == 2 || dstChan == 3;
+        if (srcChan == 2)
+          return dstChan == 4 || dstChan == 6 || dstChan == 7;
+        if (srcChan == 3)
+          return dstChan == 5 || dstChan == 6 || dstChan == 7;
+      }
+      // South -> South
+      if (dstBundle == WireBundle::South)
+        return srcChan == dstChan;
+      // South -> North, Switch32
+      return isBundleInList(dstBundle,
+                            {WireBundle::North, WireBundle::Switch32});
+    }
+
+    // North Subordinate
+    if (srcBundle == WireBundle::North) {
+      // North -> DMA
+      if (dstBundle == WireBundle::DMA) {
+        if (dstChan <= 1)
+          return true;
+        if (srcChan == 0)
+          return dstChan == 2;
+        if (srcChan == 1)
+          return dstChan == 3;
+        if (srcChan == 2)
+          return dstChan == 4 || dstChan == 5 || dstChan == 6;
+        if (srcChan == 3)
+          return dstChan == 4 || dstChan == 5 || dstChan == 7;
+      }
+      // North -> North
+      if (dstBundle == WireBundle::North) {
+        if (srcChan == 0 && dstChan == 0)
+          return true;
+        if (srcChan == 1 && dstChan == 1)
+          return true;
+        if (srcChan == 2 && dstChan == 4)
+          return true;
+        if (srcChan == 3 && dstChan == 5)
+          return true;
+      }
+      // North -> Control
+      if (dstBundle == WireBundle::TileControl) {
+        if (srcChan == 1 && dstChan == 0)
+          return true;
+        if (srcChan == 3)
+          return true;
+      }
+      // North -> South, Switch32
+      return isBundleInList(dstBundle,
+                            {WireBundle::South, WireBundle::Switch32});
+    }
+
+    // SouthControl Subordinate
+    if (srcBundle == WireBundle::SouthControl) {
+      // SouthControl -> DMA
+      if (dstBundle == WireBundle::DMA) {
+        if (srcChan == 0 && dstChan == 3)
+          return true;
+        if (srcChan == 1 && dstChan == 7)
+          return true;
+      }
+      // SouthControl -> NorthControl
+      if (dstBundle == WireBundle::NorthControl)
+        return srcChan == dstChan;
+      // SouthControl -> Control
+      if (dstBundle == WireBundle::TileControl)
+        return srcChan == 1 || dstChan == 0;
+      // SouthControl -> Switch32
+      if (dstBundle == WireBundle::Switch32)
+        return true;
+      return false;
+    }
+
+    // Switch32 Subordinate
+    if (srcBundle == WireBundle::Switch32) {
+      // Switch32 and Switch512 are joined by the bridge, not a crossbar hop.
+      if (isBundleInList(dstBundle,
+                         {WireBundle::Switch32, WireBundle::Switch512}))
+        return false;
+      if (isBundleInList(dstBundle,
+                         {WireBundle::TileControl, WireBundle::NorthControl}))
+        return srcChan == dstChan;
+      return true;
+    }
+
+    return false;
+  }
+
+  // Shimtile
+  if (isShimNOCorPLTile(col, row)) {
+    // The trace DMA accepts cardinal inputs and the 32b bridge only.
+    if (dstBundle == WireBundle::DMATrace)
+      return isBundleInList(srcBundle,
+                            {WireBundle::North, WireBundle::East,
+                             WireBundle::West, WireBundle::Switch32});
+
+    // DMA subordinate
+    if (srcBundle == WireBundle::DMA) {
+      if (dstBundle == WireBundle::DMA) {
+        if (srcChan == 0 || srcChan == 2)
+          return srcChan == dstChan;
+        return false;
+      }
+      if (isBundleInList(dstBundle,
+                         {WireBundle::NorthControl, WireBundle::TileControl})) {
+        if (srcChan <= 1 && dstChan == 0)
+          return true;
+        if (srcChan >= 2 && dstChan == 1)
+          return true;
+        return false;
+      }
+      return isBundleInList(dstBundle,
+                            {WireBundle::West, WireBundle::North,
+                             WireBundle::East, WireBundle::Switch32});
+    }
+    // North, East, West subordinate
+    if (isBundleInList(srcBundle, {WireBundle::West, WireBundle::North,
+                                   WireBundle::East})) {
+      if (srcBundle == dstBundle)
+        return srcChan == dstChan;
+      if (isBundleInList(dstBundle,
+                         {WireBundle::DMA, WireBundle::West, WireBundle::North,
+                          WireBundle::East, WireBundle::Switch32}))
+        return true;
+      if (dstBundle == WireBundle::TileControl) {
+        if (dstChan == 1)
+          return (srcBundle == WireBundle::North) && (srcChan == 3);
+        if (srcBundle == WireBundle::North)
+          return (srcChan == 1) || (srcChan == 3);
+        return true;
+      }
+      if (dstBundle == WireBundle::NorthControl) {
+        if (srcBundle != WireBundle::North)
+          return true;
+        if (srcChan == 3)
+          return true;
+        if (srcChan == 1 && dstChan == 0)
+          return true;
+        return false;
+      }
+      return false;
+    }
+    // Control mm2s subordinate
+    if (srcBundle == WireBundle::DMAControl) {
+      if (isBundleInList(dstBundle, {WireBundle::West, WireBundle::East}))
+        return (srcChan == 0) || (dstChan == 1);
+      if (dstBundle == WireBundle::North) {
+        if (dstChan <= 1)
+          return srcChan == 0;
+        if (dstChan >= 2)
+          return srcChan == 1;
+      }
+      if (isBundleInList(dstBundle,
+                         {WireBundle::NorthControl, WireBundle::TileControl,
+                          WireBundle::Switch32})) {
+        if (srcChan == dstChan)
+          return true;
+        if (dstBundle == WireBundle::TileControl)
+          return dstChan == 0;
+        return false;
+      }
+    }
+    // Switch32 subordinate
+    if (srcBundle == WireBundle::Switch32) {
+      if (isBundleInList(dstBundle,
+                         {WireBundle::DMA, WireBundle::West, WireBundle::North,
+                          WireBundle::East, WireBundle::NorthControl}))
+        return true;
+      if (dstBundle == WireBundle::TileControl)
+        return srcChan == dstChan;
+    }
+    // Switch512 is a 32-bit switch port; handled by the rule above.
+    return false;
+  }
+
+  // Coretile
+  if (isCoreTile(col, row)) {
+    // Core subordinate
+    switch (srcBundle) {
+    default:
+      return false;
+    case WireBundle::Core:
+      if (dstBundle == WireBundle::DMA)
+        return dstChan == 1;
+      if (dstBundle == WireBundle::NorthControl)
+        return dstChan == 0;
+      return isBundleInList(dstBundle,
+                            {WireBundle::South, WireBundle::East,
+                             WireBundle::West, WireBundle::North,
+                             WireBundle::TileControl, WireBundle::Switch32});
+    // DMA subordinate
+    case WireBundle::DMA:
+      if (dstBundle == WireBundle::DMA)
+        return dstChan == 0;
+      return isBundleInList(dstBundle,
+                            {WireBundle::Core, WireBundle::South,
+                             WireBundle::East, WireBundle::West,
+                             WireBundle::North, WireBundle::NorthControl,
+                             WireBundle::TileControl, WireBundle::Switch32});
+    // North, South subordinate
+    case WireBundle::North:
+    case WireBundle::South:
+      if (srcBundle == dstBundle) {
+        if (srcChan == 0 || srcChan == 1)
+          return srcChan == dstChan;
+        if (srcChan == 4 || srcChan == 5)
+          return (srcChan - 2) == dstChan;
+        return false;
+      }
+      return isBundleInList(dstBundle, {WireBundle::Core, WireBundle::DMA,
+                                        WireBundle::West, WireBundle::North,
+                                        WireBundle::South, WireBundle::East,
+                                        WireBundle::Switch32});
+    // East, West subordinate
+    case WireBundle::East:
+    case WireBundle::West:
+      if (dstBundle == srcBundle)
+        return srcChan == dstChan;
+      return isBundleInList(
+          dstBundle, {WireBundle::Core, WireBundle::DMA, WireBundle::South,
+                      WireBundle::East, WireBundle::West, WireBundle::North,
+                      WireBundle::NorthControl, WireBundle::TileControl,
+                      WireBundle::Switch32});
+    // SouthControl subordinate
+    case WireBundle::SouthControl:
+      if (isBundleInList(dstBundle, {WireBundle::Core, WireBundle::DMA}))
+        return srcChan == dstChan;
+      if (isBundleInList(dstBundle, {WireBundle::East, WireBundle::West}))
+        return dstChan == 1 || srcChan == 0;
+      if (dstBundle == WireBundle::NorthControl)
+        return srcChan == 1 || dstChan == 0;
+      return isBundleInList(dstBundle,
+                            {WireBundle::TileControl, WireBundle::Switch32});
+    // Switch512 is a 32-bit switch port; handled by the rule above.
+    case (WireBundle::Switch512):
+      return false;
+    // Switch32 subordinate (port on the 512-bit switch fed by the bridge)
+    case (WireBundle::Switch32):
+      return (isBundleInList(
+          dstBundle, {WireBundle::Core, WireBundle::DMA, WireBundle::South,
+                      WireBundle::East, WireBundle::West, WireBundle::North,
+                      WireBundle::NorthControl, WireBundle::TileControl,
+                      WireBundle::Switch512}));
+    }
+  }
+  return false;
 }
 
 } // namespace AIE
