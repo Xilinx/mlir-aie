@@ -1054,6 +1054,14 @@ struct AIEObjectFifoVerifyPass
         auto rearm = dyn_cast<AIEX::DmaChannelRearmForOp>(op);
         if (!rearm) {
           op.walk([&](Operation *inner) {
+            // A wait in a loop that runs no pass never waits. One under a
+            // run-time branch counts as if it ran.
+            for (Operation *outer = inner->getParentOp();
+                 outer && outer != sequence.getOperation();
+                 outer = outer->getParentOp())
+              if (auto loop = dyn_cast<scf::ForOp>(outer);
+                  loop && getStaticTripCount(loop) == 0)
+                return;
             if (auto await = dyn_cast<AIEX::DMAAwaitTaskOp>(inner))
               if (auto task = await.getTask()
                                   .getDefiningOp<AIEX::DMAConfigureTaskForOp>())

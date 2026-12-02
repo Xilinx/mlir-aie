@@ -674,7 +674,8 @@ def AIEObjectFifoVerify : Pass<"aie-objectfifo-verify", "DeviceOp"> {
     re-arms (`aiex.dma_channel_rearm_for`) is bounded per call instead, so the
     last rule skips it; a sequence re-arms a fifo once, after every wait and
     free it makes, and after a wait on the fifo's own transfers or those of
-    a fifo its objects reach.
+    a fifo its objects reach. A wait under a run-time branch counts as if it
+    ran; one in a loop of no passes does not count.
 
     It also refuses an out-of-order receiving channel that several senders
     share where a sender's iteration count makes its receiving descriptors
