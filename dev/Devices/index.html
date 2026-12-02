@@ -3900,6 +3900,12 @@ This device is present on the VCK190 board.
 <a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>            1111111111222222222233333333334444444444
 </code></pre></div></p>
 <h3 id="aie-version-2">AIE Version 2<a class="headerlink" href="#aie-version-2" title="Permanent link">&para;</a></h3>
+<p>For these AIE-ML devices, <code>aiecc --get-cdo</code> (or
+<code>aie-translate --aie-generate-cdo</code>) generates the CDO configuration, with
+absolute addresses from the Versal array base 0x200_0000_0000. PDI and xclbin
+generation (<code>--get-pdi</code>, <code>--get-xclbin</code>) and the runtime sequence are NPU-only,
+so loading a design on a Versal board needs its own bootgen and xclbin steps
+(see #4106).</p>
 <p><code>aie.device(xcve2302) {}</code>
 17 Columns and 4 Rows
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>3 CCCCCCCCCCCCCCCCC
