@@ -28,20 +28,36 @@ aie.device(npu2) @design_a {
   %t = aie.tile(0, 0)
   aie.shim_dma_allocation @in_a (%t, MM2S, 0)
   aie.runtime_sequence @seq_a(%in: memref<1024xi32>) {
-    aiex.npu.dma_memcpy_nd(%in[0,0,0,0][1,1,1,64][0,0,0,1])
-      {id = 0 : i64, metadata = @in_a, offset_parameter = @a} : memref<1024xi32>
-    aiex.npu.dma_memcpy_nd(%in[0,0,0,0][1,1,1,64][0,0,0,1])
-      {id = 1 : i64, metadata = @in_a, offset_parameter = @shared} : memref<1024xi32>
+    %mcpy_task_0 = aiex.dma_configure_task_for @in_a {
+      aie.dma_bd(%in : memref<1024xi32> offset = 0 len = 64) {bd_id = 0 : i32, offset_parameter = @a}
+      aie.end
+    }
+    aiex.dma_start_task(%mcpy_task_0)
+    aiex.dma_free_task(%mcpy_task_0)
+    %mcpy_task_1 = aiex.dma_configure_task_for @in_a {
+      aie.dma_bd(%in : memref<1024xi32> offset = 0 len = 64) {bd_id = 1 : i32, offset_parameter = @shared}
+      aie.end
+    }
+    aiex.dma_start_task(%mcpy_task_1)
+    aiex.dma_free_task(%mcpy_task_1)
   }
 }
 aie.device(npu2) @design_b {
   %t = aie.tile(0, 0)
   aie.shim_dma_allocation @in_b (%t, MM2S, 0)
   aie.runtime_sequence @seq_b(%in: memref<1024xi32>) {
-    aiex.npu.dma_memcpy_nd(%in[0,0,0,0][1,1,1,64][0,0,0,1])
-      {id = 0 : i64, metadata = @in_b, offset_parameter = @b} : memref<1024xi32>
-    aiex.npu.dma_memcpy_nd(%in[0,0,0,0][1,1,1,64][0,0,0,1])
-      {id = 1 : i64, metadata = @in_b, offset_parameter = @shared} : memref<1024xi32>
+    %mcpy_task_0 = aiex.dma_configure_task_for @in_b {
+      aie.dma_bd(%in : memref<1024xi32> offset = 0 len = 64) {bd_id = 0 : i32, offset_parameter = @b}
+      aie.end
+    }
+    aiex.dma_start_task(%mcpy_task_0)
+    aiex.dma_free_task(%mcpy_task_0)
+    %mcpy_task_1 = aiex.dma_configure_task_for @in_b {
+      aie.dma_bd(%in : memref<1024xi32> offset = 0 len = 64) {bd_id = 1 : i32, offset_parameter = @shared}
+      aie.end
+    }
+    aiex.dma_start_task(%mcpy_task_1)
+    aiex.dma_free_task(%mcpy_task_1)
   }
 }
 aie.device(npu2) @main {

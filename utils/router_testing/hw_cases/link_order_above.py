@@ -214,12 +214,24 @@ DESIGN = """module {
     aie.shim_dma_allocation @out1(%t2_0, S2MM, 1)
     aie.shim_dma_allocation @out2(%t3_0, S2MM, 0)
     aie.runtime_sequence(%o0: memref<128xi32>, %o1: memref<256xi32>, %o2: memref<256xi32>) {
-      aiex.npu.dma_memcpy_nd(%o0[0, 0, 0, 0][1, 1, 1, 128][0, 0, 0, 1]) {id = 0 : i64, issue_token = true, metadata = @out0} : memref<128xi32>
-      aiex.npu.dma_memcpy_nd(%o1[0, 0, 0, 0][1, 1, 1, 256][0, 0, 0, 1]) {id = 1 : i64, issue_token = true, metadata = @out1} : memref<256xi32>
-      aiex.npu.dma_memcpy_nd(%o2[0, 0, 0, 0][1, 1, 1, 256][0, 0, 0, 1]) {id = 2 : i64, issue_token = true, metadata = @out2} : memref<256xi32>
-      aiex.npu.dma_wait {symbol = @out0}
-      aiex.npu.dma_wait {symbol = @out1}
-      aiex.npu.dma_wait {symbol = @out2}
+      %task_0 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%o0 : memref<128xi32> offset = 0 len = 128) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      %task_1 = aiex.dma_configure_task_for @out1 {
+        aie.dma_bd(%o1 : memref<256xi32> offset = 0 len = 256) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      %task_2 = aiex.dma_configure_task_for @out2 {
+        aie.dma_bd(%o2 : memref<256xi32> offset = 0 len = 256) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%task_0)
+      aiex.dma_start_task(%task_1)
+      aiex.dma_start_task(%task_2)
+      aiex.dma_await_task(%task_0)
+      aiex.dma_await_task(%task_1)
+      aiex.dma_await_task(%task_2)
     }
   }
 }

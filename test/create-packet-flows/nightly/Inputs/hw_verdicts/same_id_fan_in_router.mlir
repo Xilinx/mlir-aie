@@ -182,14 +182,30 @@ module {
     aie.shim_dma_allocation @out2(%t0_0, S2MM, 0)
     aie.shim_dma_allocation @out3(%t3_0, S2MM, 0)
     aie.runtime_sequence(%o0: memref<192xi32>, %o1: memref<64xi32>, %o2: memref<128xi32>, %o3: memref<128xi32>) {
-      aiex.npu.dma_memcpy_nd(%o0[0, 0, 0, 0][1, 1, 1, 192][0, 0, 0, 1]) {id = 0 : i64, issue_token = true, metadata = @out0} : memref<192xi32>
-      aiex.npu.dma_memcpy_nd(%o1[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 1 : i64, issue_token = true, metadata = @out1} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%o2[0, 0, 0, 0][1, 1, 1, 128][0, 0, 0, 1]) {id = 2 : i64, issue_token = true, metadata = @out2} : memref<128xi32>
-      aiex.npu.dma_memcpy_nd(%o3[0, 0, 0, 0][1, 1, 1, 128][0, 0, 0, 1]) {id = 3 : i64, issue_token = true, metadata = @out3} : memref<128xi32>
-      aiex.npu.dma_wait {symbol = @out0}
-      aiex.npu.dma_wait {symbol = @out1}
-      aiex.npu.dma_wait {symbol = @out2}
-      aiex.npu.dma_wait {symbol = @out3}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%o0 : memref<192xi32> offset = 0 len = 192) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out1 {
+        aie.dma_bd(%o1 : memref<64xi32> offset = 0 len = 64) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @out2 {
+        aie.dma_bd(%o2 : memref<128xi32> offset = 0 len = 128) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @out3 {
+        aie.dma_bd(%o3 : memref<128xi32> offset = 0 len = 128) {bd_id = 3 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_3)
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_3)
     }
   }
 }
