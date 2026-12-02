@@ -10,14 +10,18 @@
 import numpy as np
 from ml_dtypes import bfloat16
 
+from aie.helpers.taplib import TensorAccessPattern
 from aie.iron import Kernel, ObjectFifo, Program, Runtime, Transport, Worker
+from aie.iron.buffer import Resident
 from aie.iron.controlflow import range_
-from aie.iron.device import NPU2Col1
+from aie.iron.dataflow import Port
+from aie.iron.device import NPU2Col1, Tile
 from aie.passmanager import PassManager
 
 N = 1024
 obj_type = np.ndarray[(N,), np.dtype[bfloat16]]
 host_type = np.ndarray[(4 * N,), np.dtype[bfloat16]]
+half_type = np.ndarray[(N // 2,), np.dtype[bfloat16]]
 
 
 def stage(src, dst, kernel):
@@ -148,23 +152,65 @@ def joined_workers():
     print(lower(module))
 
 
+# The fifo's writer reads it twice; anything else reading it, or anything the
+# pool on one core cannot carry, is refused, and a documented default given
+# explicitly is no request.
 # CHECK-LABEL: refusals
-# CHECK: NotImplementedError: ObjectFifo 'y' is read 2 times by Worker('writer'), which writes it, so it lowers to a pool on that core's tile, which is not yet built with another end reading it, as Worker('elsewhere') does
-# CHECK: ValueError: ObjectFifo 'y' is read 2 times by Worker('writer'), which writes it, so it lowers to a pool on that core's tile, which takes no transport
+# CHECK-NEXT: another reader: NotImplementedError: ObjectFifo 'y' is read 2 times by Worker('writer'), which writes it, so it lowers to a pool on that core's tile, which is not yet built with another end reading it, as Worker('elsewhere') does
+# CHECK-NEXT: to_stream: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no to_stream
+# CHECK-NEXT: from_stream: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no from_stream
+# CHECK-NEXT: transport: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no transport
+# CHECK-NEXT: plio: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no plio
+# CHECK-NEXT: port: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no port
+# CHECK-NEXT: delegate_tile: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no delegate_tile
+# CHECK-NEXT: init_values: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no init_values
+# CHECK-NEXT: repeat_count: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no repeat_count
+# CHECK-NEXT: iter_count: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no iter_count
+# CHECK-NEXT: consumer_obj_type: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no consumer_obj_type
+# CHECK-NEXT: release_strategy: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no release_strategy
+# CHECK-NEXT: resident: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no resident
+# CHECK-NEXT: disable_synchronization: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no disable_synchronization
+# CHECK-NEXT: pad_value: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no pad_value
+# CHECK-NEXT: release_strategy cycle_buffers: aie.objectfifo.pool @y
 def refusals():
     print("refusals")
-    for case in ("another reader", "transport"):
-        (silu, relu, tanh), (x_in, y, relu_out, tanh_out) = fifos()
-        if case == "transport":
-            y = ObjectFifo(obj_type, name="y", transport=Transport.shared_mem())
+    walk = TensorAccessPattern((N,), 0, [N], [1])
+    cases = [
+        ("another reader", {}, {}, {}),
+        ("to_stream", {"to_stream": walk}, {}, {}),
+        ("from_stream", {}, {}, {"from_stream": walk}),
+        ("transport", {"transport": Transport.shared_mem()}, {}, {}),
+        ("plio", {"plio": True}, {}, {}),
+        ("port", {}, {"port": Port.dma()}, {}),
+        ("delegate_tile", {"delegate_tile": Tile(0, 3)}, {}, {}),
+        ("init_values", {"init_values": [np.zeros(N, dtype=bfloat16)]}, {}, {}),
+        ("repeat_count", {"repeat_count": 2}, {}, {}),
+        ("iter_count", {}, {}, {}),
+        ("consumer_obj_type", {"consumer_obj_type": half_type}, {}, {}),
+        ("release_strategy", {"release_strategy": "push_queue"}, {}, {}),
+        ("resident", {"resident": Resident(obj_type, "y_data"), "depth": 1}, {}, {}),
+        ("disable_synchronization", {"disable_synchronization": True}, {}, {}),
+        ("pad_value", {"pad_value": 1}, {}, {}),
+        (
+            "release_strategy cycle_buffers",
+            {"release_strategy": "cycle_buffers"},
+            {},
+            {},
+        ),
+    ]
+    for label, fifo_args, prod_args, cons_args in cases:
+        (silu, relu, tanh), (x_in, _, relu_out, tanh_out) = fifos()
+        y = ObjectFifo(obj_type, name="y", **fifo_args)
+        if label == "iter_count":
+            y.set_iter_count(2)
         workers = [
             Worker(
                 silu_relu_tanh,
                 fn_args=[
                     x_in.cons(),
-                    y.prod(),
-                    y.cons(),
-                    y.cons(),
+                    y.prod(**prod_args),
+                    y.cons(**cons_args),
+                    y.cons(**cons_args),
                     relu_out.prod(),
                     tanh_out.prod(),
                     silu,
@@ -174,13 +220,17 @@ def refusals():
                 name="writer",
             )
         ]
-        if case == "another reader":
+        if label == "another reader":
             workers.append(Worker(lambda h: None, fn_args=[y.cons()], name="elsewhere"))
         try:
-            build(workers, x_in, relu_out, tanh_out)
-            raise AssertionError(f"{case} lowered")
+            module = build(workers, x_in, relu_out, tanh_out)
         except (ValueError, NotImplementedError) as e:
-            print(f"{type(e).__name__}: {e}")
+            print(f"{label}: {type(e).__name__}: {e}")
+            continue
+        pool = next(
+            line for line in str(module).splitlines() if "objectfifo.pool" in line
+        )
+        print(f"{label}: {pool.strip()}")
 
 
 one_worker()

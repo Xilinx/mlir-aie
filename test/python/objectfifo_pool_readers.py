@@ -10,6 +10,7 @@
 import numpy as np
 from ml_dtypes import bfloat16
 
+from aie import ir
 from aie.iron import (
     Kernel,
     ObjectFifo,
@@ -118,4 +119,80 @@ def fan_out_on_one_core():
 # CHECK:       aie.use_lock(%[[P0]], Release
 # CHECK:       aie.use_lock(%[[C1]], AcquireGreaterEqual
 # CHECK:       aie.use_lock(%[[P1]], Release
+
+
+# ObjectFifoPool accepts and refuses each segment list as aie.objectfifo.pool's
+# verifier does.
+# CHECK-LABEL: segment lists
+# CHECK-NEXT: one whole: ok
+# CHECK-NEXT: two readers: ok
+# CHECK-NEXT: three readers: ok
+# CHECK-NEXT: reader then halves: ok
+# CHECK-NEXT: two readers then quarters: ok
+# CHECK-NEXT: halves: ok
+# CHECK-NEXT: reader then gap: refused
+# CHECK-NEXT: reader then short: refused
+# CHECK-NEXT: halves then whole: refused
+# CHECK-NEXT: half then whole: refused
+# CHECK-NEXT: reader, halves, reader: refused
+# CHECK-NEXT: halves out of order: refused
+# CHECK-NEXT: reader then halves out of order: refused
+# CHECK-NEXT: overlap: refused
+def segment_lists_match_the_verifier():
+    print("segment lists")
+    H, Q = N // 2, N // 4
+    cases = [
+        ("one whole", [(0, N)]),
+        ("two readers", [(0, N), (0, N)]),
+        ("three readers", [(0, N), (0, N), (0, N)]),
+        ("reader then halves", [(0, N), (0, H), (H, H)]),
+        (
+            "two readers then quarters",
+            [(0, N), (0, N), (0, Q), (Q, Q), (2 * Q, Q), (3 * Q, Q)],
+        ),
+        ("halves", [(0, H), (H, H)]),
+        ("reader then gap", [(0, N), (H, H)]),
+        ("reader then short", [(0, N), (0, H)]),
+        ("halves then whole", [(0, H), (H, H), (0, N)]),
+        ("half then whole", [(0, H), (0, N)]),
+        ("reader, halves, reader", [(0, N), (0, H), (H, H), (0, N)]),
+        ("halves out of order", [(H, H), (0, H)]),
+        ("reader then halves out of order", [(0, N), (H, H), (0, H)]),
+        ("overlap", [(0, N), (0, H), (Q, 3 * Q)]),
+    ]
+    for label, segments in cases:
+        try:
+            ObjectFifoPool(
+                obj_type,
+                tile=Tile(0, 2),
+                depth=2,
+                name="p",
+                segments=[
+                    PoolSegment(size, offset=offset) for offset, size in segments
+                ],
+            )
+            iron = "ok"
+        except ValueError:
+            iron = "refused"
+        body = "\n".join(
+            f"aie.objectfifo.segment @s{i} {{offset = {offset} : i32, size = {size} : i32}}"
+            for i, (offset, size) in enumerate(segments)
+        )
+        text = (
+            "aie.device(npu2) { %t = aie.tile(0, 2) "
+            f"aie.objectfifo.pool @p(%t) {{depth = 2 : i32}} : memref<{N}xbf16> {{\n{body}\n}}"
+            " }"
+        )
+        with ir.Context(), ir.Location.unknown():
+            try:
+                dialect = (
+                    "ok" if ir.Module.parse(text).operation.verify() else "refused"
+                )
+            except ir.MLIRError:
+                dialect = "refused"
+        assert iron == dialect, (label, iron, dialect)
+        print(f"{label}: {iron}")
+
+
 fan_out_on_one_core()
+segment_lists_match_the_verifier()

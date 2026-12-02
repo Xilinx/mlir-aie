@@ -629,7 +629,10 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 ("repeat_count", self._repeat_count is not None),
                 ("iter_count", self._iter_count is not None),
                 ("consumer_obj_type", self._consumer_obj_type is not None),
-                ("release_strategy", self._release_strategy is not None),
+                (
+                    "release_strategy",
+                    self._release_strategy not in (None, "cycle_buffers"),
+                ),
                 ("resident", self._resident is not None),
                 ("disable_synchronization", self._disable_synchronization),
                 ("pad_value", self._pad_value != 0),
