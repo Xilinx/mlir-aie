@@ -1023,21 +1023,48 @@ struct AIEObjectFifoVerifyPass
   /// call that arms them twice, or before its own transfers are done, leaves
   /// them a call ahead, and a sender can then run a round past what its pool
   /// holds, which an out-of-order channel stalls on. A sequence therefore
-  /// re-arms a fifo once, after at least one wait and after every wait and
-  /// free it makes.
+  /// re-arms a fifo once, after every wait and free it makes, and after a
+  /// wait on a transfer of the fifo's own: of the fifo, or of one its objects
+  /// reach through the pools it fills (a join's output, which the host
+  /// drains).
   LogicalResult verifyRearms(DeviceOp device) {
+    // Each fifo's objects land in the pools its DMA ends fill, whose drainers'
+    // fifos carry them on.
+    llvm::StringMap<llvm::SetVector<StringRef>> carriedOn;
+    DenseMap<Operation *, SmallVector<StringRef>> fillersOf, drainersOf;
+    for (auto endpoint : device.getOps<ObjectFifoDmaEndpointOp>())
+      if (std::optional<StringRef> fifo = endpoint.getFifoName();
+          fifo && endpoint.getPoolOp())
+        (endpoint.drains() ? drainersOf : fillersOf)[endpoint.getPoolOp()]
+            .push_back(*fifo);
+    for (auto &[pool, fillers] : fillersOf)
+      for (StringRef filler : fillers)
+        for (StringRef drainer : drainersOf.lookup(pool))
+          if (drainer != filler)
+            carriedOn[filler].insert(drainer);
+
     for (auto sequence : device.getOps<RuntimeSequenceOp>()) {
       if (sequence.getBody().empty())
         continue;
       Block &body = sequence.getBody().front();
       llvm::StringMap<AIEX::DmaChannelRearmForOp> first;
-      bool waited = false;
+      // The fifos whose transfers the waits so far cover, nested ones too.
+      llvm::StringSet<> waitedOn;
       for (Operation &op : body) {
-        if (isa<AIEX::DMAAwaitTaskOp, AIEX::NpuDmaWaitOp, AIEX::NpuSyncOp>(op))
-          waited = true;
         auto rearm = dyn_cast<AIEX::DmaChannelRearmForOp>(op);
-        if (!rearm)
+        if (!rearm) {
+          op.walk([&](Operation *inner) {
+            if (auto await = dyn_cast<AIEX::DMAAwaitTaskOp>(inner))
+              if (auto task = await.getTask()
+                                  .getDefiningOp<AIEX::DMAConfigureTaskForOp>())
+                waitedOn.insert(rearmedFifo(
+                    device, FlatSymbolRefAttr::get(
+                                task.getAlloc().getLeafReference())));
+            if (auto wait = dyn_cast<AIEX::NpuDmaWaitOp>(inner))
+              waitedOn.insert(rearmedFifo(device, wait.getSymbolAttr()));
+          });
           continue;
+        }
         Operation *later = nullptr;
         for (Operation *next = rearm->getNextNode(); next && !later;
              next = next->getNextNode())
@@ -1047,20 +1074,37 @@ struct AIEObjectFifoVerifyPass
                 !later)
               later = inner;
           });
-        if (!waited || later) {
+        if (later) {
           InFlightDiagnostic diag =
               rearm.emitOpError("re-arms its fifos before the call's "
-                                "transfers are done (")
-              << (waited ? "a wait or free follows it" : "no wait precedes it")
-              << "), so their channels are armed a call ahead and a sender "
-                 "can run a round past what its pool holds; re-arm once, "
-                 "after the call's last wait";
-          if (later)
-            diag.attachNote(later->getLoc()) << "this follows it";
+                                "transfers are done (a wait or free follows "
+                                "it), so their channels are armed a call ahead "
+                                "and a sender can run a round past what its "
+                                "pool holds; re-arm once, after the call's "
+                                "last wait");
+          diag.attachNote(later->getLoc()) << "this follows it";
           return diag;
         }
         for (auto name : rearm.getObjfifos().getAsRange<FlatSymbolRefAttr>()) {
           StringRef fifo = rearmedFifo(device, name);
+          // The fifo's own transfers: its own, then those its objects reach.
+          llvm::SetVector<StringRef> reached;
+          reached.insert(fifo);
+          for (size_t i = 0; i < reached.size(); ++i)
+            for (StringRef next : carriedOn.lookup(reached[i]))
+              reached.insert(next);
+          if (llvm::none_of(reached, [&](StringRef reach) {
+                return waitedOn.contains(reach);
+              }))
+            return rearm.emitOpError("re-arms @")
+                   << fifo
+                   << " before the call's transfers are done (no wait "
+                      "before it is on @"
+                   << fifo
+                   << " or a fifo its objects reach), so its channels "
+                      "can be armed a call ahead and a sender can run a round "
+                      "past what its pool holds; re-arm after waiting on its "
+                      "own transfers";
           auto [at, inserted] = first.try_emplace(fifo, rearm);
           if (inserted)
             continue;
