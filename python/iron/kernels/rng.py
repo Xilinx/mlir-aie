@@ -12,7 +12,7 @@ from aie.iron.kernel import ExternalFunction
 from aie.utils.compile.jit.markers import In, Out
 from aie.utils.verify import Tolerance
 
-from ._common import KernelContract, Trace, _kernel_source, _make_extern
+from ._common import KernelContract, Trace, _detect_arch, _kernel_source, _make_extern
 
 
 def _geometry(lanes, words):
@@ -61,7 +61,7 @@ def xoshiro128pp_ref(state, *, lanes=128, words=32):
 
 
 def xoshiro128pp(*, lanes=128, words=32) -> ExternalFunction:
-    """xoshiro128++ 1.0 (Blackman and Vigna), one stream per lane.
+    """AIE2P-only xoshiro128++ 1.0 (Blackman and Vigna), one stream per lane.
 
     ``lanes`` is a multiple of 16, the lanes of one vector. Each call reads
     the lanes' states, writes ``words`` outputs per lane and then the
@@ -69,6 +69,8 @@ def xoshiro128pp(*, lanes=128, words=32) -> ExternalFunction:
     ``xoshiro128pp_ref`` for the input and output layouts.
     """
     lanes, words = _geometry(lanes, words)
+    if _detect_arch() != "aie2p":
+        raise NotImplementedError("xoshiro128pp() is only available on aie2p.")
     return _make_extern(
         "xoshiro_rng",
         _kernel_source("rng/xoshiro128pp.cc"),
