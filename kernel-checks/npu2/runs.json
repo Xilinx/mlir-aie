@@ -3568,6 +3568,53 @@
     "offered": 149,
     "checked": 127
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu2",
+   "id": "46823282599",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46823282599",
+   "date": "2026-12-02T06:15:49+00:00",
+   "commit": {
+    "id": "483426acc771992a9c6a5b5140143a91bfbc3130",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/483426acc771992a9c6a5b5140143a91bfbc3130",
+    "message": "[AIE4] Lower npu3 designs: cores, DMA, routing, configuration delivery, CERT, trace, control packets, aiecc full ELF (#4120)",
+    "timestamp": "2026-12-02T04:12:57Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "483426acc7",
+    "peano": "22.0.0+4f5df13d",
+    "kernels": "9735b0db428a",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2728,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 1005,
+    "failed": 0,
+    "timed": 461,
+    "timing_failed": 0,
+    "untimed": 548,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 149,
+    "checked": 127
+   }
   }
  ]
 }
