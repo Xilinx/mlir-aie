@@ -2327,10 +2327,11 @@ def AIEX_DmaChannelRearmForOp
     holds, which an out-of-order channel stalls on, so
     `--aie-objectfifo-verify` takes a sequence to re-arm a fifo once, after
     every wait and free it makes, and after a wait on a transfer of the
-    fifo's own or of one its objects reach (a join's drain). It cannot tell
-    an xclbin's sequences that run as phases of one call from alternative
-    entries, each a call of its own, so where sequences are phases, re-arm a
-    channel in one phase's sequence only.
+    fifo's own or of one its objects reach (a join's drain, or what a core
+    taking them fills where it takes them before it fills any). It cannot
+    tell an xclbin's sequences that run as phases of one call from
+    alternative entries, each a call of its own, so where sequences are
+    phases, re-arm a channel in one phase's sequence only.
 
     A channel several of the fifos share, such as an out-of-order join's
     receiving channel, is pushed once. Every fifo using a channel the op

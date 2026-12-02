@@ -1042,6 +1042,52 @@ struct AIEObjectFifoVerifyPass
         for (StringRef drainer : drainersOf.lookup(pool))
           if (drainer != filler)
             carriedOn[filler].insert(drainer);
+    // A core carries the objects it takes from a pool on to the pools it
+    // fills (each pool by its fifo's name), where its program takes them
+    // before it fills any: each acquire precedes each release, compared in
+    // the innermost block holding them all. A wait on what it fills then
+    // shows every object it took landed. A core filling before it takes, or
+    // both within one nested op, carries nothing.
+    for (auto core : device.getOps<CoreOp>()) {
+      SmallVector<ObjectFifoCoreEndpointOp> takes, fills;
+      for (auto endpoint : device.getOps<ObjectFifoCoreEndpointOp>())
+        if (endpoint.getTile() == core.getTile() && endpoint.getPoolOp())
+          (endpoint.drains() ? takes : fills).push_back(endpoint);
+      for (auto take : takes) {
+        SmallVector<Operation *> acquires;
+        core.walk([&](ObjectFifoAcquireOp acquire) {
+          if (acquire.getObjFifoName() == take.getSymName())
+            acquires.push_back(acquire);
+        });
+        for (auto fill : fills) {
+          SmallVector<Operation *> releases;
+          core.walk([&](ObjectFifoReleaseOp release) {
+            if (release.getObjFifoName() == fill.getSymName())
+              releases.push_back(release);
+          });
+          if (acquires.empty() || releases.empty())
+            continue;
+          Block *block = acquires.front()->getBlock();
+          auto holds = [&](Operation *op) {
+            return block->findAncestorOpInBlock(*op) != nullptr;
+          };
+          while (!llvm::all_of(acquires, holds) ||
+                 !llvm::all_of(releases, holds))
+            block = block->getParentOp()->getBlock();
+          bool takenFirst = llvm::all_of(acquires, [&](Operation *acquire) {
+            Operation *taken = block->findAncestorOpInBlock(*acquire);
+            return llvm::all_of(releases, [&](Operation *release) {
+              Operation *filled = block->findAncestorOpInBlock(*release);
+              return taken != filled && taken->isBeforeInBlock(filled);
+            });
+          });
+          std::optional<StringRef> from = take.getPoolOp().getFifoName();
+          std::optional<StringRef> to = fill.getPoolOp().getFifoName();
+          if (takenFirst && from && to && *from != *to)
+            carriedOn[*from].insert(*to);
+        }
+      }
+    }
 
     for (auto sequence : device.getOps<RuntimeSequenceOp>()) {
       if (sequence.getBody().empty())
