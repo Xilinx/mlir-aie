@@ -690,7 +690,8 @@ def AIELowerSetLock : Pass<"aie-lower-set-lock", "AIE::DeviceOp"> {
 def AIELowerDmaChannelReset
     : Pass<"aie-lower-dma-channel-reset", "AIE::DeviceOp"> {
   let summary =
-      "Lowers aiex.dma_channel_reset(_for) to npu.maskwrite32 + re-arm";
+      "Lowers aiex.dma_channel_reset(_for) to npu.maskwrite32 + re-arm, and "
+      "aiex.dma_channel_rearm_for to start-queue pushes";
   let description = [{
     Two concerns, one pass (kept together like the other reset lowerings):
 
@@ -700,6 +701,9 @@ def AIELowerDmaChannelReset
       producer/consumer lock, and an `aiex.npu.push_queue` START_QUEUE re-push
       per channel (head BD id + repeat read straight off the binding, populated
       by `--aie-assign-bd-ids`).
+    - Each `aiex.dma_channel_rearm_for [@fifo, ...]` becomes one
+      `aiex.npu.push_queue` per distinct non-shim channel its fifos' bindings
+      name: no reset and no lock writes.
     - Every `aiex.dma_channel_reset` -- standalone or just emitted above -- is
       then lowered to the `aiex.npu.maskwrite32` reset pulse.
 

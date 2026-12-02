@@ -2455,16 +2455,64 @@ struct AIEObjectFifoAllocatePass
     return success();
   }
 
-  /// An `aiex.dma_channel_reset_for` outlives the fifo it names, so record the
-  /// channels and locks it has to re-arm and point it at that record. Shim
-  /// endpoints are left out: the host re-pushes those itself.
+  /// An `aiex.dma_channel_reset_for` or `aiex.dma_channel_rearm_for`
+  /// outlives the fifos it names, so record the channels and locks it has to
+  /// re-arm and point it at that record. Shim endpoints are left out: the host
+  /// re-pushes those itself.
   LogicalResult bindRearmTargets() {
-    if (poolLocks->rearms().empty()) {
+    // Split may already have pointed a name at the fifo's shim endpoint.
+    auto fifoOf = [&](FlatSymbolRefAttr name) -> StringRef {
+      if (auto endpoint = dyn_cast_or_null<RouteEndpoint>(
+              SymbolTable::lookupNearestSymbolFrom(device, name)))
+        if (std::optional<StringRef> fifo = endpoint.getFifoName())
+          return *fifo;
+      return name.getValue();
+    };
+    llvm::MapVector<StringRef, SmallVector<Operation *>> usersOfFifo;
+    for (auto &[fifoName, resets] : poolLocks->rearms())
+      for (AIEX::DmaChannelResetForOp reset : resets)
+        usersOfFifo[fifoName].push_back(reset);
+    SmallVector<AIEX::DmaChannelRearmForOp> rearms;
+    device.walk([&](AIEX::DmaChannelRearmForOp rearm) {
+      rearms.push_back(rearm);
+      for (auto name : rearm.getObjfifos().getAsRange<FlatSymbolRefAttr>())
+        usersOfFifo[fifoOf(name)].push_back(rearm);
+    });
+    if (usersOfFifo.empty()) {
       return success();
     }
 
+    // A push-only re-arm pushes a channel its fifos share once, so it has to
+    // name every fifo on that channel: another's own channels would stay idle.
+    for (AIEX::DmaChannelRearmForOp rearm : rearms) {
+      DenseSet<StringRef> named;
+      for (auto name : rearm.getObjfifos().getAsRange<FlatSymbolRefAttr>())
+        named.insert(fifoOf(name));
+      for (auto endpoint : device.getOps<RouteEndpoint>()) {
+        std::optional<StringRef> fifo = endpoint.getFifoName();
+        std::optional<int> channel = endpoint.getRouteChannel();
+        if (!fifo || !named.contains(*fifo) || !channel ||
+            tileOf(endpoint).isShimTile())
+          continue;
+        for (auto other : device.getOps<RouteEndpoint>()) {
+          std::optional<StringRef> otherFifo = other.getFifoName();
+          if (!otherFifo || named.contains(*otherFifo) ||
+              !sameTile(other.getTile(), endpoint.getTile()) ||
+              other.getRouteDirection() != endpoint.getRouteDirection() ||
+              other.getRouteChannel() != channel)
+            continue;
+          return rearm.emitOpError("re-arms ")
+                 << stringifyDMAChannelDir(endpoint.getRouteDirection())
+                 << " channel " << *channel << " of @" << *fifo
+                 << ", which @" << *otherFifo
+                 << " also uses; name @" << *otherFifo
+                 << " too, or its own channels stay idle after the call";
+        }
+      }
+    }
+
     builder.setInsertionPoint(device.getBody()->getTerminator());
-    for (auto &[fifoName, users] : poolLocks->rearms()) {
+    for (auto &[fifoName, users] : usersOfFifo) {
       SmallVector<Value> channelTiles, lockValues;
       SmallVector<int32_t> channelDirs, channelIndices, lockInits;
       // The record stands for these endpoints and pools: located at each.
@@ -2479,10 +2527,11 @@ struct AIEObjectFifoAllocatePass
         if (auto dma =
                 dyn_cast<ObjectFifoDmaEndpointOp>(endpoint.getOperation());
             dma && dma.getReleaseStrategy() == ObjectFifoRelease::PushQueue) {
-          for (AIEX::DmaChannelResetForOp user : users)
-            user.emitOpError(
-                "does not support core-pushed DMA channels; reset requires "
-                "coordination with the issuing core and all shared senders");
+          for (Operation *user : users)
+            user->emitOpError("does not support core-pushed DMA channels; ")
+                << (isa<AIEX::DmaChannelResetForOp>(user) ? "reset" : "a re-arm")
+                << " requires coordination with the issuing core and all "
+                   "shared senders";
           return failure();
         }
         channelTiles.push_back(endpoint.getTile());
@@ -2503,10 +2552,10 @@ struct AIEObjectFifoAllocatePass
       }
 
       if (channelTiles.empty() && lockValues.empty()) {
-        for (AIEX::DmaChannelResetForOp user : users) {
-          user.emitOpError() << "objectFIFO '" << fifoName
-                             << "' has no resident core/mem DMA channels or "
-                                "locks to re-arm";
+        for (Operation *user : users) {
+          user->emitOpError() << "objectFIFO '" << fifoName
+                              << "' has no resident core/mem DMA channels or "
+                                 "locks to re-arm";
         }
         return failure();
       }
@@ -2527,8 +2576,16 @@ struct AIEObjectFifoAllocatePass
           /*head_bd_ids=*/DenseI32ArrayAttr(),
           /*repeat_counts=*/DenseI32ArrayAttr());
       auto target = FlatSymbolRefAttr::get(builder.getContext(), name);
-      for (AIEX::DmaChannelResetForOp user : users) {
-        user.setObjfifoAttr(target);
+      for (Operation *user : users) {
+        if (auto reset = dyn_cast<AIEX::DmaChannelResetForOp>(user)) {
+          reset.setObjfifoAttr(target);
+          continue;
+        }
+        auto rearm = cast<AIEX::DmaChannelRearmForOp>(user);
+        SmallVector<Attribute> names;
+        for (auto named : rearm.getObjfifos().getAsRange<FlatSymbolRefAttr>())
+          names.push_back(fifoOf(named) == fifoName ? target : named);
+        rearm.setObjfifosAttr(builder.getArrayAttr(names));
       }
     }
     return success();

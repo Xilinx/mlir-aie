@@ -2588,6 +2588,35 @@ LogicalResult AIEX::DmaChannelResetForOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// DmaChannelRearmForOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult AIEX::DmaChannelRearmForOp::verify() {
+  if (getObjfifos().empty())
+    return emitOpError("names no objectFIFO to re-arm");
+  // A start-queue push restarts an aie2p channel, which has no enable bit;
+  // an AIE1 channel is armed differently.
+  if (AIE::getTargetModel(*this).getTargetArch() == AIE::AIEArch::AIE1)
+    return emitOpError("is not supported on AIE1 devices (the re-arm relies "
+                       "on the aie2p start-queue push)");
+  AIE::DeviceOp dev = getOperation()->getParentOfType<AIE::DeviceOp>();
+  if (!dev)
+    return success();
+  // As for dma_channel_reset_for, each name resolves only once the
+  // objectFIFO lowering has run: a fifo, then possibly its shim endpoint,
+  // then its re-arm binding.
+  for (auto name : getObjfifos().getAsRange<FlatSymbolRefAttr>()) {
+    Operation *target = dev.lookupSymbol(name);
+    if (target && !isa<AIE::ObjectFifoCreateOp, AIE::RouteEndpoint,
+                       AIE::ObjectFifoRearmBindingOp>(target))
+      return emitOpError() << name
+                           << " must reference an aie.objectfifo (or its "
+                              "aie.objectfifo_rearm_binding)";
+  }
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // CoreResetOp
 //===----------------------------------------------------------------------===//
 

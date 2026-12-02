@@ -670,7 +670,9 @@ def AIEObjectFifoVerify : Pass<"aie-objectfifo-verify", "DeviceOp"> {
     it, that every DMA endpoint is connected by exactly one flow, that no
     loop body releases more objects than it acquires, and that no core must
     release more objects through a pool than the pool's DMA endpoint, bounded
-    by an iteration count, will ever move.
+    by an iteration count, will ever move. A fifo that every runtime sequence
+    re-arms (`aiex.dma_channel_rearm_for`) is bounded per call instead, so the
+    last rule skips it.
 
     It also refuses an out-of-order receiving channel that several senders
     share where a sender's iteration count makes its receiving descriptors

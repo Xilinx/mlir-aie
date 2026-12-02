@@ -2307,6 +2307,44 @@ def AIEX_DmaChannelResetForOp
   let hasVerifier = 1;
 }
 
+def AIEX_DmaChannelRearmForOp
+    : AIEX_Op<"dma_channel_rearm_for", [HasParent<"AIE::RuntimeSequenceOp">,
+                                        SkipAccessibilityCheckTrait]> {
+  let summary = "Re-arm bounded objectFIFOs' DMA channels for another call";
+  let description = [{
+    Pushes, once more, the task each core/mem DMA channel of the objectFIFOs
+    `objfifos` was armed with at load: the head BD id and repeat count of the
+    channel's `aie.dma_start`. A fifo bounded by `iter_count` stops its
+    channels after that many passes; re-arming them in every runtime sequence
+    makes the bound hold per call, so the fifo serves call after call without
+    a reconfiguration.
+
+    It neither resets a channel nor writes a lock: each push queues one more
+    task behind the one the channel runs, and the locks stay where the
+    fifos' cores and DMAs leave them, so one re-arm per call keeps every
+    channel a call ahead. Unlike `aiex.dma_channel_reset_for`, a core that
+    has already produced the next call's objects keeps them.
+
+    A channel several of the fifos share, such as an out-of-order join's
+    receiving channel, is pushed once. Every fifo using a channel the op
+    pushes must be named in it: a channel shared with an unnamed fifo is
+    refused, since that fifo's own channels would stay idle. Shim endpoints
+    are skipped (the host's tasks drive those), and core-pushed channels are
+    refused, as for `aiex.dma_channel_reset_for`.
+
+    Each push is an `aiex.npu.push_queue`, lowered by `--aie-dma-to-npu` to one
+    write of the channel's task queue.
+
+    Example:
+    ```
+      aiex.dma_channel_rearm_for [@a, @b]
+    ```
+  }];
+  let arguments = (ins FlatSymbolRefArrayAttr:$objfifos);
+  let assemblyFormat = [{ $objfifos attr-dict }];
+  let hasVerifier = 1;
+}
+
 //===----------------------------------------------------------------------===//
 // ScratchpadParameter ops
 //===----------------------------------------------------------------------===//

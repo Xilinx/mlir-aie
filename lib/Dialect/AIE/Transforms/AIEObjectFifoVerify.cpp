@@ -22,6 +22,7 @@
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/CheckedArithmetic.h"
 #include "llvm/Support/Debug.h"
@@ -1019,11 +1020,35 @@ struct AIEObjectFifoVerifyPass
   /// is bounded too: it cannot drain more than the core hands over, nor fill
   /// more than the pool's depth plus what the core releases.
   LogicalResult verifyTransferBudgets(DeviceOp device) {
+    // A fifo every runtime sequence re-arms (aiex.dma_channel_rearm_for) is
+    // bounded per call, not over the run: how many calls its cores serve is
+    // the program's to say.
+    llvm::StringMap<unsigned> rearmedIn;
+    unsigned sequences = 0;
+    for (auto sequence : device.getOps<RuntimeSequenceOp>()) {
+      ++sequences;
+      llvm::StringSet<> here;
+      sequence.walk([&](AIEX::DmaChannelRearmForOp rearm) {
+        for (auto name : rearm.getObjfifos().getAsRange<FlatSymbolRefAttr>()) {
+          // Split may already have pointed it at the fifo's shim endpoint.
+          auto endpoint = dyn_cast_or_null<RouteEndpoint>(
+              SymbolTable::lookupNearestSymbolFrom(device, name));
+          std::optional<StringRef> fifo =
+              endpoint ? endpoint.getFifoName() : std::nullopt;
+          here.insert(fifo.value_or(name.getValue()));
+        }
+      });
+      for (const auto &fifo : here)
+        ++rearmedIn[fifo.getKey()];
+    }
+
     DenseMap<Operation *, TransferBudget> budgets;
     for (auto endpoint : device.getOps<ObjectFifoDmaEndpointOp>()) {
       std::optional<int32_t> iterations = endpoint.getIterCount();
       ObjectFifoPoolOp pool = endpoint.getPoolOp();
-      if (!iterations || !pool) {
+      if (!iterations || !pool ||
+          (sequences && rearmedIn.lookup(endpoint.getFifoName().value_or(
+                            "")) == sequences)) {
         continue;
       }
       budgets[pool] = {endpoint, *iterations,
