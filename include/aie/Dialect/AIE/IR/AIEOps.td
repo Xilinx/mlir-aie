@@ -2764,6 +2764,10 @@ def AIE_ObjectFifoCreateOp
     packets behind it, including packets for other FIFOs. The program must
     arrange its acquire/release order and buffering to avoid circular waits;
     matching average producer and consumer rates alone is not sufficient.
+    Where several fifos share the channel, `--aie-objectfifo-verify` refuses
+    one whose `iter_count` exceeds 1: its sender can get a whole pool ahead of
+    the others. With `iter_count = 1`, a pool as deep as the rounds, no packet
+    waits on a slot.
 
     `release_strategy` controls how the sending DMA receives work:
 

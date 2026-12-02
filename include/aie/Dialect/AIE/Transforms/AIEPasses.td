@@ -672,6 +672,12 @@ def AIEObjectFifoVerify : Pass<"aie-objectfifo-verify", "DeviceOp"> {
     release more objects through a pool than the pool's DMA endpoint, bounded
     by an iteration count, will ever move.
 
+    It also refuses an out-of-order receiving channel that several senders
+    share where a sender's iteration count makes its receiving descriptors
+    take more than one object each: that sender can get a round ahead, and
+    the channel then stalls on its packet, waiting for the reader to free a
+    slot, while the packet the reader waits on queues behind it.
+
     These are completeness rules, so a design that is deliberately partial --
     one whose other half is supplied elsewhere -- may decline to run this pass.
 

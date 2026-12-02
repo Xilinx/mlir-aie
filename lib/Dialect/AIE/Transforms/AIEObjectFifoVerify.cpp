@@ -1956,6 +1956,44 @@ struct AIEObjectFifoVerifyPass
     return success();
   }
 
+  /// An out-of-order channel stalls whole on a packet whose descriptor still
+  /// holds an object, so where several senders share it, a sender whose
+  /// descriptors take more than one object each can run a round ahead and
+  /// block a slower sender's packet the reader is waiting for. Senders bounded
+  /// to one pass over their descriptors never wait on one; one sender alone is
+  /// held back by its own descriptors' locks.
+  LogicalResult verifyOutOfOrderRounds(DeviceOp device) {
+    llvm::MapVector<std::pair<Value, int32_t>,
+                    SmallVector<ObjectFifoDmaEndpointOp>>
+        channels;
+    for (auto endpoint : device.getOps<ObjectFifoDmaEndpointOp>())
+      if (!endpoint.drains() && endpoint.getOutOfOrder())
+        if (std::optional<int32_t> channel = endpoint.getChannelIndex())
+          channels[{endpoint.getTile(), *channel}].push_back(endpoint);
+    for (auto &[channel, receivers] : channels) {
+      if (receivers.size() < 2)
+        continue;
+      for (ObjectFifoDmaEndpointOp receiver : receivers) {
+        std::optional<int32_t> passes = receiver.getIterCount();
+        if (!passes || *passes <= 1)
+          continue;
+        size_t others = receivers.size() - 1;
+        return receiver.emitOpError("shares out-of-order S2MM channel ")
+               << channel.second << " with " << others << " other sender"
+               << (others == 1 ? "" : "s")
+               << ", and its sender can run a round ahead and stall the "
+                  "channel on a full slot: its receiving descriptors each "
+                  "take "
+               << *passes << " objects (iter_count = " << *passes
+               << "), so its packet waiting for the reader to free a slot "
+                  "blocks another sender's packet the reader needs first; "
+                  "give its pool a buffer for every round (iter_count = 1), "
+                  "or the sender a channel of its own";
+      }
+    }
+    return success();
+  }
+
   void runOnOperation() override {
     DeviceOp device = getOperation();
     poolLocks = std::make_shared<PoolLocks>(device);
@@ -2000,7 +2038,8 @@ struct AIEObjectFifoVerifyPass
         failed(verifyHeldAtEnd(device, symbolTables)) ||
         failed(verifyAdvances(device)) ||
         failed(verifyDispatchVolumes(device)) ||
-        failed(verifyOutOfOrderPools(device))) {
+        failed(verifyOutOfOrderPools(device)) ||
+        failed(verifyOutOfOrderRounds(device))) {
       return signalPassFailure();
     }
     recordConsumption(device, actorsPerPool);
