@@ -13,7 +13,7 @@
 // it, against its 16, wherever @self's pair and the barrier go.
 // SEQ: error: no available compute tiles for placement (lock capacity unsatisfiable)
 // SA:  error: 'aie.tile' op could not place locks within tile lock capacity
-// SA:  note: 17 locks cannot leave it (15 it declares, 2 in pools every user reaches on it only, its own DMA channels' among them), against its 16
+// SA:  note: locks that cannot leave this tile: 17 of its 16 (15 pinned, 2 in pools only it can hold, such as its own DMA channels')
 
 module @dma_pair_keeps_the_tile_full {
   aie.device(npu2) {

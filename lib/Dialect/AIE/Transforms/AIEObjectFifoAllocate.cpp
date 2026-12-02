@@ -3069,11 +3069,11 @@ struct AIEObjectFifoAllocatePass
           // What no assignment can move off the tile bounds every one.
           if (int fixed = lockFailureDeclared + lockFailureImmovable; fixed)
             error.attachNote()
-                << fixed << " locks cannot leave it (" << lockFailureDeclared
-                << " it declares, " << lockFailureImmovable
-                << " in pools every user reaches on it only, its own DMA "
-                   "channels' among them), against its "
-                << lockFailureCapacity;
+                << kLockBoundNote << fixed << " of its " << lockFailureCapacity
+                << " (" << lockFailureDeclared << " pinned, "
+                << lockFailureImmovable
+                << " in pools only it can hold, such as its own DMA "
+                   "channels')";
         }
       } else {
         DMAChannelAnalysis channels(device);
