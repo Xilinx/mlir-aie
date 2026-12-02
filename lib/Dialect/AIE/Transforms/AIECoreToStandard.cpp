@@ -759,8 +759,8 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
     };
     coreFunc.walk(scan);
     auto device = op->getParentOfType<DeviceOp>();
-    // AIE2ps and AIE4 cannot set the modes, so check callees too.
-    if (device && !canSetCoreEntryModes(device.getTargetModel())) {
+    // The ops may sit in a func the core calls.
+    if (device) {
       SmallVector<func::FuncOp> worklist;
       DenseSet<Operation *> visited;
       auto addCallees = [&](Operation *root) {
