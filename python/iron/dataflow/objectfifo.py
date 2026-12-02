@@ -15,9 +15,11 @@ from ...dialects._aie_enum_gen import (  # pyright: ignore[reportMissingImports]
     AIETileType,
     ObjectFifoLinkMode,
     ObjectFifoPort,
+    ObjectFifoRole,
 )
 from ...dialects._aie_ops_gen import (  # pyright: ignore[reportMissingImports]
     ObjectFifoCreateOp,
+    route,
 )
 from ...dialects.aie import Port, Transport, buffer, object_fifo, object_fifo_link
 from ...helpers.npdtypes import (
@@ -585,11 +587,13 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
 
         One fifo end cannot serve several readers on one core, so such a fifo
         lowers to an ObjectFifoPool on that Worker's tile instead, with a
-        whole-object segment per consumer handle.
+        whole-object segment per consumer handle there, and one a DMA drains
+        to the Workers reading it elsewhere.
 
         Raises:
-            NotImplementedError: If such a fifo also has an end elsewhere,
-                which a pool could serve but this lowering does not build.
+            NotImplementedError: If such a fifo also has an end other than a
+                Worker's, which a pool could serve but this lowering does not
+                build yet.
             ValueError: If such a fifo asks for anything a pool on one core
                 does not do: a stream walk, a transport, a port, a delegate
                 tile, initial values, repeats, an iteration count, an
@@ -607,20 +611,30 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
             or core.tile.tile_type != AIETileType.CoreTile
         ):
             return None
-        others = [con.endpoint for con in self._cons if con.endpoint is not core]
-        if others:
+        unbuilt = [
+            con.endpoint
+            for con in self._cons
+            if con.endpoint is not core
+            and (
+                con.endpoint is None
+                or isinstance(con.endpoint, ObjectFifoLink)
+                or con.endpoint.tile is None
+                or con.endpoint.tile.tile_type != AIETileType.CoreTile
+            )
+        ]
+        if unbuilt:
             raise NotImplementedError(
                 f"ObjectFifo {self.display_name!r} is read {len(readers)} times "
                 f"by {core}, which writes it, so it lowers to a pool on that "
                 f"core's tile, which is not yet built with another end reading "
-                f"it, as {others[0]} does"
+                f"it, as {unbuilt[0]} does"
             )
         handles = [self._prod, *self._cons]
         asked = [
             what
             for what, given in (
                 ("to_stream", self._to_stream is not None),
-                ("from_stream", any(con.from_stream is not None for con in readers)),
+                ("from_stream", any(con.from_stream is not None for con in self._cons)),
                 ("transport", self._transport is not None),
                 ("plio", self._plio),
                 ("port", any(handle.port is not None for handle in handles)),
@@ -661,22 +675,60 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 fifo_loc = ir.Location.name(
                     iron_name(self.name), childLoc=loc or self._site.location()
                 )
-                segments = [PoolSegment(math.prod(self.shape)) for _ in self._cons]
+                elems = math.prod(self.shape)
+                apart = [
+                    (index, con)
+                    for index, con in enumerate(self._cons)
+                    if con.endpoint is not core
+                ]
+                # The Workers elsewhere share one whole-object segment, which a
+                # DMA broadcasts to a pool on each of their tiles.
+                broadcast = [PoolSegment(elems)] if apart else []
+                segments = {
+                    index: PoolSegment(elems)
+                    for index, con in enumerate(self._cons)
+                    if con.endpoint is core
+                }
                 pool = ObjectFifoPool(
                     self._obj_type,
                     tile=core.tile,
-                    depth=max(h.depth for h in [self._prod, *self._cons]),
+                    depth=max(
+                        h.depth for h in [self._prod, *self._cons] if h.endpoint is core
+                    ),
                     name=self.name,
-                    segments=segments,
+                    segments=[*broadcast, *segments.values()],
                 )
-                self._prod._pool_handle = pool.prod(segments, name=f"{self.name}__prod")
-                for index, (con, segment) in enumerate(zip(self._cons, segments)):
-                    con._pool_handle = pool.cons(
+                self._prod._pool_handle = pool.prod(name=f"{self.name}__prod")
+                for index, segment in segments.items():
+                    self._cons[index]._pool_handle = pool.cons(
                         [segment], name=f"{self.name}__cons{index}"
                     )
                 for handle in pool.handles:
                     handle.endpoint = core
                     handle.resolve(loc=fifo_loc, ip=ip)
+                if not apart:
+                    return
+                sender = pool.dma(
+                    ObjectFifoRole.Drain, f"{self.name}__prod__dma", broadcast
+                )
+                sender.resolve(loc=fifo_loc, ip=ip)
+                receivers = []
+                for index, con in apart:
+                    far = ObjectFifoPool(
+                        self._obj_type,
+                        tile=con.endpoint.tile,
+                        depth=con.depth,
+                        name=f"{self.name}__cons{index}__pool",
+                    )
+                    receiver = far.dma(
+                        ObjectFifoRole.Fill, f"{self.name}__cons{index}__dma"
+                    )
+                    receiver.resolve(loc=fifo_loc, ip=ip)
+                    receivers.append(receiver.name)
+                    con._pool_handle = far.cons(name=f"{self.name}__cons{index}")
+                    con._pool_handle.endpoint = con.endpoint
+                    con._pool_handle.resolve(loc=fifo_loc, ip=ip)
+                route([sender.name], receivers, loc=fifo_loc, ip=ip)
                 return
             self._check_walk_sizes()
             from_stream_per_cons = [con.from_stream for con in self._cons]

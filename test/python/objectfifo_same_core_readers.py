@@ -32,6 +32,18 @@ def stage(src, dst, kernel):
         dst.release(1)
 
 
+def drain(src):
+    for _ in range_(4):
+        src.acquire(1)
+        src.release(1)
+
+
+def silu_relu_drain(x, y, y_relu, y_drained, r, silu, relu):
+    stage(x, y, silu)
+    stage(y_relu, r, relu)
+    drain(y_drained)
+
+
 def silu_relu_tanh(x, y, y_relu, y_tanh, r, t, silu, relu, tanh):
     stage(x, y, silu)
     stage(y_relu, r, relu)
@@ -152,11 +164,65 @@ def joined_workers():
     print(lower(module))
 
 
+# A Worker on another core reading y too takes it from a DMA broadcast of a
+# whole-object segment of its own in the writer's pool, into a pool on its
+# tile, through the resource stages (placement, routing, addresses).
+# CHECK-LABEL: another worker
+# CHECK:     aie.objectfifo.pool @y(%[[CORE:[a-z0-9_]+]]) {depth = 2 : i32} : memref<1024xbf16> {
+# CHECK-NEXT:  aie.objectfifo.segment @y_s0 {offset = 0 : i32, size = 1024 : i32}
+# CHECK-NEXT:  aie.objectfifo.segment @y_s1 {offset = 0 : i32, size = 1024 : i32}
+# CHECK-NEXT:  aie.objectfifo.segment @y_s2 {offset = 0 : i32, size = 1024 : i32}
+# CHECK-NEXT: }
+# CHECK-DAG: aie.objectfifo.core_endpoint @y__prod(%[[CORE]]) fills @y {segments = [@y_s0, @y_s1, @y_s2]}
+# CHECK-DAG: aie.objectfifo.core_endpoint @y__cons0(%[[CORE]]) drains @y {segments = [@y_s1]}
+# CHECK-DAG: aie.objectfifo.core_endpoint @y__cons1(%[[CORE]]) drains @y {segments = [@y_s2]}
+# CHECK-DAG: aie.objectfifo.dma_endpoint @y__prod__dma(%[[CORE]]) drains @y {segments = [@y_s0]}
+# CHECK-DAG: aie.objectfifo.pool @y__cons2__pool(%[[FAR:[a-z0-9_]+]]) {depth = 2 : i32} : memref<1024xbf16>
+# CHECK-DAG: aie.objectfifo.dma_endpoint @y__cons2__dma(%[[FAR]]) fills @y__cons2__pool {segments = [@y__cons2__pool_s0]}
+# CHECK-DAG: aie.objectfifo.core_endpoint @y__cons2(%[[FAR]]) drains @y__cons2__pool {segments = [@y__cons2__pool_s0]}
+# CHECK-DAG: aie.route from @y__prod__dma to [@y__cons2__dma]
+# CHECK-LABEL: another worker resourced
+# CHECK-DAG: aie.lock({{.*}}) {init = 2 : i32, sym_name = "y__prodlock0"}
+# CHECK-DAG: aie.lock({{.*}}) {init = 2 : i32, sym_name = "y__prodlock2"}
+# CHECK-DAG: aie.lock({{.*}}) {init = 2 : i32, sym_name = "y__cons2__prodlock0"}
+# The broadcast leaves the writer's second MM2S channel for the far tile's S2MM.
+# CHECK:     aie.switchbox(%tile_0_2) {
+# CHECK:       aie.connect<DMA : 1, North : [[N:[0-9]+]]>
+# CHECK:     aie.switchbox(%tile_0_3) {
+# CHECK:       aie.connect<South : [[N]], DMA : 0>
+def another_worker():
+    (silu, relu, tanh), (x_in, y, relu_out, tanh_out) = fifos()
+    writer = Worker(
+        silu_relu_drain,
+        fn_args=[
+            x_in.cons(),
+            y.prod(),
+            y.cons(),
+            y.cons(),
+            relu_out.prod(),
+            silu,
+            relu,
+        ],
+        name="writer",
+    )
+    far = Worker(stage, fn_args=[y.cons(), tanh_out.prod(), tanh], name="far")
+    module = build([writer, far], x_in, relu_out, tanh_out)
+    print("another worker")
+    print(module)
+    PassManager.parse(
+        "builtin.module(aie-resource-stages{placer=sequential_placer "
+        "load-pdi-to-ctrl-pkt=false})",
+        context=module.context,
+    ).run(module.operation)
+    print("another worker resourced")
+    print(module)
+
+
 # The fifo's writer reads it twice; anything else reading it, or anything the
 # pool on one core cannot carry, is refused, and a documented default given
 # explicitly is no request.
 # CHECK-LABEL: refusals
-# CHECK-NEXT: another reader: NotImplementedError: ObjectFifo 'y' is read 2 times by Worker('writer'), which writes it, so it lowers to a pool on that core's tile, which is not yet built with another end reading it, as Worker('elsewhere') does
+# CHECK-NEXT: a link reading it: NotImplementedError: ObjectFifo 'y' is read 2 times by Worker('writer'), which writes it, so it lowers to a pool on that core's tile, which is not yet built with another end reading it, as {{.*}}ObjectFifoLink{{.*}} does
 # CHECK-NEXT: to_stream: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no to_stream
 # CHECK-NEXT: from_stream: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no from_stream
 # CHECK-NEXT: transport: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no transport
@@ -176,7 +242,7 @@ def refusals():
     print("refusals")
     walk = TensorAccessPattern((N,), 0, [N], [1])
     cases = [
-        ("another reader", {}, {}, {}),
+        ("a link reading it", {}, {}, {}),
         ("to_stream", {"to_stream": walk}, {}, {}),
         ("from_stream", {}, {}, {"from_stream": walk}),
         ("transport", {"transport": Transport.shared_mem()}, {}, {}),
@@ -220,8 +286,11 @@ def refusals():
                 name="writer",
             )
         ]
-        if label == "another reader":
-            workers.append(Worker(lambda h: None, fn_args=[y.cons()], name="elsewhere"))
+        if label == "a link reading it":
+            forwarded = y.cons().forward(name="y_far")
+            workers.append(
+                Worker(lambda h: None, fn_args=[forwarded.cons()], name="elsewhere")
+            )
         try:
             module = build(workers, x_in, relu_out, tanh_out)
         except (ValueError, NotImplementedError) as e:
@@ -235,4 +304,5 @@ def refusals():
 
 one_worker()
 joined_workers()
+another_worker()
 refusals()

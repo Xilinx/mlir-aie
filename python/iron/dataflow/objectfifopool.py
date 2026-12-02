@@ -27,6 +27,7 @@ from ...dialects._aie_enum_gen import (  # pyright: ignore[reportMissingImports]
 from ...dialects._aie_ops_gen import (  # pyright: ignore[reportMissingImports]
     objectfifo_acquire,
     objectfifo_core_endpoint,
+    objectfifo_dma_endpoint,
     objectfifo_pool,
     objectfifo_release,
     objectfifo_segment,
@@ -338,6 +339,25 @@ class ObjectFifoPool(Declared, PerDeviceConfigurationResolvable):
         self._handles.append(handle)
         return handle
 
+    def dma(
+        self,
+        role: ObjectFifoRole,
+        name: str,
+        segments: Sequence[PoolSegment] | None = None,
+    ) -> "ObjectFifoPoolDma":
+        """Return a DMA channel of the pool's tile that fills or drains it.
+
+        Args:
+            role: Whether the channel fills the pool or drains it.
+            name: The endpoint's symbol, which a route names.
+            segments: The segments it moves. Defaults to every one of the
+                pool's.
+
+        Returns:
+            The endpoint, emitted when it is resolved.
+        """
+        return ObjectFifoPoolDma(self, role, name, segments)
+
     def resolve(
         self,
         loc: ir.Location | None = None,
@@ -378,6 +398,55 @@ class ObjectFifoPool(Declared, PerDeviceConfigurationResolvable):
             f"depth={self._depth}, name={self.display_name!r}, "
             f"segments={len(self._segments)})"
         )
+
+
+class ObjectFifoPoolDma:
+    """A DMA channel of an [`ObjectFifoPool`][aie.iron.ObjectFifoPool]'s tile filling or draining it.
+
+    Obtain one from
+    [`ObjectFifoPool.dma()`][aie.iron.dataflow.objectfifopool.ObjectFifoPool.dma]
+    and name it in an `aie.route` to or from another endpoint.
+    """
+
+    def __init__(
+        self,
+        pool: ObjectFifoPool,
+        role: ObjectFifoRole,
+        name: str,
+        segments: Sequence[PoolSegment] | None,
+    ):
+        self._pool = pool
+        self._role = role
+        self._segments = segments
+        self.name = name
+        self._op = None
+
+    @property
+    def op(self):
+        if self._op is None:
+            raise NotResolvedError()
+        return self._op
+
+    def resolve(
+        self,
+        loc: ir.Location | None = None,
+        ip: ir.InsertionPoint | None = None,
+    ) -> None:
+        if self._op is not None:
+            return
+        self._pool.resolve(loc=loc, ip=ip)
+        self._op = objectfifo_dma_endpoint(
+            self.name,
+            self._pool.tile.op,
+            self._role,
+            self._pool.name or "pool",
+            segments=self._pool._segment_names(self._segments),
+            loc=loc,
+            ip=ip,
+        )
+
+    def __str__(self) -> str:
+        return f"ObjectFifoPoolDma({self._pool}, role={self._role}, name={self.name!r})"
 
 
 class ObjectFifoPoolHandle(Declared, PerDeviceConfigurationResolvable):
