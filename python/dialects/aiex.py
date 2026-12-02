@@ -168,6 +168,11 @@ def dma_wait(*args: ObjectFifoCreateOp | str):
 
 class NpuDmaMemcpyNd(NpuDmaMemcpyNdOp):
     """
+    Deprecated. Use ``shim_dma_single_bd_task`` + ``dma_start_task`` +
+    ``dma_await_task`` / ``dma_free_task`` instead.
+    See the migration guide in
+    ``programming_guide/section-2/section-2d/DMATasks.md``.
+
     Enables data transfers between the AIE Engine array and external memory.
 
     Args:

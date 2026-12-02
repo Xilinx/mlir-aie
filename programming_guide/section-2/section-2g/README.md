@@ -437,9 +437,12 @@ def design():
 
         @runtime_sequence(tile_ty, tile_ty)
         def sequence(a_in, c_out):
-            npu_dma_memcpy_nd(metadata=of_in,  bd_id=0, mem=a_in,  sizes=[1, 1, 1, 1024])
-            npu_dma_memcpy_nd(metadata=of_out, bd_id=1, mem=c_out, sizes=[1, 1, 1, 1024])
-            dma_wait(of_out)
+            in_task  = shim_dma_single_bd_task(of_in,  a_in,  sizes=[1, 1, 1, 1024])
+            out_task = shim_dma_single_bd_task(of_out, c_out, sizes=[1, 1, 1, 1024],
+                                               issue_token=True)
+            dma_start_task(in_task, out_task)
+            dma_free_task(in_task)
+            dma_await_task(out_task)
 
 with mlir_mod_ctx() as ctx:
     design()
@@ -449,10 +452,12 @@ with mlir_mod_ctx() as ctx:
 
 The two tiers otherwise line up directly: `tile(col, row)` in place of implicit placement,
 `of.acquire(ObjectFifoPort.Consume/Produce, n)` in place of `of.acquire(n)`,
-`npu_dma_memcpy_nd` + `dma_wait` in place of `fill`/`drain`, and an explicit
-`ctx.module.operation.verify()` call in place of the verification `@iron.jit` runs for you. Reach
-for this tier when porting an *external*, pre-existing MLIR-AIE example 1:1, or when you need an
-op the IRON primitives don't expose yet — in which case, also consider raising it upstream.
+`shim_dma_single_bd_task` + `dma_start_task` + `dma_await_task`/`dma_free_task` in place of
+`fill`/`drain` (the deprecated `npu_dma_memcpy_nd` + `dma_wait` also works but is not recommended
+for new code — see the [migration guide](../section-2d/DMATasks.md#migrating-from-npu_dma_memcpy_nd)),
+and an explicit `ctx.module.operation.verify()` call in place of the verification `@iron.jit` runs
+for you. Reach for this tier when porting an *external*, pre-existing MLIR-AIE example 1:1, or when
+you need an op the IRON primitives don't expose yet — in which case, also consider raising it upstream.
 
 The three DMA region decorators pick by tile type:
 
