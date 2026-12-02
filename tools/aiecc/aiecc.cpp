@@ -1499,12 +1499,14 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
   // Per-core arch string (feeds link --target= and llc --march=).
   auto &perCoreArches = perCore.map<std::string>(
       "perCoreArches_{0}.txt",
+      // Not with -j 1, which runs one command at a time.
       [probeLink, peanoLink,
-       useLinks = !xchesscc && !xbridge](const OpInModule<CoreOp> &core) {
+       prefetch = !xchesscc && !xbridge &&
+                  numThreads != 1](const OpInModule<CoreOp> &core) {
         std::string arch =
             detectAIETarget(core.module.get(),
                             core.op->getParentOfType<DeviceOp>().getSymName());
-        if (useLinks) {
+        if (prefetch) {
           probeLink.prefetch(arch);
           peanoLink.prefetch(arch);
         }
