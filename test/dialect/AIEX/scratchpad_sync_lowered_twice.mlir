@@ -46,6 +46,9 @@ aie.device(npu2) {
 // CHECK-NOT:     aiex.npu.create_scratchpad
 // CHECK:         length_state_table_idx = 0
 // TWICE-LABEL: @lowered_unmarked
+// TWICE:         aiex.npu.create_scratchpad
+// TWICE-NOT:     aiex.npu.create_scratchpad
+// TWICE:         length_state_table_idx = 0
 aiex.scratchpad_parameter @m : i32 {kind = 1 : i32, max_value = 63 : i32, min_value = 0 : i32, state_table_idx = 0 : ui8}
 aie.device(npu2) {
   %t = aie.tile(0, 0)
