@@ -31,6 +31,9 @@ from ...dialects._aie_ops_gen import (  # pyright: ignore[reportMissingImports]
     objectfifo_release,
     objectfifo_segment,
 )
+from ...dialects.aie import (  # pyright: ignore[reportAttributeAccessIssue]
+    object_fifo_core_endpoint_access_type,
+)
 from ...helpers.npdtypes import np_ndarray_type_get_shape
 from ...helpers.sourceloc import Declared, SourceSite
 from ...helpers.util import np_ndarray_type_to_memref_type
@@ -451,23 +454,6 @@ class ObjectFifoPoolHandle(Declared, PerDeviceConfigurationResolvable):
     def tiles(self) -> list[Tile]:
         return self._pool.tiles()
 
-    def _memref_type(self):
-        """Return the type an acquire hands back.
-
-        Mirrors ``ObjectFifoCoreEndpointOp::getAccessType()``: the object's own
-        type for the whole object, and a plain memref of the run this handle's
-        segments span for anything less. The core reads the run in place, a
-        view of the pool's buffer where it leads the object and a buffer
-        aliasing it at the run's offset otherwise.
-        """
-        elem = np_ndarray_type_to_memref_type(self._pool.obj_type)
-        chosen = self._pool.segments if self._segments is None else list(self._segments)
-        offset = chosen[0].offset
-        size = chosen[-1].offset + chosen[-1].size - offset
-        if offset == 0 and size == math.prod(elem.shape):
-            return elem
-        return ir.MemRefType.get([size], elem.element_type)
-
     def acquire(self, num_elem: int = 1):
         """Acquire ``num_elem`` objects, as an ObjectFifo handle does.
 
@@ -476,7 +462,7 @@ class ObjectFifoPoolHandle(Declared, PerDeviceConfigurationResolvable):
         """
         if num_elem < 1:
             raise ValueError("Must acquire at least one object")
-        types = [self._memref_type()] * num_elem
+        types = [object_fifo_core_endpoint_access_type(self.op.operation)] * num_elem
         result = objectfifo_acquire(types, self.op.sym_name.value)
         if num_elem == 1:
             return result

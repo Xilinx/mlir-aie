@@ -581,6 +581,20 @@ NB_MODULE(_aie, m) {
       "placer's merge-logical-tiles, under which mem tiles with no position "
       "yet are placed as one where that helps.");
 
+  m.def(
+      "object_fifo_core_endpoint_access_type",
+      [](MlirOperation op) {
+        MlirType type = aieObjectFifoCoreEndpointGetAccessType(op);
+        if (mlirTypeIsNull(type))
+          throw nb::value_error("object_fifo_core_endpoint_access_type: not "
+                                "an aie.objectfifo.core_endpoint whose pool "
+                                "resolves");
+        return type;
+      },
+      "op"_a,
+      "The memref a core acquires through an aie.objectfifo.core_endpoint "
+      "(ObjectFifoCoreEndpointOp::getAccessType).");
+
   // #aie.trace_buffer and #aie.trace_slice field access
   m.def(
       "trace_buffer_fields",

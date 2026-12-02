@@ -136,6 +136,18 @@ MlirLogicalResult aieCoreTurnSavings(MlirOperation core, bool coreDrains,
 }
 
 //===---------------------------------------------------------------------===//
+// ObjectFifo pools
+//===---------------------------------------------------------------------===//
+
+MlirType aieObjectFifoCoreEndpointGetAccessType(MlirOperation op) {
+  auto endpoint =
+      llvm::dyn_cast<xilinx::AIE::ObjectFifoCoreEndpointOp>(unwrap(op));
+  if (!endpoint || !endpoint.getPoolOp())
+    return {nullptr};
+  return wrap(mlir::Type(endpoint.getAccessType()));
+}
+
+//===---------------------------------------------------------------------===//
 // TraceBufferAttr / TraceSliceAttr
 //===---------------------------------------------------------------------===//
 

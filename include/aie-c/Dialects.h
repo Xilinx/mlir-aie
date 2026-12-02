@@ -78,6 +78,16 @@ aieCoreTurnSavings(MlirOperation core, bool coreDrains, int64_t need,
                    void *userData);
 
 //===---------------------------------------------------------------------===//
+// ObjectFifo pools
+//===---------------------------------------------------------------------===//
+
+/// The memref a core acquires through `op`, an aie.objectfifo.core_endpoint
+/// (`ObjectFifoCoreEndpointOp::getAccessType`). A null type where `op` is no
+/// core endpoint or its pool does not resolve.
+MLIR_CAPI_EXPORTED MlirType
+aieObjectFifoCoreEndpointGetAccessType(MlirOperation op);
+
+//===---------------------------------------------------------------------===//
 // TraceBufferAttr / TraceSliceAttr
 //===---------------------------------------------------------------------===//
 

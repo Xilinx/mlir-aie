@@ -47,6 +47,7 @@ from .._mlir_libs._aie import (
     tile_like_is_shim_pl_tile,
     tile_like_is_shim_tile,
     object_fifo_can_take_turns,
+    object_fifo_core_endpoint_access_type,
     core_turn_savings,
 )
 from ..extras import types as T
