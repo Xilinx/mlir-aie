@@ -105,3 +105,13 @@ def test_a_dispatch_stream_takes_no_static_stream_path(tmp_path, image):
     stream = tiled_copy.specialize(insts_only=True, use_cache=False).compilable
     with pytest.raises(ValueError, match="no static instructions"):
         stream.compile(inst_path=tmp_path / "insts.bin", image=image)
+
+
+def test_a_dispatch_stream_of_another_tile_size_is_refused(image):
+    """Its buffers and chains keep the image's names and places at half the bytes."""
+    stream = tiled_copy.specialize(
+        insts_only=True, use_cache=False, tile_size=128
+    ).compilable
+    with pytest.raises(Exception) as refused:
+        stream.compile(image=image)
+    assert "image 1024 bytes, this stream 512 bytes" in str(refused.value)

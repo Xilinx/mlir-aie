@@ -9,6 +9,7 @@
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/Pass.h"
 
@@ -58,8 +59,9 @@ struct Lock {
 struct Chain {
   Channel channel;
   SmallVector<int64_t> bdIds;
-  /// Each BD's bytes, in chain order: what the stream's peer end must match.
-  SmallVector<uint64_t> bdBytes;
+  /// What each BD moves (`moved`), in chain order: what the stream's peer
+  /// end must match.
+  SmallVector<std::string> bds;
 };
 
 /// The static allocation of one device, each resource under a name that does
@@ -107,6 +109,28 @@ std::string identity(ArrayRef<Operation *> ops) {
   return llvm::join(buffers.empty() ? locks : buffers, ", ");
 }
 
+/// What `bd` moves: its bytes and, where it walks its buffer in dimensions,
+/// their sizes and strides (outermost first, a runtime one as `?`). Its offset
+/// is part of its chain's name (`identity`).
+std::string moved(DMABDOp bd) {
+  std::string text = std::to_string(bd.getLenInBytes()) + " bytes";
+  SmallVector<OpFoldResult> sizes = bd.getMixedSizes();
+  if (sizes.empty())
+    return text;
+  auto list = [](ArrayRef<OpFoldResult> values) {
+    return llvm::join(llvm::map_range(values,
+                                      [](OpFoldResult value) {
+                                        std::optional<int64_t> n =
+                                            getConstantIntValue(value);
+                                        return n ? std::to_string(*n)
+                                                 : std::string("?");
+                                      }),
+                      ", ");
+  };
+  return text + " in sizes [" + list(sizes) + "] strides [" +
+         list(bd.getMixedStrides()) + "]";
+}
+
 Allocation allocationOf(DeviceOp device) {
   Allocation allocation;
   for (auto alloc : device.getOps<ShimDMAAllocationOp>())
@@ -127,7 +151,7 @@ Allocation allocationOf(DeviceOp device) {
       for (auto start : block.getOps<DMAStartOp>()) {
         SmallVector<Operation *> ops;
         SmallVector<int64_t> bdIds;
-        SmallVector<uint64_t> bdBytes;
+        SmallVector<std::string> bds;
         SmallPtrSet<Block *, 8> seen;
         for (Block *at = start.getDest(); at && seen.insert(at).second;) {
           if (at->getOps<DMABDOp>().empty())
@@ -136,7 +160,7 @@ Allocation allocationOf(DeviceOp device) {
             ops.push_back(&op);
             if (auto bd = dyn_cast<DMABDOp>(op)) {
               bdIds.push_back(bd.getBdId().value_or(-1));
-              bdBytes.push_back(bd.getLenInBytes());
+              bds.push_back(moved(bd));
             }
           }
           auto next = dyn_cast<NextBDOp>(at->getTerminator());
@@ -148,7 +172,7 @@ Allocation allocationOf(DeviceOp device) {
         allocation.chains[name] = {{coordsOf(program.getTile()),
                                     start.getChannelDir(),
                                     start.getChannelIndex()},
-                                   bdIds, bdBytes};
+                                   bdIds, bds};
       }
 
   device.walk([&](AIEX::DMAConfigureTaskOp task) {
@@ -269,21 +293,11 @@ SmallVector<std::string> differences(const Allocation &image,
                              shortName(name) + " at " + str(i->channel) +
                              ": image " + ids(i->bdIds) + ", this stream " +
                              ids(s->bdIds));
-           else if (i->bdBytes != s->bdBytes)
-             lines.push_back(
-                 "the bytes each BD of the chain moving " + shortName(name) +
-                 " at " + str(i->channel) + " moves: image " +
-                 llvm::join(llvm::map_range(i->bdBytes,
-                                            [](uint64_t n) {
-                                              return std::to_string(n);
-                                            }),
-                            ", ") +
-                 ", this stream " +
-                 llvm::join(llvm::map_range(s->bdBytes,
-                                            [](uint64_t n) {
-                                              return std::to_string(n);
-                                            }),
-                            ", "));
+           else if (i->bds != s->bds)
+             lines.push_back("what each BD of the chain moving " +
+                             shortName(name) + " at " + str(i->channel) +
+                             " moves: image " + llvm::join(i->bds, "; ") +
+                             ", this stream " + llvm::join(s->bds, "; "));
            return;
          }
          lines.push_back("the DMA channel moving " + shortName(name) +
@@ -321,7 +335,7 @@ SmallVector<std::string> differences(const Allocation &image,
            lines.push_back("buffer " + name + " on " + str(i->tile) +
                            ": image " + std::to_string(i->bytes) +
                            " bytes, this stream " + std::to_string(s->bytes) +
-                           "; its shape must be the image's");
+                           " bytes; its shape must be the image's");
            return;
          }
          lines.push_back("buffer " + name + " on " + str(i->tile) +
