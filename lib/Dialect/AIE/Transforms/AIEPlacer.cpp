@@ -2609,17 +2609,40 @@ Placer::provenShimGates(DeviceOp device, std::string *unproven) {
         transport && transport.getOutOfOrder()));
   }
   // An allocate onto the one tile every end of its fifo is on names no tile
-  // the copy's placement can part from them, and keeps the pool the module
-  // reads in place: without it, a link's pool takes its producer end's depth.
-  for (auto allocate :
-       llvm::to_vector(clone.getOps<ObjectFifoAllocateOp>())) {
+  // the copy's placement can part from them, and stays. Any other goes: the
+  // copy may part its tiles, and moves its fifo by DMA, which an allocate
+  // refuses. A link's pool such an allocate deepened then takes the depth of
+  // the one end the link keeps there, so that end gets the pool's depth, and
+  // the descriptors verify counts against the pool stay the module's.
+  SmallVector<ObjectFifoAllocateOp> parted;
+  for (auto allocate : clone.getOps<ObjectFifoAllocateOp>()) {
     ObjectFifoCreateOp fifo = allocate.getObjectFifo();
     Value at = allocate.getDelegateTile();
-    if (fifo && fifo.getProducerTile() == at &&
-        llvm::all_of(fifo.getConsumerTiles(),
-                     [&](Value consumer) { return consumer == at; }))
-      continue;
+    if (!fifo || fifo.getProducerTile() != at ||
+        llvm::any_of(fifo.getConsumerTiles(),
+                     [&](Value consumer) { return consumer != at; }))
+      parted.push_back(allocate);
+  }
+  SmallVector<std::pair<ObjectFifoLinkOp, int64_t>> deepened;
+  for (auto link : clone.getOps<ObjectFifoLinkOp>())
+    if (std::optional<ObjectFifoAllocateOp> allocate =
+            link.getPoolOwner().getAllocate();
+        allocate && llvm::is_contained(parted, *allocate))
+      deepened.push_back({link, link.getPoolPlan().depth});
+  for (ObjectFifoAllocateOp allocate : parted)
     allocate.erase();
+  for (auto [link, depth] : deepened) {
+    ObjectFifoCreateOp owner = link.getPoolOwner();
+    std::optional<unsigned> index = link.getOwnerConsumerIndex();
+    if (owner.dmaDepth(index) >= depth)
+      continue;
+    bool perEnd = isa<ArrayAttr>(owner.getElemNumber());
+    SmallVector<Attribute> depths;
+    for (unsigned end = 0, ends = owner.getConsumerTiles().size();
+         end <= ends; ++end)
+      depths.push_back(builder.getI32IntegerAttr(owner.size(perEnd ? end : 0)));
+    depths[index ? *index + 1 : 0] = builder.getI32IntegerAttr(depth);
+    owner.setElemNumberAttr(builder.getArrayAttr(depths));
   }
 
   PassManager pm(context, DeviceOp::getOperationName());

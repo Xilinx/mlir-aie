@@ -58,6 +58,14 @@
 // CHECK-LABEL: @proven_beside_an_out_of_order_lane_read_in_place
 // CHECK-COUNT-6: aie.shim_dma_allocation @{{(in|out)[0-2]}}__shim_alloc(%shim_noc_tile_0_0,
 
+// @proven_beside_an_out_of_order_join_read_in_place: c1 and c2 also send out
+// of order into a join on the free tile beside c0, allocated there for c0 to
+// read in place. Its pool takes c0's depth of 2, which the lanes' two
+// descriptors name. The copy cannot keep that allocate, so it gives the
+// join's producer end the pool's depth, and the copy still verifies.
+// CHECK-LABEL: @proven_beside_an_out_of_order_join_read_in_place
+// CHECK-COUNT-6: aie.shim_dma_allocation @{{(in|out)[0-2]}}__shim_alloc(%shim_noc_tile_0_0,
+
 module @proven_turns_unpinned_first {
   aie.device(npu2_1col) {
     %c0 = aie.logical_tile<CoreTile>(?, ?)
@@ -604,6 +612,113 @@ module @proven_beside_an_out_of_order_lane_read_in_place {
       %o = aie.objectfifo.acquire @out2(Produce, 1) : memref<16xi32>
       aie.objectfifo.release @in2(Consume, 1)
       aie.objectfifo.release @out2(Produce, 1)
+      aie.end
+    }
+    aie.runtime_sequence @seq0(%a: memref<16xi32>, %b: memref<16xi32>) {
+      %ti = aiex.dma_configure_task_for @in0 {
+        aie.dma_bd(%a : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      %to = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%b : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%to)
+      aiex.dma_start_task(%ti)
+      aiex.dma_await_task(%to)
+      aiex.dma_await_task(%ti)
+    }
+    aie.runtime_sequence @seq1(%a: memref<16xi32>, %b: memref<16xi32>) {
+      %ti = aiex.dma_configure_task_for @in1 {
+        aie.dma_bd(%a : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      %to = aiex.dma_configure_task_for @out1 {
+        aie.dma_bd(%b : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%to)
+      aiex.dma_start_task(%ti)
+      aiex.dma_await_task(%to)
+      aiex.dma_await_task(%ti)
+    }
+    aie.runtime_sequence @seq2(%a: memref<16xi32>, %b: memref<16xi32>) {
+      %ti = aiex.dma_configure_task_for @in2 {
+        aie.dma_bd(%a : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      %to = aiex.dma_configure_task_for @out2 {
+        aie.dma_bd(%b : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%to)
+      aiex.dma_start_task(%ti)
+      aiex.dma_await_task(%to)
+      aiex.dma_await_task(%ti)
+    }
+  }
+}
+
+// -----
+
+module @proven_beside_an_out_of_order_join_read_in_place {
+  aie.device(npu2_1col) {
+    %c0 = aie.logical_tile<CoreTile>(0, 2)
+    %pool = aie.logical_tile<CoreTile>(0, 3)
+    %c1 = aie.logical_tile<CoreTile>(0, 4)
+    %c2 = aie.logical_tile<CoreTile>(0, 5)
+    %shim = aie.logical_tile<ShimNOCTile>(?, ?)
+    aie.objectfifo @in0(%shim, {%c0}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @out0(%c0, {%shim}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @in1(%shim, {%c1}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @out1(%c1, {%shim}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @in2(%shim, {%c2}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @out2(%c2, {%shim}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @a(%c1, {%pool}, 2 : i32) {cons_ports = [#aie.end_port<DMA : 0>], iter_count = 1 : i32, transport = #aie.transport<dma, packet = #aie.packet_info<>, out_of_order = true>} : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @b(%c2, {%pool}, 2 : i32) {cons_ports = [#aie.end_port<DMA : 0>], iter_count = 1 : i32, transport = #aie.transport<dma, packet = #aie.packet_info<>, out_of_order = true>} : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @j(%pool, {%c0}, [1 : i32, 2 : i32]) : !aie.objectfifo<memref<32xi32>>
+    aie.objectfifo.allocate @j(%pool)
+    aie.objectfifo.link [@a, @b] -> [@j]([0, 16] [])
+    aie.core(%c0) {
+      %i = aie.objectfifo.acquire @in0(Consume, 1) : memref<16xi32>
+      %o = aie.objectfifo.acquire @out0(Produce, 1) : memref<16xi32>
+      aie.objectfifo.release @in0(Consume, 1)
+      aie.objectfifo.release @out0(Produce, 1)
+      %lo = arith.constant 0 : index
+      %hi = arith.constant 2 : index
+      %step = arith.constant 1 : index
+      scf.for %k = %lo to %hi step %step {
+        %r = aie.objectfifo.acquire @j(Consume, 1) : memref<32xi32>
+        aie.objectfifo.release @j(Consume, 1)
+      }
+      aie.end
+    }
+    aie.core(%c1) {
+      %i = aie.objectfifo.acquire @in1(Consume, 1) : memref<16xi32>
+      %o = aie.objectfifo.acquire @out1(Produce, 1) : memref<16xi32>
+      aie.objectfifo.release @in1(Consume, 1)
+      aie.objectfifo.release @out1(Produce, 1)
+      %lo = arith.constant 0 : index
+      %hi = arith.constant 2 : index
+      %step = arith.constant 1 : index
+      scf.for %k = %lo to %hi step %step {
+        %s = aie.objectfifo.acquire @a(Produce, 1) : memref<16xi32>
+        aie.objectfifo.release @a(Produce, 1)
+      }
+      aie.end
+    }
+    aie.core(%c2) {
+      %i = aie.objectfifo.acquire @in2(Consume, 1) : memref<16xi32>
+      %o = aie.objectfifo.acquire @out2(Produce, 1) : memref<16xi32>
+      aie.objectfifo.release @in2(Consume, 1)
+      aie.objectfifo.release @out2(Produce, 1)
+      %lo = arith.constant 0 : index
+      %hi = arith.constant 2 : index
+      %step = arith.constant 1 : index
+      scf.for %k = %lo to %hi step %step {
+        %s = aie.objectfifo.acquire @b(Produce, 1) : memref<16xi32>
+        aie.objectfifo.release @b(Produce, 1)
+      }
       aie.end
     }
     aie.runtime_sequence @seq0(%a: memref<16xi32>, %b: memref<16xi32>) {
