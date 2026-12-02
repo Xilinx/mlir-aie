@@ -16,7 +16,7 @@ module @join_beside_one_object {
     %pool = aie.tile(0, 3)
     %ta = aie.tile(1, 2)
     %tb = aie.tile(1, 3)
-    // expected-error@+1 {{can run a round ahead and stall the channel on a full slot}}
+    // expected-error@+1 {{can run a round ahead and stall the channel on a full slot: @a sends 4 rounds of 1 object into @j__pool, which holds 1 round}}
     aie.objectfifo @a(%ta, {%pool}, 1 : i32) {cons_ports = [#aie.end_port<DMA : 0>], iter_count = 4 : i32, transport = #aie.transport<dma, packet = #aie.packet_info<>, out_of_order = true>} : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo @b(%tb, {%pool}, 1 : i32) {cons_ports = [#aie.end_port<DMA : 0>], iter_count = 4 : i32, transport = #aie.transport<dma, packet = #aie.packet_info<>, out_of_order = true>} : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo @j(%pool, {%reader}, 1 : i32) : !aie.objectfifo<memref<32xi32>>
@@ -65,7 +65,7 @@ module @join_beside_two_objects {
     %pool = aie.tile(0, 3)
     %ta = aie.tile(1, 2)
     %tb = aie.tile(1, 3)
-    // expected-error@+1 {{can run a round ahead and stall the channel on a full slot}}
+    // expected-error@+1 {{can run a round ahead and stall the channel on a full slot: @a sends 4 rounds of 2 objects into @j__pool, which holds 1 round}}
     aie.objectfifo @a(%ta, {%pool}, 2 : i32) {cons_ports = [#aie.end_port<DMA : 0>], iter_count = 4 : i32, transport = #aie.transport<dma, packet = #aie.packet_info<>, out_of_order = true>} : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo @b(%tb, {%pool}, 2 : i32) {cons_ports = [#aie.end_port<DMA : 0>], iter_count = 4 : i32, transport = #aie.transport<dma, packet = #aie.packet_info<>, out_of_order = true>} : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo @j(%pool, {%reader}, 1 : i32) : !aie.objectfifo<memref<64xi32>>
@@ -113,7 +113,7 @@ module @shared_channel_two_pools {
     %ta = aie.tile(0, 2)
     %tb = aie.tile(0, 3)
     %reader = aie.tile(0, 5)
-    // expected-error@+1 {{can run a round ahead and stall the channel on a full slot}}
+    // expected-error@+1 {{can run a round ahead and stall the channel on a full slot: @a sends 4 rounds of 1 object into @a__cons__pool, which holds 2 rounds}}
     aie.objectfifo @a(%ta, {%reader}, 2 : i32) {cons_ports = [#aie.end_port<DMA : 1>], iter_count = 2 : i32, transport = #aie.transport<dma, packet = #aie.packet_info<>, out_of_order = true>} : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo @b(%tb, {%reader}, 2 : i32) {cons_ports = [#aie.end_port<DMA : 1>], iter_count = 2 : i32, transport = #aie.transport<dma, packet = #aie.packet_info<>, out_of_order = true>} : !aie.objectfifo<memref<16xi32>>
     %core_a = aie.core(%ta) {

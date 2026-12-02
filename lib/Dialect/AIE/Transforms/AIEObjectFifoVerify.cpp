@@ -1992,17 +1992,28 @@ struct AIEObjectFifoVerifyPass
         if (!passes || *passes <= 1)
           continue;
         size_t others = receivers.size() - 1;
+        ObjectFifoPoolOp pool = receiver.getPoolOp();
+        int64_t depth = pool.getDepth();
+        size_t pieces = receiver.getSelectedSegments().size();
+        int64_t descriptors = receiver.getNumDescriptors();
         return receiver.emitOpError("shares out-of-order S2MM channel ")
                << channel.second << " with " << others << " other sender"
                << (others == 1 ? "" : "s")
                << ", and its sender can run a round ahead and stall the "
-                  "channel on a full slot: its receiving descriptors each "
-                  "take "
-               << *passes << " objects (iter_count = " << *passes
-               << "), so its packet waiting for the reader to free a slot "
-                  "blocks another sender's packet the reader needs first; "
-                  "give its pool a buffer for every round (iter_count = 1), "
-                  "or the sender a channel of its own";
+                  "channel on a full slot: @"
+               << receiver.getFifoName().value_or(receiver.getSymName())
+               << " sends " << *passes * depth << " rounds of " << pieces
+               << " object" << (pieces == 1 ? "" : "s") << " into "
+               << receiver.getPoolAttr() << ", which holds " << depth
+               << " round" << (depth == 1 ? "" : "s")
+               << " (iter_count = " << *passes << " passes over its "
+               << descriptors << " receiving descriptor"
+               << (descriptors == 1 ? "" : "s")
+               << ", where one pass would hold every round), so its packet "
+                  "waiting for the reader to free a slot blocks another "
+                  "sender's packet the reader needs first; give the pool a "
+                  "buffer for every round (iter_count = 1), or the sender a "
+                  "channel of its own";
       }
     }
     return success();

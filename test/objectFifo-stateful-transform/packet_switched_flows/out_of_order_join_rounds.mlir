@@ -5,10 +5,10 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Out-of-order channels the verifier keeps: no sender can get a round ahead
-// of another and stall the channel on a full slot. Lanes bounded to one pass
-// over their descriptors never wait on one, and a lone sender is held back
-// by its own descriptors' locks.
+// Out-of-order channels the verifier keeps. Lanes bounded to one pass over
+// their descriptors never wait on a full slot, and a lone sender is held back
+// by its own descriptors' locks. Lanes without an iteration count are kept
+// too: the IR does not show how many rounds a run sends.
 
 // RUN: aie-opt --split-input-file --aie-objectFifo-stateful-transform %s | FileCheck %s
 
@@ -83,6 +83,58 @@ module @lone_sender_rounds {
       scf.for %i = %c0 to %c4 step %c1 {
         %o = aie.objectfifo.acquire @a(Consume, 1) : memref<16xi32>
         aie.objectfifo.release @a(Consume, 1)
+      }
+      aie.end
+    }
+  }
+}
+
+// -----
+
+// Lanes without an iteration count join on their reader's own tile, a pool
+// deep enough for the four rounds each sends: the reader's releases
+// replenish the channel, and how many rounds a run sends is the program's
+// to bound.
+// CHECK-LABEL: module @join_unbounded_on_reader
+// CHECK: aie.dma_push_queue(S2MM : 0)
+// CHECK: aie.dma_start(S2MM, 0, ^{{.*}}, ^{{.*}}, repeat_count = 255) {out_of_order}
+module @join_unbounded_on_reader {
+  aie.device(npu2) {
+    %reader = aie.tile(2, 5)
+    %ta = aie.tile(0, 2)
+    %tb = aie.tile(1, 3)
+    aie.objectfifo @a(%ta, {%reader}, 4 : i32) {cons_ports = [#aie.end_port<DMA : 0>], transport = #aie.transport<dma, packet = #aie.packet_info<>, out_of_order = true>} : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @b(%tb, {%reader}, 4 : i32) {cons_ports = [#aie.end_port<DMA : 0>], transport = #aie.transport<dma, packet = #aie.packet_info<>, out_of_order = true>} : !aie.objectfifo<memref<16xi32>>
+    aie.objectfifo @j(%reader, {%reader}, 4 : i32) : !aie.objectfifo<memref<32xi32>>
+    aie.objectfifo.allocate @j(%reader)
+    aie.objectfifo.link [@a, @b] -> [@j]([0, 16] [])
+    %core_a = aie.core(%ta) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c4 = arith.constant 4 : index
+      scf.for %i = %c0 to %c4 step %c1 {
+        %o = aie.objectfifo.acquire @a(Produce, 1) : memref<16xi32>
+        aie.objectfifo.release @a(Produce, 1)
+      }
+      aie.end
+    }
+    %core_b = aie.core(%tb) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c4 = arith.constant 4 : index
+      scf.for %i = %c0 to %c4 step %c1 {
+        %o = aie.objectfifo.acquire @b(Produce, 1) : memref<16xi32>
+        aie.objectfifo.release @b(Produce, 1)
+      }
+      aie.end
+    }
+    %core_r = aie.core(%reader) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c4 = arith.constant 4 : index
+      scf.for %i = %c0 to %c4 step %c1 {
+        %o = aie.objectfifo.acquire @j(Consume, 1) : memref<32xi32>
+        aie.objectfifo.release @j(Consume, 1)
       }
       aie.end
     }
