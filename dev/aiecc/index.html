@@ -3456,6 +3456,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#aie4-full-elf" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        AIE4 full ELF
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#full-elf-entries-of-a-reconfiguring-design" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4002,6 +4013,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#aie4-full-elf" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        AIE4 full ELF
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#full-elf-entries-of-a-reconfiguring-design" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4371,6 +4393,32 @@ each device reached from <code>NAME</code> through <code>aiex.configure</code> a
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>aiecc<span class="w"> </span>--get-full-elf<span class="w"> </span>--device-name<span class="o">=</span>main<span class="w"> </span>design.mlir<span class="w">   </span><span class="c1"># main and the devices it loads</span>
 <a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>aiecc<span class="w"> </span>--get-pdi<span class="w"> </span>--pdi-name<span class="o">=</span>design.pdi<span class="w"> </span>--device-name<span class="o">=</span>main<span class="w"> </span>design.mlir<span class="w">   </span><span class="c1"># main only</span>
 </code></pre></div>
+<h3 id="aie4-full-elf">AIE4 full ELF<a class="headerlink" href="#aie4-full-elf" title="Permanent link">&para;</a></h3>
+<p>The full ELF of an AIE4 (npu3) design has no PDIs. It holds one CERT program,
+the control code of the entry device, <code>--device-name</code> or <code>main</code> by default:</p>
+<ul>
+<li>the program runs one runtime sequence of the entry: its only one, or the
+  one <code>--sequence-name</code> selects (an entry with several is refused without it);</li>
+<li>every device they load or configure is a section of the program, holding
+  that device's configuration, cores' programs included, after a reset of the
+  partition (see <a href="../../docs/AIE4ConfigurationDelivery.md">AIE4 configuration delivery</a>);</li>
+<li><code>full_elf_config.json</code> has one kernel, named after the entry, with one
+  instance, named after the sequence, and <code>aiebu</code> assembles it as
+  <code>aie4_config</code>.</li>
+</ul>
+<p>The program goes through <code>convert-aie-to-transaction</code>, <code>aie-npu-to-cert</code>,
+<code>cert-legalize-pages{fill-pages=true}</code>, <code>aie-cert-per-site-sections</code>,
+<code>aie-cert-assign-pdi-ids</code> and <code>aie-cert-verify</code>, and is written to
+<code>full_elf_cert.asm</code> in the work directory, with a <code>&lt;section&gt;.asm</code> beside it
+for each section.</p>
+<p><code>--expand-load-pdis</code> works on AIE4: each load becomes a partition reset and
+the device's configuration, written in line. <code>--reconfig-init-entry</code> is
+refused: the AIE4 array does not keep its state for a hardware context.
+aiecc does not generate control packets for AIE4 yet
+(<code>--load-pdi-to-ctrl-pkt</code>, <code>--generate-ctrl-pkt-overlay</code>, <code>--get-ctrlpkt</code>).
+An AIE4 design has no xclbin, PDI, CDO or instruction stream, so
+<code>--get-xclbin</code>, <code>--get-pdi</code>, <code>--get-cdo</code>, <code>--get-npu-insts</code> and <code>--get-elf</code>
+are refused.</p>
 <h3 id="full-elf-entries-of-a-reconfiguring-design">Full-ELF entries of a reconfiguring design<a class="headerlink" href="#full-elf-entries-of-a-reconfiguring-design" title="Permanent link">&para;</a></h3>
 <p>Each runtime sequence is a full-ELF entry named <code>&lt;device&gt;:&lt;sequence&gt;</code>, e.g.
 <code>main:sequence</code> for a sequence that runs its configurations with

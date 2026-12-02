@@ -5359,9 +5359,14 @@ The host must allocate 2x buffer_size for the trace buffer.</p>
 <p>With <code>lateral-routing</code>, trace destinations are redirected from columns
 with active cores to spare shim NOC columns, reducing data path
 perturbation. Use <code>lateral-target-col</code> to force a specific target.</p>
+<p>Where the shims have a dedicated trace DMA (TraceS2MM, AIE4), the trace
+streams drain through it instead of a data S2MM channel. <code>shim-channel</code>
+and <code>default-bd-id</code> then name a TraceS2MM channel and a BD of its private
+pool; they default to channel 0 and the pool's last BD (3).
+<code>distribute-channels</code> has no second channel to use there.</p>
 <h4 id="options_8">Options<a class="headerlink" href="#options_8" title="Permanent link">&para;</a></h4>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>-shim-channel        : S2MM DMA channel to use for trace (default: 1)
-<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>-default-bd-id       : Buffer descriptor ID for trace (default: 15)
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>-shim-channel        : S2MM DMA channel to use for trace (default: 1; TraceS2MM channel 0 where the shims have one)
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>-default-bd-id       : Buffer descriptor ID for trace (default: 15; the last BD of the TraceS2MM pool where the shims have one)
 <a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>-packet-id-start     : Starting packet ID for trace flows (default: 1)
 <a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a>-burst-length        : DMA burst length for trace transfers (default: 64 bytes)
 <a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>-distribute-channels : Distribute traces across multiple S2MM channels per shim tile

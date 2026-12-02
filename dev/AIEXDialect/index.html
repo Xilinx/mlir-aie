@@ -5524,6 +5524,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#aiexnpuwrite_reset-xilinxaiexnpuwriteresetop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        aiex.npu.write_reset (::xilinx::AIEX::NpuWriteResetOp)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#aiexnpuwrite_teardown-xilinxaiexnpuwriteteardownop" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -9768,6 +9779,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#aiexnpuwrite_reset-xilinxaiexnpuwriteresetop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        aiex.npu.write_reset (::xilinx::AIEX::NpuWriteResetOp)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#aiexnpuwrite_teardown-xilinxaiexnpuwriteteardownop" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -12088,6 +12110,7 @@ and <a href="../programming_guide/section-3/">Section 3 - My First Program</a>.<
 <li><a href="#attributes_57">Attributes:</a></li>
 </ul>
 </li>
+<li><a href="#aiexnpuwrite_reset-xilinxaiexnpuwriteresetop">aiex.npu.write_reset (::xilinx::AIEX::NpuWriteResetOp)</a></li>
 <li><a href="#aiexnpuwrite_teardown-xilinxaiexnpuwriteteardownop">aiex.npu.write_teardown (::xilinx::AIEX::NpuWriteTeardownOp)</a><ul>
 <li><a href="#attributes_58">Attributes:</a></li>
 </ul>
@@ -12496,10 +12519,14 @@ Emitters must therefore preserve IR order and must not sort jobs by job_id.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>operation ::= `aiex.cert.load_pdi` `(` $pdi_id `,` $symbol `)` attr-dict
 </code></pre></div>
 <p>This operation loads a PDI (Platform Device Image), which is a piece of control code.
-It can be loaded by other control code at any time. The <code>pdi_id</code> is an ELF-wide unique
-identifier that specifies a unique PDI. Consecutive loading of the same PDI results in
-subsequent loads being skipped by the microcontroller. The <code>symbol</code> operand refers to
+It can be loaded by other control code at any time. The <code>symbol</code> operand refers to
 a cert.section containing the PDI jobs.</p>
+<p>The microcontroller skips a load whose <code>pdi_id</code> equals that of the PDI it
+loaded last, across every ELF on a hardware context, so equal ids must mean
+the same PDI across compilations. <code>aie-npu-to-cert</code> assigns provisional ids;
+<code>aie-cert-assign-pdi-ids</code> replaces them with content-derived ones. Ids 0 and
+0xFFFFFFFF are reserved: a uC can hold them as its last id after a reset or
+a restored preemption.</p>
 <p>This opcode should take one whole job which in turn should take one whole page.</p>
 <p>Example:
 <div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>  cert.load_pdi(0, @pdi_section)
@@ -12977,8 +13004,12 @@ register index holding the value.</p>
 and payload.</p>
 <p><code>opcode</code> is 0 (write), 1 (read), or 2 (write with response); 3 is
 reserved. A write carries its payload in <code>data</code>. A read carries no <code>data</code>;
-<code>length</code> gives the number of words to read, at most 4. A write payload may
-be longer than 4 words: <code>aie-legalize-control-packet</code> splits it.</p>
+<code>length</code> gives the number of words to read, at most the most one packet
+carries: 4 words, or 16 on AIE4. A write payload may be longer:
+<code>aie-legalize-control-packet</code> splits it.</p>
+<p><code>address</code> is an absolute array address; the packet goes to the tile whose
+window holds it. Where the control word addresses 32-bit words (AIE4), it
+must be 4-byte aligned.</p>
 <p>Ordinary storage writes have final-value semantics within each consecutive
 run. Each 32-bit word retains the value from its last write in IR order
 when the run's delivery completes. Optimizers may remove overwritten
@@ -14195,7 +14226,11 @@ has executed all of its tasks.</p>
 <p>Load a PDI (Programmable Device Image) to configure the NPU.
 The PDI is identified by <code>id</code>. <code>address</code> and <code>size</code> are typically written at
 runtime by the driver or host program.</p>
-<p>If a symbol reference is provided, the compiler driver (aiecc) will match it to a device symbol name and assign the PDI ID field based on it.</p>
+<p>If a symbol reference is provided, the compiler driver (aiecc) will match it to a device symbol name and assign the PDI ID field based on it.
+On AIE4, <code>id</code> is unused: <code>aie-cert-assign-pdi-ids</code> derives it from the
+content of the loaded configuration section. The entry device's
+configuration is also delivered as a <code>LOAD_PDI</code> (job 1), which a repeated
+dispatch skips. See <code>docs/AIE4ConfigurationDelivery.md</code>.</p>
 <h3 id="watch-out">Watch Out!<a class="headerlink" href="#watch-out" title="Permanent link">&para;</a></h3>
 <p>The firmware optimizes out repeated <code>load_pdi</code> operations if they refer to the same PDI.
 To force a reload / device reset, intersperse a <code>load_pdi</code> to a different PDI between same-device reloads.
@@ -14602,6 +14637,8 @@ sequence again on each dispatch. An empty device may hold runtime sequences
 with no ops, such as the <code>@configure</code> that <code>convert-aie-to-transaction</code>
 adds. A <code>write_teardown</code> may stand in for the reset, and a skipped reset is
 fine if every configuration since that PDI was loaded is torn down.</p>
+<p>An <code>aiex.npu.write_reset</code> may stand in for that load. On AIE4, where
+loading a PDI does not reset the array, it must.</p>
 <p>Example:
 <div class="highlight"><pre><span></span><code><a id="__codelineno-101-1" name="__codelineno-101-1" href="#__codelineno-101-1"></a>  aiex.npu.load_pdi {device_ref = @empty_0}
 <a id="__codelineno-101-2" name="__codelineno-101-2" href="#__codelineno-101-2"></a>  aiex.npu.write_config @dev
@@ -14614,10 +14651,28 @@ fine if every configuration since that PDI was loaded is torn down.</p>
 <tr><td><code>device_ref</code></td><td>::mlir::FlatSymbolRefAttr</td><td>flat symbol reference attribute</td></tr>
 </table>
 
+<h3 id="aiexnpuwrite_reset-xilinxaiexnpuwriteresetop"><code>aiex.npu.write_reset</code> (::xilinx::AIEX::NpuWriteResetOp)<a class="headerlink" href="#aiexnpuwrite_reset-xilinxaiexnpuwriteresetop" title="Permanent link">&para;</a></h3>
+<p><em>Reset the array before the configuration written after it</em></p>
+<p>Syntax:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-102-1" name="__codelineno-102-1" href="#__codelineno-102-1"></a>operation ::= `aiex.npu.write_reset` attr-dict
+</code></pre></div>
+<p>Resets the array, as the <code>aiex.npu.write_config</code> that follows it needs.
+<code>aie-expand-load-pdi</code> places one before each configuration it writes in
+line, where it would otherwise place the <code>load_pdi</code> of an empty device.</p>
+<p>On AIE4 it is written as a reset of the device's partition: cores held in
+reset and left disabled, stream switches cleared, core-tile and memtile DMA channels reset,
+memtile pad values cleared, shim data channels back to default modes. On
+other targets <code>aie-expand-load-pdi</code> lowers it to the <code>load_pdi</code> of an
+empty device, alternating between two so that no load is skipped.</p>
+<p>Example:
+<div class="highlight"><pre><span></span><code><a id="__codelineno-103-1" name="__codelineno-103-1" href="#__codelineno-103-1"></a>  aiex.npu.write_reset
+<a id="__codelineno-103-2" name="__codelineno-103-2" href="#__codelineno-103-2"></a>  aiex.npu.write_config @dev
+</code></pre></div></p>
+<p>Traits: <code>HasParent&lt;AIE::RuntimeSequenceOp&gt;</code></p>
 <h3 id="aiexnpuwrite_teardown-xilinxaiexnpuwriteteardownop"><code>aiex.npu.write_teardown</code> (::xilinx::AIEX::NpuWriteTeardownOp)<a class="headerlink" href="#aiexnpuwrite_teardown-xilinxaiexnpuwriteteardownop" title="Permanent link">&para;</a></h3>
 <p><em>Undo the configuration a write_config wrote</em></p>
 <p>Syntax:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-102-1" name="__codelineno-102-1" href="#__codelineno-102-1"></a>operation ::= `aiex.npu.write_teardown` $device_ref attr-dict
+<div class="highlight"><pre><span></span><code><a id="__codelineno-104-1" name="__codelineno-104-1" href="#__codelineno-104-1"></a>operation ::= `aiex.npu.write_teardown` $device_ref attr-dict
 </code></pre></div>
 <p>Disables the stream-switch circuits, packet ports and cores the
 configuration of <code>device_ref</code> enabled and resets its DMA channels, so the
@@ -14626,11 +14681,11 @@ reset (aie-codegen's <code>xaie_dma.c</code>), so <code>device_ref</code> must n
 <p>It must follow the <code>aiex.npu.write_config</code> of <code>device_ref</code>, with no
 <code>load_pdi</code> between, and is translated and inlined as that op is.</p>
 <p>Example:
-<div class="highlight"><pre><span></span><code><a id="__codelineno-103-1" name="__codelineno-103-1" href="#__codelineno-103-1"></a>  aiex.npu.load_pdi {device_ref = @empty_0}
-<a id="__codelineno-103-2" name="__codelineno-103-2" href="#__codelineno-103-2"></a>  aiex.npu.write_config @a
-<a id="__codelineno-103-3" name="__codelineno-103-3" href="#__codelineno-103-3"></a>  aiex.npu.write_teardown @a
-<a id="__codelineno-103-4" name="__codelineno-103-4" href="#__codelineno-103-4"></a>  aiex.npu.write_config @b
-<a id="__codelineno-103-5" name="__codelineno-103-5" href="#__codelineno-103-5"></a>  aiex.npu.write_teardown @b
+<div class="highlight"><pre><span></span><code><a id="__codelineno-105-1" name="__codelineno-105-1" href="#__codelineno-105-1"></a>  aiex.npu.load_pdi {device_ref = @empty_0}
+<a id="__codelineno-105-2" name="__codelineno-105-2" href="#__codelineno-105-2"></a>  aiex.npu.write_config @a
+<a id="__codelineno-105-3" name="__codelineno-105-3" href="#__codelineno-105-3"></a>  aiex.npu.write_teardown @a
+<a id="__codelineno-105-4" name="__codelineno-105-4" href="#__codelineno-105-4"></a>  aiex.npu.write_config @b
+<a id="__codelineno-105-5" name="__codelineno-105-5" href="#__codelineno-105-5"></a>  aiex.npu.write_teardown @b
 </code></pre></div></p>
 <p>Traits: <code>HasParent&lt;AIE::RuntimeSequenceOp&gt;</code></p>
 <p>Interfaces: <code>SymbolUserOpInterface</code></p>
@@ -14643,12 +14698,15 @@ reset (aie-codegen's <code>xaie_dma.c</code>), so <code>device_ref</code> must n
 <h3 id="aiexnpuwritebd-xilinxaiexnpuwritebdop"><code>aiex.npu.writebd</code> (::xilinx::AIEX::NpuWriteBdOp)<a class="headerlink" href="#aiexnpuwritebd-xilinxaiexnpuwritebdop" title="Permanent link">&para;</a></h3>
 <p><em>Dma operator</em></p>
 <p>Syntax:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-104-1" name="__codelineno-104-1" href="#__codelineno-104-1"></a>operation ::= `aiex.npu.writebd` attr-dict
+<div class="highlight"><pre><span></span><code><a id="__codelineno-106-1" name="__codelineno-106-1" href="#__codelineno-106-1"></a>operation ::= `aiex.npu.writebd` attr-dict
 </code></pre></div>
 <p>Write a complete buffer descriptor (all fields explicit) to a BD slot.</p>
 <p><code>channel</code> and <code>direction</code> name the DMA channel the BD is written for. They
 are required where a BD id names a slot of the channel's own BD pool rather
 than of the tile (an AIE4 memtile), and optional elsewhere.</p>
+<p><code>d3_size</code> and <code>d3_stride</code> describe a fourth addressing dimension (AIE4
+memtile and shim). With them, <code>d2_size</code> is programmed as the d2 wrap;
+<code>d3_size</code> has no field, as <code>buffer_length</code> carries the d3 extent.</p>
 <h3 id="iteration-convention-raw-register-values">Iteration convention: raw register values<a class="headerlink" href="#iteration-convention-raw-register-values" title="Permanent link">&para;</a></h3>
 <p>The <code>iteration_*</code> attributes here are RAW register values: stored off by one
 (<code>iteration_size = 3</code> means four executions) and <code>iteration_stride</code> in
@@ -14695,19 +14753,21 @@ two ops. See the "## BD iteration" section of <code>aie.dma_bd</code> for more d
 <tr><td><code>axcache</code></td><td>::mlir::IntegerAttr</td><td>32-bit signless integer attribute whose minimum value is 0 whose maximum value is 15</td></tr>
 <tr><td><code>channel</code></td><td>::mlir::IntegerAttr</td><td>32-bit signless integer attribute</td></tr>
 <tr><td><code>direction</code></td><td>xilinx::AIE::DMAChannelDirAttr</td><td>DMA Channel direction</td></tr>
+<tr><td><code>d3_size</code></td><td>::mlir::IntegerAttr</td><td>32-bit signless integer attribute</td></tr>
+<tr><td><code>d3_stride</code></td><td>::mlir::IntegerAttr</td><td>32-bit signless integer attribute</td></tr>
 </table>
 
 <h3 id="aiexread_scratchpad_parameter-xilinxaiexreadscratchpadparameterop"><code>aiex.read_scratchpad_parameter</code> (::xilinx::AIEX::ReadScratchpadParameterOp)<a class="headerlink" href="#aiexread_scratchpad_parameter-xilinxaiexreadscratchpadparameterop" title="Permanent link">&para;</a></h3>
 <p><em>Read a scratchpad runtime parameter value on an AIE core</em></p>
 <p>Syntax:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-105-1" name="__codelineno-105-1" href="#__codelineno-105-1"></a>operation ::= `aiex.read_scratchpad_parameter` $parameter `:` type($result) attr-dict
+<div class="highlight"><pre><span></span><code><a id="__codelineno-107-1" name="__codelineno-107-1" href="#__codelineno-107-1"></a>operation ::= `aiex.read_scratchpad_parameter` $parameter `:` type($result) attr-dict
 </code></pre></div>
 <p>Reads a runtime parameter previously declared with <code>aiex.scratchpad_parameter</code> in an <code>aie.core</code>.</p>
 <p>The <code>--aie-lower-scratchpad-parameters</code> creates an <code>aie.buffer</code> on the core for each unique parameter read, and then replaces each instance of this op with:
 1. A <code>memref.load</code> from that buffer
 2. Arithmetic to decode the value (right-shift by 2 to undo firmware masking)</p>
 <p>Example:
-<div class="highlight"><pre><span></span><code><a id="__codelineno-106-1" name="__codelineno-106-1" href="#__codelineno-106-1"></a>%val = aiex.read_scratchpad_parameter @foo : i32
+<div class="highlight"><pre><span></span><code><a id="__codelineno-108-1" name="__codelineno-108-1" href="#__codelineno-108-1"></a>%val = aiex.read_scratchpad_parameter @foo : i32
 </code></pre></div></p>
 <h4 id="attributes_60">Attributes:<a class="headerlink" href="#attributes_60" title="Permanent link">&para;</a></h4>
 <table>
@@ -14734,7 +14794,7 @@ two ops. See the "## BD iteration" section of <code>aie.dma_bd</code> for more d
 <h3 id="aiexrun-xilinxaiexrunop"><code>aiex.run</code> (::xilinx::AIEX::RunOp)<a class="headerlink" href="#aiexrun-xilinxaiexrunop" title="Permanent link">&para;</a></h3>
 <p><em>Execute a runtime sequence</em></p>
 <p>Syntax:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-107-1" name="__codelineno-107-1" href="#__codelineno-107-1"></a>operation ::= `aiex.run` $runtime_sequence_symbol `(` $args `)` `:` `(` type($args) `)` attr-dict
+<div class="highlight"><pre><span></span><code><a id="__codelineno-109-1" name="__codelineno-109-1" href="#__codelineno-109-1"></a>operation ::= `aiex.run` $runtime_sequence_symbol `(` $args `)` `:` `(` type($args) `)` attr-dict
 </code></pre></div>
 <p>Executes the named <code>aie.runtime_sequence</code> with the given arguments.
 The callee is assumed to be self-contained: when it returns, its transfers
@@ -14766,7 +14826,7 @@ the callee must fulfill this contract.</p>
 <h3 id="aiexscratchpad_parameter-xilinxaiexscratchpadparameterop"><code>aiex.scratchpad_parameter</code> (::xilinx::AIEX::ScratchpadParameterOp)<a class="headerlink" href="#aiexscratchpad_parameter-xilinxaiexscratchpadparameterop" title="Permanent link">&para;</a></h3>
 <p><em>Declare a scratchpad runtime parameter</em></p>
 <p>Syntax:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-108-1" name="__codelineno-108-1" href="#__codelineno-108-1"></a>operation ::= `aiex.scratchpad_parameter` $sym_name `:` $type attr-dict
+<div class="highlight"><pre><span></span><code><a id="__codelineno-110-1" name="__codelineno-110-1" href="#__codelineno-110-1"></a>operation ::= `aiex.scratchpad_parameter` $sym_name `:` $type attr-dict
 </code></pre></div>
 <p>Declares a named runtime parameter that uses the scratchpad mechanism.
 Using this declaration and the MLIR-AIE runtime library, the host can write
@@ -14814,9 +14874,9 @@ by 16, into the task queue's repeat field.</p>
 <p>On the host, you can write parameters using the runtime library's <code>parameter_scratchpad.h</code> header library.</p>
 <p>See <code>test/npu-xrt/scratchpad_params</code> and <code>test/npu-xrt/scratchpad_params_python</code> for a full usage example.</p>
 <p>Example (at module scope):
-<div class="highlight"><pre><span></span><code><a id="__codelineno-109-1" name="__codelineno-109-1" href="#__codelineno-109-1"></a>aiex.scratchpad_parameter @foo : i32
-<a id="__codelineno-109-2" name="__codelineno-109-2" href="#__codelineno-109-2"></a>aiex.scratchpad_parameter @bar : bf16
-<a id="__codelineno-109-3" name="__codelineno-109-3" href="#__codelineno-109-3"></a>aie.device(npu2) { ... }
+<div class="highlight"><pre><span></span><code><a id="__codelineno-111-1" name="__codelineno-111-1" href="#__codelineno-111-1"></a>aiex.scratchpad_parameter @foo : i32
+<a id="__codelineno-111-2" name="__codelineno-111-2" href="#__codelineno-111-2"></a>aiex.scratchpad_parameter @bar : bf16
+<a id="__codelineno-111-3" name="__codelineno-111-3" href="#__codelineno-111-3"></a>aie.device(npu2) { ... }
 </code></pre></div></p>
 <p>Traits: <code>AttrBasedSymbolVisibility</code>, <code>SymbolName</code></p>
 <p>Interfaces: <code>Symbol</code></p>
@@ -14836,7 +14896,7 @@ by 16, into the task queue's repeat field.</p>
 <h3 id="aiexset_device-xilinxaiexsetdeviceop"><code>aiex.set_device</code> (::xilinx::AIEX::SetDeviceOp)<a class="headerlink" href="#aiexset_device-xilinxaiexsetdeviceop" title="Permanent link">&para;</a></h3>
 <p><em>Identify static BD reservations for a device configuration</em></p>
 <p>Syntax:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-110-1" name="__codelineno-110-1" href="#__codelineno-110-1"></a>operation ::= `aiex.set_device` $device_ref attr-dict
+<div class="highlight"><pre><span></span><code><a id="__codelineno-112-1" name="__codelineno-112-1" href="#__codelineno-112-1"></a>operation ::= `aiex.set_device` $device_ref attr-dict
 </code></pre></div>
 <p>Identifies the device configuration whose static BD IDs the allocator
 must reserve for subsequent operations, including nested operations.
@@ -14862,7 +14922,7 @@ configuration. Explicit synchronization orders configuration delivery.</p>
 <h3 id="aiexset_lock-xilinxaiexsetlockop"><code>aiex.set_lock</code> (::xilinx::AIEX::SetLockOp)<a class="headerlink" href="#aiexset_lock-xilinxaiexsetlockop" title="Permanent link">&para;</a></h3>
 <p><em>Set the value of a lock</em></p>
 <p>Syntax:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-111-1" name="__codelineno-111-1" href="#__codelineno-111-1"></a>operation ::= `aiex.set_lock` `(` $lock `,` $value `)` attr-dict
+<div class="highlight"><pre><span></span><code><a id="__codelineno-113-1" name="__codelineno-113-1" href="#__codelineno-113-1"></a>operation ::= `aiex.set_lock` `(` $lock `,` $value `)` attr-dict
 </code></pre></div>
 <p>This operation sets the value of <code>lock</code> inside of a RuntimeSequenceOp.
 The operation is non blocking and does not offer any synchronization guarantees.
@@ -14870,11 +14930,11 @@ Should be used in combination with blocking operations.</p>
 <p><code>value</code> may be a runtime scalar; it is then guarded to
 <code>[0, max lock value]</code> when the TXN stream is built.</p>
 <p>Example:
-<div class="highlight"><pre><span></span><code><a id="__codelineno-112-1" name="__codelineno-112-1" href="#__codelineno-112-1"></a>  %tile22 = aie.tile(2, 2)
-<a id="__codelineno-112-2" name="__codelineno-112-2" href="#__codelineno-112-2"></a>  %lock22_0 = aie.lock(%tile22, 0)
-<a id="__codelineno-112-3" name="__codelineno-112-3" href="#__codelineno-112-3"></a>  ...
-<a id="__codelineno-112-4" name="__codelineno-112-4" href="#__codelineno-112-4"></a>  %c5 = arith.constant 5 : i32
-<a id="__codelineno-112-5" name="__codelineno-112-5" href="#__codelineno-112-5"></a>  aiex.set_lock(%lock22_0, %c5)
+<div class="highlight"><pre><span></span><code><a id="__codelineno-114-1" name="__codelineno-114-1" href="#__codelineno-114-1"></a>  %tile22 = aie.tile(2, 2)
+<a id="__codelineno-114-2" name="__codelineno-114-2" href="#__codelineno-114-2"></a>  %lock22_0 = aie.lock(%tile22, 0)
+<a id="__codelineno-114-3" name="__codelineno-114-3" href="#__codelineno-114-3"></a>  ...
+<a id="__codelineno-114-4" name="__codelineno-114-4" href="#__codelineno-114-4"></a>  %c5 = arith.constant 5 : i32
+<a id="__codelineno-114-5" name="__codelineno-114-5" href="#__codelineno-114-5"></a>  aiex.set_lock(%lock22_0, %c5)
 </code></pre></div></p>
 <p>Traits: <code>HasAncestor&lt;AIE::RuntimeSequenceOp&gt;</code>, <code>SkipAccessibilityCheckTrait</code></p>
 <h4 id="operands_26">Operands:<a class="headerlink" href="#operands_26" title="Permanent link">&para;</a></h4>
@@ -14899,7 +14959,7 @@ Should be used in combination with blocking operations.</p>
 <h3 id="aiexsync_scratchpad_parameters_from_host-xilinxaiexsyncscratchpadparametersfromhostop"><code>aiex.sync_scratchpad_parameters_from_host</code> (::xilinx::AIEX::SyncScratchpadParametersFromHostOp)<a class="headerlink" href="#aiexsync_scratchpad_parameters_from_host-xilinxaiexsyncscratchpadparametersfromhostop" title="Permanent link">&para;</a></h3>
 <p><em>Marker for where host-to-core scratchpad parameter sync should be emitted</em></p>
 <p>Syntax:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-113-1" name="__codelineno-113-1" href="#__codelineno-113-1"></a>operation ::= `aiex.sync_scratchpad_parameters_from_host` attr-dict
+<div class="highlight"><pre><span></span><code><a id="__codelineno-115-1" name="__codelineno-115-1" href="#__codelineno-115-1"></a>operation ::= `aiex.sync_scratchpad_parameters_from_host` attr-dict
 </code></pre></div>
 <p>Marker op indicating the point in a runtime sequence where the
 host-to-core scratchpad parameter synchronisation should be materialised.
@@ -14920,13 +14980,13 @@ compiler-inserted preamble goes after the last top-level
 <code>aiex.npu.load_pdi</code> of the sequence. A sequence that loads a PDI anywhere
 else should place this op by hand after that load.</p>
 <p>Example:
-<div class="highlight"><pre><span></span><code><a id="__codelineno-114-1" name="__codelineno-114-1" href="#__codelineno-114-1"></a>aiex.sync_scratchpad_parameters_from_host
+<div class="highlight"><pre><span></span><code><a id="__codelineno-116-1" name="__codelineno-116-1" href="#__codelineno-116-1"></a>aiex.sync_scratchpad_parameters_from_host
 </code></pre></div></p>
 <p>Traits: <code>HasParent&lt;AIE::RuntimeSequenceOp&gt;</code>, <code>SkipAccessibilityCheckTrait</code></p>
 <h3 id="aiextoken-xilinxaiextokenop"><code>aiex.token</code> (::xilinx::AIEX::TokenOp)<a class="headerlink" href="#aiextoken-xilinxaiextokenop" title="Permanent link">&para;</a></h3>
 <p><em>Declare a token (a logical lock)</em></p>
 <p>Syntax:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-115-1" name="__codelineno-115-1" href="#__codelineno-115-1"></a>operation ::= `aiex.token` `(` $value `)` attr-dict
+<div class="highlight"><pre><span></span><code><a id="__codelineno-117-1" name="__codelineno-117-1" href="#__codelineno-117-1"></a>operation ::= `aiex.token` `(` $value `)` attr-dict
 </code></pre></div>
 <p>This operation creates a logical lock. We use Symbol so that it can be referenced globally.
 Unlike phsical locks, logical locks are unlimited, and we can specify any integer value
@@ -14951,7 +15011,7 @@ core executions.</p>
 <h3 id="aiexusetoken-xilinxaiexusetokenop"><code>aiex.useToken</code> (::xilinx::AIEX::UseTokenOp)<a class="headerlink" href="#aiexusetoken-xilinxaiexusetokenop" title="Permanent link">&para;</a></h3>
 <p><em>Acquire/release a logical lock</em></p>
 <p>Syntax:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-116-1" name="__codelineno-116-1" href="#__codelineno-116-1"></a>operation ::= `aiex.useToken` $tokenName `(` $action `,` $value `)` attr-dict
+<div class="highlight"><pre><span></span><code><a id="__codelineno-118-1" name="__codelineno-118-1" href="#__codelineno-118-1"></a>operation ::= `aiex.useToken` $tokenName `(` $action `,` $value `)` attr-dict
 </code></pre></div>
 <p>This operation uses token (logical lock). A logical lock can be acquired or released with a value.
 Similar to UseLockOp, this operation can be understood as "blocking" op.</p>
@@ -14966,7 +15026,7 @@ Similar to UseLockOp, this operation can be understood as "blocking" op.</p>
 <h3 id="aiexwait_scratchpad_parameters-xilinxaiexwaitscratchpadparametersop"><code>aiex.wait_scratchpad_parameters</code> (::xilinx::AIEX::WaitScratchpadParametersOp)<a class="headerlink" href="#aiexwait_scratchpad_parameters-xilinxaiexwaitscratchpadparametersop" title="Permanent link">&para;</a></h3>
 <p><em>Wait on an AIE core for this dispatch's scratchpad parameters</em></p>
 <p>Syntax:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-117-1" name="__codelineno-117-1" href="#__codelineno-117-1"></a>operation ::= `aiex.wait_scratchpad_parameters` attr-dict
+<div class="highlight"><pre><span></span><code><a id="__codelineno-119-1" name="__codelineno-119-1" href="#__codelineno-119-1"></a>operation ::= `aiex.wait_scratchpad_parameters` attr-dict
 </code></pre></div>
 <p>Blocks the core until the runtime sequence of the current dispatch has
 written its scratchpad parameters, so the <code>aiex.read_scratchpad_parameter</code>
@@ -14983,29 +15043,29 @@ loop around it, since a wait before that loop passes only once. Read
 right after the wait: a later dispatch may rewrite the values while the
 core is still working.</p>
 <p>Example:
-<div class="highlight"><pre><span></span><code><a id="__codelineno-118-1" name="__codelineno-118-1" href="#__codelineno-118-1"></a>aie.core(%tile) {
-<a id="__codelineno-118-2" name="__codelineno-118-2" href="#__codelineno-118-2"></a>  scf.for %i = %c0 to %cmax step %c1 {
-<a id="__codelineno-118-3" name="__codelineno-118-3" href="#__codelineno-118-3"></a>    aiex.wait_scratchpad_parameters
-<a id="__codelineno-118-4" name="__codelineno-118-4" href="#__codelineno-118-4"></a>    %n = aiex.read_scratchpad_parameter @n : i32
-<a id="__codelineno-118-5" name="__codelineno-118-5" href="#__codelineno-118-5"></a>    ...
-<a id="__codelineno-118-6" name="__codelineno-118-6" href="#__codelineno-118-6"></a>  }
-<a id="__codelineno-118-7" name="__codelineno-118-7" href="#__codelineno-118-7"></a>  aie.end
-<a id="__codelineno-118-8" name="__codelineno-118-8" href="#__codelineno-118-8"></a>}
+<div class="highlight"><pre><span></span><code><a id="__codelineno-120-1" name="__codelineno-120-1" href="#__codelineno-120-1"></a>aie.core(%tile) {
+<a id="__codelineno-120-2" name="__codelineno-120-2" href="#__codelineno-120-2"></a>  scf.for %i = %c0 to %cmax step %c1 {
+<a id="__codelineno-120-3" name="__codelineno-120-3" href="#__codelineno-120-3"></a>    aiex.wait_scratchpad_parameters
+<a id="__codelineno-120-4" name="__codelineno-120-4" href="#__codelineno-120-4"></a>    %n = aiex.read_scratchpad_parameter @n : i32
+<a id="__codelineno-120-5" name="__codelineno-120-5" href="#__codelineno-120-5"></a>    ...
+<a id="__codelineno-120-6" name="__codelineno-120-6" href="#__codelineno-120-6"></a>  }
+<a id="__codelineno-120-7" name="__codelineno-120-7" href="#__codelineno-120-7"></a>  aie.end
+<a id="__codelineno-120-8" name="__codelineno-120-8" href="#__codelineno-120-8"></a>}
 </code></pre></div></p>
 <h2 id="attributes_66">Attributes<a class="headerlink" href="#attributes_66" title="Permanent link">&para;</a></h2>
 <h3 id="jointboundattr">JointBoundAttr<a class="headerlink" href="#jointboundattr" title="Permanent link">&para;</a></h3>
 <p><em>Bound on an offset and a length parameter one transfer uses</em></p>
 <p>Syntax:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-119-1" name="__codelineno-119-1" href="#__codelineno-119-1"></a>#aiex.joint_bound&lt;
-<a id="__codelineno-119-2" name="__codelineno-119-2" href="#__codelineno-119-2"></a>  ::mlir::FlatSymbolRefAttr,   # offset
-<a id="__codelineno-119-3" name="__codelineno-119-3" href="#__codelineno-119-3"></a>  int64_t,   # length_step
-<a id="__codelineno-119-4" name="__codelineno-119-4" href="#__codelineno-119-4"></a>  int64_t   # max
-<a id="__codelineno-119-5" name="__codelineno-119-5" href="#__codelineno-119-5"></a>&gt;
+<div class="highlight"><pre><span></span><code><a id="__codelineno-121-1" name="__codelineno-121-1" href="#__codelineno-121-1"></a>#aiex.joint_bound&lt;
+<a id="__codelineno-121-2" name="__codelineno-121-2" href="#__codelineno-121-2"></a>  ::mlir::FlatSymbolRefAttr,   # offset
+<a id="__codelineno-121-3" name="__codelineno-121-3" href="#__codelineno-121-3"></a>  int64_t,   # length_step
+<a id="__codelineno-121-4" name="__codelineno-121-4" href="#__codelineno-121-4"></a>  int64_t   # max
+<a id="__codelineno-121-5" name="__codelineno-121-5" href="#__codelineno-121-5"></a>&gt;
 </code></pre></div>
 <p>Held in the <code>joint_bounds</code> of a length parameter <code>n</code>: a transfer that also
 uses the parameter <code>offset</code> as its offset stays within its buffer while
 <code>offset + length_step * n &lt;= max</code>.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-120-1" name="__codelineno-120-1" href="#__codelineno-120-1"></a>#aiex.joint_bound&lt;offset = @off, length_step = 64, max = 3976&gt;
+<div class="highlight"><pre><span></span><code><a id="__codelineno-122-1" name="__codelineno-122-1" href="#__codelineno-122-1"></a>#aiex.joint_bound&lt;offset = @off, length_step = 64, max = 3976&gt;
 </code></pre></div>
 <h4 id="parameters">Parameters:<a class="headerlink" href="#parameters" title="Permanent link">&para;</a></h4>
 <table>
@@ -15038,9 +15098,9 @@ uses the parameter <code>offset</code> as its offset stays within its buffer whi
 <h3 id="blockfloattype">BlockFloatType<a class="headerlink" href="#blockfloattype" title="Permanent link">&para;</a></h3>
 <p><em>AIEX type representing a block floating point type.</em></p>
 <p>Syntax:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-121-1" name="__codelineno-121-1" href="#__codelineno-121-1"></a>!aiex.bfp&lt;
-<a id="__codelineno-121-2" name="__codelineno-121-2" href="#__codelineno-121-2"></a>  ::llvm::StringRef   # block_type
-<a id="__codelineno-121-3" name="__codelineno-121-3" href="#__codelineno-121-3"></a>&gt;
+<div class="highlight"><pre><span></span><code><a id="__codelineno-123-1" name="__codelineno-123-1" href="#__codelineno-123-1"></a>!aiex.bfp&lt;
+<a id="__codelineno-123-2" name="__codelineno-123-2" href="#__codelineno-123-2"></a>  ::llvm::StringRef   # block_type
+<a id="__codelineno-123-3" name="__codelineno-123-3" href="#__codelineno-123-3"></a>&gt;
 </code></pre></div>
 <p>This is a type representing a block floating point.
 It is meant to eventually be lowered into a standard type further down the pipeline.
