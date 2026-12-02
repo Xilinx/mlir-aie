@@ -1283,8 +1283,13 @@ def AIE_NpuControlPacketOp : AIEX_Op<"control_packet", []> {
 
     `opcode` is 0 (write), 1 (read), or 2 (write with response); 3 is
     reserved. A write carries its payload in `data`. A read carries no `data`;
-    `length` gives the number of words to read, at most 4. A write payload may
-    be longer than 4 words: `aie-legalize-control-packet` splits it.
+    `length` gives the number of words to read, at most the most one packet
+    carries: 4 words, or 16 on AIE4. A write payload may be longer:
+    `aie-legalize-control-packet` splits it.
+
+    `address` is an absolute array address; the packet goes to the tile whose
+    window holds it. Where the control word addresses 32-bit words (AIE4), it
+    must be 4-byte aligned.
 
     Ordinary storage writes have final-value semantics within each consecutive
     run. Each 32-bit word retains the value from its last write in IR order
@@ -1342,11 +1347,11 @@ def AIE_NpuControlPacketOp : AIEX_Op<"control_packet", []> {
     uint32_t getLocalAddress();
 
     /// Most words -- data payload, or read length when there is no data --
-    /// one packet can carry on the wire (the header's beat count field is 2
-    /// bits). The verifier bounds read lengths; write payloads are bounded
+    /// one packet can carry on the wire, as the target's beat count field
+    /// allows. The verifier bounds read lengths; write payloads are bounded
     /// where the header is packed (AIETranslateControlPacketsToUI32Vec), since
     /// `aie-legalize-control-packet` splits them first.
-    static constexpr unsigned getMaxDataWords() { return 4; }
+    unsigned getMaxDataWords();
   }];
 }
 
@@ -1446,7 +1451,8 @@ def AIE_NpuWriteBdOp : AIEX_Op<"npu.writebd", []> {
       DefaultValuedOptionalAttr<I32Attr, "0">:$burst_length,
       OptionalAttr<ConfinedAttr<I32Attr, [IntMinValue<0>,
                                           IntMaxValue<15>]>>:$axcache,
-      OptionalAttr<I32Attr>:$channel, OptionalAttr<DMAChannelDir>:$direction);
+      OptionalAttr<I32Attr>:$channel, OptionalAttr<DMAChannelDir>:$direction,
+      OptionalAttr<I32Attr>:$d3_size, OptionalAttr<I32Attr>:$d3_stride);
   let results = (outs);
   let assemblyFormat = [{ attr-dict }];
   let hasVerifier = 1;
@@ -1460,6 +1466,10 @@ def AIE_NpuWriteBdOp : AIEX_Op<"npu.writebd", []> {
     `channel` and `direction` name the DMA channel the BD is written for. They
     are required where a BD id names a slot of the channel's own BD pool rather
     than of the tile (an AIE4 memtile), and optional elsewhere.
+
+    `d3_size` and `d3_stride` describe a fourth addressing dimension (AIE4
+    memtile and shim). With them, `d2_size` is programmed as the d2 wrap;
+    `d3_size` has no field, as `buffer_length` carries the d3 extent.
 
     ###  Iteration convention: raw register values
 
@@ -1490,6 +1500,10 @@ def AIE_NpuLoadPdiOp
     runtime by the driver or host program.
 
     If a symbol reference is provided, the compiler driver (aiecc) will match it to a device symbol name and assign the PDI ID field based on it.
+    On AIE4, `id` is unused: `aie-cert-assign-pdi-ids` derives it from the
+    content of the loaded configuration section. The entry device's
+    configuration is also delivered as a `LOAD_PDI` (job 1), which a repeated
+    dispatch skips. See `docs/AIE4ConfigurationDelivery.md`.
 
     ### Watch Out!
 
@@ -1530,6 +1544,9 @@ def AIE_NpuWriteConfigOp
     adds. A `write_teardown` may stand in for the reset, and a skipped reset is
     fine if every configuration since that PDI was loaded is torn down.
 
+    An `aiex.npu.write_reset` may stand in for that load. On AIE4, where
+    loading a PDI does not reset the array, it must.
+
     Example:
     ```
       aiex.npu.load_pdi {device_ref = @empty_0}
@@ -1539,6 +1556,29 @@ def AIE_NpuWriteConfigOp
   let arguments = (ins FlatSymbolRefAttr:$device_ref);
   let assemblyFormat = [{ $device_ref attr-dict }];
   let hasVerifier = 1;
+}
+
+def AIE_NpuWriteResetOp
+    : AIEX_Op<"npu.write_reset", [HasParent<"AIE::RuntimeSequenceOp">]> {
+  let summary = "Reset the array before the configuration written after it";
+  let description = [{
+    Resets the array, as the `aiex.npu.write_config` that follows it needs.
+    `aie-expand-load-pdi` places one before each configuration it writes in
+    line, where it would otherwise place the `load_pdi` of an empty device.
+
+    On AIE4 it is written as a reset of the device's partition: cores held in
+    reset and left disabled, stream switches cleared, core-tile and memtile DMA channels reset,
+    memtile pad values cleared, shim data channels back to default modes. On
+    other targets `aie-expand-load-pdi` lowers it to the `load_pdi` of an
+    empty device, alternating between two so that no load is skipped.
+
+    Example:
+    ```
+      aiex.npu.write_reset
+      aiex.npu.write_config @dev
+    ```
+  }];
+  let assemblyFormat = [{ attr-dict }];
 }
 
 def AIE_NpuWriteTeardownOp

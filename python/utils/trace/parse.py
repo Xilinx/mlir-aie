@@ -539,6 +539,33 @@ def thread_name_metadata(
     trace_events.append(trace_event)
 
 
+# AIE4 trace event registers: offset -> (trace type, tile type, first slot).
+# A compute tile has Trace0 (core) and Trace1 (memory/DMA); memtile and shim
+# have Trace_A. Event0 holds slots 0-3, Event1 slots 4-7.
+_AIE4_TRACE_EVENT_REGISTERS = {
+    0xA00E0: (PacketType.CORE, "core", 0),  # Trace0_Event0
+    0xA00E4: (PacketType.CORE, "core", 4),  # Trace0_Event1
+    0xA0100: (PacketType.MEM, "core", 0),  # Trace1_Event0
+    0xA0104: (PacketType.MEM, "core", 4),  # Trace1_Event1
+    0x00120: (PacketType.MEMTILE, "mem", 0),  # Trace_A_Event0
+    0x00124: (PacketType.MEMTILE, "mem", 4),  # Trace_A_Event1
+    0x04130: (PacketType.SHIMTILE, "shim", 0),  # Trace_A_Event0
+    0x04134: (PacketType.SHIMTILE, "shim", 4),  # Trace_A_Event1
+}
+# Trace0_Control0 of an AIE4 compute tile; its Mode field is bits 1:0.
+_AIE4_CORE_TRACE_CONTROL0 = 0xA00D0
+
+
+def _aie4_tile_type(target_model, col, row):
+    if target_model.is_core_tile(col, row):
+        return "core"
+    if target_model.is_mem_tile(col, row):
+        return "mem"
+    if target_model.is_shim_noc_or_pl_tile(col, row):
+        return "shim"
+    return None
+
+
 # pid_events: list(idx=pkt_type, value=labels_dict)
 # label_dict: dict(key=row,col, value=labels list)
 # labels_list: list(idx=label idx, value=label code)
@@ -595,6 +622,8 @@ def parse_mlir_trace_events(mlir_module_str, colshift=None, device_name=None):
         device = AIEDevice(int(device_op.device))
         target_model = aiedialect.get_target_model(device)
         events_module = get_events_for_device(str(device))
+        AIEArch = getattr(aiedialect, "AIEArch")
+        is_aie4 = AIEArch(target_model.get_target_arch()) == AIEArch.AIE4
 
     # write32 carries address/value as SSA i32 operands (materialized via
     # arith.constant); row/column remain optional attributes. fold_constant_operand
@@ -641,6 +670,20 @@ def parse_mlir_trace_events(mlir_module_str, colshift=None, device_name=None):
         if colshift is not None:
             col = col + colshift
         key = str(row) + "," + str(col)
+
+        if is_aie4:
+            tile_type = _aie4_tile_type(target_model, col, row)
+            if address == _AIE4_CORE_TRACE_CONTROL0 and tile_type == "core":
+                trace_modes[PacketType.CORE][key] = value & 0b11
+            reg = _AIE4_TRACE_EVENT_REGISTERS.get(address)
+            if reg is None or reg[1] != tile_type:
+                continue
+            trace_type, _, first = reg
+            if pid_events[trace_type].get(key) is None:
+                pid_events[trace_type][key] = [0] * 8
+            for i in range(4):
+                pid_events[trace_type][key][first + i] = (value >> (8 * i)) & 0xFF
+            continue
 
         if address == 0x340D0 and row != 0:
             trace_modes[PacketType.CORE][key] = value & 0b11
@@ -731,6 +774,9 @@ def lookup_event_name_by_type(trace_type, code, events_module):
     else:
         return "Unknown"
 
+    # AIE4 compute tiles report memory-side trace events as core events.
+    if enum_class is None and trace_type == PacketType.MEM:
+        enum_class = events_module.CoreEvent
     if enum_class is None:
         return "Unknown"
 

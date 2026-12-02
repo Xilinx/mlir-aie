@@ -294,19 +294,39 @@ mlir::Value getBdRegisterBase(
     mlir::OpFoldResult bdId, int channel = -1,
     xilinx::AIE::DMAChannelDir direction = xilinx::AIE::DMAChannelDir::MM2S);
 
-// Fails with a diagnostic for BDs runtime lowerings cannot write yet
-// (tiles without a DmaBdLayout, ControlMM2S/TraceS2MM channels).
+// Fails with a diagnostic for BDs runtime lowerings cannot write yet: tiles
+// without a DmaBdLayout, TraceS2MM channels, and with `runtimeValued`
+// (buildBdWords packs data BDs only) ControlMM2S channels.
 mlir::LogicalResult verifyRuntimeBdTarget(
     mlir::Operation *op, const xilinx::AIE::AIETargetModel &targetModel,
     int tileCol, int tileRow,
-    xilinx::AIE::DMAChannelDir direction = xilinx::AIE::DMAChannelDir::MM2S);
+    xilinx::AIE::DMAChannelDir direction = xilinx::AIE::DMAChannelDir::MM2S,
+    bool runtimeValued = false);
 
-// Fails with a diagnostic for a nonzero packet type on a BD without that
-// field (the packet type is then a channel setting).
-mlir::LogicalResult
-verifyBdPacketType(mlir::Operation *op,
-                   const xilinx::AIE::AIETargetModel &targetModel, int tileCol,
-                   int tileRow, uint32_t packetType);
+// Whether the packet type is a channel setting rather than a BD field (an
+// AIE4 memtile or shim).
+bool hasChannelPacketType(const xilinx::AIE::AIETargetModel &targetModel,
+                          int tileCol, int tileRow);
+
+// On such a tile, emit the masked write of `packetType` into the control
+// register of `channel` in `direction`. Only MM2S channels send packet
+// headers, so other directions accept only packet type 0.
+mlir::LogicalResult emitChannelPacketType(
+    mlir::OpBuilder &builder, mlir::Operation *op,
+    const xilinx::AIE::AIETargetModel &targetModel, int tileCol, int tileRow,
+    int channel, xilinx::AIE::DMAChannelDir direction, uint32_t packetType);
+
+// The pushes a lowering writes the channel packet type for: dma_start_task or
+// npu.dma_memcpy_nd. The other kind is tracked but left to its own lowering.
+enum class ChannelPacketTypeOwner { Tasks, Memcpys };
+
+// On tiles where hasChannelPacketType holds, write the packet type of each
+// owned packet-enabled MM2S push to its channel just before the push, unless
+// the channel already has it. A transfer's packet header comes from the
+// channel's type when it starts, so changing the type while an earlier transfer
+// on the channel may still run is an error. `device` is an aie.device.
+mlir::LogicalResult placeChannelPacketTypeWrites(mlir::Operation *device,
+                                                 ChannelPacketTypeOwner owner);
 
 // Lock, packet and next_bd fields, gathered by the caller from the DMA
 // structure and baked into the template words. Only next_bd and the lock values

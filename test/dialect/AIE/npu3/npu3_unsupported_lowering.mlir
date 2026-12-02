@@ -7,12 +7,6 @@
 
 // Lowerings that would produce AIE2-shaped output for AIE4 refuse it.
 
-// RUN: not aie-opt --convert-aie-to-transaction %s 2>&1 | FileCheck %s --check-prefix=TXN
-// TXN: error: 'aie.device' op aie-codegen configuration is not yet supported for the AIE4 architecture
-
-// RUN: not aie-translate --aie-generate-cdo %s 2>&1 | FileCheck %s --check-prefix=CDO
-// CDO: error: 'aie.device' op aie-codegen configuration is not yet supported for the AIE4 architecture
-
 // RUN: not aie-translate --aie-generate-xaie %s 2>&1 | FileCheck %s --check-prefix=XAIE
 // XAIE: error: 'aie.device' op --aie-generate-xaie is not supported for the AIE4 architecture
 
@@ -20,9 +14,6 @@
 // RUN: not aie-translate --aie-mlir-to-xpe %s 2>&1 | FileCheck %s --check-prefix=SIM
 // RUN: not aie-translate --aie-mlir-to-shim-solution %s 2>&1 | FileCheck %s --check-prefix=SIM
 // SIM: error: 'aie.device' op simulation files are not supported for the AIE4 architecture
-
-// RUN: not aie-opt --aie-standard-lowering %s 2>&1 | FileCheck %s --check-prefix=CORE
-// CORE: error: 'aie.use_lock' op has no core lowering for AIE4
 
 // RUN: not aie-opt --aie-generate-column-control-overlay="configuration=true" %s 2>&1 | FileCheck %s --check-prefix=OVERLAY
 // OVERLAY: error: 'aie.device' op the column control overlay is not yet supported on AIE4

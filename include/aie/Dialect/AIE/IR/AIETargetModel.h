@@ -105,6 +105,26 @@ struct DmaBdLayout {
   }
 };
 
+/// The fields of a control packet's control word (the word after the stream
+/// header); every field's `word` is 0.
+struct ControlPacketLayout {
+  /// In units of addressGranuleBytes; tile-relative if tileRelativeAddress,
+  /// else the low bits of the absolute address.
+  DmaBdField address;
+  uint32_t addressGranuleBytes = 1;
+  bool tileRelativeAddress = false;
+  /// The payload length in 32-bit words, less one.
+  DmaBdField beats;
+  DmaBdField opcode;
+  /// The response packet's stream ID. On AIE2 a wider value is not masked but
+  /// spills into the bits above.
+  DmaBdField streamId;
+  /// Bit 31 of the stream header and control word is odd parity over the rest.
+  bool oddParity = false;
+
+  uint32_t getMaxPayloadWords() const { return beats.mask() + 1; }
+};
+
 class AIETargetModel {
 
 public:
@@ -155,6 +175,9 @@ public:
     SupportsOutOfOrderDMA = 1U << 5,
     // Device tiles can be configured by control packets.
     SupportsControlPackets = 1U << 6,
+    // A BD may acquire a lock without releasing one, or vice versa: acquire
+    // has its own enable bit and a release value of 0 releases nothing.
+    SupportsOneSidedBdLocks = 1U << 7,
   };
 
 private:
@@ -644,6 +667,12 @@ public:
     return getDmaBdStepBias(getTileType(col, row));
   }
 
+  /// True if the tile's data BDs have a d3 step (with d2 wrapping).
+  bool hasBdD3AddressDim(int col, int row) const {
+    const DmaBdLayout *layout = getDmaBdLayout(col, row);
+    return layout && layout->d3Stride.exists();
+  }
+
   /// True if data BD ids are channel-local, so a BD's address depends on its
   /// channel and direction.
   virtual bool hasChannelLocalBdIds(int col, int row) const { return false; }
@@ -698,6 +727,12 @@ public:
                               AIE::DMAChannelDir direction) const {
     return getDmaControlAddress(col, row, channel, direction) + 0x4;
   }
+
+  /// The actor id the channel carries in its task-completion tokens, as named
+  /// by cert.wait_tcts; nullopt if it sends none a controller can wait on.
+  virtual std::optional<uint32_t> getDmaTctActorId(int col, int row,
+                                                   AIE::DMAChannelDir dir,
+                                                   uint32_t channel) const;
 
   /// Return the DMA task-queue register address relative to its tile.
   uint32_t getLocalDmaControlAddress(int col, int row, int channel,
@@ -848,6 +883,14 @@ public:
   // Tuned to 2 to enable upsizing in the NoC; a target may override it.
   virtual uint32_t getDefaultAxCache() const { return 2; }
 
+  /// The control packet control-word layout; the default is AIE2's.
+  virtual ControlPacketLayout getControlPacketLayout() const;
+
+  /// Max 32-bit words per control packet, as payload or read length.
+  uint32_t getCtrlPktMaxPayloadWords() const {
+    return getControlPacketLayout().getMaxPayloadWords();
+  }
+
   // Returns true if the target model supports the given block format.
   virtual bool isSupportedBlockFormat(std::string const &format) const;
 
@@ -864,6 +907,10 @@ public:
                                      bool isMem = false) const;
 
   bool isOrdinaryWriteAddress(TileID tile, uint32_t offset) const;
+
+  /// The `Stream_Switch_*` registers of `tile`, sorted by offset, excluding
+  /// parity and event port selection. Empty without a register database.
+  std::vector<const RegisterInfo *> getStreamSwitchRegisters(TileID tile) const;
 
   /// Lookup event number by name and tile.
   /// Return Event number if found, nullopt otherwise
@@ -1497,6 +1544,7 @@ public:
     addModelProperty(AIETargetModel::UsesBDIteration);
     addModelProperty(AIETargetModel::SupportsOutOfOrderDMA);
     addModelProperty(AIETargetModel::SupportsControlPackets);
+    addModelProperty(AIETargetModel::SupportsOneSidedBdLocks);
   }
 
   AIEArch getTargetArch() const override;
@@ -1634,6 +1682,11 @@ public:
   uint32_t getDmaBdAddressOffset(int col, int row) const override;
   uint32_t getDmaControlAddress(int col, int row, int channel,
                                 AIE::DMAChannelDir direction) const override;
+  /// Memtile S2MM 0-7 are actors 0-7; shim ControlMM2S 0/1 are 16/17 and
+  /// TraceS2MM is 1. Others number as on earlier targets.
+  std::optional<uint32_t> getDmaTctActorId(int col, int row,
+                                           AIE::DMAChannelDir dir,
+                                           uint32_t channel) const override;
 
   uint32_t getMemTileSize() const override { return 0x00300000; }
   uint32_t getNumBanks(int col, int row) const override {
@@ -1671,6 +1724,9 @@ public:
   getShimBurstEncodingsAndLengths() const override;
   /// AxCACHE 0 is the hardware-proven value on AIE4.
   uint32_t getDefaultAxCache() const override { return 0; }
+
+  /// 21-bit tile-relative word address, up to 16 words, no parity.
+  ControlPacketLayout getControlPacketLayout() const override;
 
   /// A memtile spans five address rows (registers, then 4 MiB of data), so
   /// memtile row m starts at address row 5m-4 and core row r at r + 4 * the

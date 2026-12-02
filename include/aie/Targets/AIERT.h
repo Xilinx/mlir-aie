@@ -48,8 +48,8 @@ struct AIERTControl {
   AIERTControl(const xilinx::AIE::AIETargetModel &tm);
   ~AIERTControl();
 
-  /// Diagnose, on `op`, a target this aie-rt lowering cannot configure.
-  /// Constructing an AIERTControl for such a target is a fatal error.
+  /// Diagnose, on `op` or the op inside it that it cannot configure, what this
+  /// aie-codegen lowering does not support on the target yet.
   static mlir::LogicalResult isSupported(mlir::Operation *op,
                                          const AIETargetModel &tm);
 
@@ -60,8 +60,13 @@ struct AIERTControl {
                          int repeatCount, uint32_t padValue = 0,
                          bool outOfOrder = false, bool configureChannel = true,
                          bool pushTask = true);
+  /// Write the BD of `block` and its locks. `channel` selects the BD pool
+  /// where BD ids are channel-local. With `writeBd` false, only the channel
+  /// settings the BD implies (e.g. packet type) are written.
   mlir::LogicalResult configureLocksAndBd(mlir::Block &block, int col, int row,
-                                          bool outOfOrder = false);
+                                          int channel, DMAChannelDir dir,
+                                          bool outOfOrder = false,
+                                          bool writeBd = true);
   mlir::LogicalResult initLocks(DeviceOp &targetOp);
   mlir::LogicalResult initBuffers(DeviceOp &targetOp);
   mlir::LogicalResult configureSwitches(DeviceOp &targetOp,
@@ -110,6 +115,16 @@ struct AIERTControl {
                                             WireBundle destBundle,
                                             int destChannel);
   mlir::LogicalResult resetPerfCounters(int col, int row);
+
+  // Zero uninitialized non-shim locks on coreless tiles rather than inherit
+  // an earlier configuration's count. Set for AIE4.
+  bool zeroUninitializedLocks = false;
+
+  // Emit the AIE4 partition reset that aiex.npu.write_reset writes. With
+  // `incoming` (the next configuration), packet slots are cleared only on
+  // tiles where it has packet rules; otherwise everywhere.
+  mlir::LogicalResult addPartitionReset(DeviceOp &targetOp,
+                                        DeviceOp incoming = {});
 
 private:
   const AIETargetModel &targetModel;

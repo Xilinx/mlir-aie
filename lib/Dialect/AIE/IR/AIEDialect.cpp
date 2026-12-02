@@ -5686,6 +5686,12 @@ LogicalResult xilinx::AIE::verifyBdLockPair(Block &block, bool outOfOrder,
     return success();
   if (release && (acquire || outOfOrder))
     return success();
+  // A BD that acquires on the first BD of a transfer and releases on the
+  // last, or a zero-length BD that only synchronizes, uses one lock alone.
+  if (Operation *parent = block.getParentOp())
+    if (getTargetModel(parent).hasProperty(
+            AIETargetModel::SupportsOneSidedBdLocks))
+      return success();
   return reject(acquire ? acquire : release);
 }
 
@@ -7367,17 +7373,26 @@ std::optional<std::pair<TileID, Port>>
 xilinx::AIE::getLinkedInput(TileID tile, Port output) {
   switch (output.bundle) {
   case WireBundle::North:
+  case WireBundle::North32:
+  case WireBundle::NorthControl:
     tile.row++;
     break;
   case WireBundle::South:
+  case WireBundle::South32:
     tile.row--;
     break;
   case WireBundle::East:
+  case WireBundle::East32:
     tile.col++;
     break;
   case WireBundle::West:
+  case WireBundle::West32:
     tile.col--;
     break;
+  case WireBundle::Switch512:
+    return std::pair(tile, Port{WireBundle::Switch32, output.channel});
+  case WireBundle::Switch32:
+    return std::pair(tile, Port{WireBundle::Switch512, output.channel});
   default:
     return std::nullopt;
   }
