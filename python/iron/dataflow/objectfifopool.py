@@ -56,7 +56,9 @@ class PoolSegment:
 
     Segments partition the object in increasing offset order and together
     cover it exactly. Each carries a produce and a consume lock, so several
-    actors can hold disjoint slices at once.
+    actors can hold disjoint slices at once. A pool several readers drain
+    whole, each at its own pace, leads instead with one whole-object segment
+    per reader, which its filler fills all of.
 
     ``manual_fill`` and ``manual_drain`` hand one end to a DMA program the
     author writes. That end names no handle, and the author owes it the lock
@@ -165,7 +167,8 @@ class ObjectFifoPool(Declared, PerDeviceConfigurationResolvable):
                 use. The compiler makes them when this is None. Defaults to
                 None.
             segments (Sequence[PoolSegment] | None, optional): How the object
-                divides. Defaults to one segment spanning it.
+                divides: whole-object segments, one per reader, then pieces
+                tiling it. Defaults to one segment spanning it.
             produce_lock (Lock | None, optional): The lone segment's produce
                 lock. Ignored when ``segments`` is given. Defaults to None.
             consume_lock (Lock | None, optional): Its consume lock, under the
@@ -208,10 +211,25 @@ class ObjectFifoPool(Declared, PerDeviceConfigurationResolvable):
         self._handles: list[ObjectFifoPoolHandle] = []
 
     def _check_segments(self) -> None:
-        """Check that the segments cover the object in increasing offset order."""
+        """Check the segments as `aie.objectfifo.pool` does.
+
+        Leading whole-object segments are readers', one each; the segments
+        after them cover the object in increasing offset order.
+
+        Raises:
+            ValueError: If the segments after the readers' leave a gap,
+                overlap or fall short of the object.
+        """
         elems = math.prod(np_ndarray_type_get_shape(self._obj_type))
+        readers = 0
+        while (
+            readers + 1 < len(self._segments)
+            and self._segments[readers].offset == 0
+            and self._segments[readers].size == elems
+        ):
+            readers += 1
         at = 0
-        for segment in self._segments:
+        for segment in self._segments[readers:]:
             if segment.offset != at:
                 raise ValueError(
                     f"ObjectFifoPool segment at offset {segment.offset} leaves a "
