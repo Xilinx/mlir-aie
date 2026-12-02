@@ -18,6 +18,7 @@ import copy
 import functools
 import sys
 import types
+from abc import ABC, abstractmethod
 from dataclasses import MISSING, dataclass
 from enum import Enum
 from typing import Any, Callable, overload
@@ -30,7 +31,20 @@ else:
 import numpy as np
 
 
-class OperatorParam:
+class Flag(ABC):
+    """What a ``Select`` or a ``when=`` decides by: a parameter and when it holds."""
+
+    @property
+    @abstractmethod
+    def reads(self) -> "OperatorParam":
+        """The parameter whose value decides."""
+
+    @abstractmethod
+    def holds(self, value: Any) -> bool:
+        """Return whether the flag holds where its parameter is ``value``."""
+
+
+class OperatorParam(Flag):
     """What ``param()`` and ``tunable()`` return: a parameter of its class.
 
     Attributes:
@@ -77,6 +91,45 @@ class OperatorParam:
 
     def __repr__(self) -> str:
         return f"<{'tunable' if self.tunable else 'param'} {self.name}>"
+
+    @property
+    def reads(self) -> "OperatorParam":
+        """As a flag, the parameter itself."""
+        return self
+
+    def holds(self, value: Any) -> bool:
+        """As a flag, it holds where its value is true."""
+        return bool(value)
+
+
+@dataclass(frozen=True, eq=True)
+class Match(Flag):
+    """A flag that holds where a parameter has one value.
+
+    ``Select(Match(mode, Mode.ONLINE), (Q, K), (B,))`` or ``In(...,
+    when=Match(mode, Mode.ONLINE))`` decide by ``mode`` being
+    ``Mode.ONLINE``; a bare ``mode`` would decide by its truth, which every
+    ``StrEnum`` value has.
+
+    Attributes:
+        param: The ``param()`` it reads.
+        value: The value it holds at.
+    """
+
+    param: OperatorParam
+    value: Any
+
+    @property
+    def reads(self) -> OperatorParam:
+        """The parameter whose value decides."""
+        return self.param
+
+    def holds(self, value: Any) -> bool:
+        """Return whether ``value`` is the one it holds at."""
+        return value == self.value
+
+    def __repr__(self) -> str:
+        return f"Match({self.param.name}, {self.value!r})"
 
 
 def param(
@@ -191,7 +244,7 @@ class Member:
 
     name: str = ""
     owner: type | None = None
-    when: OperatorParam | None = None
+    when: Flag | None = None
 
     def __set_name__(self, owner: type | None, name: str) -> None:
         self.name = name
@@ -215,10 +268,16 @@ class Member:
         bound = vars(op).get("_bound", {})
         if self.name in bound:
             return bound[self.name]
-        if self.when is not None and not getattr(op, self.when.name):
+        if self.when is not None and not self.when.holds(
+            getattr(op, self.when.reads.name)
+        ):
             raise AttributeError(
                 f"{type(op).__name__}.{self.name} is declared when="
-                f"{self.when.name}, which is False on this instance"
+                + (
+                    f"{self.when!r}, which does not hold on this instance"
+                    if isinstance(self.when, Match)
+                    else f"{self.when.name}, which is False on this instance"
+                )
             )
         raise AttributeError(f"{type(op).__name__}.{self.name} is not bound yet")
 
@@ -318,19 +377,19 @@ class Select:
     ``obj_shape``, a None branch is no stream: ``Select(feed_b, (K,), None)``.
     """
 
-    # A class body's param(), typed there as its annotation (bool).
+    # A class body's param() (its truth decides) or a Match of one.
     flag: Any
     when_true: tuple | None
     when_false: tuple | None
 
     def branch(self, op) -> tuple | None:
         """Return the dimensions the flag picks on ``op``."""
-        flag = getattr(op, self.flag.name)
-        if flag is None:
+        value = getattr(op, self.flag.reads.name)
+        if value is None:
             raise ValueError(
-                f"{self.flag.name} is None; a Select() on it needs a resolved operator"
+                f"{self.flag.reads.name} is None; a Select() on it needs a resolved operator"
             )
-        return self.when_true if flag else self.when_false
+        return self.when_true if self.flag.holds(value) else self.when_false
 
 
 def resolve(dims: tuple, op) -> tuple[int, ...]:

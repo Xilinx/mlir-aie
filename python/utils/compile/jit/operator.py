@@ -188,7 +188,7 @@ class Operator:
         self._bound = {
             m.name: m.of(self)
             for m in self.declaration.members
-            if m.when is None or vars(self)[m.when.name]
+            if m.when is None or m.when.holds(vars(self)[m.when.reads.name])
         }
 
     @property

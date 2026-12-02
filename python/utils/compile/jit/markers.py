@@ -66,7 +66,7 @@ from ml_dtypes import bfloat16
 from ....helpers.npdtypes import np_ndarray_type_get_dtype, np_ndarray_type_get_shape
 from ....helpers.taplib import PerCall
 from ... import bfp, coded
-from .params import Member, OperatorParam, Select, _text, resolve
+from .params import Flag, Member, OperatorParam, Select, _text, resolve
 
 T = TypeVar("T")
 
@@ -111,7 +111,7 @@ class _Operand(Member):
         per: Any = None,
         depth: int = 2,
         replicate: bool = False,
-        when: Any = None,
+        when: Flag | None = None,
         like: _Operand | None = None,
         coded: OperatorParam | bool = False,
         capacity: OperatorParam | int = 15,
@@ -298,7 +298,8 @@ class In(_Operand):
             over, one ObjectFifo each.
         depth: The ObjectFifo depth.
         replicate: Every ``per=`` lane gets the whole tensor, not a share.
-        when: A bool ``param()``; the tensor exists only where it is true.
+        when: A bool ``param()``, the tensor existing only where it is true,
+            or a ``Match``, only where its parameter has that value.
         like: An input whose dims these are; a caller gives this tensor the
             shape that input has on the call, so ``Out(like=x)`` of a flat
             ``x`` is ``(rows, cols)`` where ``x`` is.
