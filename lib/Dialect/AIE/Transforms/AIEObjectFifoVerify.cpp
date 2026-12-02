@@ -746,6 +746,16 @@ static bool everySetterAwaits(DeviceOp device, Value barrier,
   return true;
 }
 
+/// The fifo a re-arm's name stands for: split may already have pointed the
+/// name at the fifo's shim endpoint.
+static StringRef rearmedFifo(DeviceOp device, FlatSymbolRefAttr name) {
+  auto endpoint = dyn_cast_or_null<RouteEndpoint>(
+      SymbolTable::lookupNearestSymbolFrom(device, name));
+  std::optional<StringRef> fifo =
+      endpoint ? endpoint.getFifoName() : std::nullopt;
+  return fifo.value_or(name.getValue());
+}
+
 struct AIEObjectFifoVerifyPass
     : public xilinx::AIE::impl::AIEObjectFifoVerifyBase<
           AIEObjectFifoVerifyPass> {
@@ -1009,6 +1019,64 @@ struct AIEObjectFifoVerifyPass
     return success();
   }
 
+  /// A push-only re-arm queues one more task on each channel it names, so a
+  /// call that arms them twice, or before its own transfers are done, leaves
+  /// them a call ahead, and a sender can then run a round past what its pool
+  /// holds, which an out-of-order channel stalls on. A sequence therefore
+  /// re-arms a fifo once, after at least one wait and after every wait and
+  /// free it makes.
+  LogicalResult verifyRearms(DeviceOp device) {
+    for (auto sequence : device.getOps<RuntimeSequenceOp>()) {
+      Block &body = sequence.getBody().front();
+      llvm::StringMap<AIEX::DmaChannelRearmForOp> first;
+      bool waited = false;
+      for (Operation &op : body) {
+        if (isa<AIEX::DMAAwaitTaskOp, AIEX::NpuDmaWaitOp, AIEX::NpuSyncOp>(op))
+          waited = true;
+        auto rearm = dyn_cast<AIEX::DmaChannelRearmForOp>(op);
+        if (!rearm)
+          continue;
+        Operation *later = nullptr;
+        for (Operation *next = rearm->getNextNode(); next && !later;
+             next = next->getNextNode())
+          next->walk([&](Operation *inner) {
+            if (isa<AIEX::DMAAwaitTaskOp, AIEX::DMAFreeTaskOp,
+                    AIEX::NpuDmaWaitOp, AIEX::NpuSyncOp>(inner) &&
+                !later)
+              later = inner;
+          });
+        if (!waited || later) {
+          InFlightDiagnostic diag =
+              rearm.emitOpError("re-arms its fifos before the call's "
+                                "transfers are done (")
+              << (waited ? "a wait or free follows it" : "no wait precedes it")
+              << "), so their channels are armed a call ahead and a sender "
+                 "can run a round past what its pool holds; re-arm once, "
+                 "after the call's last wait";
+          if (later)
+            diag.attachNote(later->getLoc()) << "this follows it";
+          return diag;
+        }
+        for (auto name : rearm.getObjfifos().getAsRange<FlatSymbolRefAttr>()) {
+          StringRef fifo = rearmedFifo(device, name);
+          auto [at, inserted] = first.try_emplace(fifo, rearm);
+          if (inserted)
+            continue;
+          InFlightDiagnostic diag =
+              rearm.emitOpError("re-arms @")
+              << fifo
+              << " a second time in one call, so its channels are armed a "
+                 "call ahead and a sender can run a round past what its pool "
+                 "holds; re-arm once, after the call's last wait";
+          if (at->second != rearm)
+            diag.attachNote(at->second.getLoc()) << "first re-armed here";
+          return diag;
+        }
+      }
+    }
+    return success();
+  }
+
   /// A DMA endpoint with an iteration count stops after `iterCount * depth`
   /// objects, so a core that must release more through the same pool waits
   /// forever for the rest, or leaves objects it filled unsent. Only
@@ -1029,14 +1097,8 @@ struct AIEObjectFifoVerifyPass
       ++sequences;
       llvm::StringSet<> here;
       sequence.walk([&](AIEX::DmaChannelRearmForOp rearm) {
-        for (auto name : rearm.getObjfifos().getAsRange<FlatSymbolRefAttr>()) {
-          // Split may already have pointed it at the fifo's shim endpoint.
-          auto endpoint = dyn_cast_or_null<RouteEndpoint>(
-              SymbolTable::lookupNearestSymbolFrom(device, name));
-          std::optional<StringRef> fifo =
-              endpoint ? endpoint.getFifoName() : std::nullopt;
-          here.insert(fifo.value_or(name.getValue()));
-        }
+        for (auto name : rearm.getObjfifos().getAsRange<FlatSymbolRefAttr>())
+          here.insert(rearmedFifo(device, name));
       });
       for (const auto &fifo : here)
         ++rearmedIn[fifo.getKey()];
@@ -2084,6 +2146,7 @@ struct AIEObjectFifoVerifyPass
     if (failed(verifyFlows(device, symbolTables)) ||
         failed(verifyFanIn(device, symbolTables)) ||
         failed(verifyOverRelease(device)) ||
+        failed(verifyRearms(device)) ||
         failed(verifyTransferBudgets(device)) ||
         failed(verifyHeldAtEnd(device, symbolTables)) ||
         failed(verifyAdvances(device)) ||

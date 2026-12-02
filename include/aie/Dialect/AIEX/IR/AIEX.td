@@ -2321,9 +2321,12 @@ def AIEX_DmaChannelRearmForOp
 
     It neither resets a channel nor writes a lock: each push queues one more
     task behind the one the channel runs, and the locks stay where the
-    fifos' cores and DMAs leave them, so one re-arm per call keeps every
-    channel a call ahead. Unlike `aiex.dma_channel_reset_for`, a core that
-    has already produced the next call's objects keeps them.
+    fifos' cores and DMAs leave them. Unlike `aiex.dma_channel_reset_for`, a
+    core that has already produced the next call's objects keeps them. A
+    channel armed a call ahead lets a sender run a round past what its pool
+    holds, which an out-of-order channel stalls on, so
+    `--aie-objectfifo-verify` takes a sequence to re-arm a fifo once, after
+    at least one wait and after every wait and free it makes.
 
     A channel several of the fifos share, such as an out-of-order join's
     receiving channel, is pushed once. Every fifo using a channel the op

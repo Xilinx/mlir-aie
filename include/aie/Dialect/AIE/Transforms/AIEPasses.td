@@ -672,7 +672,8 @@ def AIEObjectFifoVerify : Pass<"aie-objectfifo-verify", "DeviceOp"> {
     release more objects through a pool than the pool's DMA endpoint, bounded
     by an iteration count, will ever move. A fifo that every runtime sequence
     re-arms (`aiex.dma_channel_rearm_for`) is bounded per call instead, so the
-    last rule skips it.
+    last rule skips it; a sequence re-arms a fifo once, after at least one
+    wait and after every wait and free it makes.
 
     It also refuses an out-of-order receiving channel that several senders
     share where a sender's iteration count makes its receiving descriptors
