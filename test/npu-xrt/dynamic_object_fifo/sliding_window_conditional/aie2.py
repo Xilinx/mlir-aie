@@ -73,9 +73,13 @@ def sliding_window():
 
             @runtime_sequence(tensor_ty, tensor_ty)
             def sequence(A, C):
-                npu_dma_memcpy_nd(metadata="in", bd_id=1, mem=A, sizes=[1, 1, 1, N])
-                npu_dma_memcpy_nd(metadata="out", bd_id=0, mem=C, sizes=[1, 1, 1, N])
-                dma_wait(of_out)
+                in_task = shim_dma_single_bd_task("in", A, sizes=[1, 1, 1, N])
+                out_task = shim_dma_single_bd_task(
+                    "out", C, sizes=[1, 1, 1, N], issue_token=True
+                )
+                dma_start_task(in_task, out_task)
+                dma_free_task(in_task)
+                dma_await_task(out_task)
 
     print(ctx.module)
 

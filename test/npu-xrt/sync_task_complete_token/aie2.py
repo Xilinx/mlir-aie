@@ -66,27 +66,28 @@ def design():
                 for i in range(output_sz):
                     # Configure and start, and wait for 16 BDs, each transferring the next contiguous input tile.
                     for j in range(16):
-                        npu_dma_memcpy_nd(
-                            metadata=fifo_input,
-                            bd_id=j,
-                            mem=input,
-                            offsets=[0, 0, 0, i * 16 + j],
+                        in_task = shim_dma_single_bd_task(
+                            fifo_input,
+                            input,
+                            offset=i * 16 + j,
                             sizes=[1, 1, 1, 1],
                             strides=[0, 0, 0, 1],
                             issue_token=True,
                         )
-                        dma_wait(fifo_input)
+                        dma_start_task(in_task)
+                        dma_await_task(in_task)
                     # After transferring 16 input tiles, one output tile will be produced;
                     # issue a BD to transfer it back
-                    npu_dma_memcpy_nd(
-                        metadata=fifo_output,
-                        bd_id=0,
-                        mem=output,
-                        offsets=[0, 0, 0, i],
+                    out_task = shim_dma_single_bd_task(
+                        fifo_output,
+                        output,
+                        offset=i,
                         sizes=[1, 1, 1, 1],
                         strides=[0, 0, 0, 1],
+                        issue_token=True,
                     )
-                    dma_wait(fifo_output)
+                    dma_start_task(out_task)
+                    dma_await_task(out_task)
 
     print(ctx.module)
 

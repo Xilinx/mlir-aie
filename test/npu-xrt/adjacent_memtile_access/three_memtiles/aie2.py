@@ -185,9 +185,13 @@ def my_vector_add():
         # To/from AIE-array data movement
         @runtime_sequence(tensor_ty_c, tensor_ty_c, tensor_ty_c)
         def sequence(A, B, C):
-            npu_dma_memcpy_nd(metadata="in1", bd_id=1, mem=A, sizes=[1, 1, 1, N])
-            npu_dma_memcpy_nd(metadata="out", bd_id=0, mem=C, sizes=[1, 1, 1, N])
-            npu_dma_wait("out")
+            in_task = shim_dma_single_bd_task("in1", A, sizes=[1, 1, 1, N])
+            out_task = shim_dma_single_bd_task(
+                "out", C, sizes=[1, 1, 1, N], issue_token=True
+            )
+            dma_start_task(in_task, out_task)
+            dma_free_task(in_task)
+            dma_await_task(out_task)
 
 
 with mlir_mod_ctx() as ctx:
