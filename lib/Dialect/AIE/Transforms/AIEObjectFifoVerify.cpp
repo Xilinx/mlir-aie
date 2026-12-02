@@ -1926,10 +1926,24 @@ struct AIEObjectFifoVerifyPass
           firstReceiver = dst;
         if (firstReceiver.getNumDescriptors() != dst.getNumDescriptors() ||
             segmentBytes(dst) < 0 ||
-            segmentBytes(firstReceiver) != segmentBytes(dst))
-          return flow.emitOpError(
+            segmentBytes(firstReceiver) != segmentBytes(dst)) {
+          InFlightDiagnostic diag = flow.emitOpError(
               "out-of-order broadcast destinations require matching buffer "
               "counts and object sizes");
+          SmallVector<ObjectFifoDmaEndpointOp, 2> differing = {firstReceiver};
+          if (dst != firstReceiver)
+            differing.push_back(dst);
+          for (auto [index, end] : llvm::enumerate(differing)) {
+            diag << (index ? ", but " : ": ") << end.getPoolAttr()
+                 << ", a pool of " << end.getPoolOp().getDepth() << ", takes "
+                 << end.getNumDescriptors() << " descriptors";
+            if (int64_t bytes = segmentBytes(end); bytes >= 0)
+              diag << " of " << bytes << " bytes";
+            else
+              diag << " of unequal sizes";
+          }
+          return diag;
+        }
         if (!src || !src.getOutOfOrder() || !src.getPoolOp())
           continue;
         if (src.getNumDescriptors() != dst.getNumDescriptors() ||
