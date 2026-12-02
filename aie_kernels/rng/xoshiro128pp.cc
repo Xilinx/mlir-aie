@@ -1,4 +1,4 @@
-//===- kernel.cc ------------------------------------------------*- C++ -*-===//
+//===- xoshiro128pp.cc ------------------------------------------*- C++ -*-===//
 //
 // Copyright (C) 2026 Denis Ryndine
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -15,6 +15,7 @@ extern "C" {
 // then the advanced state as in. LANES and WORDS come from -D flags.
 void xoshiro_rng(const uint32_t *__restrict in, uint32_t *__restrict out) {
   static_assert(LANES % 16 == 0);
+  event0();
   uint32_t *state = out + WORDS * LANES;
   for (int v = 0; v < LANES; v += 16) {
     vu s0 = ld(in + v), s1 = ld(in + LANES + v), s2 = ld(in + 2 * LANES + v),
@@ -26,6 +27,7 @@ void xoshiro_rng(const uint32_t *__restrict in, uint32_t *__restrict out) {
     st(state + 2 * LANES + v, s2);
     st(state + 3 * LANES + v, s3);
   }
+  event1();
 }
 
 } // extern "C"

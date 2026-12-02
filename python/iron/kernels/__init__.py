@@ -15,6 +15,7 @@ Submodules:
 - `activation` — softmax, gelu, gelu_erf, silu, swiglu, bf16_exp, exp2f_vec, log_f32, log10_clamp_f32, tanh, sigmoid, leaky_relu
 - `norm` — rms_norm, rms_norm_eps, layer_norm, layer_norm_eps
 - `quant` — q4nx_dequant (AIE2P packed q4nx to bfp16ebs8)
+- `rng` — xoshiro128pp (xoshiro128++ 1.0, one stream per lane)
 - `sample` — sample_select, sample_combine (exact top-k sampling, split across columns)
 - `moe` — router_top_k (a mixture-of-experts router's top-k ids and softmax
   weights, deterministic, from a `sample_select` summary), experts (a
@@ -335,6 +336,7 @@ from .reduce import (
     reduce_min,
     reduce_min_ref,
 )
+from .rng import xoshiro128pp, xoshiro128pp_ref
 from .sample import exp64_ref, sample_combine, sample_ref, sample_select
 from .ssm import (
     gated_delta_rule,
@@ -432,6 +434,8 @@ __all__ = [
     "rms_norm",
     "q4nx_dequant",
     "q4nx_dequant_ref",
+    "xoshiro128pp",
+    "xoshiro128pp_ref",
     "sample_select",
     "sample_combine",
     "sample_ref",

@@ -15,19 +15,16 @@ per lane and the advanced states, which the host passes into the next call.
 
 import argparse
 import sys
-from pathlib import Path
 
 import aie.iron as iron
 import numpy as np
 import reference as ref
 from aie.helpers.taplib import TensorAccessPattern
-from aie.iron import In, ObjectFifo, Out, Program, Runtime, Worker
+from aie.iron import In, ObjectFifo, Out, Program, Runtime, Worker, kernels
 from aie.iron.device import Tile, from_name
-from aie.iron.kernel import ExternalFunction
 from aie.utils.hostruntime.argparse import add_compile_args
 from aie.utils.hostruntime.cli import run_design_cli
 
-_DIR = Path(__file__).parent
 COLS, ROWS = 8, 4
 TILES = COLS * ROWS
 LANES = 128  # streams per tile
@@ -58,13 +55,7 @@ def xoshiro_rng(inp: In, out: Out):
     host_in = np.ndarray[(TILES * IN_W,), np.dtype[np.uint32]]
     host_out = np.ndarray[(TILES * OUT_W,), np.dtype[np.uint32]]
 
-    kernel = ExternalFunction(
-        "xoshiro_rng",
-        source_file=str(_DIR / "kernel.cc"),
-        arg_types=[tile_in, tile_out],
-        include_dirs=[str(_DIR)],
-        compile_flags=[f"-DLANES={LANES}", f"-DWORDS={WORDS}"],
-    )
+    kernel = kernels.xoshiro128pp(lanes=LANES, words=WORDS)
 
     def core_fn(fifo_in, fifo_out, kernel):
         a = fifo_in.acquire(1)

@@ -9,13 +9,13 @@
 
 This IRON design runs the xoshiro128++ 1.0 pseudo-random number generator (Blackman and Vigna, 2019) on 32 compute tiles of the AMD XDNA 2 NPU (npu2); tested on Strix (Ryzen AI 9 HX PRO 370). Each lane of each compute tile runs its own stream, and a CPU reference checks every output word bit for bit.
 
-The example uses the IRON high-level builders (`Worker` / `Runtime` / `Program`) and the `@iron.jit` decorator; the kernel is compiled through `ExternalFunction(source_file=…, compile_flags=[-DLANES=…, -DWORDS=…])` on the first call.
+The example uses the IRON high-level builders (`Worker` / `Runtime` / `Program`) and the `@iron.jit` decorator; the kernel is the library's [`aie.iron.kernels.xoshiro128pp`](../../../python/iron/kernels/rng.py), compiled on the first call.
 
 ## Source Files
 
 1. [`xoshiro_rng.py`](xoshiro_rng.py) — IRON structural design, the host loop and the self-check.
-1. [`kernel.cc`](kernel.cc) — the per-tile kernel: loads the states of its lanes, generates `WORDS` outputs per lane and stores the advanced states.
-1. [`xoshiro128pp.h`](xoshiro128pp.h) — the generator on 16-lane `uint32` vectors, built from `aie::add`, `aie::bit_xor` and shifts.
+1. [`aie_kernels/rng/xoshiro128pp.cc`](../../../aie_kernels/rng/xoshiro128pp.cc) — the per-tile kernel: loads the states of its lanes, generates `WORDS` outputs per lane and stores the advanced states.
+1. [`aie_kernels/rng/xoshiro128pp.h`](../../../aie_kernels/rng/xoshiro128pp.h) — the generator on 16-lane `uint32` vectors, built from `aie::add`, `aie::bit_xor` and shifts.
 1. [`reference.py`](reference.py) — the CPU reference: seeding, a NumPy xoshiro128++ over all lanes, and a scalar one.
 
 ## Design Overview
@@ -47,5 +47,3 @@ The first run compiles the design. The script prints `PASS` or the first mismatc
 1. The published test vector: one more call with lane 0 set to state `(1, 2, 3, 4)`, whose first 10 words must equal the published xoshiro128++ outputs.
 
 The self-check shows the NPU computes xoshiro128++ exactly. The statistical verification of the NPU output (PractRand to 4 TB, TestU01 BigCrush, hwd) is in the report: https://doi.org/10.5281/zenodo.24615832. The standalone version of this example is at https://github.com/ghost-intuit/xdna2-rng.
-
-Written with the help of an AI assistant (Claude, Anthropic); the author directed the work, ran it on the hardware and checked it.
