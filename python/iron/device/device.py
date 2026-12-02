@@ -92,10 +92,22 @@ class Device(Resolvable):
 
     @property
     def can_dispatch_full_elf(self) -> bool:
-        """Whether a full ELF (PDIs and control code in one ELF) dispatches here: on AIE2p."""
+        """Whether a full ELF (configuration and control code in one ELF) dispatches here.
+
+        On AIE2p and AIE4.
+        """
         # XRT sends an ELF with .pdi sections as a preemptible command, which
         # amdxdna accepts only where the part supports preemption: not on npu1.
-        return self.arch is AIEArch.AIE2p
+        return self.arch in (AIEArch.AIE2p, AIEArch.AIE4)
+
+    @property
+    def requires_full_elf(self) -> bool:
+        """Whether a full ELF is the only thing that dispatches here: on AIE4.
+
+        An AIE4 design has no xclbin, PDI or instruction stream; its
+        configuration and control code travel in one full ELF.
+        """
+        return self.arch is AIEArch.AIE4
 
     @property
     def core_memory_bytes(self) -> int:
