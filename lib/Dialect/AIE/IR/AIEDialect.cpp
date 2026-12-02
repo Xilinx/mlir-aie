@@ -1266,10 +1266,17 @@ LogicalResult verifyEndpoint(Operation *op, ObjectFifoPoolOp pool,
   return success();
 }
 
+// The pool named `name` in `op`'s device. Only pools are compared: a generic
+// symbol lookup asks every op of the device for its name through an interface,
+// and endpoints, verifiers and passes look pools up often.
 ObjectFifoPoolOp lookupPool(Operation *op, StringRef name) {
   auto device = op->getParentOfType<DeviceOp>();
-  return SymbolTable::lookupNearestSymbolFrom<ObjectFifoPoolOp>(
-      device, StringAttr::get(op->getContext(), name));
+  if (!device)
+    return nullptr;
+  for (auto pool : device.getOps<ObjectFifoPoolOp>())
+    if (pool.getSymName() == name)
+      return pool;
+  return nullptr;
 }
 
 } // namespace
@@ -3381,13 +3388,21 @@ ObjectFifoCreateOp ObjectFifoRegisterExternalBuffersOp::getObjectFifo() {
 namespace {
 
 /// Symbol an objectFifo access names: the fifo it belongs to, or the core
-/// endpoint it works through.
+/// endpoint it works through. Only those two kinds of op are compared (see
+/// lookupPool).
 Operation *lookupAccessTarget(Operation *op, StringRef name) {
   for (Operation *parent = op->getParentOp(); parent;
        parent = parent->getParentOp()) {
-    if (parent->hasTrait<OpTrait::SymbolTable>()) {
-      if (Operation *target = SymbolTable::lookupSymbolIn(parent, name)) {
-        return target;
+    if (!parent->hasTrait<OpTrait::SymbolTable>() ||
+        parent->getNumRegions() != 1 || parent->getRegion(0).empty())
+      continue;
+    for (Operation &target : parent->getRegion(0).front()) {
+      if (auto fifo = dyn_cast<ObjectFifoCreateOp>(target)) {
+        if (fifo.getSymName() == name)
+          return fifo;
+      } else if (auto endpoint = dyn_cast<ObjectFifoCoreEndpointOp>(target)) {
+        if (endpoint.getSymName() == name)
+          return endpoint;
       }
     }
   }
