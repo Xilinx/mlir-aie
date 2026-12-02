@@ -2608,8 +2608,19 @@ Placer::provenShimGates(DeviceOp device, std::string *unproven) {
         transport ? transport.getPacket() : PacketInfoAttr(),
         transport && transport.getOutOfOrder()));
   }
-  for (auto allocate : llvm::to_vector(clone.getOps<ObjectFifoAllocateOp>()))
+  // An allocate onto the one tile every end of its fifo is on names no tile
+  // the copy's placement can part from them, and keeps the pool the module
+  // reads in place: without it, a link's pool takes its producer end's depth.
+  for (auto allocate :
+       llvm::to_vector(clone.getOps<ObjectFifoAllocateOp>())) {
+    ObjectFifoCreateOp fifo = allocate.getObjectFifo();
+    Value at = allocate.getDelegateTile();
+    if (fifo && fifo.getProducerTile() == at &&
+        llvm::all_of(fifo.getConsumerTiles(),
+                     [&](Value consumer) { return consumer == at; }))
+      continue;
     allocate.erase();
+  }
 
   PassManager pm(context, DeviceOp::getOperationName());
   pm.addPass(createAIEObjectFifoSplitPass());
