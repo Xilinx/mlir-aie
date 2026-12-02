@@ -142,6 +142,11 @@ struct AIEObjectFifoAllocatePass
   /// up on are erased once allocation is done.
   SmallVector<TileOp> spillTiles;
   Value lockFailure;
+  /// On `lockFailure`'s tile: the locks it declares itself, those in pools
+  /// every user reaches there only, and its capacity.
+  int lockFailureDeclared = 0;
+  int lockFailureImmovable = 0;
+  int lockFailureCapacity = 0;
   Operation *lockAccessFailure = nullptr;
   /// The pool, or core-only lock, whose lock group the packing search was
   /// stopped on.
@@ -505,12 +510,15 @@ struct AIEObjectFifoAllocatePass
       return at->second;
     };
     SmallVector<LockOp> coreOnlyLocks;
+    DenseMap<unsigned, int> declared;
     for (auto lock : device.getOps<LockOp>()) {
       if (LockPlan::coreOnly(lock)) {
         coreOnlyLocks.push_back(lock);
         continue;
       }
-      if (!plan.reserve(indexOf(lock.getTile()), 1)) {
+      unsigned tile = indexOf(lock.getTile());
+      ++declared[tile];
+      if (!plan.reserve(tile, 1)) {
         lockFailure = lock.getTile();
         return failure();
       }
@@ -626,6 +634,12 @@ struct AIEObjectFifoAllocatePass
       ObjectFifoPoolOp pool = groupPools[*assignment.failed];
       lockSearchStoppedOn = pool ? pool.getOperation() : group;
       lockFailure = missed.full ? tileValues[*missed.full] : Value();
+      if (missed.full) {
+        lockFailureDeclared = declared.lookup(*missed.full);
+        lockFailureImmovable = immovable.lookup(*missed.full);
+        lockFailureCapacity = lockFailureDeclared +
+                              unkept.room(*missed.full).value_or(0);
+      }
       if (!missed.reachable && !lockUsers[group].empty())
         lockAccessFailure = lockUsers[group].front();
       return failure();
@@ -3049,9 +3063,18 @@ struct AIEObjectFifoAllocatePass
                          {FlatSymbolRefAttr::get(device.getContext(), *fifo)});
         } else if (lockAccessFailure)
           lockAccessFailure->emitOpError("cannot access pool locks");
-        else
-          lockFailure.getDefiningOp()->emitOpError(
+        else {
+          InFlightDiagnostic error = lockFailure.getDefiningOp()->emitOpError(
               "could not place locks within tile lock capacity");
+          // What no assignment can move off the tile bounds every one.
+          if (int fixed = lockFailureDeclared + lockFailureImmovable; fixed)
+            error.attachNote()
+                << fixed << " locks cannot leave it (" << lockFailureDeclared
+                << " it declares, " << lockFailureImmovable
+                << " in pools every user reaches on it only, its own DMA "
+                   "channels' among them), against its "
+                << lockFailureCapacity;
+        }
       } else {
         DMAChannelAnalysis channels(device);
         (void)assignChannels(channels);
