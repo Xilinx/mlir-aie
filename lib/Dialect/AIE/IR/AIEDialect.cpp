@@ -3071,6 +3071,11 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
                                   TilePositions positions) {
   bool drains = !consumer;
   Value tile = drains ? getProducerTile() : getConsumerTiles()[*consumer];
+  // Filled in pieces for several readers, the pool holds their whole objects.
+  int64_t fill = drains && getAllocate() && getConsumerTiles().size() > 1
+                     ? fillParts()
+                     : 1;
+  Type drained = fill > 1 ? getConsumerElemTypeOrDefault() : getElemType();
   auto tileLike = cast<TileLike>(tile.getDefiningOp());
   std::optional<unsigned> linkedAt = linkedInPlace();
   // Readers in reach of a pool they share drain it in place; the broadcast
@@ -3160,26 +3165,26 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
   // one of several.
   if (drains && linkedAt) {
     int64_t depth = link.getPoolDepth(positions);
-    MemRefType object = cast<AIEObjectFifoType>(getElemType()).getElementType();
+    MemRefType object = cast<AIEObjectFifoType>(drained).getElementType();
     return PlannedDmaEnd{
         depth * chain(object.getNumElements(), object.getElementType()),
         link,
         -1,
         depth,
         false,
-        objectBytes(getElemType()),
+        objectBytes(drained),
         0,
         channel};
   }
   if (!link) {
-    int depth = dmaDepth(consumer);
+    int depth = (dmaDepth(consumer) + fill - 1) / fill;
     // The broadcast's pool also keeps what its readers in place hold.
     if (drains && sharesPool)
       for (unsigned reader : readers)
         if (drainsInPlace(reader, positions).value_or(true))
           depth = std::max(depth, dmaDepth(reader));
     MemRefType type =
-        cast<AIEObjectFifoType>(drains ? getElemType()
+        cast<AIEObjectFifoType>(drains ? drained
                                        : getConsumerElemTypeOrDefault())
             .getElementType();
     int64_t descriptors =
@@ -3204,7 +3209,7 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
                              !getRepeatCount() &&
                              getDimensionsToStream().empty() &&
                              descriptors == depth,
-                         objectBytes(getElemType()),
+                         objectBytes(drained),
                          0,
                          channel};
   }
@@ -3395,16 +3400,23 @@ int ObjectFifoCreateOp::sharedDepth() {
 
 // How many of one end's objects make the other end's, where the larger is a
 // whole number of the smaller and the fifo may share it in place a piece at a
-// time: both plain rank-1 memrefs of one element type, one consumer, nothing
-// repeated, reshaped, initialized or streamed, and the end taking pieces a
-// core's, taking one at a time. `consumerWhole` picks which end is the whole
-// one. 1 otherwise.
+// time: both plain rank-1 memrefs of one element type, one consumer (or, for
+// a producer filling in pieces, several, its pool allocated on its own tile),
+// nothing repeated, reshaped, initialized or streamed, and the end taking
+// pieces a core's, taking one at a time. `consumerWhole` picks which end is
+// the whole one. 1 otherwise.
 static int64_t piecesPerObject(ObjectFifoCreateOp fifo, bool consumerWhole) {
   std::optional<Type> consumer = fifo.getConsumerElemType();
   if (!consumer || fifo.getRepeatCount() || fifo.getInitValues() ||
-      fifo.usesStream() || fifo.getConsumerTiles().size() != 1 ||
-      !fifo.getDimensionsToStream().empty())
+      fifo.usesStream() || !fifo.getDimensionsToStream().empty())
     return 1;
+  // Several readers take whole objects from the one pool the producer fills.
+  if (fifo.getConsumerTiles().size() != 1) {
+    std::optional<ObjectFifoAllocateOp> alloc = fifo.getAllocate();
+    if (!consumerWhole || !alloc ||
+        !atOnePosition(alloc->getDelegateTile(), fifo.getProducerTile()))
+      return 1;
+  }
   for (BDDimLayoutArrayAttr dims : fifo.getDimensionsFromStreamPerConsumer())
     if (!dims.empty())
       return 1;

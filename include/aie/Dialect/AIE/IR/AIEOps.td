@@ -3022,10 +3022,11 @@ def AIE_ObjectFifoCreateOp
     /// The producer's objects in each of the consumer's, where the consumer
     /// takes a whole number above one of them (`consumerElemType`), both
     /// plain rank-1 memrefs of one element type, the fifo repeating,
-    /// reshaping and initializing nothing and having one consumer, and the
-    /// producer's core taking one at a time: such a producer may fill each
-    /// consumer object in place, a run at a time
-    /// (`aie.objectfifo.core_endpoint`'s `parts`). 1 otherwise.
+    /// reshaping and initializing nothing and having one consumer or its
+    /// pool allocated on the producer's tile, and the producer's core taking
+    /// one at a time: such a producer may fill each consumer object in
+    /// place, a run at a time (`aie.objectfifo.core_endpoint`'s `parts`),
+    /// for every consumer to read whole. 1 otherwise.
     int64_t fillParts();
     /// The consumer's objects in each of the producer's, the mirror of
     /// `fillParts`: such a consumer may drain each producer object in place,

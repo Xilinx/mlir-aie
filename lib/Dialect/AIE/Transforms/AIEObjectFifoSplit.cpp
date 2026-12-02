@@ -860,6 +860,10 @@ void AIEObjectFifoSplitPass::runOnOperation() {
     int sharers = llvm::count(inPlace, true);
     bool broadcast = sharers + static_cast<bool>(linkedAt) <
                      static_cast<int>(inPlace.size());
+    // Filled in pieces, the shared pool holds the readers' whole objects.
+    int64_t fill = fifo.getAllocate() && fifo.getConsumerTiles().size() > 1
+                       ? fifo.fillParts()
+                       : 1;
     std::optional<PoolRef> prodRef;
     if (linkedAt) {
       SmallVector<int32_t> all;
@@ -877,16 +881,17 @@ void AIEObjectFifoSplitPass::runOnOperation() {
                                  elemType);
       }
     } else if (!fifo.streamsFromProducer()) {
-      int depth = fifo.dmaDepth(std::nullopt);
+      MemRefType poolType = fill > 1 ? consElemType : elemType;
+      int depth = (fifo.dmaDepth(std::nullopt) + fill - 1) / fill;
       SmallVector<std::pair<int64_t, int64_t>> extents(
-          broadcast + sharers, {0, elemType.getNumElements()});
+          broadcast + sharers, {0, poolType.getNumElements()});
       for (auto [i, shared] : llvm::enumerate(inPlace))
         if (shared)
           depth = std::max(depth, fifo.dmaDepth(i));
       auto pool = createPool(loc, (fifoName + "__pool").str(),
                              sharers ? fifo.getAllocate()->getDelegateTile()
                                      : prodTile,
-                             depth, elemType, fifo, extents,
+                             depth, poolType, fifo, extents,
                              /*holdsInitialContents=*/true,
                              fifo.getRepeatCount());
       SmallVector<int32_t> all;
@@ -898,7 +903,8 @@ void AIEObjectFifoSplitPass::runOnOperation() {
     if (prodRef &&
         hasCoreAccess(device, prodTile, fifo, ObjectFifoPort::Produce)) {
       auto name = (fifoName + "__prod").str();
-      createCoreEndpoint(loc, name, prodTile, *prodRef, ObjectFifoRole::Fill);
+      createCoreEndpoint(loc, name, prodTile, *prodRef, ObjectFifoRole::Fill,
+                         fill);
       retargetCoreAccesses(fifo, ObjectFifoPort::Produce, prodTile, name);
     }
 

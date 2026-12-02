@@ -221,3 +221,17 @@ aie.device(npu2_1col) {
     aie.end
   }
 }
+
+// -----
+
+// A producer filling its several consumers' objects in pieces fills one pool
+// they all read, so the pool sits on the producer's tile, not a neighbour's.
+// CHECK: can only be used in 1-to-1 object FIFOs
+
+aie.device(npu2) {
+  %p = aie.tile(1, 2)
+  %n = aie.tile(1, 3)
+  %r = aie.tile(3, 2)
+  aie.objectfifo @L (%p, {%n, %r}, 2 : i32) : !aie.objectfifo<memref<384xbf16>> -> !aie.objectfifo<memref<768xbf16>>
+  aie.objectfifo.allocate @L (%n)
+}
