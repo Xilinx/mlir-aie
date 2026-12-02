@@ -1245,6 +1245,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "allocator",
+   "id": "46802777018",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46802777018",
+   "date": "2026-12-02T03:28:15+00:00",
+   "commit": {
+    "id": "1cf60268a47df95aed25c274627ff1b37a1a30fd",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/1cf60268a47df95aed25c274627ff1b37a1a30fd",
+    "message": "Bump the github-actions-minor-patch group across 2 directories with 8 updates (#4118)",
+    "timestamp": "2026-12-01T22:05:58Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V45 96-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "1cf60268a4",
+    "cpu": "AMD EPYC 9V45 96-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 6,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
