@@ -39,6 +39,7 @@ from ..resolvable import NotResolvedError, PerDeviceConfigurationResolvable
 from ..runtime._context import active_recording
 from ..scratchpad_parameter import ScratchpadParameter
 from .endpoint import ObjectFifoEndpoint
+from .objectfifopool import ObjectFifoPool, ObjectFifoPoolHandle, PoolSegment
 
 if TYPE_CHECKING:
     from ...utils.compile.jit.markers import In, InOut, Out
@@ -579,6 +580,68 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 con.from_stream, sizes, emits, f"{self.display_name} from_stream"
             )
 
+    def _reading_core(self) -> ObjectFifoEndpoint | None:
+        """Return the Worker holding the producer and two or more consumer handles, if one does.
+
+        One fifo end cannot serve several readers on one core, so such a fifo
+        lowers to an ObjectFifoPool on that Worker's tile instead, with a
+        whole-object segment per consumer handle.
+
+        Raises:
+            ValueError: If such a fifo also has an end elsewhere, or asks for
+                anything a pool on one core does not do: a stream walk, a
+                transport, a port, a delegate tile, initial values, repeats,
+                an iteration count, an asymmetric consumer type, a release
+                strategy, resident data, no synchronization or padding.
+        """
+        assert self._prod is not None
+        core = self._prod.endpoint
+        readers = [con for con in self._cons if con.endpoint is core]
+        if (
+            len(readers) < 2
+            or core is None
+            or isinstance(core, ObjectFifoLink)
+            or core.tile is None
+            or core.tile.tile_type != AIETileType.CoreTile
+        ):
+            return None
+        others = [con.endpoint for con in self._cons if con.endpoint is not core]
+        if others:
+            raise ValueError(
+                f"ObjectFifo {self.display_name!r} is read {len(readers)} times "
+                f"by {core}, which writes it, so it lowers to a pool on that "
+                f"core's tile; no other end reaches that pool, but {others[0]} "
+                "also reads it"
+            )
+        handles = [self._prod, *self._cons]
+        asked = [
+            what
+            for what, given in (
+                ("to_stream", self._to_stream is not None),
+                ("from_stream", any(con.from_stream is not None for con in readers)),
+                ("transport", self._transport is not None),
+                ("plio", self._plio),
+                ("port", any(handle.port is not None for handle in handles)),
+                ("delegate_tile", self._delegate_tile is not None),
+                ("init_values", self._init_values is not None),
+                ("repeat_count", self._repeat_count is not None),
+                ("iter_count", self._iter_count is not None),
+                ("consumer_obj_type", self._consumer_obj_type is not None),
+                ("release_strategy", self._release_strategy is not None),
+                ("resident", self._resident is not None),
+                ("disable_synchronization", self._disable_synchronization),
+                ("pad_value", self._pad_value != 0),
+            )
+            if given
+        ]
+        if asked:
+            raise ValueError(
+                f"ObjectFifo {self.display_name!r} is read {len(readers)} times "
+                f"by {core}, which writes it, so it lowers to a pool on that "
+                f"core's tile, which takes no {', '.join(asked)}"
+            )
+        return core
+
     def resolve(
         self,
         loc: ir.Location | None = None,
@@ -586,6 +649,30 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
     ) -> None:
         if not self._resolving:
             self._resolving = True
+            assert self.name is not None
+            core = self._reading_core()
+            if core is not None:
+                assert self._prod is not None
+                fifo_loc = ir.Location.name(
+                    iron_name(self.name), childLoc=loc or self._site.location()
+                )
+                segments = [PoolSegment(math.prod(self.shape)) for _ in self._cons]
+                pool = ObjectFifoPool(
+                    self._obj_type,
+                    tile=core.tile,
+                    depth=max(h.depth for h in [self._prod, *self._cons]),
+                    name=self.name,
+                    segments=segments,
+                )
+                self._prod._pool_handle = pool.prod(segments, name=f"{self.name}__prod")
+                for index, (con, segment) in enumerate(zip(self._cons, segments)):
+                    con._pool_handle = pool.cons(
+                        [segment], name=f"{self.name}__cons{index}"
+                    )
+                for handle in pool.handles:
+                    handle.endpoint = core
+                    handle.resolve(loc=fifo_loc, ip=ip)
+                return
             self._check_walk_sizes()
             from_stream_per_cons = [con.from_stream for con in self._cons]
 
@@ -594,7 +681,6 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 if self._consumer_obj_type is not None
                 else None
             )
-            assert self.name is not None
             if self._resident is not None:
                 buffer(
                     tile=self._prod_tile_op(),
@@ -665,17 +751,21 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         self,
         port: ObjectFifoPort,
         num_elem: int,
+        pool_handle: ObjectFifoPoolHandle | None,
     ):
         if num_elem < 1:
             raise ValueError("Must consume at least one element")
         if (recording := active_recording()) is not None:
             recording.acquired(self, port, num_elem)
+        if pool_handle is not None:
+            return pool_handle.acquire(num_elem)
         return self.op.acquire(port, num_elem)
 
     def _release(
         self,
         port: ObjectFifoPort,
         num_elem: int,
+        pool_handle: ObjectFifoPoolHandle | None,
         *,
         assume_queue_space: bool = False,
     ):
@@ -683,6 +773,9 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
             raise ValueError("Must produce at least one element")
         if (recording := active_recording()) is not None:
             recording.released(self, port, num_elem)
+        if pool_handle is not None:
+            pool_handle.release(num_elem, assume_queue_space=assume_queue_space)
+            return
         self.op.release(port, num_elem, assume_queue_space=assume_queue_space)
 
 
@@ -745,6 +838,8 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
         self._shim_tile = tile
         self._endpoint = None
         self._from_stream = from_stream
+        # Set when the fifo lowers to a pool, one this handle reaches it through.
+        self._pool_handle: ObjectFifoPoolHandle | None = None
 
     def acquire(
         self,
@@ -767,7 +862,7 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
             raise ValueError(
                 f"Number of elements to acquire {num_elem} must be smaller than depth {self._depth}"
             )
-        return self._object_fifo._acquire(self._fifo_port, num_elem)
+        return self._object_fifo._acquire(self._fifo_port, num_elem, self._pool_handle)
 
     def release(
         self,
@@ -794,7 +889,10 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
                 f"Number of elements to release {num_elem} must be smaller than depth {self._depth}"
             )
         self._object_fifo._release(
-            self._fifo_port, num_elem, assume_queue_space=assume_queue_space
+            self._fifo_port,
+            num_elem,
+            self._pool_handle,
+            assume_queue_space=assume_queue_space,
         )
 
     @property
