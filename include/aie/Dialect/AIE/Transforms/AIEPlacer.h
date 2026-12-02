@@ -920,6 +920,8 @@ private:
   // from below only summed with the other tiles the same cores reach.
   llvm::DenseMap<mlir::Operation *, int64_t> tileLocks;
   llvm::DenseMap<TileID, int64_t> tileLocksUsed;
+  // Of an unplaced LTO's `tileLocks`, the lock ops declared on it.
+  llvm::DenseMap<mlir::Operation *, int64_t> declaredLocks;
   // The core-only pairs each core LTO's fifos in its own memory take, its
   // core-only locks (LockPlan::coreOnly, and a parameter sync), and the
   // positions the device has a tile op at, placed or physical.
@@ -982,6 +984,11 @@ private:
   // `at` and what it clashes with.
   void notePinClash(mlir::InFlightDiagnostic &diag, LogicalTileOp logicalTile,
                     TileID at);
+  // Notes on `diag` the locks no placement moves off `logicalTile`'s tile,
+  // against a compute tile's capacity (kLockBoundNote); `pinned` is the
+  // position a pin puts it at, whose locks are counted there.
+  void noteLockBound(mlir::InFlightDiagnostic &diag, LogicalTileOp logicalTile,
+                     std::optional<TileID> pinned) const;
 
   mlir::LogicalResult validateAndUpdateChannelUsage(
       LogicalTileOp logicalTile, TileID tile,

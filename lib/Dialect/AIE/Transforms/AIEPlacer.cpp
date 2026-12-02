@@ -529,11 +529,15 @@ LogicalResult SequentialPlacer::place(DeviceOp device) {
           !locksPlacing(logicalTile, tile,
                         tileLocks.lookup(logicalTile.getOperation()),
                         computePeerAdjacency)
-               .mayFit)
-        return logicalTile.emitError()
-               << "tile (" << tile.col << ", " << tile.row
-               << ") and the tiles its cores reach have too few locks left "
-                  "for it (lock capacity unsatisfiable)";
+               .mayFit) {
+        InFlightDiagnostic diag =
+            logicalTile.emitError()
+            << "tile (" << tile.col << ", " << tile.row
+            << ") and the tiles its cores reach have too few locks left "
+               "for it (lock capacity unsatisfiable)";
+        noteLockBound(diag, logicalTile, tile);
+        return diag;
+      }
       // Ids a sequence reserves hold for pinned shims too.
       if (takesReservedBdIds(shimsHoldingBdIds(tile).getArrayRef(),
                              logicalTile, tile)) {
@@ -626,6 +630,8 @@ LogicalResult SequentialPlacer::place(DeviceOp device) {
         }
         if (search.pinClash)
           notePinClash(diag, logicalTile, *search.pinClash);
+        if (locksWereCause)
+          noteLockBound(diag, logicalTile, std::nullopt);
         if (adjacencyWasCause)
           attachPeerNotes(diag, logicalTile, bufferAdjacency, bufferLabel);
         if (hasCascade)
@@ -1000,6 +1006,26 @@ SequentialPlacer::findUnconstrainedCoreCandidate(
     }
   }
   return result;
+}
+
+void SequentialPlacer::noteLockBound(InFlightDiagnostic &diag,
+                                     LogicalTileOp logicalTile,
+                                     std::optional<TileID> pinned) const {
+  int64_t fixed = pinned ? tileLocksUsed.lookup(*pinned)
+                         : tileLocks.lookup(logicalTile.getOperation());
+  if (!fixed)
+    return;
+  int64_t declared = declaredLocks.lookup(logicalTile.getOperation());
+  std::optional<int64_t> capacity;
+  for (int col = 0; col < targetModel->columns() && !capacity; ++col)
+    for (int row = 0; row < targetModel->rows() && !capacity; ++row)
+      if (targetModel->getTileType(col, row) == AIETileType::CoreTile)
+        capacity = targetModel->getNumLocks(col, row);
+  diag.attachNote() << kLockBoundNote << fixed << " of its "
+                    << capacity.value_or(0) << " (" << declared << " pinned, "
+                    << fixed - declared
+                    << " in pools only it can hold, such as its own DMA "
+                       "channels')";
 }
 
 void SequentialPlacer::notePinClash(InFlightDiagnostic &diag,
@@ -4143,6 +4169,7 @@ void SequentialPlacer::buildTileFootprints(
   memTileBytesUsed.clear();
   tileLocks.clear();
   tileLocksUsed.clear();
+  declaredLocks.clear();
   selfPairLocks.clear();
   coreOnlyLocks.clear();
   declaredTiles.clear();
@@ -4187,10 +4214,14 @@ void SequentialPlacer::buildTileFootprints(
       placedCoreOnly.push_back({*tile.tryGetCol(), *tile.tryGetRow()});
   };
   for (LockOp lock : device.getOps<LockOp>()) {
-    if (LockPlan::coreOnly(lock))
-      pairOfOne(lock.getTile().getDefiningOp());
-    else
-      charge(lock.getTile().getDefiningOp(), 0, 1);
+    Operation *tile = lock.getTile().getDefiningOp();
+    if (LockPlan::coreOnly(lock)) {
+      pairOfOne(tile);
+      continue;
+    }
+    charge(tile, 0, 1);
+    if (isa<LogicalTileOp>(tile))
+      ++declaredLocks[tile];
   }
   for (CoreOp core : device.getOps<CoreOp>())
     if (AIEX::emitsParameterSyncPreamble(core))
