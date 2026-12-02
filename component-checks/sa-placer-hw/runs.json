@@ -37,7 +37,6 @@
   "fps",
   "host_overhead_us_per_image",
   "npu_us_per_image",
-  "placement_cost",
   "us_per_image"
  ],
  "runs": [
@@ -2130,6 +2129,46 @@
    "device_raw": "NPU Krackan 1",
    "provenance": {
     "commit": "04e049f3e6",
+    "peano": "22.0.0+4f5df13d",
+    "kernels": "9735b0db428a",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "dispatch": "dynamic"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 391,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "efforts": {
+    "default": 0.05,
+    "full": 1.0
+   },
+   "iters": 20
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer-hw",
+   "id": "46828038681",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46828038681",
+   "date": "2026-12-02T06:52:18+00:00",
+   "commit": {
+    "id": "483426acc771992a9c6a5b5140143a91bfbc3130",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/483426acc771992a9c6a5b5140143a91bfbc3130",
+    "message": "[AIE4] Lower npu3 designs: cores, DMA, routing, configuration delivery, CERT, trace, control packets, aiecc full ELF (#4120)",
+    "timestamp": "2026-12-02T04:12:57Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "483426acc7",
     "peano": "22.0.0+4f5df13d",
     "kernels": "9735b0db428a",
     "runtime": "CachedXRTRuntime",
