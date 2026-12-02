@@ -502,3 +502,21 @@ module @rearmed_in_either_order {
     }
   }
 }
+
+// -----
+
+// A runtime sequence with nothing in it re-arms nothing.
+module @empty_sequence {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    %core = aie.tile(0, 2)
+    aie.objectfifo @in(%shim, {%core}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.core(%core) {
+      %0 = aie.objectfifo.acquire @in(Consume, 1) : memref<16xi32>
+      aie.objectfifo.release @in(Consume, 1)
+      aie.end
+    }
+    aie.runtime_sequence @run() {
+    }
+  }
+}

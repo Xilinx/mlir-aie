@@ -1027,6 +1027,8 @@ struct AIEObjectFifoVerifyPass
   /// free it makes.
   LogicalResult verifyRearms(DeviceOp device) {
     for (auto sequence : device.getOps<RuntimeSequenceOp>()) {
+      if (sequence.getBody().empty())
+        continue;
       Block &body = sequence.getBody().front();
       llvm::StringMap<AIEX::DmaChannelRearmForOp> first;
       bool waited = false;
