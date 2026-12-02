@@ -588,11 +588,13 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         whole-object segment per consumer handle.
 
         Raises:
-            ValueError: If such a fifo also has an end elsewhere, or asks for
-                anything a pool on one core does not do: a stream walk, a
-                transport, a port, a delegate tile, initial values, repeats,
-                an iteration count, an asymmetric consumer type, a release
-                strategy, resident data, no synchronization or padding.
+            NotImplementedError: If such a fifo also has an end elsewhere,
+                which a pool could serve but this lowering does not build.
+            ValueError: If such a fifo asks for anything a pool on one core
+                does not do: a stream walk, a transport, a port, a delegate
+                tile, initial values, repeats, an iteration count, an
+                asymmetric consumer type, a release strategy, resident data,
+                no synchronization or padding.
         """
         assert self._prod is not None
         core = self._prod.endpoint
@@ -607,11 +609,11 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
             return None
         others = [con.endpoint for con in self._cons if con.endpoint is not core]
         if others:
-            raise ValueError(
+            raise NotImplementedError(
                 f"ObjectFifo {self.display_name!r} is read {len(readers)} times "
                 f"by {core}, which writes it, so it lowers to a pool on that "
-                f"core's tile; no other end reaches that pool, but {others[0]} "
-                "also reads it"
+                f"core's tile, which is not yet built with another end reading "
+                f"it, as {others[0]} does"
             )
         handles = [self._prod, *self._cons]
         asked = [

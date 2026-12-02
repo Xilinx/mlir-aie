@@ -149,8 +149,8 @@ def joined_workers():
 
 
 # CHECK-LABEL: refusals
-# CHECK: ObjectFifo 'y' is read 2 times by Worker('writer'), which writes it, so it lowers to a pool on that core's tile; no other end reaches that pool, but Worker('elsewhere') also reads it
-# CHECK: ObjectFifo 'y' is read 2 times by Worker('writer'), which writes it, so it lowers to a pool on that core's tile, which takes no transport
+# CHECK: NotImplementedError: ObjectFifo 'y' is read 2 times by Worker('writer'), which writes it, so it lowers to a pool on that core's tile, which is not yet built with another end reading it, as Worker('elsewhere') does
+# CHECK: ValueError: ObjectFifo 'y' is read 2 times by Worker('writer'), which writes it, so it lowers to a pool on that core's tile, which takes no transport
 def refusals():
     print("refusals")
     for case in ("another reader", "transport"):
@@ -179,8 +179,8 @@ def refusals():
         try:
             build(workers, x_in, relu_out, tanh_out)
             raise AssertionError(f"{case} lowered")
-        except ValueError as e:
-            print(e)
+        except (ValueError, NotImplementedError) as e:
+            print(f"{type(e).__name__}: {e}")
 
 
 one_worker()
