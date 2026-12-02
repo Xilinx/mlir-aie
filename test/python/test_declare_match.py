@@ -36,6 +36,15 @@ def test_a_match_picks_the_select_branch_by_the_enum_value():
     assert Scores.x.of(Scores(M=8, mode=Mode.ONLINE)).shape == (8, 4)
 
 
+def test_infer_expands_a_select_by_its_match_and_reprs_it():
+    online = Scores.declaration.infer({"x": (8, 4)}, mode=Mode.ONLINE)
+    assert (online["M"], online["K"]) == (8, 4)
+    assert Scores.declaration.infer({"x": (8,)})["M"] == 8
+    assert "In(Select(Match(mode, <Mode.ONLINE: 'online'>), (M, K), (M)))" == repr(
+        Scores.x
+    )
+
+
 def test_a_match_decides_whether_its_operand_exists():
     online = Scores(M=8, mode=Mode.ONLINE)
     assert Scores.state.of(online).shape == (8,)

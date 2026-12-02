@@ -466,12 +466,12 @@ class Declaration:
                 if not isinstance(d, Select):
                     expanded.append(d)
                     continue
-                value = bound.get(d.flag.name, d.flag.default)
+                value = bound.get(d.flag.reads.name, d.flag.reads.default)
                 if value is MISSING or isinstance(value, FunctionType):
                     raise ValueError(
-                        f"{self.name}: {d.flag.name} selects {m.name}'s shape and has no default; pass it explicitly"
+                        f"{self.name}: {d.flag.reads.name} selects {m.name}'s shape and has no default; pass it explicitly"
                     )
-                branch = d.when_true if value else d.when_false
+                branch = d.when_true if d.flag.holds(value) else d.when_false
                 assert branch is not None
                 dims[:0] = branch
             dims = expanded

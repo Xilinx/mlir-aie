@@ -439,7 +439,7 @@ def _text(d) -> str:
             "None" if b is None else f"({', '.join(map(_text, b))})"
             for b in (d.when_true, d.when_false)
         )
-        return f"Select({d.flag.name}, {true}, {false})"
+        return f"Select({_text(d.flag)}, {true}, {false})"
     return d.name if isinstance(d, OperatorParam) else repr(d)
 
 
