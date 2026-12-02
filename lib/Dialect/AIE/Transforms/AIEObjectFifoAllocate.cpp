@@ -2987,6 +2987,37 @@ struct AIEObjectFifoAllocatePass
                 << SymbolRefAttr::get(
                        device.getSymNameAttr(),
                        {FlatSymbolRefAttr::get(device.getContext(), *fifo)});
+        if (!walkSearchStopped && !bufferFailure.getBuffers()) {
+          const AIETargetModel &target = device.getTargetModel();
+          bool local = localPools.contains(bufferFailure);
+          Value home =
+              local ? localPools.lookup(bufferFailure) : bufferFailure.getTile();
+          bool memTile = memTileIndex(home).has_value();
+          int64_t each =
+              memTile ? target.getMemTileSize() : target.getLocalMemorySize();
+          int64_t memories =
+              llvm::all_of(poolUsers[bufferFailure],
+                           [&](Value user) { return canAccess(user, home); })
+                  ? 1
+                  : 0;
+          auto homeOp = dyn_cast<TileOp>(home.getDefiningOp());
+          if (memTile && homeOp && !local)
+            for (TileID at : memTileSpillNeighbours(
+                     target, {homeOp.getCol(), homeOp.getRow()}))
+              if (llvm::all_of(poolUsers[bufferFailure], [&](Value user) {
+                    return canAccess(user, ArrayRef<TileID>{at});
+                  }))
+                ++memories;
+          int64_t bytes = bufferBytes(bufferFailure);
+          int count = bufferCount(bufferFailure);
+          error.attachNote()
+              << kPoolBytesNote << bytes * count << " bytes (" << count
+              << (count == 1 ? " buffer of " : " buffers of ") << bytes
+              << "), and the memory its users reach holds " << memories * each
+              << " (" << memories
+              << (memories == 1 ? " memory of " : " memories of ") << each
+              << ")";
+        }
         SmallVector<Attribute> walked;
         for (Operation *op : turnWalked) {
           auto pool = cast<ObjectFifoPoolOp>(op);

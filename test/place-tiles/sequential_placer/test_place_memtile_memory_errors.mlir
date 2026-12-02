@@ -18,6 +18,7 @@ module @exhausted {
     %a = aie.logical_tile<MemTile>(?, ?)
     %b = aie.logical_tile<MemTile>(?, ?)
     aie.objectfifo @a(%shim, {%a}, 2 : i32) : !aie.objectfifo<memref<150000xi8>>
+    // expected-note @+2 {{the pool takes 300000 bytes (2 buffers of 150000), and the memory its users reach holds 524288}}
     // expected-error @+1 {{could not place buffers in accessible memory with available capacity}}
     aie.objectfifo @b(%shim, {%b}, 2 : i32) : !aie.objectfifo<memref<150000xi8>>
   }

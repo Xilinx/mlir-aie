@@ -41,6 +41,10 @@ inline constexpr llvm::StringLiteral kObjectFifoObjectSlotAttrName =
 /// nested in its device.
 inline constexpr llvm::StringLiteral kNoBufferRoom =
     "could not place buffers in accessible memory with available capacity";
+/// The note on it giving the pool's bytes, then the bytes of all the memory
+/// its buffers may take: its tile's, or its mem tile's and the neighbours'
+/// every user reaches.
+inline constexpr llvm::StringLiteral kPoolBytesNote = "the pool takes ";
 /// The note on it naming, as its symbol arguments, the mem tile pools channel
 /// turns walked whole: one buffer each, where the SA placer counts objects.
 inline constexpr llvm::StringLiteral kTurnWalkedNote =
