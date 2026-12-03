@@ -1853,6 +1853,60 @@ ParseResult FMAConvOp::parse(OpAsmParser &parser, OperationState &result) {
   return parseMulFMAConvOp(parser, result, true);
 }
 
+//===----------------------------------------------------------------------===//
+// TanhOp and Exp2Op
+//===----------------------------------------------------------------------===//
+
+// `$source : type` when source and result types match, else
+// `$source : sourceType -> resultType`.
+static ParseResult parseAccFloatUnaryOp(OpAsmParser &parser,
+                                        OperationState &result) {
+  OpAsmParser::UnresolvedOperand source;
+  Type sourceType, resultType;
+  if (parser.parseOperand(source) ||
+      parser.parseOptionalAttrDict(result.attributes) || parser.parseColon() ||
+      parser.parseType(sourceType))
+    return failure();
+  resultType = sourceType;
+  if (succeeded(parser.parseOptionalArrow()) && parser.parseType(resultType))
+    return failure();
+  result.addTypes(resultType);
+  return parser.resolveOperand(source, sourceType, result.operands);
+}
+
+static void printAccFloatUnaryOp(OpAsmPrinter &p, Operation *op) {
+  p << ' ' << op->getOperand(0);
+  p.printOptionalAttrDict(op->getAttrs());
+  p << " : " << op->getOperand(0).getType();
+  if (op->getResult(0).getType() != op->getOperand(0).getType())
+    p << " -> " << op->getResult(0).getType();
+}
+
+static LogicalResult verifyAccFloatUnaryOp(Operation *op) {
+  auto srcTy = cast<VectorType>(op->getOperand(0).getType());
+  auto resTy = cast<VectorType>(op->getResult(0).getType());
+  if (srcTy.getShape() != resTy.getShape() ||
+      srcTy.getScalableDims() != resTy.getScalableDims())
+    return op->emitOpError("result shape must match the source's");
+  Type srcElem = srcTy.getElementType(), resElem = resTy.getElementType();
+  if (srcElem != resElem && !(srcElem.isF32() && resElem.isBF16()))
+    return op->emitOpError("result element type must be the source's, or "
+                           "bf16 from f32");
+  return success();
+}
+
+ParseResult TanhOp::parse(OpAsmParser &parser, OperationState &result) {
+  return parseAccFloatUnaryOp(parser, result);
+}
+void TanhOp::print(OpAsmPrinter &p) { printAccFloatUnaryOp(p, *this); }
+LogicalResult TanhOp::verify() { return verifyAccFloatUnaryOp(*this); }
+
+ParseResult Exp2Op::parse(OpAsmParser &parser, OperationState &result) {
+  return parseAccFloatUnaryOp(parser, result);
+}
+void Exp2Op::print(OpAsmPrinter &p) { printAccFloatUnaryOp(p, *this); }
+LogicalResult Exp2Op::verify() { return verifyAccFloatUnaryOp(*this); }
+
 #define GET_ATTRDEF_CLASSES
 #include "aie/Dialect/AIEVec/IR/AIEVecAttributes.cpp.inc"
 
