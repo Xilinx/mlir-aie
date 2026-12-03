@@ -344,6 +344,9 @@ class ObjectFifoPool(Declared, PerDeviceConfigurationResolvable):
         role: ObjectFifoRole,
         name: str,
         segments: Sequence[PoolSegment] | None = None,
+        *,
+        channel: int | None = None,
+        out_of_order: bool = False,
     ) -> "ObjectFifoPoolDma":
         """Return a DMA channel of the pool's tile that fills or drains it.
 
@@ -352,11 +355,15 @@ class ObjectFifoPool(Declared, PerDeviceConfigurationResolvable):
             name: The endpoint's symbol, which a route names.
             segments: The segments it moves. Defaults to every one of the
                 pool's.
+            channel: The DMA channel, pinned. Allocation picks one when this
+                is None.
+            out_of_order: Packet headers select the receiving descriptors
+                (filling), or name them (draining).
 
         Returns:
             The endpoint, emitted when it is resolved.
         """
-        return ObjectFifoPoolDma(self, role, name, segments)
+        return ObjectFifoPoolDma(self, role, name, segments, channel, out_of_order)
 
     def resolve(
         self,
@@ -414,10 +421,14 @@ class ObjectFifoPoolDma:
         role: ObjectFifoRole,
         name: str,
         segments: Sequence[PoolSegment] | None,
+        channel: int | None,
+        out_of_order: bool,
     ):
         self._pool = pool
         self._role = role
         self._segments = segments
+        self._channel = channel
+        self._out_of_order = out_of_order
         self.name = name
         self._op = None
 
@@ -441,6 +452,8 @@ class ObjectFifoPoolDma:
             self._role,
             self._pool.name or "pool",
             segments=self._pool._segment_names(self._segments),
+            channel_index=self._channel,
+            out_of_order=self._out_of_order or None,
             loc=loc,
             ip=ip,
         )

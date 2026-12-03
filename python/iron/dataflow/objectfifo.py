@@ -584,18 +584,83 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 con.from_stream, sizes, emits, f"{self.display_name} from_stream"
             )
 
+    def _forward_refusal(self, link: "ObjectFifoLink") -> str | None:
+        """Return why a pool of this fifo cannot reach ``link``, or None where it can.
+
+        It can where ``link`` forwards this fifo's objects whole into one fifo
+        that one Worker reads, over the DMAs, its ends pinned to DMA channels
+        and taking packets in any order as that fifo asks.
+
+        Args:
+            link: The link a consumer handle of this fifo is bound to.
+
+        Returns:
+            What about the link or its output this lowering does not build,
+            or None.
+        """
+        if (
+            link._mode != ObjectFifoLinkMode.Space
+            or len(link._srcs) != 1
+            or len(link._dsts) != 1
+        ):
+            return "it is not a forward"
+        out = link._dsts[0].object_fifo
+        if len(out._cons) != 1:
+            return f"{out.display_name!r} has {len(out._cons)} consumers"
+        reader = out._cons[0].endpoint
+        if (
+            reader is None
+            or isinstance(reader, ObjectFifoLink)
+            or reader.tile is None
+            or reader.tile.tile_type != AIETileType.CoreTile
+        ):
+            return f"{out.display_name!r} is not read by a Worker"
+        asked = [
+            what
+            for what, given in (
+                ("to_stream", out._to_stream is not None),
+                ("from_stream", out._cons[0].from_stream is not None),
+                ("shared_mem", out._transport == Transport.shared_mem()),
+                ("plio", out._plio),
+                (
+                    "a stream port",
+                    any(
+                        h.port is not None and h.port.bundle != "DMA"
+                        for h in (out._prod, out._cons[0])
+                    ),
+                ),
+                ("delegate_tile", out._delegate_tile is not None),
+                ("init_values", out._init_values is not None),
+                ("repeat_count", out._repeat_count is not None),
+                ("iter_count", out._iter_count is not None),
+                ("consumer_obj_type", out._consumer_obj_type is not None),
+                (
+                    "release_strategy",
+                    out._release_strategy not in (None, "cycle_buffers"),
+                ),
+                ("resident", out._resident is not None),
+                ("disable_synchronization", out._disable_synchronization),
+                ("pad_value", out._pad_value != 0),
+                ("another object type", out._obj_type != self._obj_type),
+            )
+            if given
+        ]
+        if asked:
+            return f"{out.display_name!r} asks for {', '.join(asked)}"
+        return None
+
     def _reading_core(self) -> ObjectFifoEndpoint | None:
         """Return the Worker holding the producer and two or more consumer handles, if one does.
 
         One fifo end cannot serve several readers on one core, so such a fifo
         lowers to an ObjectFifoPool on that Worker's tile instead, with a
         whole-object segment per consumer handle there, and one a DMA drains
-        to the Workers reading it elsewhere and to the runtime.
+        to the Workers reading it elsewhere, to the runtime, and to the links
+        forwarding it to one Worker each (``_forward_refusal``).
 
         Raises:
-            NotImplementedError: If such a fifo also has an end other than a
-                Worker's or the runtime's, which a pool could serve but this
-                lowering does not build yet.
+            NotImplementedError: If such a fifo also has another end, which a
+                pool could serve but this lowering does not build yet.
             ValueError: If such a fifo asks for anything a pool on one core
                 does not do: a stream walk, a transport, a port, a delegate
                 tile, initial values, repeats, an iteration count, an
@@ -613,29 +678,29 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
             or core.tile.tile_type != AIETileType.CoreTile
         ):
             return None
-        unbuilt = [
-            con.endpoint
-            for con in self._cons
-            if con.endpoint is not core
-            and (
-                con.endpoint is None
-                or isinstance(con.endpoint, ObjectFifoLink)
-                or con.endpoint.tile is None
-                or con.endpoint.tile.tile_type
-                not in (
-                    AIETileType.CoreTile,
-                    AIETileType.ShimNOCTile,
-                    AIETileType.ShimPLTile,
+        for con in self._cons:
+            end = con.endpoint
+            if end is core:
+                continue
+            if isinstance(end, ObjectFifoLink):
+                reason = self._forward_refusal(end)
+            elif end is None or end.tile is None:
+                reason = "it is not bound to a tile"
+            elif end.tile.tile_type not in (
+                AIETileType.CoreTile,
+                AIETileType.ShimNOCTile,
+                AIETileType.ShimPLTile,
+            ):
+                reason = f"it is on a {end.tile.tile_type}"
+            else:
+                reason = None
+            if reason is not None:
+                raise NotImplementedError(
+                    f"ObjectFifo {self.display_name!r} is read {len(readers)} times "
+                    f"by {core}, which writes it, so it lowers to a pool on that "
+                    f"core's tile, which is not yet built with another end reading "
+                    f"it, as {end} does: {reason}"
                 )
-            )
-        ]
-        if unbuilt:
-            raise NotImplementedError(
-                f"ObjectFifo {self.display_name!r} is read {len(readers)} times "
-                f"by {core}, which writes it, so it lowers to a pool on that "
-                f"core's tile, which is not yet built with another end reading "
-                f"it, as {unbuilt[0]} does"
-            )
         handles = [self._prod, *self._cons]
         asked = [
             what
@@ -678,6 +743,17 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         loc: ir.Location | None = None,
         ip: ir.InsertionPoint | None = None,
     ) -> None:
+        # The output of a forward a pooled fifo reaches is built with that
+        # fifo's pool, whichever of the two resolves first.
+        link = self._prod.endpoint if self._prod is not None else None
+        if (
+            not self._resolving
+            and isinstance(link, ObjectFifoLink)
+            and len(link._srcs) == 1
+            and link._srcs[0].object_fifo._reading_core() is not None
+        ):
+            link._srcs[0].object_fifo.resolve(loc=loc, ip=ip)
+            return
         if not self._resolving:
             self._resolving = True
             assert self.name is not None
@@ -727,6 +803,74 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 receivers = []
                 for index, con in apart:
                     receiver_name = f"{self.name}__cons{index}__dma"
+                    if isinstance(con.endpoint, ObjectFifoLink):
+                        link = con.endpoint
+                        out = link._dsts[0].object_fifo
+                        reader = out._cons[0]
+                        # The link's pool on its tile takes this fifo's objects
+                        # and sends them on as the output's.
+                        hop = ObjectFifoPool(
+                            self._obj_type,
+                            tile=link.tile,
+                            depth=max(con.depth, link._dsts[0].depth),
+                            name=f"{self.name}__cons{index}__pool",
+                        )
+                        receiver = hop.dma(ObjectFifoRole.Fill, receiver_name)
+                        receiver.resolve(loc=fifo_loc, ip=ip)
+                        receivers.append(receiver.name)
+                        out_of_order = (
+                            out._transport is not None and out._transport.out_of_order
+                        )
+                        out_loc = ir.Location.name(
+                            iron_name(out.name), childLoc=loc or out._site.location()
+                        )
+                        sent = hop.dma(
+                            ObjectFifoRole.Drain,
+                            f"{out.name}__prod__dma",
+                            channel=(
+                                out._prod.port.channel
+                                if out._prod.port is not None
+                                else None
+                            ),
+                            out_of_order=out_of_order,
+                        )
+                        sent.resolve(loc=out_loc, ip=ip)
+                        far = ObjectFifoPool(
+                            out._obj_type,
+                            tile=reader.endpoint.tile,
+                            depth=reader.depth,
+                            name=f"{out.name}__cons__pool",
+                        )
+                        taken = far.dma(
+                            ObjectFifoRole.Fill,
+                            f"{out.name}__cons__dma",
+                            channel=(
+                                reader.port.channel if reader.port is not None else None
+                            ),
+                            out_of_order=out_of_order,
+                        )
+                        taken.resolve(loc=out_loc, ip=ip)
+                        reader._pool_handle = far.cons(name=f"{out.name}__cons")
+                        reader._pool_handle.endpoint = reader.endpoint
+                        reader._pool_handle.resolve(loc=out_loc, ip=ip)
+                        packet = (
+                            out._transport.packet
+                            if out._transport is not None
+                            else None
+                        )
+                        route(
+                            [sent.name],
+                            [taken.name],
+                            packet=(
+                                ir.Attribute.parse(str(packet))
+                                if packet is not None
+                                else None
+                            ),
+                            loc=out_loc,
+                            ip=ip,
+                        )
+                        out._resolving = True
+                        continue
                     if con.endpoint.tile.tile_type != AIETileType.CoreTile:
                         # The runtime drains a shim end by its name, which the
                         # split would give the fifo's runtime tasks.

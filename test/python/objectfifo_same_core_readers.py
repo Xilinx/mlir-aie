@@ -270,7 +270,7 @@ def the_runtime():
 # pool on one core cannot carry, is refused, and a documented default given
 # explicitly is no request.
 # CHECK-LABEL: refusals
-# CHECK-NEXT: a link reading it: NotImplementedError: ObjectFifo 'y' is read 2 times by Worker('writer'), which writes it, so it lowers to a pool on that core's tile, which is not yet built with another end reading it, as {{.*}}ObjectFifoLink{{.*}} does
+# CHECK-NEXT: a link to two readers: NotImplementedError: ObjectFifo 'y' is read 2 times by Worker('writer'), which writes it, so it lowers to a pool on that core's tile, which is not yet built with another end reading it, as {{.*}}ObjectFifoLink{{.*}} does: 'y_far' has 2 consumers
 # CHECK-NEXT: to_stream: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no to_stream
 # CHECK-NEXT: from_stream: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no from_stream
 # CHECK-NEXT: transport: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no transport
@@ -291,7 +291,7 @@ def refusals():
     print("refusals")
     walk = TensorAccessPattern((N,), 0, [N], [1])
     cases = [
-        ("a link reading it", {}, {}, {}),
+        ("a link to two readers", {}, {}, {}),
         ("to_stream", {"to_stream": walk}, {}, {}),
         ("from_stream", {}, {}, {"from_stream": walk}),
         ("transport", {"transport": Transport.shared_mem()}, {}, {}),
@@ -338,11 +338,12 @@ def refusals():
         ]
         if label == "delegate_tile the writer's":
             y.delegate_tile = workers[0].tile
-        if label == "a link reading it":
+        if label == "a link to two readers":
             forwarded = y.cons().forward(name="y_far")
-            workers.append(
-                Worker(lambda h: None, fn_args=[forwarded.cons()], name="elsewhere")
-            )
+            workers += [
+                Worker(drain, fn_args=[forwarded.cons()], name=f"elsewhere{i}")
+                for i in range(2)
+            ]
         try:
             module = build(workers, x_in, relu_out, tanh_out)
         except (ValueError, NotImplementedError) as e:
