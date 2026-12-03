@@ -18,6 +18,7 @@
 #include "mlir/Analysis/AliasAnalysis/LocalAliasAnalysis.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -50,11 +51,48 @@ static AIE::BufferOp rootBuffer(Value v) {
   while (Operation *d = v.getDefiningOp()) {
     if (auto b = dyn_cast<AIE::BufferOp>(d))
       return b;
-    if (!isa<memref::CollapseShapeOp, memref::ExpandShapeOp, memref::CastOp>(d))
+    if (!isa<memref::CollapseShapeOp, memref::ExpandShapeOp, memref::CastOp,
+             memref::SubViewOp>(d))
       return {};
     v = d->getOperand(0);
   }
   return {};
+}
+
+/// Returns the memory `v` is, or that `v` reshapes as a whole: an aie.buffer,
+/// or a function's own memref.alloca; null otherwise.
+static Value rootMemory(Value v) {
+  while (Operation *d = v.getDefiningOp()) {
+    if (isa<AIE::BufferOp, memref::AllocaOp>(d))
+      return d->getResult(0);
+    if (!isa<memref::CollapseShapeOp, memref::ExpandShapeOp, memref::CastOp,
+             memref::SubViewOp>(d))
+      return {};
+    v = d->getOperand(0);
+  }
+  return {};
+}
+
+/// Returns the element offset of `t` from its buffer's start if it lays out
+/// its elements contiguously in row-major order: an identity layout, or a
+/// strided one with a static offset, such as a view of part of a buffer.
+static std::optional<int64_t> contiguousOffset(MemRefType t) {
+  if (!t.hasStaticShape())
+    return std::nullopt;
+  if (t.getLayout().isIdentity())
+    return 0;
+  SmallVector<int64_t> strides;
+  int64_t offset;
+  if (failed(t.getStridesAndOffset(strides, offset)) ||
+      ShapedType::isDynamic(offset))
+    return std::nullopt;
+  int64_t stride = 1;
+  for (int64_t i = t.getRank() - 1; i >= 0; --i) {
+    if (t.getDimSize(i) != 1 && strides[i] != stride)
+      return std::nullopt;
+    stride *= t.getDimSize(i);
+  }
+  return offset;
 }
 
 static int64_t mulCapped(int64_t a, int64_t b) {
@@ -146,11 +184,45 @@ static int64_t tripsOrTwo(scf::ForOp loop) {
 /// A read of a whole tile from an aie.buffer.
 struct TileRead {
   vector::TransferReadOp read;
-  AIE::BufferOp buf;
+  Value mem;
 };
 
-/// Returns the read that `conv` converts if it reads a contiguous,
-/// tile-aligned 8x8 tile of an identity-layout aie.buffer.
+/// Returns true if `op` reads or writes one whole tile: 64 contiguous values
+/// of its static contiguous memref, at a multiple of 64 values from the start
+/// of the buffer.
+static bool isTileTransfer(VectorTransferOpInterface op) {
+  if (op.getMask() || !op.getPermutationMap().isMinorIdentity())
+    return false;
+  if (llvm::any_of(op.getInBoundsValues(), [](bool b) { return !b; }))
+    return false;
+  auto memTy = dyn_cast<MemRefType>(op.getBase().getType());
+  VectorType vecTy = op.getVectorType();
+  std::optional<int64_t> base = memTy ? contiguousOffset(memTy) : std::nullopt;
+  if (!base || vecTy.getNumElements() != kTile)
+    return false;
+  // Contiguous: the vector dims inside its outermost dim larger than 1 cover
+  // the corresponding memref dims entirely.
+  int64_t vr = vecTy.getRank(), mr = memTy.getRank();
+  if (vr > mr)
+    return false;
+  int64_t outer = 0;
+  while (outer + 1 < vr && vecTy.getDimSize(outer) == 1)
+    ++outer;
+  for (int64_t i = outer + 1; i < vr; ++i)
+    if (vecTy.getDimSize(i) != memTy.getDimSize(mr - vr + i))
+      return false;
+  // Tile-aligned: the element offset is a multiple of the tile size.
+  ArrayRef<int64_t> shape = memTy.getShape();
+  int64_t stride = 1, div = *base ? std::abs(*base) : kMaxDiv;
+  for (int64_t i = mr - 1; i >= 0; --i) {
+    div = std::gcd(div, mulCapped(knownDivisor(op.getIndices()[i]), stride));
+    stride *= shape[i];
+  }
+  return div % kTile == 0;
+}
+
+/// Returns the read that `conv` converts if it reads a whole tile of an
+/// identity-layout bf16 or f32 aie.buffer.
 static std::optional<TileRead> getTileRead(ToBFP16Op conv) {
   VectorType srcTy = conv.getSource().getType();
   if (srcTy.getNumElements() != kTile)
@@ -159,53 +231,31 @@ static std::optional<TileRead> getTileRead(ToBFP16Op conv) {
   while (auto sc = src.getDefiningOp<vector::ShapeCastOp>())
     src = sc.getSource();
   auto read = src.getDefiningOp<vector::TransferReadOp>();
-  if (!read || read.getMask() || !read.getPermutationMap().isMinorIdentity())
+  if (!read || !isTileTransfer(read))
     return std::nullopt;
-  if (llvm::any_of(read.getInBoundsValues(), [](bool b) { return !b; }))
+  Value mem = rootMemory(read.getBase());
+  if (!mem)
     return std::nullopt;
-  auto memTy = dyn_cast<MemRefType>(read.getBase().getType());
-  VectorType vecTy = read.getVectorType();
-  if (!memTy || !memTy.hasStaticShape() || !memTy.getLayout().isIdentity() ||
-      vecTy.getNumElements() != kTile)
-    return std::nullopt;
-  // Contiguous: all vector dims but the outermost cover the corresponding
-  // memref dims entirely.
-  int64_t vr = vecTy.getRank(), mr = memTy.getRank();
-  if (vr > mr)
-    return std::nullopt;
-  for (int64_t i = 1; i < vr; ++i)
-    if (vecTy.getDimSize(i) != memTy.getDimSize(mr - vr + i))
-      return std::nullopt;
-  AIE::BufferOp buf = rootBuffer(read.getBase());
-  if (!buf)
-    return std::nullopt;
-  auto bufTy = cast<MemRefType>(buf.getType());
-  if (!bufTy.getLayout().isIdentity() || !bufTy.getElementType().isBF16() ||
+  auto bufTy = cast<MemRefType>(mem.getType());
+  if (!bufTy.getLayout().isIdentity() ||
+      !isa<BFloat16Type, Float32Type>(bufTy.getElementType()) ||
       bufTy.getNumElements() % kTile)
     return std::nullopt;
-  // Tile-aligned: the element offset is a multiple of the tile size.
-  ArrayRef<int64_t> shape = memTy.getShape();
-  int64_t stride = 1, div = kMaxDiv;
-  for (int64_t i = mr - 1; i >= 0; --i) {
-    div = std::gcd(div, mulCapped(knownDivisor(read.getIndices()[i]), stride));
-    stride *= shape[i];
-  }
-  if (div % kTile)
-    return std::nullopt;
-  return TileRead{read, buf};
+  return TileRead{read, mem};
 }
 
-/// Builds the element offset of `read` in its identity-layout memref.
+/// Builds the element offset of `op` from the start of its buffer, through a
+/// contiguous memref.
 static Value linearOffset(OpBuilder &b, Location loc,
-                          vector::TransferReadOp read) {
-  auto memTy = cast<MemRefType>(read.getBase().getType());
-  Value off = arith::ConstantIndexOp::create(b, loc, 0);
+                          VectorTransferOpInterface op) {
+  auto memTy = cast<MemRefType>(op.getBase().getType());
+  Value off = arith::ConstantIndexOp::create(b, loc, *contiguousOffset(memTy));
   int64_t stride = 1;
   for (int64_t i = memTy.getRank() - 1; i >= 0; --i) {
     Value s = arith::ConstantIndexOp::create(b, loc, stride);
     off = arith::AddIOp::create(
         b, loc, off,
-        arith::MulIOp::create(b, loc, read.getIndices()[i], s).getResult());
+        arith::MulIOp::create(b, loc, op.getIndices()[i], s).getResult());
     stride *= memTy.getDimSize(i);
   }
   return off;
@@ -279,9 +329,36 @@ static BufferLocks bufferLocks(AIE::BufferOp buf, Operation *core) {
   return bl;
 }
 
+/// The aie.buffer each call of the private function that `arg` is an
+/// argument of passes for it (through a cast of its memory space), in call
+/// order; empty if some call passes anything else.
+static SmallVector<AIE::BufferOp> passedBuffers(BlockArgument arg) {
+  auto fn = dyn_cast<func::FuncOp>(arg.getOwner()->getParentOp());
+  if (!fn || !fn.isPrivate() || arg.getOwner() != &fn.front())
+    return {};
+  auto uses = SymbolTable::getSymbolUses(fn, fn->getParentOp());
+  if (!uses || uses->empty())
+    return {};
+  SmallVector<AIE::BufferOp> out;
+  for (const SymbolTable::SymbolUse &u : *uses) {
+    auto call = dyn_cast<func::CallOp>(u.getUser());
+    if (!call)
+      return {};
+    Value passed = call.getOperand(arg.getArgNumber());
+    if (auto cast = passed.getDefiningOp<memref::MemorySpaceCastOp>())
+      passed = cast.getSource();
+    auto buf = passed.getDefiningOp<AIE::BufferOp>();
+    if (!buf)
+      return {};
+    out.push_back(buf);
+  }
+  return out;
+}
+
 /// MLIR's local alias analysis, which also knows that aie.buffer ops (which
-/// declare no allocation effect) are distinct memory: from each other and
-/// from allocations.
+/// declare no allocation effect) are distinct memory, from each other and
+/// from allocations; and that two arguments of a private function do not
+/// alias when every call passes them different buffers.
 class BufferAliasAnalysis : public LocalAliasAnalysis {
 protected:
   AliasResult aliasImpl(Value lhs, Value rhs) override {
@@ -293,6 +370,23 @@ protected:
         v = view.getViewSource();
       return v;
     };
+    // Two arguments of a function the core calls that every call passes
+    // different buffers for; or such an argument and the function's own
+    // memory.
+    auto la = dyn_cast<BlockArgument>(root(lhs));
+    auto ra = dyn_cast<BlockArgument>(root(rhs));
+    if (la && ra && la != ra && la.getOwner() == ra.getOwner()) {
+      SmallVector<AIE::BufferOp> lb = passedBuffers(la), rb = passedBuffers(ra);
+      if (!lb.empty() && lb.size() == rb.size() &&
+          llvm::all_of(llvm::zip(lb, rb),
+                       [](auto p) { return std::get<0>(p) != std::get<1>(p); }))
+        return AliasResult::NoAlias;
+    }
+    for (auto [arg, other] :
+         {std::pair(la, root(rhs)), std::pair(ra, root(lhs))})
+      if (arg && !passedBuffers(arg).empty() &&
+          isa_and_nonnull<memref::AllocaOp>(other.getDefiningOp()))
+        return AliasResult::NoAlias;
     Operation *a = root(lhs).getDefiningOp(), *b = root(rhs).getDefiningOp();
     auto isBuffer = [](Operation *op) {
       return isa_and_nonnull<AIE::BufferOp>(op);
@@ -642,6 +736,33 @@ static int64_t loadStreams(scf::ForOp loop) {
   return n;
 }
 
+/// Creates a buffer of `blocks` bfp16 blocks next to `buf`, on its tile and
+/// in its memory space, named after it.
+static AIE::BufferOp createBlockBuffer(RewriterBase &rewriter,
+                                       AIE::BufferOp buf, int64_t blocks) {
+  OpBuilder::InsertionGuard g(rewriter);
+  rewriter.setInsertionPointAfter(buf);
+  std::string base =
+      (buf.getSymName() ? buf.getSymName()->str() : std::string("buf")) +
+      "_bfp16";
+  DenseSet<StringRef> taken;
+  if (auto dev = buf->getParentOfType<AIE::DeviceOp>())
+    dev.walk([&](Operation *op) {
+      if (auto sym =
+              op->getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName()))
+        taken.insert(sym.getValue());
+    });
+  std::string name = base;
+  for (int i = 0; taken.contains(name); ++i)
+    name = base + "_" + std::to_string(i);
+  Attribute space = cast<MemRefType>(buf.getType()).getMemorySpace();
+  return AIE::BufferOp::create(rewriter, buf.getLoc(),
+                               MemRefType::get({blocks * (kTile + kExpBytes)},
+                                               rewriter.getI8Type(), nullptr,
+                                               space),
+                               buf.getTile(), rewriter.getStringAttr(name));
+}
+
 struct HoistBFP16ConversionPattern : public OpRewritePattern<ToBFP16Op> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -650,7 +771,9 @@ struct HoistBFP16ConversionPattern : public OpRewritePattern<ToBFP16Op> {
     std::optional<TileRead> tr = getTileRead(conv);
     if (!tr)
       return rewriter.notifyMatchFailure(conv, "not a tile read of a buffer");
-    AIE::BufferOp buf = tr->buf;
+    auto buf = tr->mem.getDefiningOp<AIE::BufferOp>();
+    if (!buf)
+      return rewriter.notifyMatchFailure(conv, "not a tile read of a buffer");
     auto core = conv->getParentOfType<AIE::CoreOp>();
     if (!core)
       return rewriter.notifyMatchFailure(conv, "not in a core");
@@ -690,7 +813,7 @@ struct HoistBFP16ConversionPattern : public OpRewritePattern<ToBFP16Op> {
       if (c.getTranspose() != conv.getTranspose() || !partnered(c))
         return;
       std::optional<TileRead> t = getTileRead(c);
-      if (!t || t->buf != buf || !loop->isAncestor(t->read))
+      if (!t || t->mem != tr->mem || !loop->isAncestor(t->read))
         return;
       group.push_back({c, t->read});
       runs = std::min(kMaxDiv, runs + runsPerExecution(c, loop));
@@ -708,34 +831,12 @@ struct HoistBFP16ConversionPattern : public OpRewritePattern<ToBFP16Op> {
     // The copy holds one bfp16 block per tile, in the order the loops read
     // them.
     Location loc = conv.getLoc();
-    Attribute space = bufTy.getMemorySpace();
     Type i8 = rewriter.getI8Type(), i32 = rewriter.getI32Type();
     Type addrTy = fifoAddrType(rewriter.getContext());
     auto stateTy = VectorType::get({32}, i32);
     auto mantTy = VectorType::get({kTile}, i8);
     auto expTy = VectorType::get({kExpBytes}, i8);
-    AIE::BufferOp copy;
-    {
-      OpBuilder::InsertionGuard g(rewriter);
-      rewriter.setInsertionPointAfter(buf);
-      std::string base =
-          (buf.getSymName() ? buf.getSymName()->str() : std::string("buf")) +
-          "_bfp16";
-      DenseSet<StringRef> taken;
-      if (auto dev = buf->getParentOfType<AIE::DeviceOp>())
-        dev.walk([&](Operation *op) {
-          if (auto sym = op->getAttrOfType<StringAttr>(
-                  SymbolTable::getSymbolAttrName()))
-            taken.insert(sym.getValue());
-        });
-      std::string name = base;
-      for (int i = 0; taken.contains(name); ++i)
-        name = base + "_" + std::to_string(i);
-      copy = AIE::BufferOp::create(
-          rewriter, buf.getLoc(),
-          MemRefType::get({tiles * (kTile + kExpBytes)}, i8, nullptr, space),
-          buf.getTile(), rewriter.getStringAttr(name));
-    }
+    AIE::BufferOp copy = createBlockBuffer(rewriter, buf, tiles);
     SmallVector<vector::TransferReadOp> reads;
     for (auto &[c, rd] : group)
       if (!llvm::is_contained(reads, rd))
@@ -778,10 +879,11 @@ struct HoistBFP16ConversionPattern : public OpRewritePattern<ToBFP16Op> {
       nest.pop_back();
     int64_t inner = nest.back().first;
     int64_t U = inner % 4 == 0 ? 4 : inner % 2 == 0 ? 2 : 1;
-    Value bfZero = arith::ConstantOp::create(
-        rewriter, loc, rewriter.getZeroAttr(rewriter.getBF16Type()));
-    auto tileTy = VectorType::get({kTile}, rewriter.getBF16Type());
     VectorType convTy = conv.getSource().getType();
+    Type elemTy = convTy.getElementType();
+    Value bfZero =
+        arith::ConstantOp::create(rewriter, loc, rewriter.getZeroAttr(elemTy));
+    auto tileTy = VectorType::get({kTile}, elemTy);
     UnitAttr transpose = conv.getTransposeAttr();
     std::function<SmallVector<Value>(OpBuilder &, Location, unsigned, Value,
                                      ValueRange)>
@@ -913,24 +1015,156 @@ static scf::ForOp loopOver(Value v, int64_t n) {
   return loop;
 }
 
-/// A loop nest that decodes the bfp16ebs8 blocks in `bytes` ([..., 8, 9]) into
-/// the bf16 tiles of `tiles` ([..., 8, 8]):
-///   tiles[i..., r, c] = bf16(sitofp(bytes[p(i...), r, c + 1]) *
-///                            bitcast<f32>((zext(bytes[p(i...), r, 0]) - 6) <<
-///                            23))
-/// for all elements of `tiles`. `bytes` may have extra unit dims, indexed
-/// with 0. Dim j of the block grid is dim perm[j] of the tile grid.
+/// A loop nest that decodes bfp16ebs8 blocks in `bytes` into the bf16 or f32
+/// tiles of `tiles` ([..., 8, 8]):
+///   tiles[i..., r, c] = sitofp(bytes[b(i...) + 9 r + c + 1]) *
+///                       bitcast<f32>((zext(bytes[b(i...) + 9 r]) - 6) << 23)
+/// for all elements of `tiles`, with byte offsets into `bytes` flattened.
+/// `block` is b, an affine function of the tile grid indices: symbol k is the
+/// index of tile dim `dims[k]` (unit dims, indexed with 0, have none).
 struct Decode {
+  // the block and tile buffers; or, for a decode in a function the core
+  // calls, null, with the blocks an argument of the function and the tiles
+  // its own memref.alloca (bytesMem, tilesMem always set)
   AIE::BufferOp bytes, tiles;
+  Value bytesMem, tilesMem;
   scf::ForOp nest;
-  SmallVector<unsigned> perm;
-  SmallVector<int64_t> blocks;
+  AffineExpr block;
+  SmallVector<unsigned> dims;
+  // values from before the nest the block's offset also depends on (a view's
+  // run-time offset), its symbols after the dims'
+  SmallVector<Value> extra;
 };
 
+/// Returns the flattened offset of `ld` into its identity-layout memref.
+static AffineExpr flatIndex(memref::LoadOp ld, SmallVectorImpl<Value> &syms) {
+  auto t = cast<MemRefType>(ld.getMemRefType());
+  // (by the view's static strides and offset from its buffer's start; see
+  // matchDecode)
+  SmallVector<int64_t> strides;
+  int64_t offset = 0;
+  if (failed(t.getStridesAndOffset(strides, offset)))
+    llvm_unreachable("matchDecode checks the layout");
+  // (a run-time offset is the view's operand)
+  AffineExpr off = ShapedType::isDynamic(offset)
+                       ? toExpr(ld.getMemref()
+                                    .getDefiningOp<memref::ReinterpretCastOp>()
+                                    .getOffsets()[0],
+                                syms)
+                       : getAffineConstantExpr(offset, ld.getContext());
+  for (int64_t i = t.getRank() - 1; i >= 0; --i)
+    off = off + toExpr(ld.getIndices()[i], syms) * strides[i];
+  return off;
+}
+
+/// The values `e` takes when each symbol i < `upper.size()` runs over
+/// [0, upper[i]), or nullopt if it is not bounded so.
+static std::optional<std::pair<int64_t, int64_t>>
+rangeOf(AffineExpr e, ArrayRef<int64_t> upper) {
+  if (auto c = dyn_cast<AffineConstantExpr>(e))
+    return std::make_pair(c.getValue(), c.getValue());
+  if (auto sym = dyn_cast<AffineSymbolExpr>(e)) {
+    if (sym.getPosition() >= upper.size() || upper[sym.getPosition()] <= 0)
+      return std::nullopt;
+    return std::make_pair(int64_t(0), upper[sym.getPosition()] - 1);
+  }
+  auto bin = dyn_cast<AffineBinaryOpExpr>(e);
+  if (!bin)
+    return std::nullopt;
+  auto l = rangeOf(bin.getLHS(), upper), r = rangeOf(bin.getRHS(), upper);
+  if (!l || !r)
+    return std::nullopt;
+  switch (e.getKind()) {
+  case AffineExprKind::Add:
+    return std::make_pair(l->first + r->first, l->second + r->second);
+  case AffineExprKind::Mul: {
+    int64_t a = l->first * r->first, b = l->first * r->second,
+            c = l->second * r->first, d = l->second * r->second;
+    return std::make_pair(std::min({a, b, c, d}), std::max({a, b, c, d}));
+  }
+  case AffineExprKind::FloorDiv:
+    if (r->first != r->second || r->first <= 0)
+      return std::nullopt;
+    return std::make_pair(llvm::divideFloorSigned(l->first, r->first),
+                          llvm::divideFloorSigned(l->second, r->first));
+  case AffineExprKind::Mod:
+    if (r->first != r->second || r->first <= 0)
+      return std::nullopt;
+    if (l->first >= 0 && l->second < r->first)
+      return l;
+    return std::make_pair(int64_t(0), r->first - 1);
+  default:
+    return std::nullopt;
+  }
+}
+
+/// `e` with each floordiv and mod by a constant whose dividend stays in
+/// [0, divisor) over the symbols' ranges (see rangeOf) replaced by 0 and
+/// the dividend: what a reshape folded into an index splits off is 0 there.
+static AffineExpr simplifyInRange(AffineExpr e, ArrayRef<int64_t> upper) {
+  auto bin = dyn_cast<AffineBinaryOpExpr>(e);
+  if (!bin)
+    return e;
+  AffineExpr l = simplifyInRange(bin.getLHS(), upper);
+  AffineExpr r = simplifyInRange(bin.getRHS(), upper);
+  switch (e.getKind()) {
+  case AffineExprKind::Add:
+    return l + r;
+  case AffineExprKind::Mul:
+    return l * r;
+  case AffineExprKind::FloorDiv:
+  case AffineExprKind::Mod: {
+    auto c = dyn_cast<AffineConstantExpr>(r);
+    auto lr = rangeOf(l, upper);
+    if (c && c.getValue() > 0 && lr && lr->first >= 0 &&
+        lr->second < c.getValue())
+      return e.getKind() == AffineExprKind::Mod
+                 ? l
+                 : getAffineConstantExpr(0, e.getContext());
+    return e.getKind() == AffineExprKind::Mod ? l % r : l.floorDiv(r);
+  }
+  case AffineExprKind::CeilDiv:
+    return l.ceilDiv(r);
+  default:
+    return e;
+  }
+}
+
+/// Whether `v` is an argument of the private function around it whose
+/// every call passes an aie.buffer.
+static bool isBufferArgument(Value v) {
+  auto arg = dyn_cast<BlockArgument>(v);
+  auto fn =
+      arg ? dyn_cast<func::FuncOp>(arg.getOwner()->getParentOp()) : nullptr;
+  if (!fn || !fn.isPrivate() || arg.getOwner() != &fn.front())
+    return false;
+  auto uses = SymbolTable::getSymbolUses(fn, fn->getParentOp());
+  if (!uses || uses->empty())
+    return false;
+  for (const SymbolTable::SymbolUse &u : *uses) {
+    auto call = dyn_cast<func::CallOp>(u.getUser());
+    if (!call)
+      return false;
+    // (through a cast of its memory space, as a core passes its buffers)
+    Value passed = call.getOperand(arg.getArgNumber());
+    if (auto cast = passed.getDefiningOp<memref::MemorySpaceCastOp>())
+      passed = cast.getSource();
+    if (!passed.getDefiningOp<AIE::BufferOp>())
+      return false;
+  }
+  return true;
+}
+
 static std::optional<Decode> matchDecode(memref::StoreOp st) {
-  auto trunc = st.getValueToStore().getDefiningOp<arith::TruncFOp>();
-  auto mul = trunc ? trunc.getIn().getDefiningOp<arith::MulFOp>() : nullptr;
-  if (!mul || !trunc.getType().isBF16())
+  // Stored as f32, or rounded to bf16 (exact: a mantissa has 8 bits).
+  Value stored = st.getValueToStore();
+  auto trunc = stored.getDefiningOp<arith::TruncFOp>();
+  if (trunc && trunc.getType().isBF16())
+    stored = trunc.getIn();
+  else if (!stored.getType().isF32())
+    return std::nullopt;
+  auto mul = stored.getDefiningOp<arith::MulFOp>();
+  if (!mul)
     return std::nullopt;
   arith::SIToFPOp man;
   arith::BitcastOp scale;
@@ -952,28 +1186,54 @@ static std::optional<Decode> matchDecode(memref::StoreOp st) {
       getConstantIntValue(sub.getRhs()) != 6 || !scale.getType().isF32() ||
       !man.getType().isF32() || expLd.getMemref() != manLd.getMemref())
     return std::nullopt;
-  auto bBuf = expLd.getMemref().getDefiningOp<AIE::BufferOp>();
-  auto xBuf = st.getMemref().getDefiningOp<AIE::BufferOp>();
-  if (!bBuf || !xBuf)
+  // The blocks are read from the buffer, or from a view of it with static
+  // strides, such as the blocks of a flat byte buffer or a K half of a
+  // tile's, at a static offset or one computed before the decode.
+  Value bytes = expLd.getMemref();
+  AIE::BufferOp bBuf;
+  if (auto rc = bytes.getDefiningOp<memref::ReinterpretCastOp>()) {
+    auto rt = cast<MemRefType>(rc.getType());
+    SmallVector<int64_t> strides;
+    int64_t offset;
+    if (!rt.getElementType().isInteger(8) ||
+        failed(rt.getStridesAndOffset(strides, offset)) ||
+        llvm::any_of(strides, ShapedType::isDynamic) ||
+        (ShapedType::isDynamic(offset) && rc.getOffsets().size() != 1))
+      return std::nullopt;
+    bytes = rc.getSource();
+  }
+  bBuf = bytes.getDefiningOp<AIE::BufferOp>();
+  Value tiles = st.getMemref();
+  auto xBuf = tiles.getDefiningOp<AIE::BufferOp>();
+  // (or a decode in a function, of an argument into its own alloca)
+  bool local = !bBuf && !xBuf && isBufferArgument(bytes) &&
+               tiles.getDefiningOp<memref::AllocaOp>();
+  if ((!bBuf || !xBuf) && !local)
     return std::nullopt;
-  auto bt = cast<MemRefType>(bBuf.getType());
-  auto xt = cast<MemRefType>(xBuf.getType());
-  int64_t n = xt.getRank(), nb = bt.getRank();
+  auto bt = cast<MemRefType>(bytes.getType());
+  auto xt = cast<MemRefType>(tiles.getType());
+  int64_t n = xt.getRank();
   if (!bt.hasStaticShape() || !xt.hasStaticShape() ||
-      !bt.getLayout().isIdentity() || !xt.getLayout().isIdentity() || nb < n ||
-      n < 3 || !bt.getElementType().isInteger(8) ||
-      !xt.getElementType().isBF16() || bt.getDimSize(nb - 2) != 8 ||
-      bt.getDimSize(nb - 1) != 9 || xt.getDimSize(n - 2) != 8 ||
-      xt.getDimSize(n - 1) != 8)
+      !bt.getLayout().isIdentity() || !xt.getLayout().isIdentity() || n < 2 ||
+      !bt.getElementType().isInteger(8) ||
+      xt.getElementType() != st.getValueToStore().getType() ||
+      xt.getDimSize(n - 2) != 8 || xt.getDimSize(n - 1) != 8)
     return std::nullopt;
   // Each store index must be the induction variable of a loop over the whole
-  // corresponding dim.
+  // corresponding dim, or 0 for a unit dim.
+  Decode d{bBuf, xBuf, bytes, tiles, nullptr, {}, {}, {}};
   SmallVector<scf::ForOp> loops;
+  SmallVector<Value> syms;
   for (int64_t i = 0; i < n; ++i) {
-    scf::ForOp l = loopOver(st.getIndices()[i], xt.getDimSize(i));
+    Value v = st.getIndices()[i];
+    if (i < n - 2 && xt.getDimSize(i) == 1 && getConstantIntValue(v) == 0)
+      continue;
+    scf::ForOp l = loopOver(v, xt.getDimSize(i));
     if (!l || llvm::is_contained(loops, l))
       return std::nullopt;
     loops.push_back(l);
+    syms.push_back(v);
+    d.dims.push_back(i);
   }
   scf::ForOp nest = loops.front();
   for (scf::ForOp l : loops)
@@ -982,39 +1242,46 @@ static std::optional<Decode> matchDecode(memref::StoreOp st) {
   // The nest is removed, so nothing may use what it returns.
   if (!nest->use_empty())
     return std::nullopt;
-  // Both loads read the same block and row: the exponent at column 0 and the
-  // mantissa at column c + 1.
-  Decode d{bBuf, xBuf, nest, {}, {}};
-  ValueRange tileIdx = st.getIndices().take_front(n - 2);
-  for (int64_t j = 0; j < nb - 2; ++j) {
-    Value v = manLd.getIndices()[j];
-    if (expLd.getIndices()[j] != v)
+  d.nest = nest;
+  // The exponent of row r of the block is at its byte 9 r, the mantissa of
+  // column c at 9 r + c + 1. The block's offset may depend on the tile grid
+  // indices only, and is a multiple of the block size.
+  size_t numSyms = syms.size();
+  // (each symbol, a store index, runs over its dim)
+  SmallVector<int64_t> upper;
+  for (unsigned i : d.dims)
+    upper.push_back(xt.getDimSize(i));
+  AffineExpr expOff = simplifyInRange(flatIndex(expLd, syms), upper);
+  AffineExpr manOff = simplifyInRange(flatIndex(manLd, syms), upper);
+  // Any other value the offsets depend on must be there before the nest:
+  // the reads that replace the decode use it.
+  DominanceInfo dom(nest->getParentOp());
+  for (Value v : llvm::drop_begin(syms, numSyms)) {
+    if (!dom.properlyDominates(v, nest))
       return std::nullopt;
-    if (bt.getDimSize(j) == 1 && getConstantIntValue(v) == 0)
-      continue;
-    auto it = llvm::find(tileIdx, v);
-    if (it == tileIdx.end() ||
-        llvm::is_contained(d.perm, unsigned(it - tileIdx.begin())))
-      return std::nullopt;
-    d.perm.push_back(it - tileIdx.begin());
-    d.blocks.push_back(bt.getDimSize(j));
+    d.extra.push_back(v);
   }
-  if (d.perm.size() != size_t(n - 2) ||
-      manLd.getIndices()[nb - 2] != st.getIndices()[n - 2] ||
-      expLd.getIndices()[nb - 2] != st.getIndices()[n - 2] ||
-      getConstantIntValue(expLd.getIndices()[nb - 1]) != 0)
+  MLIRContext *ctx = st.getContext();
+  size_t allSyms = syms.size();
+  AffineExpr r = getAffineSymbolExpr(numSyms - 2, ctx);
+  AffineExpr c = getAffineSymbolExpr(numSyms - 1, ctx);
+  AffineExpr block = simplifyAffineExpr(expOff - r * 9, 0, allSyms);
+  auto rest = dyn_cast<AffineConstantExpr>(
+      simplifyAffineExpr(manOff - expOff - c, 0, allSyms));
+  auto rem = dyn_cast<AffineConstantExpr>(
+      simplifyAffineExpr(block % (kTile + kExpBytes), 0, allSyms));
+  if (!rest || rest.getValue() != 1 || !rem || rem.getValue() != 0 ||
+      block.isFunctionOfSymbol(numSyms - 2) ||
+      block.isFunctionOfSymbol(numSyms - 1))
     return std::nullopt;
-  SmallVector<Value> syms;
-  AffineExpr off = toExpr(manLd.getIndices()[nb - 1], syms) -
-                   toExpr(st.getIndices()[n - 1], syms);
-  auto c =
-      dyn_cast<AffineConstantExpr>(simplifyAffineExpr(off, 0, syms.size()));
-  if (!c || c.getValue() != 1)
-    return std::nullopt;
-  // Nothing else in the nest may access memory.
+  d.block = block;
+  // Nothing else in the nest may access memory, and the only loops are the
+  // ones over the tile dims, so the nest writes every element once.
   WalkResult clean = nest->walk([&](Operation *op) {
-    if (op == st || op == manLd || op == expLd || isPure(op) ||
-        isa<scf::ForOp, scf::YieldOp>(op))
+    auto loop = dyn_cast<scf::ForOp>(op);
+    if (op == st || op == manLd || op == expLd ||
+        (loop ? llvm::is_contained(loops, loop)
+              : isPure(op) || isa<scf::YieldOp>(op)))
       return WalkResult::advance();
     return WalkResult::interrupt();
   });
@@ -1023,9 +1290,9 @@ static std::optional<Decode> matchDecode(memref::StoreOp st) {
   return d;
 }
 
-/// Builds the index of the block in `d.bytes` that holds tile `t`.
+/// Builds the byte offset in `d.bytes` of the block that holds tile `t`.
 static Value blockOf(OpBuilder &b, Location loc, Decode &d, Value t) {
-  auto xt = cast<MemRefType>(d.tiles.getType());
+  auto xt = cast<MemRefType>(d.tilesMem.getType());
   auto c = [&](int64_t v) -> Value {
     return arith::ConstantIndexOp::create(b, loc, v);
   };
@@ -1037,20 +1304,23 @@ static Value blockOf(OpBuilder &b, Location loc, Decode &d, Value t) {
     if (i)
       t = arith::DivUIOp::create(b, loc, t, c(xt.getDimSize(i)));
   }
-  Value blk;
-  for (size_t j = 0; j < d.blocks.size(); ++j)
-    blk = blk ? arith::AddIOp::create(
-                    b, loc, arith::MulIOp::create(b, loc, blk, c(d.blocks[j])),
-                    dig[d.perm[j]])
-                    .getResult()
-              : dig[d.perm[j]];
-  return blk;
+  // The block's offset is a function of the tile grid indices only, so the
+  // row and column symbols are 0.
+  SmallVector<Value> ops;
+  for (unsigned i : d.dims)
+    ops.push_back(i < n ? dig[i] : c(0));
+  llvm::append_range(ops, d.extra);
+  auto map = AffineMap::get(0, ops.size(), d.block);
+  return affine::AffineApplyOp::create(b, loc, map, ops);
 }
 
 /// Makes matmuls load the bfp16 blocks that a core would otherwise decode into
-/// bf16 tiles, when the tiles are only read whole by untransposed
-/// conversions. The decode loop and the tile buffer are removed, and the
-/// release of the block buffer's lock moves after the last read.
+/// bf16 tiles, when the reads that see the decode read whole tiles for
+/// untransposed conversions. The tiles may be written several times, as when
+/// a loop over ping-pong block buffers is unrolled; a decode serves the reads
+/// for which it is the last write. The decode loop and, once unused, the tile
+/// buffer are removed, and the release of the block buffer's lock moves after
+/// the last read.
 struct ReadDecodedBFP16Pattern : public OpRewritePattern<memref::StoreOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -1059,47 +1329,135 @@ struct ReadDecodedBFP16Pattern : public OpRewritePattern<memref::StoreOp> {
     std::optional<Decode> d = matchDecode(st);
     if (!d)
       return rewriter.notifyMatchFailure(st, "not a bfp16 decode");
-    auto core = st->getParentOfType<AIE::CoreOp>();
-    BufferLocks bytesLocks = bufferLocks(d->bytes, core);
-    BufferLocks tileLocks = bufferLocks(d->tiles, core);
-    if (bytesLocks.any || bytesLocks.locks.empty() || tileLocks.any ||
-        !tileLocks.locks.empty() || d->tiles.getInitialValue())
-      return rewriter.notifyMatchFailure(st, "not DMA bytes into core tiles");
+    // In a core, DMA'd blocks and tiles of its own; in a function a core
+    // calls (with the blocks' locks held), one that takes no locks.
+    BufferLocks bytesLocks;
+    if (d->bytes) {
+      auto core = st->getParentOfType<AIE::CoreOp>();
+      bytesLocks = bufferLocks(d->bytes, core);
+      BufferLocks tileLocks = bufferLocks(d->tiles, core);
+      if (bytesLocks.any || bytesLocks.locks.empty() || tileLocks.any ||
+          !tileLocks.locks.empty() || d->tiles.getInitialValue())
+        return rewriter.notifyMatchFailure(st, "not DMA bytes into core tiles");
+    } else if (st->getParentOfType<func::FuncOp>()
+                   ->walk(
+                       [](AIE::UseLockOp) { return WalkResult::interrupt(); })
+                   .wasInterrupted()) {
+      return rewriter.notifyMatchFailure(st, "a function that takes locks");
+    }
 
-    // Every other use of the tiles must be a whole-tile read, after the
-    // decode, that only untransposed conversions use.
-    SmallVector<Operation *> views;
-    SmallVector<std::pair<ToBFP16Op, vector::TransferReadOp>> convs;
-    SmallVector<Value> work = {d->tiles.getBuffer()};
-    Block *blk = d->nest->getBlock();
-    Operation *last = d->nest;
+    SmallVector<Operation *> views, uses;
+    SmallVector<Value> work = {d->tilesMem};
     while (!work.empty()) {
       Value v = work.pop_back_val();
       for (Operation *user : v.getUsers()) {
         if (user == st.getOperation())
           continue;
-        if (isa<memref::CollapseShapeOp, memref::ExpandShapeOp, memref::CastOp>(
-                user)) {
+        if (isa<memref::CollapseShapeOp, memref::ExpandShapeOp, memref::CastOp,
+                memref::SubViewOp>(user)) {
           views.push_back(user);
           work.push_back(user->getResult(0));
           continue;
         }
-        auto rd = dyn_cast<vector::TransferReadOp>(user);
-        Operation *anc = rd ? blk->findAncestorOpInBlock(*rd) : nullptr;
-        if (!anc || !d->nest->isBeforeInBlock(anc))
-          return rewriter.notifyMatchFailure(st, "another use of the tiles");
-        for (Operation *u : rd->getUsers()) {
-          while (isa<vector::ShapeCastOp>(u) && u->hasOneUse())
-            u = *u->getUsers().begin();
-          auto conv = dyn_cast<ToBFP16Op>(u);
-          std::optional<TileRead> tr = conv ? getTileRead(conv) : std::nullopt;
-          if (!conv || conv.getTranspose() || !tr || tr->read != rd)
-            return rewriter.notifyMatchFailure(st, "a tile read not converted");
-          convs.push_back({conv, rd});
-        }
-        if (last->isBeforeInBlock(anc))
-          last = anc;
+        uses.push_back(user);
       }
+    }
+    // The tiles may be written again, by other decodes (as when a loop over
+    // ping-pong block buffers is unrolled, or code that decodes into the same
+    // tiles is repeated) or by other code that uses the buffer too. A read
+    // sees the last write before it in the innermost block, of those around
+    // the read, that has one; the reads this decode serves are those it is
+    // that write for.
+    Block *blk = d->nest->getBlock();
+    SmallVector<Operation *> writers = {d->nest};
+    // (the writers that are decode nests: each writes every tile)
+    SmallPtrSet<Operation *, 4> decodes = {d->nest};
+    SmallVector<vector::TransferReadOp> reads;
+    for (Operation *user : uses) {
+      if (auto rd = dyn_cast<vector::TransferReadOp>(user)) {
+        reads.push_back(rd);
+        continue;
+      }
+      auto other = dyn_cast<memref::StoreOp>(user);
+      std::optional<Decode> od = other ? matchDecode(other) : std::nullopt;
+      if (od) {
+        if (!llvm::is_contained(writers, od->nest))
+          writers.push_back(od->nest);
+        decodes.insert(od->nest);
+        continue;
+      }
+      if (isa<vector::TransferWriteOp, memref::StoreOp>(user)) {
+        writers.push_back(user);
+        continue;
+      }
+      return rewriter.notifyMatchFailure(st, "another use of the tiles");
+    }
+    // The reads that see this decode must read whole tiles and be used only
+    // by untransposed conversions.
+    SmallVector<std::pair<ToBFP16Op, vector::TransferReadOp>> convs;
+    Operation *last = d->nest;
+    // Whether `w` runs whenever `wa`, an op around it, does: only loops that
+    // run come between.
+    auto runsWith = [](Operation *w, Operation *wa) {
+      for (Operation *p = w; p != wa; p = p->getParentOp()) {
+        auto loop = dyn_cast<scf::ForOp>(p->getParentOp());
+        std::optional<int64_t> n = loop ? staticTrips(loop) : std::nullopt;
+        if (!n || *n < 1)
+          return false;
+      }
+      return true;
+    };
+    for (vector::TransferReadOp rd : reads) {
+      // The op that holds the last write before the read: the last one with
+      // a write in the innermost block around the read that has one.
+      Operation *seen = nullptr, *at = rd;
+      for (; at; at = at->getParentOp()) {
+        for (Operation *w : writers) {
+          Operation *wa = at->getBlock()->findAncestorOpInBlock(*w);
+          if (wa && wa != at && wa->isBeforeInBlock(at) &&
+              (!seen || seen->isBeforeInBlock(wa)))
+            seen = wa;
+        }
+        if (seen || isa<AIE::CoreOp>(at))
+          break;
+      }
+      if (!seen)
+        return rewriter.notifyMatchFailure(st, "a read of what no write wrote");
+      // A loop around the read, up to that block, that writes the tiles may
+      // write them after the read and before its next iteration's.
+      for (Operation *p = rd->getParentOp(); at->isAncestor(p);
+           p = p->getParentOp())
+        if (isa<LoopLikeOpInterface>(p) &&
+            llvm::any_of(writers,
+                         [&](Operation *w) { return p->isAncestor(w); }))
+          return rewriter.notifyMatchFailure(st, "a loop writes around a read");
+      // The read is this decode's when that op is the decode's nest. It is
+      // not when the op holds another decode, which writes every tile, that
+      // runs whenever the op does, and not this one. Otherwise it may see
+      // this decode or another write.
+      if (seen != d->nest) {
+        bool covered = !seen->isAncestor(d->nest) &&
+                       llvm::any_of(writers, [&](Operation *w) {
+                         return decodes.contains(w) && seen->isAncestor(w) &&
+                                runsWith(w, seen);
+                       });
+        if (!covered)
+          return rewriter.notifyMatchFailure(
+              st, "not known which write a read sees");
+        continue;
+      }
+      Operation *anc = blk->findAncestorOpInBlock(*rd);
+      for (Operation *u : rd->getUsers()) {
+        while (isa<vector::ShapeCastOp>(u) && u->hasOneUse())
+          u = *u->getUsers().begin();
+        auto conv = dyn_cast<ToBFP16Op>(u);
+        std::optional<TileRead> tr = conv ? getTileRead(conv) : std::nullopt;
+        if (!conv || conv.getTranspose() || !tr || tr->read != rd)
+          return rewriter.notifyMatchFailure(st, "a tile read not converted");
+        convs.push_back({conv, rd});
+      }
+      if (last->isBeforeInBlock(anc))
+        last = anc;
     }
     if (convs.empty())
       return rewriter.notifyMatchFailure(st, "no conversions");
@@ -1119,7 +1477,7 @@ struct ReadDecodedBFP16Pattern : public OpRewritePattern<memref::StoreOp> {
       else if (usesLock)
         return rewriter.notifyMatchFailure(st, "the bytes' lock in between");
       bool writes = op->walk([&](Operation *o) {
-                        return mayChange(o, d->bytes.getBuffer(), {})
+                        return mayChange(o, d->bytesMem, {})
                                    ? WalkResult::interrupt()
                                    : WalkResult::advance();
                       }).wasInterrupted();
@@ -1132,26 +1490,34 @@ struct ReadDecodedBFP16Pattern : public OpRewritePattern<memref::StoreOp> {
     // Load the blocks from a flat view of the block buffer.
     rewriter.setInsertionPoint(d->nest);
     Location loc = st.getLoc();
-    auto bt = cast<MemRefType>(d->bytes.getType());
+    auto bt = cast<MemRefType>(d->bytesMem.getType());
     SmallVector<ReassociationIndices> all(1);
     for (int64_t i = 0; i < bt.getRank(); ++i)
       all[0].push_back(i);
-    Value flat = memref::CollapseShapeOp::create(rewriter, loc,
-                                                 d->bytes.getBuffer(), all);
-    // One load per tile read, where the read is, which all its conversions
-    // use.
+    Value flat =
+        memref::CollapseShapeOp::create(rewriter, loc, d->bytesMem, all);
+    // One load per tile read, which all its conversions use: where the
+    // decode was, so that the blocks are read in the order they were
+    // decoded (one stream, when that is the order they are stored in), if
+    // what the read's offset is computed from is there already; else where
+    // the read is.
+    DominanceInfo dom(d->nest->getParentOp());
     DenseMap<Operation *, LoadBFP16Op> loads;
     for (auto [conv, rd] : convs) {
       LoadBFP16Op &ld = loads[rd];
       if (!ld) {
-        rewriter.setInsertionPointAfter(rd);
+        bool early = llvm::all_of(rd->getOperands(), [&](Value v) {
+          return dom.properlyDominates(v, d->nest);
+        });
+        if (early)
+          rewriter.setInsertionPoint(d->nest);
+        else
+          rewriter.setInsertionPointAfter(rd);
         Location l = rd.getLoc();
         Value t = arith::DivUIOp::create(
             rewriter, l, linearOffset(rewriter, l, rd),
             arith::ConstantIndexOp::create(rewriter, l, kTile));
-        Value off = arith::MulIOp::create(
-            rewriter, l, blockOf(rewriter, l, *d, t),
-            arith::ConstantIndexOp::create(rewriter, l, kTile + kExpBytes));
+        Value off = blockOf(rewriter, l, *d, t);
         ld = LoadBFP16Op::create(rewriter, l, conv.getMantissas().getType(),
                                  conv.getExponents().getType(), flat, off);
       }
@@ -1172,8 +1538,721 @@ struct ReadDecodedBFP16Pattern : public OpRewritePattern<memref::StoreOp> {
     for (Operation *v : llvm::reverse(views))
       if (v->use_empty())
         rewriter.eraseOp(v);
-    if (d->tiles->use_empty())
-      rewriter.eraseOp(d->tiles);
+    if (d->tilesMem.use_empty())
+      rewriter.eraseOp(d->tilesMem.getDefiningOp());
+    return success();
+  }
+};
+
+/// The release of `d`'s block buffer that a read up to `last` has to follow:
+/// the first release of its locks after the decode, which may come before
+/// `last`, or null if none does. Fails if its locks are used otherwise, or
+/// something may change its blocks, between the decode and `last`.
+static FailureOr<AIE::UseLockOp> releaseToMove(Decode &d, Operation *last,
+                                               const BufferLocks &bytesLocks) {
+  AIE::UseLockOp release;
+  for (Operation *op = d.nest->getNextNode(); op; op = op->getNextNode()) {
+    bool usesLock = op->walk([&](AIE::UseLockOp ul) {
+                        return bytesLocks.contains(ul.getLock())
+                                   ? WalkResult::interrupt()
+                                   : WalkResult::advance();
+                      }).wasInterrupted();
+    auto ul = dyn_cast<AIE::UseLockOp>(op);
+    if (ul && ul.release() && bytesLocks.contains(ul.getLock()) && !release)
+      release = ul;
+    else if (usesLock)
+      return failure();
+    // (a function reaches no buffer but those it is passed: a call not
+    // passed the blocks cannot change them)
+    auto passesBlocks = [&](func::CallOp c) {
+      return llvm::any_of(c.getOperands(), [&](Value v) {
+        while (Operation *def = v.getDefiningOp()) {
+          if (def == d.bytes.getOperation())
+            return true;
+          if (!isa<ViewLikeOpInterface, memref::MemorySpaceCastOp>(def))
+            return false;
+          v = def->getOperand(0);
+        }
+        return false;
+      });
+    };
+    bool writes = op->walk([&](Operation *o) {
+                      auto c = dyn_cast<func::CallOp>(o);
+                      if (c && !passesBlocks(c))
+                        return WalkResult::advance();
+                      return mayChange(o, d.bytes.getBuffer(), {})
+                                 ? WalkResult::interrupt()
+                                 : WalkResult::advance();
+                    }).wasInterrupted();
+    if (writes && op != last)
+      return failure();
+    if (op == last)
+      return release;
+  }
+  return failure();
+}
+
+/// As ReadDecodedBFP16Pattern, for tiles that a function of the core reads,
+/// as a matmul kernel called with its operands does: a private function
+/// whose every call passes, as one argument, a tile buffer decoded before it
+/// in the call's block from blocks laid out alike, and which only reads that
+/// argument as whole tiles that untransposed conversions use. The function
+/// then takes the block buffer and loads the blocks; each call passes its
+/// block buffer, whose lock release moves after the call; the decodes and,
+/// once unused, the tile buffers are removed.
+struct ReadDecodedThroughCallPattern : public OpRewritePattern<func::FuncOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(func::FuncOp fn,
+                                PatternRewriter &rewriter) const override {
+    if (!fn.isPrivate() || fn.isExternal())
+      return rewriter.notifyMatchFailure(fn, "not a private function");
+    std::optional<SymbolTable::UseRange> symUses =
+        SymbolTable::getSymbolUses(fn, fn->getParentOp());
+    if (!symUses)
+      return rewriter.notifyMatchFailure(fn, "unknown uses");
+    SmallVector<func::CallOp> calls;
+    for (const SymbolTable::SymbolUse &u : *symUses) {
+      auto call = dyn_cast<func::CallOp>(u.getUser());
+      if (!call)
+        return rewriter.notifyMatchFailure(fn, "a use other than a call");
+      calls.push_back(call);
+    }
+    if (calls.empty())
+      return rewriter.notifyMatchFailure(fn, "no calls");
+    for (unsigned idx = 0; idx < fn.getNumArguments(); ++idx)
+      if (succeeded(rewriteArg(fn, idx, calls, rewriter)))
+        return success();
+    return rewriter.notifyMatchFailure(fn, "no decoded tiles argument");
+  }
+
+  /// A call's decode of the tiles it passes, and the release to move.
+  struct CallSite {
+    func::CallOp call;
+    Decode decode;
+    AIE::UseLockOp release;
+  };
+
+  LogicalResult rewriteArg(func::FuncOp fn, unsigned idx,
+                           ArrayRef<func::CallOp> calls,
+                           PatternRewriter &rewriter) const {
+    BlockArgument arg = fn.getArgument(idx);
+    auto argTy = dyn_cast<MemRefType>(arg.getType());
+    if (!argTy || !argTy.hasStaticShape() || !argTy.getLayout().isIdentity())
+      return failure();
+    // The buffer a call passes, directly or cast to the argument's memory
+    // space.
+    auto passed = [](Value v) {
+      if (auto c = v.getDefiningOp<memref::MemorySpaceCastOp>())
+        v = c.getSource();
+      return v.getDefiningOp<AIE::BufferOp>();
+    };
+    // The buffer a call passes a view of, if any.
+    auto viewed = [](Value v) {
+      while (Operation *def = v.getDefiningOp()) {
+        if (auto view = dyn_cast<ViewLikeOpInterface>(def))
+          v = view.getViewSource();
+        else if (auto c = dyn_cast<memref::MemorySpaceCastOp>(def))
+          v = c.getSource();
+        else
+          break;
+      }
+      return v.getDefiningOp<AIE::BufferOp>();
+    };
+    // The function only reads the argument, as whole tiles that untransposed
+    // conversions use.
+    SmallVector<std::pair<ToBFP16Op, vector::TransferReadOp>> convs;
+    SmallVector<Operation *> views;
+    SmallVector<Operation *> users;
+    SmallVector<Value> work = {arg};
+    while (!work.empty()) {
+      Value v = work.pop_back_val();
+      for (Operation *user : v.getUsers()) {
+        if (isa<memref::CollapseShapeOp, memref::ExpandShapeOp, memref::CastOp,
+                memref::SubViewOp>(user)) {
+          views.push_back(user);
+          work.push_back(user->getResult(0));
+          continue;
+        }
+        users.push_back(user);
+      }
+    }
+    for (Operation *user : users) {
+      auto rd = dyn_cast<vector::TransferReadOp>(user);
+      if (!rd || !isTileTransfer(rd))
+        return failure();
+      for (Operation *u : rd->getUsers()) {
+        Value v = rd.getResult();
+        while (auto sc = dyn_cast<vector::ShapeCastOp>(u)) {
+          if (!sc->hasOneUse())
+            return failure();
+          v = sc.getResult();
+          u = *sc->getUsers().begin();
+        }
+        auto conv = dyn_cast<ToBFP16Op>(u);
+        if (!conv || conv.getSource() != v || conv.getTranspose())
+          return failure();
+        convs.push_back({conv, rd});
+      }
+    }
+    if (convs.empty())
+      return failure();
+    // Each call passes tiles decoded before it in its block, which nothing
+    // else uses, from blocks laid out as the others'.
+    SmallVector<CallSite> sites;
+    for (func::CallOp call : calls) {
+      AIE::BufferOp tiles = passed(call.getOperand(idx));
+      if (!tiles)
+        return failure();
+      std::optional<Decode> last;
+      SmallVector<Operation *> nests;
+      // Every other use of the tiles passes them to the function.
+      auto isPassed = [&](Operation *user, Value v) {
+        auto c = dyn_cast<func::CallOp>(user);
+        return c && c.getCallee() == fn.getSymName() &&
+               llvm::count(c.getOperands(), v) == 1 && c.getOperand(idx) == v;
+      };
+      for (Operation *user : tiles->getUsers()) {
+        if (isPassed(user, tiles.getBuffer()))
+          continue;
+        if (auto cast = dyn_cast<memref::MemorySpaceCastOp>(user)) {
+          if (!llvm::all_of(cast->getUsers(), [&](Operation *u) {
+                return isPassed(u, cast.getResult());
+              }))
+            return failure();
+          continue;
+        }
+        auto st = dyn_cast<memref::StoreOp>(user);
+        std::optional<Decode> d = st ? matchDecode(st) : std::nullopt;
+        if (!d || !d->bytes)
+          return failure();
+        nests.push_back(d->nest);
+        if (d->nest->getBlock() == call->getBlock() &&
+            d->nest->isBeforeInBlock(call) &&
+            (!last || last->nest->isBeforeInBlock(d->nest)))
+          last = d;
+      }
+      // The last decode runs before the call whenever the call does; one in
+      // an op between them (a loop or an if) may run after it.
+      if (!last || llvm::any_of(nests, [&](Operation *n) {
+            Operation *at = call->getBlock()->findAncestorOpInBlock(*n);
+            return at && at != n && at->isBeforeInBlock(call) &&
+                   last->nest->isBeforeInBlock(at);
+          }))
+        return failure();
+      // (the function reaches no buffer but what it is passed: it gets the
+      // blocks only as the tiles' place; and the blocks' offsets must not
+      // depend on values of the core)
+      auto tilesTy = cast<MemRefType>(last->tiles.getType());
+      if (tilesTy.getShape() != argTy.getShape() ||
+          tilesTy.getElementType() != argTy.getElementType() ||
+          !last->extra.empty() ||
+          llvm::any_of(call.getOperands(),
+                       [&](Value v) { return viewed(v) == last->bytes; }))
+        return failure();
+      if (!sites.empty() && last->dims != sites.front().decode.dims)
+        return failure();
+      auto core = call->getParentOfType<AIE::CoreOp>();
+      BufferLocks bytesLocks = bufferLocks(last->bytes, core);
+      BufferLocks tileLocks = bufferLocks(last->tiles, core);
+      if (bytesLocks.any || bytesLocks.locks.empty() || tileLocks.any ||
+          !tileLocks.locks.empty() || last->tiles.getInitialValue())
+        return failure();
+      // The call reads the blocks: nothing changes them before it.
+      FailureOr<AIE::UseLockOp> release =
+          releaseToMove(*last, call, bytesLocks);
+      if (failed(release))
+        return failure();
+      sites.push_back({call, *last, *release});
+    }
+
+    // The blocks' offsets: the same function of the tile at every call, up
+    // to a constant (as a K half of a tile starts into the tile's blocks).
+    // The function takes the buffer; with constants that differ, also where
+    // its blocks start, as an index argument each call passes.
+    auto split = [](AffineExpr e) -> std::pair<int64_t, AffineExpr> {
+      unsigned n = 0;
+      e.walk([&](AffineExpr x) {
+        if (auto sym = dyn_cast<AffineSymbolExpr>(x))
+          n = std::max(n, sym.getPosition() + 1);
+      });
+      SmallVector<AffineExpr> zeros(n,
+                                    getAffineConstantExpr(0, e.getContext()));
+      auto c = dyn_cast<AffineConstantExpr>(
+          simplifyAffineExpr(e.replaceSymbols(zeros), 0, n));
+      if (!c)
+        return {0, e};
+      return {c.getValue(), simplifyAffineExpr(e - c.getValue(), 0, n)};
+    };
+    Decode d0 = sites.front().decode;
+    auto [c0, rest0] = split(d0.block);
+    bool whole = true;
+    SmallVector<int64_t> starts;
+    for (CallSite &site : sites) {
+      auto [c, rest] = split(site.decode.block);
+      if (rest != rest0 || site.decode.bytes.getType() != d0.bytes.getType())
+        return failure();
+      whole &= c == c0;
+      starts.push_back(c);
+    }
+    // (in the argument's memory space, as the tiles were passed)
+    MemRefType bytesTy = MemRefType::get(
+        cast<MemRefType>(d0.bytes.getType()).getShape(), rewriter.getI8Type(),
+        MemRefLayoutAttrInterface(), argTy.getMemorySpace());
+    BlockArgument start;
+    if (!whole) {
+      d0.block = rest0;
+      rewriter.modifyOpInPlace(fn, [&]() {
+        start = fn.getBody().front().addArgument(rewriter.getIndexType(),
+                                                 fn.getLoc());
+        SmallVector<Type> ins(fn.getArgumentTypes());
+        ins.push_back(rewriter.getIndexType());
+        fn.setFunctionType(
+            rewriter.getFunctionType(ins, fn.getFunctionType().getResults()));
+      });
+    }
+    SmallVector<std::tuple<ToBFP16Op, vector::TransferReadOp, Value>> offs;
+    for (auto [conv, rd] : convs) {
+      rewriter.setInsertionPointAfter(rd);
+      Location l = rd.getLoc();
+      Value t = arith::DivUIOp::create(
+          rewriter, l, linearOffset(rewriter, l, rd),
+          arith::ConstantIndexOp::create(rewriter, l, kTile));
+      Value off = blockOf(rewriter, l, d0, t);
+      if (start)
+        off = arith::AddIOp::create(rewriter, l, off, start);
+      offs.push_back({conv, rd, off});
+    }
+    rewriter.modifyOpInPlace(fn, [&]() {
+      arg.setType(bytesTy);
+      SmallVector<Type> ins(fn.getBody().front().getArgumentTypes());
+      ins[idx] = bytesTy;
+      fn.setFunctionType(
+          rewriter.getFunctionType(ins, fn.getFunctionType().getResults()));
+    });
+    rewriter.setInsertionPointToStart(&fn.getBody().front());
+    Value flat = arg;
+    if (bytesTy.getRank() > 1) {
+      SmallVector<ReassociationIndices> all(1);
+      for (int64_t i = 0; i < bytesTy.getRank(); ++i)
+        all[0].push_back(i);
+      flat = memref::CollapseShapeOp::create(rewriter, fn.getLoc(), arg, all);
+    }
+    DenseMap<Operation *, LoadBFP16Op> loads;
+    for (auto [conv, rd, off] : offs) {
+      LoadBFP16Op &ld = loads[rd];
+      if (!ld) {
+        rewriter.setInsertionPointAfter(off.getDefiningOp());
+        ld = LoadBFP16Op::create(rewriter, rd.getLoc(),
+                                 conv.getMantissas().getType(),
+                                 conv.getExponents().getType(), flat, off);
+      }
+      rewriter.replaceOp(conv, ld.getResults());
+    }
+    for (auto &[rd, ld] : loads) {
+      for (Operation *u : llvm::make_early_inc_range(rd->getUsers()))
+        if (u->use_empty())
+          rewriter.eraseOp(u);
+      if (rd->use_empty())
+        rewriter.eraseOp(rd);
+    }
+    for (Operation *v : llvm::reverse(views))
+      rewriter.eraseOp(v);
+    // Each call passes its blocks; its decode goes, and the release of the
+    // blocks follows the call.
+    for (auto [site, c] : llvm::zip_equal(sites, starts)) {
+      Value blocks = site.decode.bytes.getBuffer();
+      if (!whole) {
+        // where its blocks start
+        rewriter.setInsertionPoint(site.call);
+        Value cv =
+            arith::ConstantIndexOp::create(rewriter, site.call.getLoc(), c);
+        rewriter.modifyOpInPlace(site.call, [&]() {
+          site.call->insertOperands(site.call->getNumOperands(), cv);
+        });
+      }
+      if (cast<MemRefType>(blocks.getType()) != bytesTy) {
+        rewriter.setInsertionPoint(site.call);
+        blocks = memref::MemorySpaceCastOp::create(rewriter, site.call.getLoc(),
+                                                   bytesTy, blocks);
+      }
+      Value old = site.call.getOperand(idx);
+      rewriter.modifyOpInPlace(site.call,
+                               [&]() { site.call->setOperand(idx, blocks); });
+      if (auto c = old.getDefiningOp<memref::MemorySpaceCastOp>();
+          c && c->use_empty())
+        rewriter.eraseOp(c);
+      if (site.release && site.release->isBeforeInBlock(site.call))
+        rewriter.moveOpAfter(site.release, site.call);
+    }
+    SmallPtrSet<Operation *, 4> nests, tiles;
+    for (CallSite &site : sites) {
+      nests.insert(site.decode.nest);
+      tiles.insert(site.decode.tiles);
+    }
+    for (Operation *n : nests)
+      rewriter.eraseOp(n);
+    for (Operation *t : tiles)
+      if (t->use_empty())
+        rewriter.eraseOp(t);
+    return success();
+  }
+};
+
+/// Whole-tile accesses of memory: reads that only conversions to bfp16 use,
+/// and writes.
+struct TileAccesses {
+  SmallVector<vector::TransferReadOp> reads;
+  SmallVector<std::pair<ToBFP16Op, vector::TransferReadOp>> convs;
+  SmallVector<vector::TransferWriteOp> writes;
+  std::optional<bool> transpose;
+};
+
+/// Adds the access `user` of `mem` to `acc`; fails for any other use.
+static bool addTileAccess(Operation *user, Value mem, TileAccesses &acc) {
+  if (auto rd = dyn_cast<vector::TransferReadOp>(user)) {
+    if (!isTileTransfer(rd))
+      return false;
+    for (Operation *u : rd->getUsers()) {
+      Value v = rd.getResult();
+      while (auto sc = dyn_cast<vector::ShapeCastOp>(u)) {
+        if (!sc->hasOneUse())
+          return false;
+        v = sc.getResult();
+        u = *sc->getUsers().begin();
+      }
+      auto conv = dyn_cast<ToBFP16Op>(u);
+      if (!conv || conv.getSource() != v ||
+          (acc.transpose && *acc.transpose != conv.getTranspose()))
+        return false;
+      acc.transpose = conv.getTranspose();
+      acc.convs.push_back({conv, rd});
+    }
+    acc.reads.push_back(rd);
+    return true;
+  }
+  auto wr = dyn_cast<vector::TransferWriteOp>(user);
+  if (!wr || wr.getBase() != mem || !isTileTransfer(wr))
+    return false;
+  acc.writes.push_back(wr);
+  return true;
+}
+
+/// The uses of a core's buffer: tile accesses, reshapes and memory space
+/// casts of it as a whole, and calls that pass it to a function.
+struct BufferUses {
+  TileAccesses acc;
+  SmallVector<Operation *> views;
+  SmallVector<std::pair<func::CallOp, unsigned>> calls;
+};
+
+static bool collectBufferUses(Value mem, BufferUses &uses) {
+  for (OpOperand &use : mem.getUses()) {
+    Operation *user = use.getOwner();
+    if (isa<memref::CollapseShapeOp, memref::ExpandShapeOp, memref::CastOp,
+            memref::MemorySpaceCastOp>(user)) {
+      uses.views.push_back(user);
+      if (!collectBufferUses(user->getResult(0), uses))
+        return false;
+      continue;
+    }
+    if (auto call = dyn_cast<func::CallOp>(user)) {
+      uses.calls.push_back({call, use.getOperandNumber()});
+      continue;
+    }
+    if (!addTileAccess(user, mem, uses.acc))
+      return false;
+  }
+  return true;
+}
+
+/// Returns the aie.buffer that `v` views as a whole through reshapes and
+/// memory space casts, or null.
+static AIE::BufferOp wholeBuffer(Value v) {
+  while (Operation *d = v.getDefiningOp()) {
+    if (auto buf = dyn_cast<AIE::BufferOp>(d))
+      return buf;
+    if (!isa<memref::CollapseShapeOp, memref::ExpandShapeOp, memref::CastOp,
+             memref::MemorySpaceCastOp>(d))
+      return nullptr;
+    v = d->getOperand(0);
+  }
+  return nullptr;
+}
+
+/// Stores the tiles of core buffers as bfp16 blocks when every read of a
+/// tile is converted to bfp16 and every write stores a whole tile: each write
+/// converts the tile and stores its block, and each conversion loads it
+/// instead. A tile then holds what the conversions would make of it, so the
+/// order of the accesses does not matter; an f32 tile is rounded to bfp16
+/// once. The accesses may be in a private function the cores call with the
+/// buffer; the buffers all its calls pass at that argument are stored as
+/// blocks together, and the function takes the blocks.
+struct StoreBFP16BlocksPattern : public OpRewritePattern<AIE::BufferOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(AIE::BufferOp root,
+                                PatternRewriter &rewriter) const override {
+    auto bufTy = cast<MemRefType>(root.getType());
+    Type elemTy = bufTy.getElementType();
+    auto isTileBuffer = [&](AIE::BufferOp b) {
+      auto t = cast<MemRefType>(b.getType());
+      return t.hasStaticShape() && t.getLayout().isIdentity() &&
+             isa<BFloat16Type, Float32Type>(t.getElementType()) &&
+             t.getNumElements() % kTile == 0 && !b.getInitialValue();
+    };
+    if (!isTileBuffer(root))
+      return rewriter.notifyMatchFailure(root, "not a bf16 or f32 tile buffer");
+
+    // The buffers and function arguments that store as blocks together.
+    SmallVector<AIE::BufferOp> bufs = {root};
+    DenseMap<Operation *, BufferUses> bufUses;
+    SmallVector<std::pair<func::FuncOp, unsigned>> args;
+    DenseMap<std::pair<Operation *, unsigned>, BufferUses> argAccesses;
+    std::optional<bool> transpose;
+    auto agree = [&](const TileAccesses &a) {
+      if (!a.transpose)
+        return true;
+      if (transpose && *transpose != *a.transpose)
+        return false;
+      transpose = a.transpose;
+      return true;
+    };
+    for (size_t i = 0; i < bufs.size(); ++i) {
+      AIE::BufferOp buf = bufs[i];
+      if (buf.getType() != bufTy || !isTileBuffer(buf))
+        return rewriter.notifyMatchFailure(root, "buffers of other types");
+      // Uses by name, such as the runtime sequence's writes, are not seen
+      // below.
+      if (StringAttr name = buf.getSymNameAttr())
+        if (!SymbolTable::symbolKnownUseEmpty(
+                name, buf->getParentOfType<AIE::DeviceOp>()))
+          return rewriter.notifyMatchFailure(root, "the buffer is named");
+      BufferUses &uses = bufUses[buf];
+      if (!collectBufferUses(buf.getBuffer(), uses) || !agree(uses.acc))
+        return rewriter.notifyMatchFailure(root,
+                                           "an access not of whole tiles");
+      // One core, and no DMA, uses the buffer.
+      SmallVector<Operation *> coreOps;
+      llvm::append_range(coreOps, uses.acc.reads);
+      llvm::append_range(coreOps, uses.acc.writes);
+      for (auto [call, idx] : uses.calls)
+        coreOps.push_back(call);
+      if (coreOps.empty())
+        return rewriter.notifyMatchFailure(root, "an unused buffer");
+      auto core = coreOps.front()->getParentOfType<AIE::CoreOp>();
+      BufferLocks locks = bufferLocks(buf, core);
+      if (!core || locks.any || !locks.locks.empty() ||
+          llvm::any_of(coreOps, [&](Operation *op) {
+            return op->getParentOfType<AIE::CoreOp>() != core;
+          }))
+        return rewriter.notifyMatchFailure(root, "not a buffer of one core");
+      for (auto [call, idx] : uses.calls) {
+        auto callee = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+            call, call.getCalleeAttr());
+        if (!callee || !callee.isPrivate() || callee.isExternal())
+          return rewriter.notifyMatchFailure(root, "a call of an unknown body");
+        std::pair<Operation *, unsigned> key = {callee, idx};
+        if (argAccesses.count(key))
+          continue;
+        BufferUses &argUses = argAccesses[key];
+        args.push_back({callee, idx});
+        if (!collectBufferUses(callee.getArgument(idx), argUses) ||
+            !argUses.calls.empty())
+          return rewriter.notifyMatchFailure(root,
+                                             "an access not of whole tiles");
+        if (!agree(argUses.acc))
+          return rewriter.notifyMatchFailure(root, "transposed differently");
+        // Every call passes a buffer there, which joins the group.
+        std::optional<SymbolTable::UseRange> calls =
+            SymbolTable::getSymbolUses(callee, callee->getParentOp());
+        if (!calls)
+          return rewriter.notifyMatchFailure(root, "an unknown use");
+        for (const SymbolTable::SymbolUse &u : *calls) {
+          auto c = dyn_cast<func::CallOp>(u.getUser());
+          AIE::BufferOp b = c ? wholeBuffer(c->getOperand(idx)) : nullptr;
+          if (!b)
+            return rewriter.notifyMatchFailure(root, "a call without a buffer");
+          if (!llvm::is_contained(bufs, b))
+            bufs.push_back(b);
+        }
+      }
+    }
+    // The core makes the tiles: a buffer it never writes holds what something
+    // else put there.
+    bool anyRead = false, anyWrite = false;
+    for (auto &[op, uses] : bufUses) {
+      anyRead |= !uses.acc.reads.empty();
+      anyWrite |= !uses.acc.writes.empty();
+    }
+    for (auto &[key, uses] : argAccesses) {
+      anyRead |= !uses.acc.reads.empty();
+      anyWrite |= !uses.acc.writes.empty();
+    }
+    if (!anyRead)
+      return rewriter.notifyMatchFailure(root, "no tile is read");
+    if (!anyWrite)
+      return rewriter.notifyMatchFailure(root, "no tile is written");
+    // A conversion at the write cannot transpose an f32 tile.
+    bool transposed = transpose.value_or(false);
+    if (transposed && elemTy.isF32())
+      return rewriter.notifyMatchFailure(root, "f32 tiles read transposed");
+
+    int64_t tiles = bufTy.getNumElements() / kTile;
+    // The blocks in the order the loops read them, in the core or in the
+    // functions it passes the tiles to, as the hoisted conversions lay out
+    // theirs, so that the reads can be streams.
+    SmallVector<vector::TransferReadOp> argReads;
+    for (auto &[key, uses] : argAccesses)
+      llvm::append_range(argReads, uses.acc.reads);
+    std::optional<Layout> layout;
+    for (AIE::BufferOp buf : bufs) {
+      SmallVector<vector::TransferReadOp> reads(bufUses[buf].acc.reads);
+      llvm::append_range(reads, argReads);
+      Layout l = chooseLayout(reads, tiles).first;
+      if (layout && !(*layout == l))
+        return rewriter.notifyMatchFailure(root, "read in different orders");
+      layout = l;
+    }
+    Type i8 = rewriter.getI8Type(), i32 = rewriter.getI32Type();
+    Type addrTy = fifoAddrType(rewriter.getContext());
+    auto stateTy = VectorType::get({32}, i32);
+    auto mantTy = VectorType::get({kTile}, i8);
+    auto expTy = VectorType::get({kExpBytes}, i8);
+    auto convTy = VectorType::get({8, 8}, elemTy);
+    auto rewriteAccesses = [&](TileAccesses &acc, Value blocks) {
+      // Each access's block, from its offset in the tiles.
+      auto offsetOf = [&](VectorTransferOpInterface op) -> Value {
+        rewriter.setInsertionPoint(op);
+        Location l = op.getLoc();
+        Value t = arith::DivUIOp::create(
+            rewriter, l, linearOffset(rewriter, l, op),
+            arith::ConstantIndexOp::create(rewriter, l, kTile));
+        return arith::MulIOp::create(
+            rewriter, l, layout->block(rewriter, l, t),
+            arith::ConstantIndexOp::create(rewriter, l, kTile + kExpBytes));
+      };
+      // A write of the tile right after the previous write's, in the same
+      // block, continues its store stream instead of starting one (when the
+      // blocks are in the tiles' order).
+      // The writes in program order.
+      SmallVector<vector::TransferWriteOp> writes;
+      if (!acc.writes.empty()) {
+        llvm::SmallPtrSet<Operation *, 8> mine;
+        for (vector::TransferWriteOp wr : acc.writes)
+          mine.insert(wr);
+        Operation *top = acc.writes.front()->getParentOfType<AIE::CoreOp>();
+        if (!top)
+          top = acc.writes.front()->getParentOfType<func::FuncOp>();
+        top->walk([&](vector::TransferWriteOp wr) {
+          if (mine.contains(wr))
+            writes.push_back(wr);
+        });
+      }
+      SmallVector<Value> syms;
+      auto tileExpr = [&](vector::TransferWriteOp wr) {
+        auto memTy = cast<MemRefType>(wr.getBase().getType());
+        AffineExpr e = getAffineConstantExpr(0, wr.getContext());
+        int64_t stride = 1;
+        for (int64_t i = memTy.getRank() - 1; i >= 0; --i) {
+          e = e + toExpr(wr.getIndices()[i], syms) * stride;
+          stride *= memTy.getDimSize(i);
+        }
+        return e;
+      };
+      Block *prevBlock = nullptr;
+      AffineExpr prevExpr;
+      FifoStPushBFP16Op prevPush;
+      for (vector::TransferWriteOp wr : writes) {
+        AffineExpr e = tileExpr(wr);
+        bool next = false;
+        if (prevBlock == wr->getBlock() && layout->identity()) {
+          auto d = dyn_cast<AffineConstantExpr>(
+              simplifyAffineExpr(e - prevExpr, 0, syms.size()));
+          next = d && d.getValue() == kTile;
+        }
+        Value off = next ? Value() : offsetOf(wr);
+        rewriter.setInsertionPoint(wr);
+        Location l = wr.getLoc();
+        Value tile =
+            vector::ShapeCastOp::create(rewriter, l, convTy, wr.getVector());
+        auto conv =
+            ToBFP16Op::create(rewriter, l, mantTy, expTy, tile,
+                              transposed ? rewriter.getUnitAttr() : UnitAttr());
+        ValueRange state;
+        if (next) {
+          state = prevPush->getResults();
+        } else {
+          state = FifoStartOp::create(rewriter, l, addrTy, stateTy, i32, blocks,
+                                      off)
+                      ->getResults();
+        }
+        prevPush = FifoStPushBFP16Op::create(
+            rewriter, l, addrTy, stateTy, i32, state[0], state[1], state[2],
+            conv.getMantissas(), conv.getExponents());
+        prevBlock = wr->getBlock();
+        prevExpr = e;
+        rewriter.eraseOp(wr);
+      }
+      for (vector::TransferReadOp rd : acc.reads) {
+        Value off = offsetOf(rd);
+        auto ld = LoadBFP16Op::create(rewriter, rd.getLoc(), mantTy, expTy,
+                                      blocks, off);
+        for (auto [conv, read] : acc.convs)
+          if (read == rd)
+            rewriter.replaceOp(conv, ld.getResults());
+        // The read and the shape casts it reached its conversions through.
+        std::function<void(Operation *)> eraseDead = [&](Operation *op) {
+          for (Operation *u : llvm::make_early_inc_range(op->getUsers()))
+            if (isa<vector::ShapeCastOp>(u))
+              eraseDead(u);
+          if (op->use_empty())
+            rewriter.eraseOp(op);
+        };
+        eraseDead(rd);
+      }
+    };
+    // The functions take the blocks instead of the tiles. Their accesses are
+    // rewritten before the argument changes type, which their offsets use.
+    for (auto [callee, idx] : args) {
+      BlockArgument arg = callee.getArgument(idx);
+      auto newTy =
+          MemRefType::get({tiles * (kTile + kExpBytes)}, i8, nullptr,
+                          cast<MemRefType>(arg.getType()).getMemorySpace());
+      BufferUses &argUses = argAccesses[{callee, idx}];
+      rewriteAccesses(argUses.acc, arg);
+      for (Operation *v : llvm::reverse(argUses.views))
+        rewriter.eraseOp(v);
+      rewriter.modifyOpInPlace(callee, [&]() {
+        arg.setType(newTy);
+        callee.setFunctionType(
+            rewriter.getFunctionType(callee.getBody().getArgumentTypes(),
+                                     callee.getFunctionType().getResults()));
+      });
+    }
+    for (AIE::BufferOp buf : bufs) {
+      BufferUses &uses = bufUses[buf];
+      AIE::BufferOp blocks = createBlockBuffer(rewriter, buf, tiles);
+      rewriteAccesses(uses.acc, blocks.getBuffer());
+      for (auto [call, idx] : uses.calls) {
+        auto callee = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+            call, call.getCalleeAttr());
+        Type argTy = callee.getArgument(idx).getType();
+        rewriter.setInsertionPoint(call);
+        Value arg = blocks.getBuffer();
+        if (arg.getType() != argTy)
+          arg = memref::MemorySpaceCastOp::create(rewriter, call.getLoc(),
+                                                  argTy, arg);
+        unsigned operand = idx;
+        rewriter.modifyOpInPlace(call,
+                                 [&]() { call->setOperand(operand, arg); });
+      }
+      for (Operation *v : llvm::reverse(uses.views))
+        if (v->use_empty())
+          rewriter.eraseOp(v);
+      if (buf->use_empty())
+        rewriter.eraseOp(buf);
+    }
     return success();
   }
 };
@@ -1268,10 +2347,23 @@ static SmallVector<Value> valuesFromOutside(scf::ForOp loop, ValueRange vals) {
   return outside;
 }
 
+/// An iter_arg of a loop around the stream's loop that starts at `init` and
+/// advances by `step` every trip: init + step * (trip number), a function of
+/// that loop's induction variable, as pointer hoisting carries an offset.
+struct SteppedArg {
+  BlockArgument arg;
+  scf::ForOp loop;
+  Value init;
+  int64_t step;
+};
+
 /// Returns the induction variables of the loops around `loop` that `vals`
-/// depend on, or nullopt if they depend on other block arguments.
-static std::optional<SmallVector<Value>> outerIVs(scf::ForOp loop,
-                                                  ArrayRef<Value> vals) {
+/// depend on, or nullopt if they depend on other block arguments. Values
+/// those loops carry by a constant step each trip are added to `stepped`,
+/// outermost loop first, and their loops' induction variables to the result.
+static std::optional<SmallVector<Value>>
+outerIVs(scf::ForOp loop, ArrayRef<Value> vals,
+         SmallVectorImpl<SteppedArg> &stepped) {
   SmallVector<Value> ivs, work(vals.begin(), vals.end());
   DenseSet<Value> seen;
   while (!work.empty()) {
@@ -1280,14 +2372,155 @@ static std::optional<SmallVector<Value>> outerIVs(scf::ForOp loop,
       continue;
     if (auto arg = dyn_cast<BlockArgument>(v)) {
       auto l = dyn_cast<scf::ForOp>(arg.getOwner()->getParentOp());
-      if (!l || l.getInductionVar() != arg || !l->isProperAncestor(loop))
+      if (!l || !l->isProperAncestor(loop))
         return std::nullopt;
+      if (l.getInductionVar() != arg) {
+        OpOperand *init = l.getTiedLoopInit(arg);
+        if (!init || !getConstantIntValue(l.getLowerBound()) ||
+            !getConstantIntValue(l.getStep()))
+          return std::nullopt;
+        auto [base, c] = splitConstant(l.getTiedLoopYieldedValue(arg)->get());
+        if (base != arg)
+          return std::nullopt;
+        stepped.push_back({arg, l, init->get(), c});
+        work.push_back(init->get());
+        work.push_back(l.getInductionVar());
+        continue;
+      }
       ivs.push_back(v);
     } else if (Operation *d = v.getDefiningOp()) {
       work.append(d->getOperands().begin(), d->getOperands().end());
     }
   }
   return ivs;
+}
+
+/// Whether iteration k of `loop` accesses blocks n + r*k ... n + r*k + r - 1
+/// of a buffer at the r `offsets`, in order, for every value of the outer
+/// induction variables the offsets depend on. Each offset is evaluated in
+/// every iteration.
+static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn) {
+  // Offsets that all add the same argument of the function they are in (a
+  // decode in a called function adds its view's offset) are consecutive
+  // whatever its value: check them without it.
+  SmallVector<Value> offsets(offsetsIn.begin(), offsetsIn.end());
+  auto funcArgAddend = [](Value off) -> std::pair<Value, Value> {
+    auto add = off.getDefiningOp<arith::AddIOp>();
+    if (!add)
+      return {};
+    for (auto [a, rest] : {std::pair(add.getRhs(), add.getLhs()),
+                           std::pair(add.getLhs(), add.getRhs())}) {
+      auto arg = dyn_cast<BlockArgument>(a);
+      if (arg && isa<FunctionOpInterface>(arg.getOwner()->getParentOp()))
+        return {arg, rest};
+    }
+    return {};
+  };
+  if (auto [arg, rest] = funcArgAddend(offsets.front()); arg) {
+    for (Value &off : offsets) {
+      auto [a, r] = funcArgAddend(off);
+      if (a != arg)
+        return false;
+      off = r;
+    }
+  }
+  std::optional<int64_t> lb = getConstantIntValue(loop.getLowerBound());
+  std::optional<int64_t> st = getConstantIntValue(loop.getStep());
+  std::optional<int64_t> n = staticTrips(loop);
+  if (!lb || !st || !n || *n <= 0 || offsets.empty())
+    return false;
+  int64_t trips = *n;
+  // (the core, or the function the loop is in)
+  Operation *scope = loop->getParentOfType<AIE::CoreOp>();
+  if (!scope)
+    scope = loop->getParentOfType<FunctionOpInterface>();
+  if (!scope)
+    scope = loop->getParentOp();
+  SmallVector<SteppedArg> stepped;
+  std::optional<SmallVector<Value>> ivs =
+      outerIVs(loop, valuesFromOutside(loop, offsets), stepped);
+  if (!ivs)
+    return false;
+  // Outer loops first, so a stepped value's start may use an outer one.
+  llvm::sort(stepped, [](const SteppedArg &a, const SteppedArg &b) {
+    return a.loop->isProperAncestor(b.loop);
+  });
+  SmallVector<AffineExpr> syms;
+  for (unsigned i = 0; i < ivs->size(); ++i)
+    syms.push_back(getAffineSymbolExpr(i, loop.getContext()));
+  std::optional<SmallVector<SmallVector<int64_t>>> combos =
+      valuesOver(syms, *ivs);
+  constexpr int64_t kMaxEvals = 1 << 16;
+  int64_t r = offsets.size();
+  if (!combos || r * trips > kMaxEvals ||
+      int64_t(combos->size()) > kMaxEvals / (r * trips))
+    return false;
+  for (ArrayRef<int64_t> combo : *combos) {
+    DenseMap<Value, int64_t> outer;
+    for (auto [iv, x] : llvm::zip(*ivs, combo))
+      outer[iv] = x;
+    TripEvaluator ev{scope, outer};
+    bool known = true;
+    for (SteppedArg &sa : stepped) {
+      std::optional<int64_t> init = ev.eval(sa.init);
+      int64_t lb = *getConstantIntValue(sa.loop.getLowerBound());
+      int64_t st = *getConstantIntValue(sa.loop.getStep());
+      auto iv = ev.env.find(sa.loop.getInductionVar());
+      if (!init || iv == ev.env.end() || st <= 0) {
+        known = false;
+        break;
+      }
+      ev.env[sa.arg] = *init + sa.step * ((iv->second - lb) / st);
+    }
+    if (!known)
+      return false;
+    outer = ev.env;
+    // Track the iter_arg values from one iteration to the next.
+    SmallVector<std::optional<int64_t>> carried;
+    for (Value init : loop.getInitArgs())
+      carried.push_back(ev.eval(init));
+    std::optional<int64_t> start;
+    for (int64_t k = 0; k < trips; ++k) {
+      ev.env = outer;
+      ev.env[loop.getInductionVar()] = *lb + k * *st;
+      for (auto [arg, val] : llvm::zip(loop.getRegionIterArgs(), carried))
+        if (val)
+          ev.env[arg] = *val;
+      for (int64_t j = 0; j < r; ++j) {
+        std::optional<int64_t> off = ev.eval(offsets[j]);
+        if (!off || *off % (kTile + kExpBytes))
+          return false;
+        if (!start)
+          start = *off;
+        if (*off != *start + (kTile + kExpBytes) * (r * k + j))
+          return false;
+      }
+      auto yield = cast<scf::YieldOp>(loop.getBody()->getTerminator());
+      for (auto [i, y] : llvm::enumerate(yield.getOperands()))
+        carried[i] = ev.eval(y);
+    }
+  }
+  return true;
+}
+
+/// Computes `v`, a value in the body of `loop`, before the loop as in its
+/// first iteration.
+static Value firstOffset(RewriterBase &rewriter, scf::ForOp loop, Value v) {
+  IRMapping first;
+  first.map(loop.getInductionVar(), loop.getLowerBound());
+  first.map(loop.getRegionIterArgs(), loop.getInitArgs());
+  std::function<Value(Value)> before = [&](Value v) -> Value {
+    if (Value m = first.lookupOrNull(v))
+      return m;
+    Operation *d = v.getDefiningOp();
+    if (!d || !loop->isAncestor(d))
+      return v;
+    for (Value o : d->getOperands())
+      before(o);
+    return rewriter.clone(*d, first)->getResult(
+        cast<OpResult>(v).getResultNumber());
+  };
+  return before(v);
 }
 
 /// Turns the r loads of one buffer in a loop body into one load stream when
@@ -1305,7 +2538,6 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
     std::optional<int64_t> n = staticTrips(loop);
     if (!lb || !st || !n || *n <= 0)
       return rewriter.notifyMatchFailure(loop, "trips not known");
-    int64_t trips = *n;
     // Group the loads in the body by buffer. Loads or streams in nested
     // regions are not handled.
     llvm::MapVector<Value, SmallVector<LoadBFP16Op>> byBase;
@@ -1321,30 +2553,6 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
     if (byBase.empty() || nested)
       return rewriter.notifyMatchFailure(loop, "no loads to stream");
 
-    // Evaluate each load's offset in every iteration to check the order, for
-    // each value of the outer induction variables the offsets depend on.
-    Operation *scope = loop->getParentOfType<AIE::CoreOp>();
-    if (!scope)
-      scope = loop->getParentOp();
-    SmallVector<Value> offsets;
-    for (auto &[base, loads] : byBase)
-      for (LoadBFP16Op ld : loads)
-        offsets.push_back(ld.getOffset());
-    std::optional<SmallVector<Value>> ivs =
-        outerIVs(loop, valuesFromOutside(loop, offsets));
-    std::optional<SmallVector<SmallVector<int64_t>>> combos;
-    if (ivs) {
-      SmallVector<AffineExpr> syms;
-      for (unsigned i = 0; i < ivs->size(); ++i)
-        syms.push_back(getAffineSymbolExpr(i, loop.getContext()));
-      combos = valuesOver(syms, *ivs);
-    }
-    // Each offset is evaluated once per trip and outer combination.
-    constexpr int64_t kMaxEvals = 1 << 16;
-    if (combos && (int64_t(offsets.size()) * trips > kMaxEvals ||
-                   int64_t(combos->size()) >
-                       kMaxEvals / (int64_t(offsets.size()) * trips)))
-      combos.reset();
     SmallVector<std::pair<Value, SmallVector<LoadBFP16Op>>> streams;
     for (auto &[base, loads] : byBase) {
       // The pops read ahead of the loads they replace, so the loop must not
@@ -1364,46 +2572,12 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
                 return c ? WalkResult::interrupt() : WalkResult::advance();
               })
               .wasInterrupted();
-      if (!loop.isDefinedOutsideOfLoop(base) || !combos || changes)
+      if (!loop.isDefinedOutsideOfLoop(base) || changes)
         continue;
-      int64_t r = loads.size();
-      bool ok = true;
-      for (ArrayRef<int64_t> combo : *combos) {
-        DenseMap<Value, int64_t> outer;
-        for (auto [iv, x] : llvm::zip(*ivs, combo))
-          outer[iv] = x;
-        TripEvaluator ev{scope, outer};
-        // Track the iter_arg values from one iteration to the next.
-        SmallVector<std::optional<int64_t>> carried;
-        for (Value init : loop.getInitArgs())
-          carried.push_back(ev.eval(init));
-        std::optional<int64_t> start;
-        for (int64_t k = 0; k < trips && ok; ++k) {
-          ev.env = outer;
-          ev.env[loop.getInductionVar()] = *lb + k * *st;
-          for (auto [arg, val] : llvm::zip(loop.getRegionIterArgs(), carried))
-            if (val)
-              ev.env[arg] = *val;
-          for (int64_t j = 0; j < r && ok; ++j) {
-            std::optional<int64_t> off = ev.eval(loads[j].getOffset());
-            if (!off || *off % (kTile + kExpBytes)) {
-              ok = false;
-              break;
-            }
-            if (!start)
-              start = *off;
-            ok = *off == *start + (kTile + kExpBytes) * (r * k + j);
-          }
-          auto yield = cast<scf::YieldOp>(loop.getBody()->getTerminator());
-          for (auto [i, y] : llvm::enumerate(yield.getOperands()))
-            carried[i] = ev.eval(y);
-        }
-        if (!ok || !start) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok)
+      SmallVector<Value> offsets;
+      for (LoadBFP16Op ld : loads)
+        offsets.push_back(ld.getOffset());
+      if (consecutiveBlocks(loop, offsets))
         streams.push_back({base, loads});
     }
     // A core has two load FIFOs.
@@ -1414,25 +2588,10 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
     rewriter.setInsertionPoint(loop);
     SmallVector<Value> inits;
     for (auto &[base, loads] : streams) {
-      // The first offset, computed before the loop as in its first iteration.
-      IRMapping first;
-      first.map(loop.getInductionVar(), loop.getLowerBound());
-      first.map(loop.getRegionIterArgs(), loop.getInitArgs());
-      std::function<Value(Value)> before = [&](Value v) -> Value {
-        if (Value m = first.lookupOrNull(v))
-          return m;
-        Operation *d = v.getDefiningOp();
-        if (!d || !loop->isAncestor(d))
-          return v;
-        for (Value o : d->getOperands())
-          before(o);
-        return rewriter.clone(*d, first)->getResult(
-            cast<OpResult>(v).getResultNumber());
-      };
       auto begin = FifoStartOp::create(
           rewriter, loc, fifoAddrType(rewriter.getContext()),
           VectorType::get({32}, rewriter.getI32Type()), rewriter.getI32Type(),
-          base, before(loads.front().getOffset()));
+          base, firstOffset(rewriter, loop, loads.front().getOffset()));
       inits.append(begin->getResults().begin(), begin->getResults().end());
     }
     (void)loop.replaceWithAdditionalYields(
@@ -1476,11 +2635,86 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
   }
 };
 
+/// Turns the r single-block stores of one buffer in a loop body (each a
+/// stream start followed by one push) into one store stream when iteration k
+/// stores blocks n + r*k ... n + r*k + r - 1 in program order. A core has one
+/// store FIFO, so nothing else in the loop may push.
+struct BFP16StoreStreamPattern : public OpRewritePattern<scf::ForOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(scf::ForOp loop,
+                                PatternRewriter &rewriter) const override {
+    SmallVector<std::pair<FifoStartOp, FifoStPushBFP16Op>> stores;
+    bool other = false;
+    loop.getBody()->walk([&](FifoStPushBFP16Op push) {
+      auto start = push.getAddr().getDefiningOp<FifoStartOp>();
+      bool single = push->getParentOp() == loop && start &&
+                    start->getParentOp() == loop &&
+                    push.getState() == start.getState() &&
+                    push.getCount() == start.getCount() &&
+                    llvm::all_of(start->getResults(),
+                                 [](Value v) { return v.hasOneUse(); }) &&
+                    push->use_empty();
+      if (single)
+        stores.push_back({start, push});
+      else
+        other = true;
+    });
+    if (stores.empty() || other)
+      return rewriter.notifyMatchFailure(loop, "no single-block stores");
+    Value base = stores.front().first.getBase();
+    if (!loop.isDefinedOutsideOfLoop(base) ||
+        llvm::any_of(stores,
+                     [&](auto &st) { return st.first.getBase() != base; }))
+      return rewriter.notifyMatchFailure(loop, "stores to several buffers");
+    llvm::sort(stores, [](auto &a, auto &b) {
+      return a.second->isBeforeInBlock(b.second);
+    });
+    SmallVector<Value> offsets;
+    for (auto &[start, push] : stores)
+      offsets.push_back(start.getOffset());
+    if (!consecutiveBlocks(loop, offsets))
+      return rewriter.notifyMatchFailure(loop, "blocks not consecutive");
+
+    rewriter.setInsertionPoint(loop);
+    FifoStartOp front = stores.front().first;
+    auto begin = FifoStartOp::create(
+        rewriter, loop.getLoc(), front.getNext().getType(),
+        front.getState().getType(), front.getCount().getType(), base,
+        firstOffset(rewriter, loop, offsets.front()));
+    (void)loop.replaceWithAdditionalYields(
+        rewriter, begin->getResults(), /*replaceInitOperandUsesInLoop=*/false,
+        [&](OpBuilder &, Location, ArrayRef<BlockArgument> args) {
+          Value addr = args[0], state = args[1], count = args[2];
+          for (auto &[start, push] : stores) {
+            rewriter.modifyOpInPlace(push, [&] {
+              push->setOperand(0, addr);
+              push->setOperand(1, state);
+              push->setOperand(2, count);
+            });
+            addr = push.getNext();
+            state = push.getStateOut();
+            count = push.getCountOut();
+          }
+          return SmallVector<Value>{addr, state, count};
+        });
+    for (auto &[start, push] : stores)
+      rewriter.eraseOp(start);
+    return success();
+  }
+};
+
 } // namespace
 
 void xilinx::aievec::populateReadDecodedBFP16Patterns(
     RewritePatternSet &patterns) {
-  patterns.add<ReadDecodedBFP16Pattern>(patterns.getContext());
+  patterns.add<ReadDecodedBFP16Pattern, ReadDecodedThroughCallPattern>(
+      patterns.getContext());
+}
+
+void xilinx::aievec::populateStoreBFP16BlocksPatterns(
+    RewritePatternSet &patterns) {
+  patterns.add<StoreBFP16BlocksPattern>(patterns.getContext());
 }
 
 void xilinx::aievec::populateHoistBFP16ConversionPatterns(
@@ -1490,5 +2724,6 @@ void xilinx::aievec::populateHoistBFP16ConversionPatterns(
 
 void xilinx::aievec::populateBFP16LoadStreamPatterns(
     RewritePatternSet &patterns) {
-  patterns.add<BFP16LoadStreamPattern>(patterns.getContext());
+  patterns.add<BFP16LoadStreamPattern, BFP16StoreStreamPattern>(
+      patterns.getContext());
 }

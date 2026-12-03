@@ -1302,8 +1302,15 @@ std::optional<MatMulRecipe>
 xilinx::aievec::getMatMulRecipe(bool aie2p, Type lhsElemTy, Type rhsElemTy,
                                 Type accElemTy, int64_t m, int64_t k,
                                 int64_t n) {
-  auto lhsWidth = getRecipeOperandWidth(lhsElemTy);
-  auto rhsWidth = getRecipeOperandWidth(rhsElemTy);
+  // An f32 operand is rounded to bfp16 as a bf16 one is, so it is taken by
+  // the bfp16 multiplies alone.
+  bool f32Operand = aie2p && (lhsElemTy.isF32() || rhsElemTy.isF32());
+  auto operandWidth = [&](Type t) {
+    return aie2p && t.isF32() ? std::optional<unsigned>(0u)
+                              : getRecipeOperandWidth(t);
+  };
+  auto lhsWidth = operandWidth(lhsElemTy);
+  auto rhsWidth = operandWidth(rhsElemTy);
   auto accWidth = getRecipeAccWidth(accElemTy);
   if (!lhsWidth || !rhsWidth || !accWidth)
     return std::nullopt;
@@ -1314,7 +1321,9 @@ xilinx::aievec::getMatMulRecipe(bool aie2p, Type lhsElemTy, Type rhsElemTy,
   for (const MatMulRecipeEntry &e : getMatMulRecipeTable())
     if (e.aie2p == aie2p && e.lhsWidth == *lhsWidth &&
         e.rhsWidth == *rhsWidth && e.accWidth == *accWidth && e.m == m &&
-        e.k == k && e.n == n)
+        e.k == k && e.n == n &&
+        (!f32Operand || e.recipe.kind == MatMulRecipeKind::AIE2P_BFP16_8x8x8 ||
+         e.recipe.kind == MatMulRecipeKind::AIE2P_BFP16_4x8x8))
       return e.recipe;
   return std::nullopt;
 }
@@ -1457,6 +1466,11 @@ LogicalResult ToBFP16Op::verify() {
   if (cols != 8 || (rows != 8 && rows != 4))
     return emitOpError("expects a tile of 8 or 4 rows of 8 values, got ")
            << rows << "x" << cols;
+  Type elemTy = getSource().getType().getElementType();
+  if (getTranspose() &&
+      !getTileTransposeModes(/*aie2p=*/true, elemTy, shape[0], shape[1]))
+    return emitOpError("cannot transpose a ")
+           << shape[0] << "x" << shape[1] << " " << elemTy << " tile";
   return success();
 }
 

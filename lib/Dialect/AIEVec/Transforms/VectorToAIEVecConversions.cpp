@@ -5222,6 +5222,14 @@ struct LowerVectorContractionOpToAIEVecMatMulPattern
                         : nullptr)
           .has_value();
     };
+    // An f32 operand widened from bf16 is multiplied as bf16, which is
+    // converted to bfp16 without the f32 round trip and can be transposed.
+    auto narrowBF16 = [](Value v) {
+      auto src = getSourceOfWideningOp(v);
+      return src && getElementTypeOrSelf(*src).isBF16() ? *src : v;
+    };
+    lhsIn = narrowBF16(lhsIn);
+    rhsIn = narrowBF16(rhsIn);
     // Multiply the operands as they are if they form a tile. Otherwise they
     // may be widened from a type a multiply takes, as when a linalg op is
     // converted to contractions with its operands cast to the accumulator

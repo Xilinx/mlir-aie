@@ -770,3 +770,63 @@ aie.device(npu2) @bd_chain {
     aie.end
   }
 }
+
+// -----
+
+// The same with an f32 q: its tiles are read as f32 and rounded to bfp16
+// once, into the copy.
+// CHECK-LABEL: aie.device(npu2) @hoisted_f32
+// CHECK: %[[QB:.*]] = aie.buffer({{.*}}) {sym_name = "q_bfp16"} : memref<288xi8>
+// CHECK: aie.core
+// CHECK-COUNT-4: vector.transfer_read {{.*}} : memref<256xf32>, vector<64xf32>
+// CHECK: aievec.to_bfp16 {{.*}} : vector<8x8xf32>
+// CHECK: scf.for
+// CHECK: aievec.load_bfp16 %[[QB]]
+aie.device(npu2) @hoisted_f32 {
+  %t = aie.tile(0, 2)
+  %q = aie.buffer(%t) {sym_name = "q"} : memref<4x64xf32>
+  %kb = aie.buffer(%t) {sym_name = "kb"} : memref<288xi8>
+  %acc = aie.buffer(%t) {sym_name = "acc"} : memref<4x4x64xf32>
+  %lk = aie.lock(%t, 0) {init = 0 : i32}
+  %lkp = aie.lock(%t, 1) {init = 1 : i32}
+  %m = aie.mem(%t) {
+    %0 = aie.dma_start(S2MM, 0, ^bd, ^end)
+  ^bd:
+    %m1 = arith.constant 1 : i32
+    aie.use_lock(%lkp, AcquireGreaterEqual, %m1)
+    aie.dma_bd(%kb : memref<288xi8> offset = 0 len = 288)
+    aie.use_lock(%lk, Release, %m1)
+    aie.next_bd ^bd
+  ^end:
+    aie.end
+  }
+  %c = aie.core(%t) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c16 = arith.constant 16 : index
+    %c72 = arith.constant 72 : index
+    %bz = arith.constant 0.0 : bf16
+    %fz = arith.constant 0.0 : f32
+    %one = arith.constant 1 : i32
+    scf.for %blk = %c0 to %c16 step %c1 {
+      aie.use_lock(%lk, AcquireGreaterEqual, %one)
+      scf.for %i = %c0 to %c4 step %c1 {
+        scf.for %j = %c0 to %c4 step %c1 {
+          %qv = vector.transfer_read %q[%i, %c0], %fz {in_bounds = [true]} : memref<4x64xf32>, vector<64xf32>
+          %qt = vector.shape_cast %qv : vector<64xf32> to vector<8x8xf32>
+          %qm, %qe = aievec.to_bfp16 %qt : vector<8x8xf32> -> vector<64xi8>, vector<8xi8>
+          %ko = arith.muli %j, %c72 : index
+          %km, %ke = aievec.load_bfp16 %kb[%ko] : memref<288xi8> -> vector<64xi8>, vector<8xi8>
+          %av = vector.transfer_read %acc[%i, %j, %c0], %fz {in_bounds = [true]} : memref<4x4x64xf32>, vector<64xf32>
+          %a = vector.shape_cast %av : vector<64xf32> to vector<8x8xf32>
+          %r = aievec.matmul_aie2p_bfp16 %qm, %qe, %km, %ke, %a : vector<64xi8>, vector<8xi8>, vector<64xi8>, vector<8xi8> into vector<8x8xf32>
+          %rv = vector.shape_cast %r : vector<8x8xf32> to vector<64xf32>
+          vector.transfer_write %rv, %acc[%i, %j, %c0] {in_bounds = [true]} : vector<64xf32>, memref<4x4x64xf32>
+        }
+      }
+      aie.use_lock(%lkp, Release, %one)
+    }
+    aie.end
+  }
+}
