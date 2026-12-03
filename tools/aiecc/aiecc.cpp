@@ -371,6 +371,9 @@ buildObjectSubgraph(EdgeWithTypedOutput<ModRef> &lowered,
   if (optLevel >= 3) {
     optCmd.arg("-disable-loop-idiom-memset");
   }
+  // Adjacent stores of zero would otherwise become a memset, which llc can
+  // lower to a call to the library's, far slower than the stores.
+  optCmd.arg("-disable-builtin=memset");
   optCmd.arg("--passes=default<O" + std::to_string(optPassLevel) + ">")
       .arg("-inline-threshold=10")
       .arg("-S")
