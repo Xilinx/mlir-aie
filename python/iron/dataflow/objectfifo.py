@@ -16,10 +16,12 @@ from ...dialects._aie_enum_gen import (  # pyright: ignore[reportMissingImports]
     ObjectFifoLinkMode,
     ObjectFifoPort,
     ObjectFifoRole,
+    WireBundle,
 )
 from ...dialects._aie_ops_gen import (  # pyright: ignore[reportMissingImports]
     ObjectFifoCreateOp,
     route,
+    route_endpoint,
 )
 from ...dialects.aie import Port, Transport, buffer, object_fifo, object_fifo_link
 from ...helpers.npdtypes import (
@@ -588,12 +590,12 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         One fifo end cannot serve several readers on one core, so such a fifo
         lowers to an ObjectFifoPool on that Worker's tile instead, with a
         whole-object segment per consumer handle there, and one a DMA drains
-        to the Workers reading it elsewhere.
+        to the Workers reading it elsewhere and to the runtime.
 
         Raises:
             NotImplementedError: If such a fifo also has an end other than a
-                Worker's, which a pool could serve but this lowering does not
-                build yet.
+                Worker's or the runtime's, which a pool could serve but this
+                lowering does not build yet.
             ValueError: If such a fifo asks for anything a pool on one core
                 does not do: a stream walk, a transport, a port, a delegate
                 tile, initial values, repeats, an iteration count, an
@@ -619,7 +621,12 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 con.endpoint is None
                 or isinstance(con.endpoint, ObjectFifoLink)
                 or con.endpoint.tile is None
-                or con.endpoint.tile.tile_type != AIETileType.CoreTile
+                or con.endpoint.tile.tile_type
+                not in (
+                    AIETileType.CoreTile,
+                    AIETileType.ShimNOCTile,
+                    AIETileType.ShimPLTile,
+                )
             )
         ]
         if unbuilt:
@@ -638,7 +645,12 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 ("transport", self._transport is not None),
                 ("plio", self._plio),
                 ("port", any(handle.port is not None for handle in handles)),
-                ("delegate_tile", self._delegate_tile is not None),
+                # The writer's own tile is where the pool sits anyway.
+                (
+                    "delegate_tile",
+                    self._delegate_tile is not None
+                    and self._delegate_tile is not core.tile,
+                ),
                 ("init_values", self._init_values is not None),
                 ("repeat_count", self._repeat_count is not None),
                 ("iter_count", self._iter_count is not None),
@@ -714,15 +726,28 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 sender.resolve(loc=fifo_loc, ip=ip)
                 receivers = []
                 for index, con in apart:
+                    receiver_name = f"{self.name}__cons{index}__dma"
+                    if con.endpoint.tile.tile_type != AIETileType.CoreTile:
+                        # The runtime drains a shim end by its name, which the
+                        # split would give the fifo's runtime tasks.
+                        route_endpoint(
+                            receiver_name,
+                            con.endpoint.tile.op,
+                            WireBundle.DMA,
+                            fifo_name=self.name,
+                            loc=fifo_loc,
+                            ip=ip,
+                        )
+                        receivers.append(receiver_name)
+                        con._shim_symbol = receiver_name
+                        continue
                     far = ObjectFifoPool(
                         self._obj_type,
                         tile=con.endpoint.tile,
                         depth=con.depth,
                         name=f"{self.name}__cons{index}__pool",
                     )
-                    receiver = far.dma(
-                        ObjectFifoRole.Fill, f"{self.name}__cons{index}__dma"
-                    )
+                    receiver = far.dma(ObjectFifoRole.Fill, receiver_name)
                     receiver.resolve(loc=fifo_loc, ip=ip)
                     receivers.append(receiver.name)
                     con._pool_handle = far.cons(name=f"{self.name}__cons{index}")
@@ -897,6 +922,8 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
         self._from_stream = from_stream
         # Set when the fifo lowers to a pool, one this handle reaches it through.
         self._pool_handle: ObjectFifoPoolHandle | None = None
+        # Set when the fifo lowers to a pool, the shim end a runtime task names.
+        self._shim_symbol: str | None = None
 
     def acquire(
         self,
@@ -1081,7 +1108,7 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
 
         assert self.name is not None
         return emit_shim_transfer(
-            self.name,
+            self._shim_symbol or self.name,
             rt_data,
             tap=tap,
             wait=wait,

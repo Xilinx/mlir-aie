@@ -218,6 +218,54 @@ def another_worker():
     print(module)
 
 
+# The runtime draining y too takes it from the same broadcast, through a shim
+# end its task names.
+# CHECK-LABEL: the runtime
+# CHECK-DAG: aie.objectfifo.dma_endpoint @y__prod__dma({{.*}}) drains @y {segments = [@y_s0]}
+# CHECK-DAG: aie.route_endpoint @y__cons2__dma(%[[SHIM:[a-z0-9_]+]]) DMA {fifoName = "y"}
+# CHECK-DAG: aie.route from @y__prod__dma to [@y__cons2__dma]
+# CHECK:     aiex.dma_configure_task_for @y__cons2__dma
+# CHECK-LABEL: the runtime resourced
+# CHECK-DAG: aie.lock({{.*}}) {init = 2 : i32, sym_name = "y__prodlock0"}
+# CHECK-DAG: aiex.dma_configure_task_for @y__shim_alloc
+# CHECK-DAG: aie.shim_dma_allocation @y__shim_alloc(%{{.*}}, S2MM, {{[0-9]}})
+def the_runtime():
+    (silu, relu, _), (x_in, y, relu_out, _) = fifos()
+    writer = Worker(
+        silu_relu_drain,
+        fn_args=[
+            x_in.cons(),
+            y.prod(),
+            y.cons(),
+            y.cons(),
+            relu_out.prod(),
+            silu,
+            relu,
+        ],
+        name="writer",
+    )
+
+    def sequence(x, r, z, x_h, r_h, y_h):
+        x_h.fill(x)
+        r_h.drain(r, wait=True)
+        y_h.drain(z, wait=True)
+
+    rt = Runtime(
+        sequence,
+        [host_type] * 3 + [x_in.prod(), relu_out.cons(), y.cons()],
+    )
+    module = Program(NPU2Col1(), rt, workers=[writer]).resolve_program()
+    print("the runtime")
+    print(module)
+    PassManager.parse(
+        "builtin.module(aie-resource-stages{placer=sequential_placer "
+        "load-pdi-to-ctrl-pkt=false})",
+        context=module.context,
+    ).run(module.operation)
+    print("the runtime resourced")
+    print(module)
+
+
 # The fifo's writer reads it twice; anything else reading it, or anything the
 # pool on one core cannot carry, is refused, and a documented default given
 # explicitly is no request.
@@ -238,6 +286,7 @@ def another_worker():
 # CHECK-NEXT: disable_synchronization: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no disable_synchronization
 # CHECK-NEXT: pad_value: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no pad_value
 # CHECK-NEXT: release_strategy cycle_buffers: aie.objectfifo.pool @y
+# CHECK-NEXT: delegate_tile the writer's: aie.objectfifo.pool @y
 def refusals():
     print("refusals")
     walk = TensorAccessPattern((N,), 0, [N], [1])
@@ -263,6 +312,7 @@ def refusals():
             {},
             {},
         ),
+        ("delegate_tile the writer's", {}, {}, {}),
     ]
     for label, fifo_args, prod_args, cons_args in cases:
         (silu, relu, tanh), (x_in, _, relu_out, tanh_out) = fifos()
@@ -286,6 +336,8 @@ def refusals():
                 name="writer",
             )
         ]
+        if label == "delegate_tile the writer's":
+            y.delegate_tile = workers[0].tile
         if label == "a link reading it":
             forwarded = y.cons().forward(name="y_far")
             workers.append(
@@ -305,4 +357,5 @@ def refusals():
 one_worker()
 joined_workers()
 another_worker()
+the_runtime()
 refusals()
