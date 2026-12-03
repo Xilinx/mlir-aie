@@ -1317,6 +1317,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "47027974949",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47027974949",
+   "date": "2026-12-03T03:28:55+00:00",
+   "commit": {
+    "id": "765cfd1fd14b2f3981b8658e761022584fe1b6ea",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/765cfd1fd14b2f3981b8658e761022584fe1b6ea",
+    "message": "[AIE] Look into called funcs when setting a core's rounding mode (#4124)",
+    "timestamp": "2026-12-02T23:40:29Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 7763 64-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "765cfd1fd1",
+    "cpu": "AMD EPYC 7763 64-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }

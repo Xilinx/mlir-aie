@@ -1,22 +1,22 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "46802777018",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46802777018",
- "date": "2026-12-02T03:28:15+00:00",
+ "id": "47027974949",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47027974949",
+ "date": "2026-12-03T03:28:55+00:00",
  "commit": {
-  "id": "1cf60268a47df95aed25c274627ff1b37a1a30fd",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/1cf60268a47df95aed25c274627ff1b37a1a30fd",
-  "message": "Bump the github-actions-minor-patch group across 2 directories with 8 updates (#4118)",
-  "timestamp": "2026-12-01T22:05:58Z"
+  "id": "765cfd1fd14b2f3981b8658e761022584fe1b6ea",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/765cfd1fd14b2f3981b8658e761022584fe1b6ea",
+  "message": "[AIE] Look into called funcs when setting a core's rounding mode (#4124)",
+  "timestamp": "2026-12-02T23:40:29Z"
  },
  "event": "schedule",
  "pmode": null,
- "device": "AMD EPYC 9V45 96-Core Processor",
+ "device": "AMD EPYC 7763 64-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "1cf60268a4",
-  "cpu": "AMD EPYC 9V45 96-Core Processor"
+  "commit": "765cfd1fd1",
+  "cpu": "AMD EPYC 7763 64-Core Processor"
  },
  "sane": true,
  "published": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 194.9,
+    "value": 211.4,
     "unit": "s"
    }
   }
