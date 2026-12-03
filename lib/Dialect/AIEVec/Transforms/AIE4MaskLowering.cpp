@@ -215,12 +215,13 @@ bool isMultipleOf(Value v, int64_t m) {
 
 // The memref base is assumed vector-aligned, as for other AIE4 vector
 // accesses. If it is not, the backend splits the access per lane, so the
-// result is still correct.
+// result is still correct. A rank-0 memref takes the per-lane path.
 bool isProvablyAligned(Value base, ValueRange indices, int64_t lanes) {
   auto memTy = cast<MemRefType>(base.getType());
   SmallVector<int64_t> strides;
   int64_t offset;
-  if (failed(memTy.getStridesAndOffset(strides, offset)) ||
+  if (memTy.getRank() == 0 ||
+      failed(memTy.getStridesAndOffset(strides, offset)) ||
       ShapedType::isDynamic(offset) || offset % lanes != 0 ||
       strides.back() != 1)
     return false;
@@ -230,10 +231,13 @@ bool isProvablyAligned(Value base, ValueRange indices, int64_t lanes) {
   return isMultipleOf(indices.back(), lanes);
 }
 
+// A rank-0 memref holds one element, so only lane 0 is in bounds there and
+// every lane accesses that element.
 SmallVector<Value> laneIndices(OpBuilder &b, Location loc, ValueRange indices,
                                Value lane) {
   SmallVector<Value> idx(indices.begin(), indices.end());
-  idx.back() = arith::AddIOp::create(b, loc, idx.back(), lane);
+  if (!idx.empty())
+    idx.back() = arith::AddIOp::create(b, loc, idx.back(), lane);
   return idx;
 }
 

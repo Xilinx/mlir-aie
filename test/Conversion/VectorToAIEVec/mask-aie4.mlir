@@ -71,6 +71,21 @@ func.func @full_mask_unaligned(%a: memref<64xi32>, %c: memref<64xi32>) {
   return
 }
 
+// A rank-0 memref has no strides or indices: its one element is accessed
+// through the per-lane path.
+// CHECK-LABEL: @rank0_masked
+// CHECK-NOT: vector.load
+// CHECK: memref.load %{{.*}}[] : memref<i32>
+// CHECK: memref.store %{{.*}}, %{{.*}}[] : memref<i32>
+// CHECK: return
+func.func @rank0_masked(%m: memref<i32>, %mask: vector<1xi1>, %pt: vector<1xi32>) -> vector<1xi32> {
+  %v = vector.maskedload %m[], %mask, %pt : memref<i32>, vector<1xi1>, vector<1xi32> into vector<1xi32>
+  vector.maskedstore %m[], %mask, %v : memref<i32>, vector<1xi1>, vector<1xi32>
+  return %v : vector<1xi32>
+}
+
+// -----
+
 // Unknown alignment (a function argument index) also takes the scalar path.
 // CHECK-LABEL: @write_unknown_alignment
 // CHECK-NOT: vector.store
