@@ -561,9 +561,8 @@ LogicalResult AIEObjectFifoSplitPass::createLinkPools() {
       }
       extents = std::move(split);
     }
-    // Filled in place, the pool also holds the owner's other consumers' whole
-    // objects, ahead of the distribute's pieces: one segment the broadcast to
-    // those off it drains, and one for each draining in place.
+    // Filled in place, the owner's other consumers' segments lead the
+    // distribute's: the broadcast's, then one per reader in place.
     std::optional<unsigned> linkedAt = owner.linkedInPlace();
     SmallVector<bool> inPlace;
     int32_t readers = 0;
@@ -858,7 +857,7 @@ void AIEObjectFifoSplitPass::runOnOperation() {
     int sharers = llvm::count(inPlace, true);
     bool broadcast = sharers + static_cast<bool>(linkedAt) <
                      static_cast<int>(inPlace.size());
-    // Filled in pieces, the shared pool holds the readers' whole objects.
+    // See ObjectFifoCreateOp::sharedDepth.
     int64_t fill = fifo.getAllocate() && fifo.getConsumerTiles().size() > 1
                        ? fifo.fillParts()
                        : 1;

@@ -2086,8 +2086,7 @@ LogicalResult ObjectFifoDmaEndpointOp::verify() {
       auto chain =
           walkChain(target, tileType, dims.getValue(), type.getElementType(),
                     selected[position].getSize());
-      // A chain moves only what its pieces walk; one descriptor moves its
-      // length, its outermost dimension running on.
+      // See walkReach.
       if (pieces.size() > 1 &&
           failed(verifyWalkCovers([&] { return emitOpError(); },
                                   getFifoName().value_or(getSymName()),
@@ -3076,7 +3075,7 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
                                   TilePositions positions) {
   bool drains = !consumer;
   Value tile = drains ? getProducerTile() : getConsumerTiles()[*consumer];
-  // Filled in pieces for several readers, the pool holds their whole objects.
+  // See sharedDepth.
   int64_t fill = drains && getAllocate() && getConsumerTiles().size() > 1
                      ? fillParts()
                      : 1;
@@ -3107,8 +3106,7 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
     return walksWholeDepth(tileLike.isMemTile(), depth, maxLock);
   };
 
-  // Filled in place in its distribute's pool, the fifo's broadcast to its
-  // other consumers drains that pool.
+  // See linkedInPlace.
   ObjectFifoLinkOp link =
       drains ? (linkedAt ? getConsumerLink(*linkedAt) : getProducerLink())
              : getConsumerLink(*consumer);
@@ -3166,8 +3164,7 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
                            elements, element)
         .second;
   };
-  // The broadcast drains a whole-object segment of the distribute's pool,
-  // one of several.
+  // The broadcast drains its own segment of the distribute's pool.
   if (drains && linkedAt) {
     int64_t depth = link.getPoolDepth(positions);
     MemRefType object = cast<AIEObjectFifoType>(drained).getElementType();
@@ -4129,8 +4126,7 @@ LinkPoolPlan ObjectFifoLinkOp::getPoolPlan() {
   // The owner's allocate puts both its ends in the pool; another
   // participant's puts there only its end off the link's tile, the one its
   // no-allocate twin keeps in a pool of its own (no core acquires on the
-  // link's tile). An end taking pieces counts its depth in them; the pool
-  // holds whole objects, as sharedDepth counts them.
+  // link's tile). See sharedDepth for an end taking pieces.
   std::vector<ObjectFifoCreateOp> ins = getInputObjectFifos();
   std::vector<ObjectFifoCreateOp> outs = getOutputObjectFifos();
   for (ObjectFifoCreateOp fifo : llvm::concat<ObjectFifoCreateOp>(ins, outs)) {

@@ -1237,10 +1237,8 @@ SequentialPlacer::buildChannelRequirements(
       auto *consumerOp = consumerTile.getDefiningOp();
       auto consumerLogicalTile = dyn_cast_or_null<LogicalTileOp>(consumerOp);
 
-      // A reader of a fifo filling its distribute's pool in place need not
-      // land in reach of it (buildBufferAdjacency): one placed out of reach
-      // reads through the broadcast, counted as DMA here; one unplaced is a
-      // compute peer its place decides (buildComputePeerAdjacency).
+      // An in-place reader out of reach counts as DMA here; see
+      // buildComputePeerAdjacency for one still unplaced.
       if (linkedAt && (consumerIndex == *linkedAt ||
                        ofOp.drainsInPlace(consumerIndex).value_or(true)))
         continue;
@@ -1447,9 +1445,7 @@ Placer::Adjacency SequentialPlacer::buildBufferAdjacency(
     ObjectFifoCreateOp fifo = alloc.getObjectFifo();
     if (!delegate || !fifo || delegate.getTileType() != AIETileType::CoreTile)
       continue;
-    // Filling a distribute's pool in place (linkedInPlace), only the producer
-    // and the distribute share it: another reader drains it in place where it
-    // lands in reach, else through the broadcast, counted as DMA.
+    // See buildChannelRequirements for the other in-place readers.
     SmallVector<Value> ends{fifo.getProducerTile()};
     if (std::optional<unsigned> linkedAt = fifo.linkedInPlace())
       ends.push_back(fifo.getConsumerTiles()[*linkedAt]);
@@ -1512,9 +1508,7 @@ Placer::buildComputePeerAdjacency(ArrayRef<ObjectFifoCreateOp> objectFifos) {
     // Only a fifo neighbor memory may carry is a compute peer.
     if (ofOp.dmaReason())
       continue;
-    // A reader of a fifo filling its distribute's pool in place reads the
-    // pool there in reach, else the broadcast; one known out of reach is
-    // counted as DMA (buildChannelRequirements).
+    // See buildChannelRequirements for an in-place reader known out of reach.
     std::optional<unsigned> linkedAt = ofOp.linkedInPlace();
     for (auto [index, consumerVal] : llvm::enumerate(ofOp.getConsumerTiles())) {
       auto consumer = dyn_cast_or_null<TileLike>(consumerVal.getDefiningOp());

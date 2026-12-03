@@ -138,8 +138,7 @@ struct LoweringContext {
   /// Per pool buffer and element offset, the buffer aliasing its run from
   /// there, which a core endpoint past the pool object's first element reads.
   DenseMap<std::pair<Operation *, int64_t>, Value> aliases{};
-  /// Per pool buffer, element offset and run, the byte buffer aliasing the run
-  /// an endpoint taking pieces reads.
+  /// As `aliases`, in bytes, per run, for an endpoint taking pieces.
   DenseMap<std::tuple<Operation *, int64_t, int64_t>, Value> byteAliases{};
   /// Per-(core, endpoint) runtime bookkeeping: the rotating object index (which
   /// selects binary locks), the objects in rotation order, starting with the
@@ -278,9 +277,8 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
                             ValueRange{});
   }
 
-  /// Release the piece an endpoint taking objects in `parts` pieces holds:
-  /// the last piece of an object releases the object, as a whole object's
-  /// release does, and moves the rotation on.
+  /// Release one of the `parts` an endpoint takes each object in; the last
+  /// releases the object and moves the rotation on.
   LogicalResult releasePiece(ObjectFifoReleaseOp releaseOp,
                              ObjectFifoCoreEndpointOp endpoint,
                              ObjectFifoPoolOp pool, CoreOp core,

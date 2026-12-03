@@ -897,9 +897,7 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                         receivers.append(receiver_name)
                         con._shim_symbol = receiver_name
                         continue
-                    # A Worker reading the fifo several times takes it into one
-                    # pool, a whole-object segment per handle, built with its
-                    # first.
+                    # One pool per far Worker, built with its first handle.
                     group = [(i, c) for i, c in apart if c.endpoint is end]
                     if group[0][1] is not con:
                         continue

@@ -424,8 +424,7 @@ bool CoreTurns::wholeRunFits(ArrayRef<int64_t> counts) const {
 
 bool CoreTurns::keepsUp(ArrayRef<int64_t> depths) {
   assert(depths.size() == ends && "one depth per endpoint");
-  // A loop whose trip count depends on data moves whole runs of `unit` in
-  // step with the period's start, so the channel repeats that run from there.
+  // See read: the channel repeats `unit` from the period's start.
   if (!unit.empty()) {
     order = unit;
     SmallVector<int64_t> counts(ends, 0);
@@ -899,10 +898,6 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
         turnPasses(counts) * static_cast<int64_t>(turns.turns().size());
     return true;
   };
-  // As allocation's planTurnSharing does, the first pair of groups in order
-  // that can take turns joins, one at a time, while the core still needs
-  // channels: first groups to one mem tile, then, with `colocate`, groups to
-  // mem tiles with no position yet, those mem tiles then placed as one.
   auto join =
       [&](function_ref<bool(ObjectFifoCreateOp, ObjectFifoCreateOp)> mayShare) {
         for (bool joined = true; joined && need - plan.spared > budget;) {

@@ -131,9 +131,7 @@ public:
 
   virtual llvm::StringRef getName() const = 0;
 
-  // The free core tiles placement counted locks only cores use on, which
-  // aie-place-tiles declares: aie-objectfifo-allocate takes locks only on
-  // the device's tiles.
+  // See kLockHomesAttrName.
   virtual llvm::SmallVector<TileID> lockedPositions() const { return {}; }
 
   std::optional<TileID> getPlacement(mlir::Operation *logicalTile) const {
@@ -158,11 +156,8 @@ public:
     // (ObjectFifoCreateOp::linkedInPlace), or null: one broadcast from the
     // pool serves every such reader out of its reach.
     llvm::SmallVector<mlir::Operation *, 4> pools;
-    // Per edge, the locks first's and second's DMA ends take on their own
-    // tiles where the two share no memory, and the locks of the pair only
-    // their cores use where they do; and the fifo ends (consumer index, -1
-    // the producer) the edges carry: the placer charges their pools as it
-    // places them (SequentialPlacer::locksPlacing).
+    // Per edge, its locks apart and shared, and the fifo ends (consumer
+    // index, -1 the producer) it carries; see SequentialPlacer::locksPlacing.
     llvm::SmallVector<std::pair<int64_t, int64_t>, 4> locksApart;
     llvm::SmallVector<int64_t, 4> locksShared;
     llvm::DenseSet<std::pair<mlir::Operation *, int>> carriedEnds;
@@ -887,9 +882,8 @@ private:
   PinnedChannelUse pinsAt;
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<PinnedChannels::End>>
       pinnedEnds;
-  // Fifos filling a distribute's pool in place whose broadcast is counted on
-  // the producer's tile: for a reader placed out of the pool's reach, before
-  // placement or as the placer puts it there.
+  // In-place fifos whose broadcast the producer's tile counts already (see
+  // Adjacency::pools).
   llvm::DenseSet<mlir::Operation *> broadcastsCounted;
 
   // True if `tile`'s stream ports still fit `logicalTile`'s demand on top of

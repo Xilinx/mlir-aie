@@ -1956,9 +1956,8 @@ struct AIEObjectFifoVerifyPass
           std::optional<std::pair<int64_t, int64_t>> ratio =
               TakeRatio(device, consumer.getSymName(), producer.getSymName())
                   .of(core);
-          // Within each dispatch of a sequence that drives the core one pass
-          // at a time, its own trip counts give a ratio of their own; taken
-          // one core deep, straight to an output.
+          // See TakeRatio::ofDispatch; taken one core deep, straight to an
+          // output.
           SmallVector<std::pair<RuntimeSequenceOp, TakeRatio::Dispatched>>
               dispatched;
           if (hops == 0 && !reach.lagObject)

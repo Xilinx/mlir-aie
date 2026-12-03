@@ -359,8 +359,6 @@ int64_t aieObjectFifoWalkBDs(uint32_t device, int col, int row,
   // binary lock cannot hold to.
   bool chains = tm.hasProperty(xilinx::AIE::AIETargetModel::UsesSemaphoreLocks);
 
-  // A walk-less end moves its object in order, in equal pieces where it is
-  // past one descriptor's length (the chain the lowering builds).
   if (rank == 0) {
     int64_t pieces =
         xilinx::AIE::descriptorChain(tm, type, length, elemType).second;

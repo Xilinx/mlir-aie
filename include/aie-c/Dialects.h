@@ -66,12 +66,9 @@ MLIR_CAPI_EXPORTED bool aieTileLikeIsShimNOCorPLTile(MlirOperation op);
 MLIR_CAPI_EXPORTED MlirLogicalResult
 aieObjectFifoCanTakeTurns(MlirOperation op, bool *canTakeTurns);
 
-/// The DMA channels of one direction `core`, an aie.core needing `need` of
-/// them, spares by taking turns, as the sequential placer counts them
-/// (`planCoreTurns`; with `colocate`, as under merge-logical-tiles, mem tiles
-/// with no position yet placed as one where that helps), written to
-/// `spared`. Where some candidates take no turns, the reason is passed to
-/// `callback`. Fails where `core` is no aie.core.
+/// planCoreTurns for `core` (see AIEChannelTurns.h), its spared channels
+/// written to `spared` and any refusal's reason passed to `callback`. Fails
+/// where `core` is no aie.core.
 MLIR_CAPI_EXPORTED MlirLogicalResult aieCoreTurnSavings(
     MlirOperation core, bool coreDrains, int64_t need, bool colocate,
     int64_t *spared, MlirStringCallback callback, void *userData);

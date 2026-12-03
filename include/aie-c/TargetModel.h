@@ -210,27 +210,20 @@ MLIR_CAPI_EXPORTED uint32_t
 aieTargetModelGetNumBanks(AieTargetModel targetModel, int col, int row);
 
 /// Whether one DMA buffer descriptor of tile (col, row) on `device` holds the
-/// pattern, as aie-normalize-dma-bd-dims and the DMA lowerings take it.
-/// `sizes` and `strides` are four dimensions, outermost first, and `len` the
-/// descriptor's length, all in elements of `elementType`. With `iteration`,
-/// the descriptor's iteration may take the outermost dimension, as a
-/// runtime-sequence task's does; without it, as an objectfifo's walk, the
-/// pattern takes the tile's descriptor dimensions alone.
+/// four-dimension pattern, as aie-normalize-dma-bd-dims takes it; see
+/// aie.iron's Device.dma_bd_fits for the arguments. `iteration` lets the
+/// outermost be a runtime task's iteration.
 MLIR_CAPI_EXPORTED bool aieDmaBdFits(uint32_t device, int col, int row,
                                      MlirType elementType, int64_t offset,
                                      const int64_t *sizes,
                                      const int64_t *strides, int64_t len,
                                      bool iteration);
 
-/// The buffer descriptors an objectfifo end on tile (col, row) moves each
-/// `length`-element object of `elementType` by, walking it by `rank`
-/// dimensions (`sizes`, `strides`, outermost first), or in order where `rank`
-/// is 0: 1 where one descriptor moves it, else the pieces of the chain the
-/// lowering builds (xilinx::AIE::walkChain, or descriptorChain for an end with
-/// no walk), each within a descriptor's limits. 0 where a piece is past a
-/// descriptor's limits; -1 where it needs a chain and the tile's locks are
-/// binary, which cannot chain one; -2 where the walk's innermost dimension
-/// alone is past one descriptor's length.
+/// How many buffer descriptors an objectfifo end on tile (col, row) moves
+/// each object by, as the lowering chains them (see xilinx::AIE::walkChain;
+/// `rank` 0 for an end with no walk). 0 where a piece does not fit; -1 where
+/// it needs a chain the tile's binary locks cannot hold; -2 where the
+/// innermost step alone does not fit.
 MLIR_CAPI_EXPORTED int64_t aieObjectFifoWalkBDs(uint32_t device, int col,
                                                 int row, MlirType elementType,
                                                 const int64_t *sizes,

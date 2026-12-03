@@ -48,8 +48,7 @@ public:
   /// The loop `read` took as the core's period, once it found one.
   mlir::Operation *periodLoop() const { return loop; }
 
-  /// Whether the period holds a loop whose trip count depends on data, so
-  /// the objects a period moves are not a static count.
+  /// Whether `read` took in a data-dependent loop (see the class comment).
   bool tripsVary() const { return !variants.empty(); }
 
   /// Whether `read` found a steady state in which the period moves none of
