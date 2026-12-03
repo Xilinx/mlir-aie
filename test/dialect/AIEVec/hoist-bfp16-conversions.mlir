@@ -830,3 +830,38 @@ aie.device(npu2) @hoisted_f32 {
     aie.end
   }
 }
+
+// -----
+
+// The tiles are a view of an alloca whose size is known only at run time:
+// the conversion stays.
+// CHECK-LABEL: aie.device(npu2) @dyn_alloca
+// CHECK: memref.alloca(
+// CHECK: aievec.to_bfp16
+aie.device(npu2) @dyn_alloca {
+  %t = aie.tile(0, 2)
+  %kb = aie.buffer(%t) {sym_name = "kb"} : memref<288xi8>
+  %acc = aie.buffer(%t) {sym_name = "acc"} : memref<64xf32>
+  %c = aie.core(%t) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c128 = arith.constant 128 : index
+    %bz = arith.constant 0.0 : bf16
+    %fz = arith.constant 0.0 : f32
+    %q = memref.alloca(%c128) : memref<?xbf16>
+    %qs = memref.subview %q[0] [64] [1] : memref<?xbf16> to memref<64xbf16>
+    scf.for %i = %c0 to %c4 step %c1 {
+      %av = vector.transfer_read %acc[%c0], %fz {in_bounds = [true]} : memref<64xf32>, vector<64xf32>
+      %a0 = vector.shape_cast %av : vector<64xf32> to vector<8x8xf32>
+      %qv = vector.transfer_read %qs[%c0], %bz {in_bounds = [true]} : memref<64xbf16>, vector<64xbf16>
+      %qt = vector.shape_cast %qv : vector<64xbf16> to vector<8x8xbf16>
+      %qm, %qe = aievec.to_bfp16 %qt : vector<8x8xbf16> -> vector<64xi8>, vector<8xi8>
+      %km, %ke = aievec.load_bfp16 %kb[%c0] : memref<288xi8> -> vector<64xi8>, vector<8xi8>
+      %r = aievec.matmul_aie2p_bfp16 %qm, %qe, %km, %ke, %a0 : vector<64xi8>, vector<8xi8>, vector<64xi8>, vector<8xi8> into vector<8x8xf32>
+      %rv = vector.shape_cast %r : vector<8x8xf32> to vector<64xf32>
+      vector.transfer_write %rv, %acc[%c0] {in_bounds = [true]} : vector<64xf32>, memref<64xf32>
+    }
+    aie.end
+  }
+}

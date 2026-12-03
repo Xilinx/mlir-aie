@@ -237,7 +237,7 @@ static std::optional<TileRead> getTileRead(ToBFP16Op conv) {
   if (!mem)
     return std::nullopt;
   auto bufTy = cast<MemRefType>(mem.getType());
-  if (!bufTy.getLayout().isIdentity() ||
+  if (!bufTy.hasStaticShape() || !bufTy.getLayout().isIdentity() ||
       !isa<BFloat16Type, Float32Type>(bufTy.getElementType()) ||
       bufTy.getNumElements() % kTile)
     return std::nullopt;
@@ -630,8 +630,11 @@ struct SteppedRead {
 };
 
 static std::optional<SteppedRead> steppedRead(vector::TransferReadOp rd) {
+  // The index is from the start of the read's memref, so the read must be
+  // of the buffer itself or of a view at its start.
   auto loop = dyn_cast<scf::ForOp>(rd->getParentOp());
-  if (!loop || rd.getIndices().size() != 1)
+  if (!loop || rd.getIndices().size() != 1 ||
+      contiguousOffset(cast<MemRefType>(rd.getBase().getType())) != 0)
     return std::nullopt;
   auto arg = dyn_cast<BlockArgument>(rd.getIndices()[0]);
   if (!arg || arg.getOwner() != loop.getBody() || arg.getArgNumber() == 0)
@@ -1418,7 +1421,7 @@ struct ReadDecodedBFP16Pattern : public OpRewritePattern<memref::StoreOp> {
               (!seen || seen->isBeforeInBlock(wa)))
             seen = wa;
         }
-        if (seen || isa<AIE::CoreOp>(at))
+        if (seen || isa<AIE::CoreOp, FunctionOpInterface>(at))
           break;
       }
       if (!seen)
@@ -1499,16 +1502,18 @@ struct ReadDecodedBFP16Pattern : public OpRewritePattern<memref::StoreOp> {
     // One load per tile read, which all its conversions use: where the
     // decode was, so that the blocks are read in the order they were
     // decoded (one stream, when that is the order they are stored in), if
-    // what the read's offset is computed from is there already; else where
-    // the read is.
+    // what the read's offset is computed from is there already and the read
+    // runs whenever the decode does; else where the read is.
     DominanceInfo dom(d->nest->getParentOp());
     DenseMap<Operation *, LoadBFP16Op> loads;
     for (auto [conv, rd] : convs) {
       LoadBFP16Op &ld = loads[rd];
       if (!ld) {
-        bool early = llvm::all_of(rd->getOperands(), [&](Value v) {
-          return dom.properlyDominates(v, d->nest);
-        });
+        Operation *ra = d->nest->getBlock()->findAncestorOpInBlock(*rd);
+        bool early = ra && runsWith(rd, ra) &&
+                     llvm::all_of(rd->getOperands(), [&](Value v) {
+                       return dom.properlyDominates(v, d->nest);
+                     });
         if (early)
           rewriter.setInsertionPoint(d->nest);
         else
@@ -1600,6 +1605,27 @@ static FailureOr<AIE::UseLockOp> releaseToMove(Decode &d, Operation *last,
 /// then takes the block buffer and loads the blocks; each call passes its
 /// block buffer, whose lock release moves after the call; the decodes and,
 /// once unused, the tile buffers are removed.
+/// Whether `fn`, or a function it calls, may take or release a lock. A
+/// function with no body may.
+static bool mayUseLocks(func::FuncOp fn,
+                        SmallPtrSetImpl<Operation *> &visited) {
+  if (!visited.insert(fn).second)
+    return false;
+  if (fn.isExternal())
+    return true;
+  WalkResult r = fn.walk([&](Operation *op) {
+    if (isa<AIE::UseLockOp>(op))
+      return WalkResult::interrupt();
+    if (auto call = dyn_cast<CallOpInterface>(op)) {
+      auto callee = dyn_cast_or_null<func::FuncOp>(call.resolveCallable());
+      if (!callee || mayUseLocks(callee, visited))
+        return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  return r.wasInterrupted();
+}
+
 struct ReadDecodedThroughCallPattern : public OpRewritePattern<func::FuncOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -1620,6 +1646,11 @@ struct ReadDecodedThroughCallPattern : public OpRewritePattern<func::FuncOp> {
     }
     if (calls.empty())
       return rewriter.notifyMatchFailure(fn, "no calls");
+    // A release of the blocks moves after the call, so the function must not
+    // wait on it.
+    SmallPtrSet<Operation *, 8> visited;
+    if (mayUseLocks(fn, visited))
+      return rewriter.notifyMatchFailure(fn, "the function may use locks");
     for (unsigned idx = 0; idx < fn.getNumArguments(); ++idx)
       if (succeeded(rewriteArg(fn, idx, calls, rewriter)))
         return success();
