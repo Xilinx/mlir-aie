@@ -87,8 +87,9 @@ func.func @fma_32_constant(%a: vector<32xbf16>, %acc: vector<32xf32>) -> vector<
 // -----
 
 // A constant that is not exact in bf16 is not a bf16 input: AIE2P multiplies
-// in f32 (an f32 mul_elem, emulated); AIE2 leaves the multiply as it is.
+// in f32 (the emulated f32 multiply), AIE2 leaves the multiply as it is.
 // CHECK-LABEL: func @mulf_32_inexact_constant
+// AIE2P-NOT: aievec.mul_elem {{.*}} : vector<32xbf16>
 // AIE2P: aievec.mul_elem {{.*}} : vector<32xf32>, vector<32xf32>, vector<32xf32>
 // AIE2-NOT: aievec.mul_elem
 // AIE2: arith.mulf {{.*}} : vector<32xf32>
@@ -147,6 +148,21 @@ func.func @mulf_32_into_add_and_out(%a: vector<32xbf16>, %b: vector<32xbf16>, %c
 
 // -----
 
+// math.fma is lhs * rhs + acc too, the same op on AIE2P; AIE2 leaves it.
+// CHECK-LABEL: func @math_fma_32
+// CHECK-SAME: (%[[A:.*]]: vector<32xbf16>, %[[B:.*]]: vector<32xbf16>, %[[C:.*]]: vector<32xf32>)
+// AIE2P: %[[R:.*]] = aievec.mac_elem %[[A]], %[[B]], %[[C]] : vector<32xbf16>, vector<32xbf16>, vector<32xf32>
+// AIE2P: return %[[R]]
+// AIE2: math.fma {{.*}} : vector<32xf32>
+func.func @math_fma_32(%a: vector<32xbf16>, %b: vector<32xbf16>, %c: vector<32xf32>) -> vector<32xf32> {
+  %0 = arith.extf %a : vector<32xbf16> to vector<32xf32>
+  %1 = arith.extf %b : vector<32xbf16> to vector<32xf32>
+  %2 = math.fma %0, %1, %c : vector<32xf32>
+  return %2 : vector<32xf32>
+}
+
+// -----
+
 // A 64-lane multiply with bf16 inputs feeding an add stays a multiply and an
 // add: the FMA lowering takes 16 or 32 lanes.
 // CHECK-LABEL: func @mulf_64_into_add
@@ -158,4 +174,42 @@ func.func @mulf_64_into_add(%a: vector<64xbf16>, %b: vector<64xbf16>, %c: vector
   %2 = arith.mulf %0, %1 fastmath<contract> : vector<64xf32>
   %3 = arith.addf %2, %c fastmath<contract> : vector<64xf32>
   return %3 : vector<64xf32>
+}
+
+// -----
+
+// A multiplicand that does not hold bf16 values: left alone.
+// CHECK-LABEL: func @math_fma_32_f32_input
+// CHECK-NOT: aievec.mac_elem
+// CHECK: math.fma {{.*}} : vector<32xf32>
+func.func @math_fma_32_f32_input(%a: vector<32xf32>, %b: vector<32xbf16>, %c: vector<32xf32>) -> vector<32xf32> {
+  %1 = arith.extf %b : vector<32xbf16> to vector<32xf32>
+  %2 = math.fma %a, %1, %c : vector<32xf32>
+  return %2 : vector<32xf32>
+}
+
+// -----
+
+// 16 lanes: not one AIE2P op; left alone.
+// CHECK-LABEL: func @math_fma_16
+// AIE2P-NOT: aievec.mac_elem
+// AIE2P: math.fma {{.*}} : vector<16xf32>
+func.func @math_fma_16(%a: vector<16xbf16>, %b: vector<16xbf16>, %c: vector<16xf32>) -> vector<16xf32> {
+  %0 = arith.extf %a : vector<16xbf16> to vector<16xf32>
+  %1 = arith.extf %b : vector<16xbf16> to vector<16xf32>
+  %2 = math.fma %0, %1, %c : vector<16xf32>
+  return %2 : vector<16xf32>
+}
+
+// -----
+
+// Scalable vectors: left alone.
+// CHECK-LABEL: func @math_fma_scalable
+// CHECK-NOT: aievec.mac_elem
+// CHECK: math.fma {{.*}} : vector<[32]xf32>
+func.func @math_fma_scalable(%a: vector<[32]xbf16>, %b: vector<[32]xbf16>, %c: vector<[32]xf32>) -> vector<[32]xf32> {
+  %0 = arith.extf %a : vector<[32]xbf16> to vector<[32]xf32>
+  %1 = arith.extf %b : vector<[32]xbf16> to vector<[32]xf32>
+  %2 = math.fma %0, %1, %c : vector<[32]xf32>
+  return %2 : vector<[32]xf32>
 }

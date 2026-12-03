@@ -5,14 +5,18 @@
 //
 //===----------------------------------------------------------------------===//
 
-// RUN: aie-opt %s --convert-aievec-to-llvm="aie-target=aie2p" | FileCheck %s
+// RUN: aie-opt %s -split-input-file --convert-aievec-to-llvm="aie-target=aie2p" | FileCheck %s
 
 // A single block: the FIFO is filled at the block's address, starting from
-// an undefined state, and popped once.
+// an undefined state, and popped once. The address is an offset from the
+// memref's aligned pointer.
 // CHECK-LABEL: @load_bfp16
-// CHECK: memref.extract_strided_metadata
-// CHECK: memref.extract_aligned_pointer_as_index
-// CHECK: %[[P:.*]] = llvm.inttoptr
+// CHECK: %[[D:.*]] = builtin.unrealized_conversion_cast %{{.*}} : memref<288xi8> to !llvm.struct
+// CHECK: %[[AP:.*]] = llvm.extractvalue %[[D]][1]
+// CHECK: %[[OFF:.*]] = llvm.extractvalue %[[D]][2]
+// CHECK: %[[O:.*]] = llvm.add %[[OFF]], %{{.*}} : i64
+// CHECK: %[[P:.*]] = llvm.getelementptr %[[AP]][%[[O]]] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+// CHECK-NOT: llvm.inttoptr
 // CHECK: %[[U:.*]] = llvm.mlir.undef : vector<32xi32>
 // CHECK: %[[F:.*]] = "xllvm.intr.aie2p.fifo.ld.fill.p0.p0"(%[[P]], %[[U]], %{{.*}})
 // CHECK: "xllvm.intr.aie2p.fifo.ld.pop.576.bfp16.p0.p0"
@@ -24,7 +28,7 @@ func.func @load_bfp16(%b: memref<288xi8>, %o: index) -> (vector<64xi8>, vector<8
 // A stream starts empty. A pop fills the FIFO first unless no_fill is set.
 // The address stays a pointer from one access to the next.
 // CHECK-LABEL: @load_stream
-// CHECK: %[[P:.*]] = llvm.inttoptr
+// CHECK: %[[P:.*]] = llvm.getelementptr
 // CHECK-NOT: llvm.ptrtoint
 // CHECK: llvm.mlir.undef : vector<32xi32>
 // CHECK: "xllvm.intr.aie2p.fifo.ld.fill.p0.p0"(%[[P]],
@@ -79,3 +83,30 @@ func.func @loop_stream(%b: memref<576xi8>) {
   return
 }
 
+
+// -----
+
+// A buffer in another address space: the address is cast to the FIFO's.
+// CHECK-LABEL: @load_addrspace
+// CHECK: %[[P:.*]] = llvm.getelementptr %{{.*}}[%{{.*}}] : (!llvm.ptr<2>, i64) -> !llvm.ptr<2>, i8
+// CHECK: %[[C:.*]] = llvm.addrspacecast %[[P]] : !llvm.ptr<2> to !llvm.ptr
+// CHECK: "xllvm.intr.aie2p.fifo.ld.fill.p0.p0"(%[[C]],
+func.func @load_addrspace(%b: memref<288xi8, 2>, %o: index) -> (vector<64xi8>, vector<8xi8>) {
+  %m, %e = aievec.load_bfp16 %b[%o] : memref<288xi8, 2> -> vector<64xi8>, vector<8xi8>
+  return %m, %e : vector<64xi8>, vector<8xi8>
+}
+
+// -----
+
+// With 32-bit indices in the module's data layout, the offsets are i32, as
+// the later lowerings make them.
+// CHECK-LABEL: @load_index32
+// CHECK: %[[D:.*]] = builtin.unrealized_conversion_cast %{{.*}} : memref<288xi8> to !llvm.struct<(ptr, ptr, i32, array<1 x i32>, array<1 x i32>)>
+// CHECK: %[[O:.*]] = llvm.add %{{.*}}, %{{.*}} : i32
+// CHECK: llvm.getelementptr %{{.*}}[%[[O]]] : (!llvm.ptr, i32) -> !llvm.ptr, i8
+module attributes {dlti.dl_spec = #dlti.dl_spec<index = 32 : i64>} {
+  func.func @load_index32(%b: memref<288xi8>, %o: index) -> (vector<64xi8>, vector<8xi8>) {
+    %m, %e = aievec.load_bfp16 %b[%o] : memref<288xi8> -> vector<64xi8>, vector<8xi8>
+    return %m, %e : vector<64xi8>, vector<8xi8>
+  }
+}

@@ -444,32 +444,36 @@ def AIEVec_ExpOp
   let hasVerifier = 0;
 }
 
-def AIEVec_TanhOp
-    : AIEVec_Op<"tanh", [Pure, AllTypesMatch<["source", "result"]>]>,
-      Arguments<(ins AnyVectorOfNonZeroRank:$source)>,
-      Results<(outs AnyVectorOfNonZeroRank:$result)> {
+def AIEVec_TanhOp : AIEVec_Op<"tanh", [Pure]>,
+                    Arguments<(ins AnyVectorOfNonZeroRank:$source)>,
+                    Results<(outs AnyVectorOfNonZeroRank:$result)> {
   let summary = "AIE vector hyperbolic tangent";
   let description = [{
     AMD-specific intrinsic that computes the hyperbolic tangent of the input
     vector. For AIE2P, this is lowered to the hardware tanh intrinsic.
     `$result = tanh(`$source`).
+    The result has the shape of the source and its element type, or bf16
+    lanes from f32 ones, which the intrinsic yields without widening them
+    again.
   }];
-  let assemblyFormat = "$source attr-dict `:` type($result)";
-  let hasVerifier = 0;
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
 }
 
-def AIEVec_Exp2Op
-    : AIEVec_Op<"exp2", [Pure, AllTypesMatch<["source", "result"]>]>,
-      Arguments<(ins AnyVectorOfNonZeroRank:$source)>,
-      Results<(outs AnyVectorOfNonZeroRank:$result)> {
+def AIEVec_Exp2Op : AIEVec_Op<"exp2", [Pure]>,
+                    Arguments<(ins AnyVectorOfNonZeroRank:$source)>,
+                    Results<(outs AnyVectorOfNonZeroRank:$result)> {
   let summary = "AIE vector base-2 exponential";
   let description = [{
     AMD-specific intrinsic that computes 2 raised to each element of the input
     vector. For AIE2P, this is lowered to the hardware exp2 intrinsic.
     `$result = exp2(`$source`).
+    The result has the shape of the source and its element type, or bf16
+    lanes from f32 ones, which the intrinsic yields without widening them
+    again.
   }];
-  let assemblyFormat = "$source attr-dict `:` type($result)";
-  let hasVerifier = 0;
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
 }
 
 def AIEVec_InvOp
@@ -637,6 +641,9 @@ def AIEVec_MatMulOp_AIE2P
          `vector<8x8xi8>`    | `vector<8x8xi8>`    | `vector<8x8xi32>`
          `vector<8x2xi16>`   | `vector<2x8xi16>`   | `vector<8x8xi32>`
 
+    In the 8x8x8 and 4x8x8 bf16 multiplies through bfp16, either operand may
+    be f32 instead: it is rounded to bfp16 once.
+
     `lhs_transposed` and `rhs_transposed` mean what they do for
     `aievec.matmul`. The bf16 multiplies through bfp16 (an `rhs` of
     `vector<8x8xbf16>`) read `rhs` as `[n, k]`, and the elementwise
@@ -655,21 +662,23 @@ def AIEVec_MatMulOp_AIE2P
 
 def AIEVec_ToBFP16Op
     : AIEVec_Op<"to_bfp16", [Pure]>,
-      Arguments<(ins VectorOfRankAndType<[2], [BF16]>:$source,
+      Arguments<(ins VectorOfRankAndType<[2], [BF16, F32]>:$source,
           UnitAttr:$transpose)>,
       Results<(outs VectorOfLengthAndType<[64], [I8]>:$mantissas,
           VectorOfLengthAndType<[8], [I8]>:$exponents)> {
-  let summary = "AIE2P bf16 tile to bfp16ebs8";
+  let summary = "AIE2P bf16 or f32 tile to bfp16ebs8";
   let description = [{
-    AMD AIEv2P-specific conversion of a bf16 tile to bfp16ebs8, the block
+    AMD AIEv2P-specific conversion of a bf16 or f32 tile to bfp16ebs8, the block
     floating point format of the `8x8_8x8T` matrix multiplication mode, in
     which each row of 8 values shares one exponent. The tile is `source`, or
     its transpose if `transpose` is set, and has 4 or 8 rows of 8 values.
     `mantissas` holds the 8-bit mantissas of 8 rows and `exponents` their
     exponents; for a 4-row tile, the last 4 rows are undefined.
 
-    `aievec.matmul_aie2p` on bf16 tiles is lowered as this conversion of each
-    operand followed by `aievec.matmul_aie2p_bfp16`.
+    An f32 tile is rounded to bfp16ebs8 once, without rounding to bf16 first.
+
+    `aievec.matmul_aie2p` on bf16 or f32 tiles is lowered as this conversion
+    of each operand followed by `aievec.matmul_aie2p_bfp16`.
   }];
   let assemblyFormat = [{$source (`transpose` $transpose^)? attr-dict `:`
                          type($source) `->` type($mantissas) `,`

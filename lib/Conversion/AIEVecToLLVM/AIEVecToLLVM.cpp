@@ -17,7 +17,9 @@
 #include "aie/Dialect/AIEVec/Utils/TargetInfo.h"
 #include "aie/Dialect/AIEVec/Utils/Utils.h"
 #include "aie/Dialect/XLLVM/XLLVMDialect.h"
+#include "mlir/Analysis/DataLayoutAnalysis.h"
 #include "mlir/Conversion/LLVMCommon/ConversionTarget.h"
+#include "mlir/Conversion/LLVMCommon/MemRefBuilder.h"
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
@@ -447,50 +449,13 @@ public:
   }
 };
 
-// Add or subtract f32 vectors on AIE2p's 2048-bit accumulator, which holds 64
-// lanes: the ACC2048 accfloat intrinsic. An operand with fewer lanes that
+// AIE2p version of AddElemOp and SubElemOp conversion for f32.
+//
+// AIE2p adds and subtracts f32 only on the 2048-bit accumulator, which holds
+// 64 lanes: the ACC2048 accfloat intrinsic. An operand with fewer lanes that
 // divide 64 is padded with poison, and the low lanes of the result are kept.
-template <typename IntrOpTy>
-static Value createAccFloatAddSubAIE2p(OpBuilder &rewriter, Location loc,
-                                       Value lhs, Value rhs) {
-  constexpr int64_t accLanes = 64;
-  auto type = cast<VectorType>(lhs.getType());
-  int64_t lanes = type.getNumElements();
-  // The padding and the extraction shuffle pairs of lanes as i64, which
-  // Peano lowers to fewer register moves than f32 shuffles.
-  auto accType = VectorType::get({accLanes}, rewriter.getF32Type());
-  auto accI64Type = VectorType::get({accLanes / 2}, rewriter.getI64Type());
-  auto i64Type = VectorType::get({lanes / 2}, rewriter.getI64Type());
-  auto lowLanes = [](int64_t n, int64_t size) {
-    SmallVector<int64_t> mask(size, -1);
-    std::iota(mask.begin(), mask.begin() + std::min(n, size), 0);
-    return mask;
-  };
-  if (lanes != accLanes) {
-    lhs = LLVM::BitcastOp::create(rewriter, loc, i64Type, lhs);
-    rhs = LLVM::BitcastOp::create(rewriter, loc, i64Type, rhs);
-    SmallVector<int64_t> padMask = lowLanes(lanes / 2, accLanes / 2);
-    lhs = vector::ShuffleOp::create(rewriter, loc, lhs, lhs, padMask);
-    rhs = vector::ShuffleOp::create(rewriter, loc, rhs, rhs, padMask);
-    lhs = LLVM::BitcastOp::create(rewriter, loc, accType, lhs);
-    rhs = LLVM::BitcastOp::create(rewriter, loc, accType, rhs);
-  }
-  // conf 60 selects the fp32 accumulator datapath.
-  auto confCst = LLVM::ConstantOp::create(rewriter, loc, rewriter.getI32Type(),
-                                          rewriter.getI32IntegerAttr(60));
-  Value result = IntrOpTy::create(rewriter, loc, accType, lhs, rhs, confCst);
-  if (lanes != accLanes) {
-    result = LLVM::BitcastOp::create(rewriter, loc, accI64Type, result);
-    result = vector::ShuffleOp::create(rewriter, loc, result, result,
-                                       lowLanes(lanes / 2, lanes / 2));
-    result = LLVM::BitcastOp::create(rewriter, loc, type, result);
-  }
-  return result;
-}
-
-// AIE2p version of AddElemOp and SubElemOp conversion for f32. The intrinsic
-// is used even at 64 lanes, as Peano's generic fsub on <64 x float> gives
-// wrong results.
+// The intrinsic is used even at 64 lanes, as Peano's generic fsub on
+// <64 x float> gives wrong results.
 template <typename SrcOpTy, typename IntrOpTy>
 class AccFloatAddSubAIE2pConversion
     : public mlir::ConvertOpToLLVMPattern<SrcOpTy> {
@@ -510,9 +475,38 @@ public:
       op.emitWarning() << op->getName() << " conversion is not supported.\n";
       return failure();
     }
-    rewriter.replaceOp(
-        op, createAccFloatAddSubAIE2p<IntrOpTy>(rewriter, loc, adaptor.getLhs(),
-                                                adaptor.getRhs()));
+
+    // The padding and the extraction shuffle pairs of lanes as i64, which
+    // Peano lowers to fewer register moves than f32 shuffles.
+    auto accType = VectorType::get({accLanes}, rewriter.getF32Type());
+    auto accI64Type = VectorType::get({accLanes / 2}, rewriter.getI64Type());
+    auto i64Type = VectorType::get({lanes / 2}, rewriter.getI64Type());
+    auto lowLanes = [](int64_t n, int64_t size) {
+      SmallVector<int64_t> mask(size, -1);
+      std::iota(mask.begin(), mask.begin() + std::min(n, size), 0);
+      return mask;
+    };
+    Value lhs = adaptor.getLhs(), rhs = adaptor.getRhs();
+    if (lanes != accLanes) {
+      lhs = LLVM::BitcastOp::create(rewriter, loc, i64Type, lhs);
+      rhs = LLVM::BitcastOp::create(rewriter, loc, i64Type, rhs);
+      SmallVector<int64_t> padMask = lowLanes(lanes / 2, accLanes / 2);
+      lhs = vector::ShuffleOp::create(rewriter, loc, lhs, lhs, padMask);
+      rhs = vector::ShuffleOp::create(rewriter, loc, rhs, rhs, padMask);
+      lhs = LLVM::BitcastOp::create(rewriter, loc, accType, lhs);
+      rhs = LLVM::BitcastOp::create(rewriter, loc, accType, rhs);
+    }
+    // conf 60 selects the fp32 accumulator datapath.
+    auto confCst = LLVM::ConstantOp::create(
+        rewriter, loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(60));
+    Value result = IntrOpTy::create(rewriter, loc, accType, lhs, rhs, confCst);
+    if (lanes != accLanes) {
+      result = LLVM::BitcastOp::create(rewriter, loc, accI64Type, result);
+      result = vector::ShuffleOp::create(rewriter, loc, result, result,
+                                         lowLanes(lanes / 2, lanes / 2));
+      result = LLVM::BitcastOp::create(rewriter, loc, type, result);
+    }
+    rewriter.replaceOp(op, result);
     return success();
   }
 };
@@ -1330,20 +1324,14 @@ public:
 class MulElemOpAIE2pConversion
     : public mlir::ConvertOpToLLVMPattern<aievec::MulElemOp> {
 public:
-  MulElemOpAIE2pConversion(const LLVMTypeConverter &typeConverter,
-                           Aie2Fp32Emulation aie2Fp32EmulationOption)
-      : ConvertOpToLLVMPattern<aievec::MulElemOp>(typeConverter),
-        aie2Fp32EmulationOption(aie2Fp32EmulationOption) {}
-
-  Aie2Fp32Emulation aie2Fp32EmulationOption;
+  using ConvertOpToLLVMPattern<aievec::MulElemOp>::ConvertOpToLLVMPattern;
 
   struct DecodedMulElemOp {
     enum class Kind {
       BF16_BF16_FP32_16x1x1x1, // 16-lane bf16 -> 16-lane f32
       BF16_BF16_FP32_32x1x2x1, // 32-lane bf16 -> 32-lane f32
       BF16_BF16_FP32_64x1x2x1, // 64-lane bf16 -> 64-lane f32
-      FP32_FP32_FP32_16,       // 16-lane f32, emulated on bf16
-      FP32_FP32_FP32_32,       // 32-lane f32, emulated on bf16
+      FP32_FP32_FP32_32x1x2x1, // 32-lane f32 -> 32-lane f32, emulated
       UNSUPPORTED
     };
     Kind kind;
@@ -1361,10 +1349,6 @@ public:
     if (llvm::isa<IntegerType>(lhsScaTy)) {
       return {DecodedMulElemOp::Kind::UNSUPPORTED, -1};
     } // Float types
-    if (lhsScaTy.isF32() && lhsLanes == 16)
-      return {DecodedMulElemOp::Kind::FP32_FP32_FP32_16, /*conf*/ 60};
-    if (lhsScaTy.isF32() && lhsLanes == 32)
-      return {DecodedMulElemOp::Kind::FP32_FP32_FP32_32, /*conf*/ 60};
     if (lhsBitWidth == 16) {
       // BF16 mul_elem
       if (lhsLanes == 16) {
@@ -1380,98 +1364,68 @@ public:
         return {DecodedMulElemOp::Kind::BF16_BF16_FP32_64x1x2x1, /*conf*/ 60};
       }
     }
+    if (lhsBitWidth == 32 && lhsLanes == 32)
+      return {DecodedMulElemOp::Kind::FP32_FP32_FP32_32x1x2x1, /*conf*/ 60};
 
     return {DecodedMulElemOp::Kind::UNSUPPORTED, -1};
   }
 
-  // f32 x f32 on the bf16 multiplier, as Peano's aie2p mul_elem_{16,32}: each
-  // operand is split into bf16 parts (the high part, then what msc against 1.0
-  // leaves of it), and the partial products are summed in f32. Safe uses three
-  // parts and all nine products, Fast drops the three smallest, Low uses two
-  // parts and three products.
-  Value emulateFP32Mul(OpBuilder &rewriter, Location loc, Value lhs,
-                       Value rhs) const {
-    auto accTy = cast<VectorType>(lhs.getType());
-    int64_t lanes = accTy.getNumElements();
-    auto bf16Ty = rewriter.getBF16Type();
-    auto bf16x32Ty = VectorType::get({32}, bf16Ty);
-    auto conf = LLVM::ConstantOp::create(rewriter, loc, rewriter.getI32Type(),
-                                         rewriter.getI32IntegerAttr(60));
-    auto one = LLVM::ConstantOp::create(
-        rewriter, loc, bf16x32Ty,
-        DenseElementsAttr::get(bf16x32Ty, rewriter.getFloatAttr(bf16Ty, 1.0)));
-
-    // The bf16 operand of the multiplier is 32 lanes; at 16 lanes the part
-    // fills the low half and the high half is zero.
-    auto toBF16 = [&](Value acc) -> Value {
-      if (lanes == 32)
-        return xllvm::Vector32AccFloatToV32BF16AIE2pIntrOp::create(
-            rewriter, loc, bf16x32Ty, acc);
-      Value part = xllvm::Vector16AccFloatToV16BF16AIE2pIntrOp::create(
-          rewriter, loc, VectorType::get({16}, bf16Ty), acc);
-      auto i32x8Ty = VectorType::get({8}, rewriter.getI32Type());
-      auto i32x16Ty = VectorType::get({16}, rewriter.getI32Type());
-      part = LLVM::BitcastOp::create(rewriter, loc, i32x8Ty, part);
-      SmallVector<int64_t> widen(16, -1), withZero(16);
-      std::iota(widen.begin(), widen.begin() + 8, 0);
-      std::iota(withZero.begin(), withZero.begin() + 8, 0);
-      std::iota(withZero.begin() + 8, withZero.end(), 24);
-      part = vector::ShuffleOp::create(rewriter, loc, part, part, widen);
-      Value zero = LLVM::ConstantOp::create(rewriter, loc, i32x16Ty,
-                                            rewriter.getZeroAttr(i32x16Ty));
-      part = vector::ShuffleOp::create(rewriter, loc, part, zero, withZero);
-      return LLVM::BitcastOp::create(rewriter, loc, bf16x32Ty, part);
+  // A 32-lane f32 multiply from bf16 multiplies: each operand split into
+  // three bf16 parts (x = a + b + c, y = d + e + f: a its bf16 rounding, b
+  // that of the rest, c that of what then remains), and the nine partial
+  // products, each a multiply of its own, added up by accumulator adds, the
+  // smallest first: c f, c e, b f, a f, b e, d c, b d, a e, a d. A
+  // multiply-accumulate would round differently. This is not IEEE
+  // multiplication: an operand that is infinite, or rounds to infinity in
+  // bf16, gives NaN, since its rest is inf - inf.
+  static Value emulateFP32Mul32(ConversionPatternRewriter &rewriter,
+                                Location loc, Value x, Value y, Value conf) {
+    auto bf16Ty = VectorType::get({32}, rewriter.getBF16Type());
+    auto f32Ty = VectorType::get({32}, rewriter.getF32Type());
+    auto oneCst = LLVM::ConstantOp::create(
+        rewriter, loc, bf16Ty,
+        DenseElementsAttr::get(bf16Ty,
+                               rewriter.getOneAttr(rewriter.getBF16Type())));
+    auto toBF16 = [&](Value v) -> Value {
+      return xllvm::Vector32AccFloatToV32BF16AIE2pIntrOp::create(rewriter, loc,
+                                                                 bf16Ty, v);
     };
-    auto msc = [&](Value x, Value acc) -> Value {
-      if (lanes == 32)
-        return xllvm::MscConfBF16I512ACC1024AIE2pIntrOp::create(
-            rewriter, loc, accTy, x, one, acc, conf);
-      return xllvm::MscConfBF16I512ACC512AIE2pIntrOp::create(
-          rewriter, loc, accTy, x, one, acc, conf);
+    // the bf16 rounding of v, and v less it
+    auto split = [&](Value v) -> std::pair<Value, Value> {
+      Value hi = toBF16(v);
+      Value rest = xllvm::MscConfBF16I512ACC1024AIE2pIntrOp::create(
+          rewriter, loc, f32Ty, hi, oneCst, v, conf);
+      return {hi, rest};
     };
-    auto mul = [&](Value x, Value y) -> Value {
-      if (lanes == 32)
-        return xllvm::MulConfBF16I512ACC1024AIE2pIntrOp::create(
-            rewriter, loc, accTy, x, y, conf);
-      return xllvm::MulConfBF16I512ACC512AIE2pIntrOp::create(rewriter, loc,
-                                                             accTy, x, y, conf);
+    auto parts = [&](Value v) -> std::tuple<Value, Value, Value> {
+      v = forceCastValueToType(rewriter, loc, v, f32Ty);
+      auto [p0, r0] = split(v);
+      auto [p1, r1] = split(r0);
+      return {p0, p1, toBF16(r1)};
     };
-    auto mac = [&](Value x, Value y, Value acc) -> Value {
-      if (lanes == 32)
-        return xllvm::MacConfBF16I512ACC1024AIE2pIntrOp::create(
-            rewriter, loc, accTy, x, y, acc, conf);
-      return xllvm::MacConfBF16I512ACC512AIE2pIntrOp::create(
-          rewriter, loc, accTy, x, y, acc, conf);
+    auto [a, b, c] = parts(x);
+    auto [d, e, f] = parts(y);
+    auto mul = [&](Value l, Value r) -> Value {
+      return xllvm::MulConfBF16I512ACC1024AIE2pIntrOp::create(
+          rewriter, loc, f32Ty, l, r, conf);
     };
+    // (the add takes 64 lanes: the upper 32 are poison)
+    SmallVector<int32_t> wide(64, -1), low(32);
+    std::iota(wide.begin(), wide.begin() + 32, 0);
+    std::iota(low.begin(), low.end(), 0);
+    auto f64Ty = VectorType::get({64}, rewriter.getF32Type());
     auto add = [&](Value x, Value y) -> Value {
-      return createAccFloatAddSubAIE2p<xllvm::AddACC2048AccFloatAIE2pIntrOp>(
-          rewriter, loc, x, y);
+      Value wx = LLVM::ShuffleVectorOp::create(rewriter, loc, x, x, wide);
+      Value wy = LLVM::ShuffleVectorOp::create(rewriter, loc, y, y, wide);
+      Value s = xllvm::AddACC2048AccFloatAIE2pIntrOp::create(
+          rewriter, loc, f64Ty, wx, wy, conf);
+      return LLVM::ShuffleVectorOp::create(rewriter, loc, s, s, low);
     };
-
-    if (aie2Fp32EmulationOption == Aie2Fp32Emulation::AccuracyLow) {
-      Value a = toBF16(lhs), b = toBF16(msc(a, lhs));
-      Value c = toBF16(rhs), d = toBF16(msc(c, rhs));
-      return mac(a, c, mac(a, d, mul(b, c)));
-    }
-    Value a = toBF16(lhs);
-    Value lhsRest = msc(a, lhs);
-    Value b = toBF16(lhsRest), c = toBF16(msc(b, lhsRest));
-    Value d = toBF16(rhs);
-    Value rhsRest = msc(d, rhs);
-    Value e = toBF16(rhsRest), f = toBF16(msc(e, rhsRest));
-    if (aie2Fp32EmulationOption == Aie2Fp32Emulation::AccuracyFast)
-      return mac(a, d, mac(a, e, mac(b, d, mac(d, c, mac(b, e, mul(a, f))))));
-    Value sum = mul(c, f);
-    for (auto [x, y] : {std::pair{c, e},
-                        {b, f},
-                        {a, f},
-                        {b, e},
-                        {d, c},
-                        {b, d},
-                        {a, e},
-                        {a, d}})
-      sum = add(sum, mul(x, y));
-    return sum;
+    Value acc = mul(c, f);
+    for (auto [l, r] : SmallVector<std::pair<Value, Value>>{
+             {c, e}, {b, f}, {a, f}, {b, e}, {d, c}, {b, d}, {a, e}, {a, d}})
+      acc = add(acc, mul(l, r));
+    return acc;
   }
 
   LogicalResult
@@ -1484,18 +1438,6 @@ public:
       op.emitWarning() << "aievec.mul_elem conversion is not supported for "
                           "AIE2p.\n";
       return failure();
-    }
-    if (decodedMulElemOp.kind == DecodedMulElemOp::Kind::FP32_FP32_FP32_16 ||
-        decodedMulElemOp.kind == DecodedMulElemOp::Kind::FP32_FP32_FP32_32) {
-      auto flatTy =
-          getFlattenedVectorType(cast<VectorType>(adaptor.getLhs().getType()));
-      Value product = emulateFP32Mul(
-          rewriter, loc,
-          forceCastValueToType(rewriter, loc, adaptor.getLhs(), flatTy),
-          forceCastValueToType(rewriter, loc, adaptor.getRhs(), flatTy));
-      rewriter.replaceOp(op, forceCastValueToType(rewriter, loc, product,
-                                                  op.getResult().getType()));
-      return success();
     }
 
     // Create constant for config
@@ -1545,6 +1487,10 @@ public:
               {VectorType::get({32}, rewriter.getBF16Type()),
                VectorType::get({32}, rewriter.getBF16Type()),
                rewriter.getI32Type()}));
+    } else if (decodedMulElemOp.kind ==
+               DecodedMulElemOp::Kind::FP32_FP32_FP32_32x1x2x1) {
+      mulElemOp = emulateFP32Mul32(rewriter, loc, adaptor.getLhs(),
+                                   adaptor.getRhs(), confCst);
     } else if (decodedMulElemOp.kind ==
                DecodedMulElemOp::Kind::BF16_BF16_FP32_64x1x2x1) {
       // 64-lane bfloat16: <64 x bfloat> x <64 x bfloat> -> <64 x float>
@@ -1627,28 +1573,20 @@ public:
 
       auto v32bf16Ty = VectorType::get({32}, rewriter.getBF16Type());
       auto v16f32Ty = VectorType::get({16}, rewriter.getF32Type());
-      SmallVector<Value> operands = forceCastOperandsToSignature(
-          rewriter, loc, {lhsPadded, rhsPadded, acc, confCst},
-          {v32bf16Ty, v32bf16Ty, v16f32Ty, i32ty});
-      if (fmaOp.getFmsub())
-        macIntrOp = xllvm::MscConfBF16I512ACC512AIE2pIntrOp::create(
-            rewriter, loc, v16f32Ty, operands);
-      else
-        macIntrOp = xllvm::MacConfBF16I512ACC512AIE2pIntrOp::create(
-            rewriter, loc, v16f32Ty, operands);
+      macIntrOp = xllvm::MacConfBF16I512ACC512AIE2pIntrOp::create(
+          rewriter, loc, v16f32Ty,
+          forceCastOperandsToSignature(
+              rewriter, loc, {lhsPadded, rhsPadded, acc, confCst},
+              {v32bf16Ty, v32bf16Ty, v16f32Ty, i32ty}));
     } else if (lhsLanes == 32) {
       // 32-lane bf16: direct, use I512.I512.ACC1024 intrinsic
       auto v32bf16Ty = VectorType::get({32}, rewriter.getBF16Type());
       auto v32f32Ty = VectorType::get({32}, rewriter.getF32Type());
-      SmallVector<Value> operands =
-          forceCastOperandsToSignature(rewriter, loc, {lhs, rhs, acc, confCst},
-                                       {v32bf16Ty, v32bf16Ty, v32f32Ty, i32ty});
-      if (fmaOp.getFmsub())
-        macIntrOp = xllvm::MscConfBF16I512ACC1024AIE2pIntrOp::create(
-            rewriter, loc, v32f32Ty, operands);
-      else
-        macIntrOp = xllvm::MacConfBF16I512ACC1024AIE2pIntrOp::create(
-            rewriter, loc, v32f32Ty, operands);
+      macIntrOp = xllvm::MacConfBF16I512ACC1024AIE2pIntrOp::create(
+          rewriter, loc, v32f32Ty,
+          forceCastOperandsToSignature(
+              rewriter, loc, {lhs, rhs, acc, confCst},
+              {v32bf16Ty, v32bf16Ty, v32f32Ty, i32ty}));
     } else {
       fmaOp.emitWarning()
           << "aievec.mac_elem AIE2p conversion: unsupported lane count "
@@ -4593,7 +4531,17 @@ class ToBFP16OpAIE2pConversion
     Type i32ty = rewriter.getI32Type();
     Value f64;
     auto v32f32Ty = VectorType::get({32}, rewriter.getF32Type());
-    if (srcTy.getNumElements() == 64 && aievec::isBFP16MatMulRhsOnly(op)) {
+    if (srcTy.getElementType().isF32()) {
+      // Already the accumulator's values; a 4-row tile fills half of it.
+      f64 = flat;
+      if (srcTy.getNumElements() == 32) {
+        SmallVector<int64_t> padMask =
+            llvm::to_vector(llvm::seq<int64_t>(0, 32));
+        padMask.append(32, vector::ShuffleOp::kPoisonIndex);
+        f64 = vector::ShuffleOp::create(rewriter, loc, flat, flat, padMask);
+      }
+    } else if (srcTy.getNumElements() == 64 &&
+               aievec::isBFP16MatMulRhsOnly(op)) {
       f64 = widenBF16ToAccFloat(rewriter, loc, i32ty, flat);
     } else if (srcTy.getNumElements() == 64) {
       Value half[2];
@@ -4626,18 +4574,19 @@ class ToBFP16OpAIE2pConversion
   }
 };
 
-// Builds a pointer to byte `offset` of the i8 memref `base`. Memrefs are
-// lowered to LLVM after this pass, so the address is computed with memref
-// ops.
-static Value bytePointer(OpBuilder &b, Location loc, Value base, Value offset) {
-  auto meta = memref::ExtractStridedMetadataOp::create(b, loc, base);
-  Value start = memref::ExtractAlignedPointerAsIndexOp::create(
-      b, loc, meta.getBaseBuffer());
-  Value off = arith::AddIOp::create(b, loc, meta.getOffset(), offset);
-  Value addr = arith::IndexCastOp::create(
-      b, loc, b.getI32Type(), arith::AddIOp::create(b, loc, start, off));
-  return LLVM::IntToPtrOp::create(
-      b, loc, LLVM::LLVMPointerType::get(b.getContext()), addr);
+// Builds a pointer to byte `offset` of the i8 memref whose LLVM descriptor
+// is `desc`, as an offset from the memref's pointer, so that alias analysis
+// knows which buffer it points into.
+static Value bytePointer(OpBuilder &b, Location loc, Value desc, Value offset) {
+  MemRefDescriptor d(desc);
+  Value base = d.alignedPtr(b, loc);
+  Value off = LLVM::AddOp::create(b, loc, d.offset(b, loc), offset);
+  Value ptr = LLVM::GEPOp::create(b, loc, base.getType(), b.getI8Type(), base,
+                                  ValueRange{off});
+  auto ptrTy = LLVM::LLVMPointerType::get(b.getContext());
+  if (ptr.getType() != ptrTy)
+    ptr = LLVM::AddrSpaceCastOp::create(b, loc, ptrTy, ptr);
+  return ptr;
 }
 
 // Returns the FIFO state type { ptr, state, count }, extended with the
@@ -4673,9 +4622,9 @@ class LoadBFP16OpAIE2pConversion
   matchAndRewrite(aievec::LoadBFP16Op op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
-    Value filled =
-        fifoLdFill(rewriter, loc,
-                   bytePointer(rewriter, loc, op.getBase(), op.getOffset()));
+    Value filled = fifoLdFill(
+        rewriter, loc,
+        bytePointer(rewriter, loc, adaptor.getBase(), adaptor.getOffset()));
     Value popped = xllvm::FifoLdPopBFP576AIE2pIntrOp::create(
         rewriter, loc, fifoLdType(rewriter.getContext(), true),
         LLVM::ExtractValueOp::create(rewriter, loc, filled, 0),
@@ -4699,7 +4648,8 @@ class FifoStartOpAIE2pConversion
     Location loc = op.getLoc();
     Type i32 = rewriter.getI32Type();
     auto stateTy = VectorType::get({32}, i32);
-    Value next = bytePointer(rewriter, loc, op.getBase(), op.getOffset());
+    Value next =
+        bytePointer(rewriter, loc, adaptor.getBase(), adaptor.getOffset());
     // The state is undefined until the first fill sets it.
     Value state = LLVM::UndefOp::create(rewriter, loc, stateTy);
     Value count = LLVM::ConstantOp::create(rewriter, loc, i32,
@@ -5341,9 +5291,10 @@ public:
              << op->getName()
              << " conversion only supports v16 and v32 of bfloat16 or float.\n";
 
-    rewriter.replaceOp(
-        op, applyAccFloatUnaryIntrinsic<IntrOpTy>(
-                rewriter, op.getLoc(), adaptor.getSource(), srcElemType));
+    rewriter.replaceOp(op,
+                       applyAccFloatUnaryIntrinsic<IntrOpTy>(
+                           rewriter, op.getLoc(), adaptor.getSource(),
+                           cast<VectorType>(op.getType()).getElementType()));
     return success();
   }
 };
@@ -5643,15 +5594,14 @@ public:
 };
 
 void populateAIEVecToLLVMAIE2pConversionPatterns(
-    mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns,
-    Aie2Fp32Emulation aie2Fp32EmulationOption) {
+    mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns) {
   // Takes precedence over the common pattern, which emits the AIE2 intrinsic.
   patterns.add<ShuffleOpAIE2pConversion>(converter, /*benefit=*/2);
   // Patterns specific to AIE2p backend
   patterns.add<AddElemOpI32AIE2pConversion>(converter, /*benefit=*/2);
   patterns.add<AddElemOpAIE2pConversion, SubElemOpAIE2pConversion>(converter);
   patterns.add<NegOpAIE2pConversion>(converter);
-  patterns.add<MulElemOpAIE2pConversion>(converter, aie2Fp32EmulationOption);
+  patterns.add<MulElemOpAIE2pConversion>(converter);
   patterns.add<FMAElemOpAIE2pConversion>(converter);
   patterns.add<UPSOpAIE2pConversion, SRSOpAIE2pConversion>(converter);
   patterns.add<MatMulOpAIE2pConversion>(converter);
@@ -5694,8 +5644,7 @@ void populateAIEVecToLLVMConversionPatterns(
   // AIE1 and AIE2 both use the AIE2 patterns. The common patterns cover the
   // aievec_aie1 ops.
   if (aieTarget.isAIE2P())
-    populateAIEVecToLLVMAIE2pConversionPatterns(converter, patterns,
-                                                aie2Fp32EmulationOption);
+    populateAIEVecToLLVMAIE2pConversionPatterns(converter, patterns);
   else
     populateAIEVecToLLVMAIE2ConversionPatterns(converter, patterns,
                                                aie2Fp32EmulationOption);
@@ -5755,7 +5704,12 @@ struct ConvertAIEVecToLLVMPass
     }
 
     RewritePatternSet patterns(&getContext());
-    LLVMTypeConverter converter(&getContext());
+    // Index and memref descriptor types as the later lowerings make them,
+    // from the module's data layout, so that the casts between them fold.
+    const auto &dataLayoutAnalysis = getAnalysis<DataLayoutAnalysis>();
+    LowerToLLVMOptions options(&getContext(),
+                               dataLayoutAnalysis.getAtOrAbove(module));
+    LLVMTypeConverter converter(&getContext(), options, &dataLayoutAnalysis);
 
     // Don't convert vector types, we want to handle multi-dimensional
     // vector on our own.
