@@ -1487,8 +1487,12 @@ public:
     }
     if (decodedMulElemOp.kind == DecodedMulElemOp::Kind::FP32_FP32_FP32_16 ||
         decodedMulElemOp.kind == DecodedMulElemOp::Kind::FP32_FP32_FP32_32) {
-      Value product =
-          emulateFP32Mul(rewriter, loc, adaptor.getLhs(), adaptor.getRhs());
+      auto flatTy =
+          getFlattenedVectorType(cast<VectorType>(adaptor.getLhs().getType()));
+      Value product = emulateFP32Mul(
+          rewriter, loc,
+          forceCastValueToType(rewriter, loc, adaptor.getLhs(), flatTy),
+          forceCastValueToType(rewriter, loc, adaptor.getRhs(), flatTy));
       rewriter.replaceOp(op, forceCastValueToType(rewriter, loc, product,
                                                   op.getResult().getType()));
       return success();

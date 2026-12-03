@@ -112,3 +112,20 @@ func.func @f32_mul_elem_16(%a : vector<16xf32>, %b : vector<16xf32>) -> vector<1
 // LOW-COUNT-2: "xllvm.intr.aie2p.I512.I512.ACC512.bf.mac.conf"
 // LOW-NOT: xllvm.intr
 // LOW: return
+
+// -----
+
+// A 2-D operand is flattened for the multiply and the result reshaped back.
+// SAFE-LABEL: @f32_mul_elem_2x16
+// SAFE-SAME: (%[[A:.*]]: vector<2x16xf32>, %[[B:.*]]: vector<2x16xf32>)
+// SAFE: %[[AF:.*]] = vector.shape_cast %[[A]] : vector<2x16xf32> to vector<32xf32>
+// SAFE: %[[AC:.*]] = llvm.bitcast %[[AF]] : vector<32xf32> to vector<32xf32>
+// SAFE: vector.shape_cast %[[B]] : vector<2x16xf32> to vector<32xf32>
+// SAFE: "xllvm.intr.aie2p.v32accfloat.to.v32bf16"(%[[AC]])
+// SAFE-COUNT-9: "xllvm.intr.aie2p.I512.I512.ACC1024.bf.mul.conf"
+// SAFE: %[[R:.*]] = vector.shape_cast %{{.*}} : vector<32xf32> to vector<2x16xf32>
+// SAFE: return %[[R]]
+func.func @f32_mul_elem_2x16(%a : vector<2x16xf32>, %b : vector<2x16xf32>) -> vector<2x16xf32> {
+  %0 = aievec.mul_elem %a, %b : vector<2x16xf32>, vector<2x16xf32>, vector<2x16xf32>
+  return %0 : vector<2x16xf32>
+}
