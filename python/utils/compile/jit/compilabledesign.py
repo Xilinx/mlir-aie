@@ -1609,7 +1609,9 @@ class CompilableDesign:
                     external_kernels,
                     sources,
                     used_chess=use_chess,
-                    dispatch_library=library.name if has_dispatch else None,
+                    dispatch_library=(
+                        library.name if has_dispatch and library is not None else None
+                    ),
                     digests=digests,
                 )
                 if explicit_path:

@@ -182,9 +182,24 @@ def compile_dispatch_bridge(
     builder of its sequence (``dispatch_gen_<device>_<sequence>.cpp``).
 
     Args:
+        kernel_dir: The build's kernel directory, holding aiecc's
+            ``npu_lowered.mlir`` and the sequence builders.
+        dispatch_params: The ``DispatchTime`` parameter names, in signature
+            order.
+        dispatch_param_types: Their types, in the same order.
+        entry: The ``"device:sequence"`` whose library to build, or None for
+            the one entry.
         add: The library is one of a build's several, the first already
             built: its seconds add to theirs rather than replace an earlier
             build's.
+
+    Returns:
+        The library's path in `kernel_dir`.
+
+    Raises:
+        DispatchCompileError: If aiecc's outputs are missing, the sequence's
+            scalar arguments do not match `dispatch_params`, or the host C++
+            compile fails.
     """
     start = time.perf_counter()
     lowered_mlir = kernel_dir / "npu_lowered.mlir"

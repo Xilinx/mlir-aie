@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Sequence
 import numpy as np
 
 from .. import ir  # pyright: ignore[reportMissingImports, reportAttributeAccessIssue]
-from ..dialects import memref
+from ..dialects import memref  # pyright: ignore[reportAttributeAccessIssue]
 from ..dialects.aie import buffer
 from ..helpers.npdtypes import (
     NpuDType,

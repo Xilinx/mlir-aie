@@ -563,10 +563,11 @@ def _python_identity(
                                 del todo[marks[1] :]
                                 for added in list(digests)[marks[2] :]:
                                     del digests[added]
-                                for added in list(snapshot or ())[marks_snapshot:]:
-                                    del snapshot[added]
-                                    if obj_snapshot is not None:
-                                        obj_snapshot.pop(added, None)
+                                if snapshot is not None:
+                                    for added in list(snapshot)[marks_snapshot:]:
+                                        del snapshot[added]
+                                        if obj_snapshot is not None:
+                                            obj_snapshot.pop(added, None)
                                 continue
                         kept[attr] = member
                     kept_states[id(value)] = kept

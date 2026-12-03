@@ -66,7 +66,7 @@ from ml_dtypes import bfloat16
 from ....helpers.npdtypes import np_ndarray_type_get_dtype, np_ndarray_type_get_shape
 from ....helpers.taplib import PerCall
 from ... import bfp, coded
-from .params import Flag, Member, OperatorParam, Select, _text, resolve
+from .params import Member, OperatorParam, Select, _text, resolve
 
 T = TypeVar("T")
 
@@ -111,7 +111,7 @@ class _Operand(Member):
         per: Any = None,
         depth: int = 2,
         replicate: bool = False,
-        when: Flag | None = None,
+        when: Any = None,
         like: _Operand | None = None,
         coded: OperatorParam | bool = False,
         capacity: OperatorParam | int = 15,

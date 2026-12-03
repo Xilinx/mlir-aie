@@ -893,7 +893,7 @@ def resize(
         cls=_ResizeKernel,
     )
     lib = fn.object_file
-    fn.resize_setup = lib.bind("resize_setup", [np.int32] * 8)
+    fn.resize_setup = lib.bind("resize_setup", [np.int32 for _ in range(8)])
     fn.resize_take = lib.bind("resize_take", [taps_ty, np.int32])
     fn.resize_band = lib.bind("resize_band", [taps_ty, np.int32])
     fn.resize_emit = lib.bind(

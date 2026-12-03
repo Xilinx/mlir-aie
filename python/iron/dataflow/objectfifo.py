@@ -615,6 +615,7 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
             or reader.tile.tile_type != AIETileType.CoreTile
         ):
             return f"{out.display_name!r} is not read by a Worker"
+        assert out._prod is not None
         asked = [
             what
             for what, given in (
@@ -764,7 +765,7 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
             assert self.name is not None
             core = self._reading_core()
             if core is not None:
-                assert self._prod is not None
+                assert self._prod is not None and core.tile is not None
                 fifo_loc = ir.Location.name(
                     iron_name(self.name), childLoc=loc or self._site.location()
                 )
@@ -812,6 +813,10 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                         link = con.endpoint
                         out = link._dsts[0].object_fifo
                         reader = out._cons[0]
+                        assert link.tile is not None and out.name is not None
+                        assert out._prod is not None
+                        far_end = reader.endpoint
+                        assert far_end is not None and far_end.tile is not None
                         # The link's pool on its tile takes this fifo's objects
                         # and sends them on as the output's.
                         hop = ObjectFifoPool(
@@ -842,7 +847,7 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                         sent.resolve(loc=out_loc, ip=ip)
                         far = ObjectFifoPool(
                             out._obj_type,
-                            tile=reader.endpoint.tile,
+                            tile=far_end.tile,
                             depth=reader.depth,
                             name=f"{out.name}__cons__pool",
                         )
@@ -856,7 +861,7 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                         )
                         taken.resolve(loc=out_loc, ip=ip)
                         reader._pool_handle = far.cons(name=f"{out.name}__cons")
-                        reader._pool_handle.endpoint = reader.endpoint
+                        reader._pool_handle.endpoint = far_end
                         reader._pool_handle.resolve(loc=out_loc, ip=ip)
                         packet = (
                             out._transport.packet
@@ -876,12 +881,14 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                         )
                         out._resolving = True
                         continue
-                    if con.endpoint.tile.tile_type != AIETileType.CoreTile:
+                    end = con.endpoint
+                    assert end is not None and end.tile is not None
+                    if end.tile.tile_type != AIETileType.CoreTile:
                         # The runtime drains a shim end by its name, which the
                         # split would give the fifo's runtime tasks.
                         route_endpoint(
                             receiver_name,
-                            con.endpoint.tile.op,
+                            end.tile.op,
                             WireBundle.DMA,
                             fifo_name=self.name,
                             loc=fifo_loc,
@@ -893,13 +900,13 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                     # A Worker reading the fifo several times takes it into one
                     # pool, a whole-object segment per handle, built with its
                     # first.
-                    group = [(i, c) for i, c in apart if c.endpoint is con.endpoint]
+                    group = [(i, c) for i, c in apart if c.endpoint is end]
                     if group[0][1] is not con:
                         continue
                     far_segments = [PoolSegment(elems) for _ in group]
                     far = ObjectFifoPool(
                         self._obj_type,
-                        tile=con.endpoint.tile,
+                        tile=end.tile,
                         depth=max(c.depth for _, c in group),
                         name=f"{self.name}__cons{index}__pool",
                         segments=far_segments,
@@ -911,7 +918,7 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                         c._pool_handle = far.cons(
                             [segment], name=f"{self.name}__cons{i}"
                         )
-                        c._pool_handle.endpoint = c.endpoint
+                        c._pool_handle.endpoint = end
                         c._pool_handle.resolve(loc=fifo_loc, ip=ip)
                 route([sender.name], receivers, loc=fifo_loc, ip=ip)
                 return

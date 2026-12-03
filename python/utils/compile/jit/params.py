@@ -297,7 +297,7 @@ class Member:
                 + (
                     f"{self.when!r}, which does not hold on this instance"
                     if isinstance(self.when, Match)
-                    else f"{self.when.name}, which is False on this instance"
+                    else f"{self.when.reads.name}, which is False on this instance"
                 )
             )
         raise AttributeError(f"{type(op).__name__}.{self.name} is not bound yet")
