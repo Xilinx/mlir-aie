@@ -458,6 +458,10 @@ def AIE_CoreOp
           OptionalAttr<DenseI32ArrayAttr>:$measured_bank_alignments,
           // Enable the processor bus before starting this core.
           UnitAttr:$processor_bus,
+          // Rounding mode the core sets at entry, as aie::rounding_mode
+          // encodes it. Absent means the mode is chosen from the core's ops.
+          OptionalAttr<ConfinedAttr<AIEI32Attr, [IntMinValue<0>,
+                                                 IntMaxValue<15>]>>:$rounding_mode,
           OptionalAttr<CoreLockAcquiresAttr>:$lock_acquires);
   let summary = "Declare a core module";
   let description = [{
@@ -486,6 +490,13 @@ def AIE_CoreOp
     attribute when it lowers DMA queue pushes or queue-space polls. Set it
     explicitly when external kernel code needs the same register access.
     Omitting the attribute does not request processor-bus enablement.
+
+    The optional `rounding_mode` attribute is the accumulator rounding mode the
+    core sets at entry, in the encoding of `aie::rounding_mode` (0 = floor,
+    9 = positive_inf, 12 = conv_even, ...). Without it, the mode is chosen from
+    the core's ops: conv_even for float shift-round-saturate and bf16 matmul,
+    positive_inf for integer shift-round-saturate, and the power-up mode
+    (floor) when the core has none of them.
 
     This op has an optional `stack_size` attribute, to control the amount of memory (in bytes)
     reserved for the stack.  When absent the reservation is the larger of the

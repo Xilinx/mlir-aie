@@ -778,13 +778,19 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
         addCallees(callee);
       }
     }
-    if (hasSRS || hasBF16Matmul) {
+    std::optional<int32_t> explicitRounding = op.getRoundingMode();
+    if (hasSRS || hasBF16Matmul || explicitRounding) {
       if (device) {
-        if (!canSetCoreEntryModes(device.getTargetModel()))
+        if (!canSetCoreEntryModes(device.getTargetModel())) {
+          if (!hasSRS && !hasBF16Matmul)
+            return op.emitOpError("has a rounding_mode, which cannot be set "
+                                  "at core entry on ")
+                   << stringifyAIEArch(device.getTargetModel().getTargetArch());
           return op.emitOpError("needs the rounding and saturation modes set "
                                 "for aievec.srs or bf16 matmul, which has no "
                                 "lowering for ")
                  << stringifyAIEArch(device.getTargetModel().getTargetArch());
+        }
         AIEArch arch = device.getTargetModel().getTargetArch();
         if (arch == AIEArch::AIE2 || arch == AIEArch::AIE2p) {
           std::string ctrlRegFuncName = (arch == AIEArch::AIE2p)
@@ -822,7 +828,9 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
             //    matmul.
             //  - conv_even (12) for float-only SRS (f32→bf16), matching the
             //    round-to-nearest-even semantics of arith.truncf.
-            int roundingMode = hasIntegerSRS && !hasBF16Matmul ? 9 : 12;
+            //  - the core's rounding_mode attribute, when it has one.
+            int roundingMode = explicitRounding.value_or(
+                hasIntegerSRS && !hasBF16Matmul ? 9 : 12);
             auto cRndIdx = arith::ConstantOp::create(
                 rewriter, loc, rewriter.getI32IntegerAttr(rndRegIdx));
             auto cRoundingMode = arith::ConstantOp::create(
