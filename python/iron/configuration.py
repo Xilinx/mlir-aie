@@ -673,11 +673,25 @@ class DeviceConfiguration(DeviceResources):
             # Not the egress shim: its DMA channel stays busy until the trace ends.
             ctrl_pkt_shim = None
             if self._enable_ctrl_pkts and self._trace_size:
+                if current_device.arch not in (AIEArch.AIE2, AIEArch.AIE2p):
+                    raise ValueError(
+                        "enable_ctrl_pkts is only supported on AIE2 and AIE2p "
+                        f"devices, not {current_device.arch.name}."
+                    )
                 if self._egress_shim_col + 1 >= current_device.cols:
                     raise ValueError(
                         "enable_ctrl_pkts needs the shim tile in the column after "
                         f"egress_shim_col, but the device has {current_device.cols} "
                         "column(s)."
+                    )
+                if any(
+                    (tile.col, tile.row) == (self._egress_shim_col + 1, 0)
+                    for tile in all_tiles
+                ):
+                    raise ValueError(
+                        "enable_ctrl_pkts needs the shim tile in the column after "
+                        "egress_shim_col to itself, but the design places an "
+                        "endpoint on it."
                     )
                 ctrl_pkt_shim = aie_tile(self._egress_shim_col + 1, 0)
                 trace_utils.configure_packet_ctrl_flow(tiles_to_trace, ctrl_pkt_shim)

@@ -19,8 +19,8 @@ import pytest
 from aie.dialects.aie import AIEDevice, device, tile
 from aie.dialects.aiex import runtime_sequence
 from aie.extras.context import mlir_mod_ctx
-from aie.iron import Program, Runtime, Worker
-from aie.iron.device import NPU2, NPU2Col1
+from aie.iron import ObjectFifo, Program, Runtime, Worker
+from aie.iron.device import NPU2, NPU2Col1, Tile, XCVC1902
 from aie.iron.configuration import DeviceConfiguration
 from aie.utils.hostruntime.hostruntime import HostRuntime, HostRuntimeError
 from aie.utils.trace import (
@@ -231,6 +231,33 @@ def test_responses_follow_both_trace_channels():
     mlir = emit_with_ctrl_pkts([host_ty], lambda host: None)
     # The first two trace_size bytes hold the trace, the responses come after
     assert "buffer_offset = 16384" in mlir
+
+
+def test_control_packets_reject_an_endpoint_on_their_shim():
+    host_ty = np.ndarray[(16,), np.dtype[np.int32]]
+    fifo = ObjectFifo(host_ty)
+    worker = Worker(lambda of: None, [fifo.cons()], while_true=False, trace=1)
+    runtime = Runtime(
+        lambda host, of: of.fill(host), [host_ty, fifo.prod(tile=Tile(1, 0))]
+    )
+    program = Program(NPU2(), runtime, workers=[worker])
+    program.enable_trace(8192, workers=[worker], enable_ctrl_pkts=True)
+    with pytest.raises(ValueError, match="to itself"):
+        program.resolve_program()
+
+
+def test_control_packets_reject_other_architectures():
+    worker = Worker(lambda: None, [], while_true=False, trace=1)
+    runtime = Runtime(lambda host: None, [np.ndarray[(16,), np.dtype[np.int32]]])
+    program = Program(XCVC1902(), runtime, workers=[worker])
+    program.enable_trace(8192, workers=[worker], enable_ctrl_pkts=True)
+    with pytest.raises(ValueError, match="only supported on AIE2 and AIE2p"):
+        program.resolve_program()
+
+
+def test_host_rejects_control_packets_in_a_reused_output_buffer():
+    with pytest.raises(ValueError, match="reuse_output_buffer"):
+        TraceConfig(trace_size=8192, reuse_output_buffer=True, enable_ctrl_pkts=True)
 
 
 def test_host_splits_the_buffer_after_the_trace_region():

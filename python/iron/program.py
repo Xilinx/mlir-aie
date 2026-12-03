@@ -236,11 +236,11 @@ class Program:
             enable_ctrl_pkts (bool, optional): Read each traced unit's
                 ``Trace_Status`` register with control packets after the
                 sequence, so the host can tell when a unit overran and dropped
-                events. Uses the shim tile next to ``egress_shim_col`` and a
-                control packet buffer ahead of the trace buffer, so it needs a
-                dedicated trace buffer and a matching
-                ``TraceConfig(enable_ctrl_pkts=True)`` on the host. Defaults to
-                False.
+                events. Uses the shim tile next to ``egress_shim_col``, which
+                the design must not place an endpoint on, and a control packet
+                buffer ahead of the trace buffer, so it needs a dedicated trace
+                buffer and a matching ``TraceConfig(enable_ctrl_pkts=True)`` on
+                the host. AIE2 and AIE2p devices only. Defaults to False.
         """
         configuration = self._entry.configuration
         assert configuration is not None
