@@ -17,7 +17,9 @@
 #include "aie/Dialect/AIEVec/Utils/TargetInfo.h"
 #include "aie/Dialect/AIEVec/Utils/Utils.h"
 #include "aie/Dialect/XLLVM/XLLVMDialect.h"
+#include "mlir/Analysis/DataLayoutAnalysis.h"
 #include "mlir/Conversion/LLVMCommon/ConversionTarget.h"
+#include "mlir/Conversion/LLVMCommon/MemRefBuilder.h"
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
@@ -4529,7 +4531,17 @@ class ToBFP16OpAIE2pConversion
     Type i32ty = rewriter.getI32Type();
     Value f64;
     auto v32f32Ty = VectorType::get({32}, rewriter.getF32Type());
-    if (srcTy.getNumElements() == 64 && aievec::isBFP16MatMulRhsOnly(op)) {
+    if (srcTy.getElementType().isF32()) {
+      // Already the accumulator's values; a 4-row tile fills half of it.
+      f64 = flat;
+      if (srcTy.getNumElements() == 32) {
+        SmallVector<int64_t> padMask =
+            llvm::to_vector(llvm::seq<int64_t>(0, 32));
+        padMask.append(32, vector::ShuffleOp::kPoisonIndex);
+        f64 = vector::ShuffleOp::create(rewriter, loc, flat, flat, padMask);
+      }
+    } else if (srcTy.getNumElements() == 64 &&
+               aievec::isBFP16MatMulRhsOnly(op)) {
       f64 = widenBF16ToAccFloat(rewriter, loc, i32ty, flat);
     } else if (srcTy.getNumElements() == 64) {
       Value half[2];
@@ -4562,18 +4574,19 @@ class ToBFP16OpAIE2pConversion
   }
 };
 
-// Builds a pointer to byte `offset` of the i8 memref `base`. Memrefs are
-// lowered to LLVM after this pass, so the address is computed with memref
-// ops.
-static Value bytePointer(OpBuilder &b, Location loc, Value base, Value offset) {
-  auto meta = memref::ExtractStridedMetadataOp::create(b, loc, base);
-  Value start = memref::ExtractAlignedPointerAsIndexOp::create(
-      b, loc, meta.getBaseBuffer());
-  Value off = arith::AddIOp::create(b, loc, meta.getOffset(), offset);
-  Value addr = arith::IndexCastOp::create(
-      b, loc, b.getI32Type(), arith::AddIOp::create(b, loc, start, off));
-  return LLVM::IntToPtrOp::create(
-      b, loc, LLVM::LLVMPointerType::get(b.getContext()), addr);
+// Builds a pointer to byte `offset` of the i8 memref whose LLVM descriptor
+// is `desc`, as an offset from the memref's pointer, so that alias analysis
+// knows which buffer it points into.
+static Value bytePointer(OpBuilder &b, Location loc, Value desc, Value offset) {
+  MemRefDescriptor d(desc);
+  Value base = d.alignedPtr(b, loc);
+  Value off = LLVM::AddOp::create(b, loc, d.offset(b, loc), offset);
+  Value ptr = LLVM::GEPOp::create(b, loc, base.getType(), b.getI8Type(), base,
+                                  ValueRange{off});
+  auto ptrTy = LLVM::LLVMPointerType::get(b.getContext());
+  if (ptr.getType() != ptrTy)
+    ptr = LLVM::AddrSpaceCastOp::create(b, loc, ptrTy, ptr);
+  return ptr;
 }
 
 // Returns the FIFO state type { ptr, state, count }, extended with the
@@ -4609,9 +4622,9 @@ class LoadBFP16OpAIE2pConversion
   matchAndRewrite(aievec::LoadBFP16Op op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
-    Value filled =
-        fifoLdFill(rewriter, loc,
-                   bytePointer(rewriter, loc, op.getBase(), op.getOffset()));
+    Value filled = fifoLdFill(
+        rewriter, loc,
+        bytePointer(rewriter, loc, adaptor.getBase(), adaptor.getOffset()));
     Value popped = xllvm::FifoLdPopBFP576AIE2pIntrOp::create(
         rewriter, loc, fifoLdType(rewriter.getContext(), true),
         LLVM::ExtractValueOp::create(rewriter, loc, filled, 0),
@@ -4635,7 +4648,8 @@ class FifoStartOpAIE2pConversion
     Location loc = op.getLoc();
     Type i32 = rewriter.getI32Type();
     auto stateTy = VectorType::get({32}, i32);
-    Value next = bytePointer(rewriter, loc, op.getBase(), op.getOffset());
+    Value next =
+        bytePointer(rewriter, loc, adaptor.getBase(), adaptor.getOffset());
     // The state is undefined until the first fill sets it.
     Value state = LLVM::UndefOp::create(rewriter, loc, stateTy);
     Value count = LLVM::ConstantOp::create(rewriter, loc, i32,
@@ -5690,7 +5704,12 @@ struct ConvertAIEVecToLLVMPass
     }
 
     RewritePatternSet patterns(&getContext());
-    LLVMTypeConverter converter(&getContext());
+    // Index and memref descriptor types as the later lowerings make them,
+    // from the module's data layout, so that the casts between them fold.
+    const auto &dataLayoutAnalysis = getAnalysis<DataLayoutAnalysis>();
+    LowerToLLVMOptions options(&getContext(),
+                               dataLayoutAnalysis.getAtOrAbove(module));
+    LLVMTypeConverter converter(&getContext(), options, &dataLayoutAnalysis);
 
     // Don't convert vector types, we want to handle multi-dimensional
     // vector on our own.
