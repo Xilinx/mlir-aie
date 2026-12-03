@@ -205,6 +205,18 @@ void walkLoopsTwice(Region &region, function_ref<void(Operation *)> fn) {
   }
 }
 
+// The packet header a BD sends or receives with: its own attribute, or the
+// aie.dma_bd_packet its block sets ahead of it.
+static std::optional<PacketInfoAttr> bdPacket(DMABDOp bd) {
+  if (std::optional<PacketInfoAttr> packet = bd.getPacket())
+    return packet;
+  if (Block *block = bd->getBlock())
+    for (auto set : block->getOps<DMABDPACKETOp>())
+      return PacketInfoAttr::get(bd.getContext(), set.getPacketType(),
+                                 set.getPacketId());
+  return std::nullopt;
+}
+
 // Packet ids each sending channel is programmed with.
 std::map<TileDMAChannel, std::set<int>> collectSentPacketIDs(DeviceOp device) {
   std::map<TileDMAChannel, std::set<int>> ids;
@@ -212,7 +224,7 @@ std::map<TileDMAChannel, std::set<int>> collectSentPacketIDs(DeviceOp device) {
     if (p.dma.dir != DMAChannelDir::MM2S)
       continue;
     forEachInProgram<DMABDOp>(p, [&](DMABDOp bd) {
-      if (std::optional<PacketInfoAttr> packet = bd.getPacket())
+      if (std::optional<PacketInfoAttr> packet = bdPacket(bd))
         ids[p.dma].insert(packet->assignedId());
     });
   }
@@ -533,13 +545,14 @@ StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
   TileDMAChannel dma{stream.src.tile, DMAChannelDir::MM2S,
                      stream.src.port.channel};
   constexpr uint64_t pktHeaderBytes = 4;
+  bool keepsHeader = stream.keepsPktHeader && !receivesOutOfOrder(stream.dst);
   auto headerBytes = [&](std::optional<PacketInfoAttr> packet) -> uint64_t {
-    return packet && stream.keepsPktHeader ? pktHeaderBytes : 0;
+    return packet && keepsHeader ? pktHeaderBytes : 0;
   };
   auto bytesOf = [&](DMABDOp bd) -> uint64_t {
-    if (!stream.carries(bd.getPacket()))
+    if (!stream.carries(bdPacket(bd)))
       return 0;
-    return bd.getLenInBytes() + headerBytes(bd.getPacket());
+    return bd.getLenInBytes() + headerBytes(bdPacket(bd));
   };
   bool known = false;
   uint64_t total = 0;
@@ -549,7 +562,7 @@ StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
       // A BD with a runtime length counts at its parameter's largest value.
       std::optional<uint64_t> bytes = 0;
       forEachInProgram<DMABDOp>(p, [&](DMABDOp bd) {
-        if (!stream.carries(bd.getPacket()))
+        if (!stream.carries(bdPacket(bd)))
           return;
         carried = true;
         std::optional<uint64_t> added = runtimeLengthBytes(
@@ -750,8 +763,8 @@ StreamVolumeAnalysis::maySendAfter(const RoutedStream &first,
   const DmaChannelProgram &p = it->second.front();
   bool sent = false, after = false;
   auto visit = [&](DMABDOp bd) {
-    after |= sent && then.carries(bd.getPacket());
-    sent |= first.carries(bd.getPacket());
+    after |= sent && then.carries(bdPacket(bd));
+    sent |= first.carries(bdPacket(bd));
   };
   if (p.loops) {
     if (!walkLoop(p, visit))
@@ -779,7 +792,6 @@ StreamVolumeAnalysis::releasesOver(const DmaChannelProgram &p,
   auto dmaOp = dyn_cast<DMAOp>(p.op);
   if (!p.loops && p.dma.dir == DMAChannelDir::S2MM &&
       ((start && start.getOutOfOrder()) || (dmaOp && dmaOp.getOutOfOrder()))) {
-    constexpr uint64_t pktHeaderBytes = 4;
     StreamEndpoint endpoint{p.dma.tile, {WireBundle::DMA, p.dma.channel}};
     uint64_t tokens = 0, most = 0;
     for (const RoutedStream &s : streams) {
@@ -794,7 +806,7 @@ StreamVolumeAnalysis::releasesOver(const DmaChannelProgram &p,
         bool lands = false;
         for (Operation &bdOp : *b) {
           if (auto bd = dyn_cast<DMABDOp>(bdOp)) {
-            lands |= s.carries(bd.getPacket());
+            lands |= s.carries(bdPacket(bd));
             bytes += bd.getLenInBytes();
           } else if (auto use = dyn_cast<UseLockOp>(bdOp);
                      use && use.release() &&
@@ -814,13 +826,12 @@ StreamVolumeAnalysis::releasesOver(const DmaChannelProgram &p,
       if (!smallest || !released)
         continue;
       uint64_t packets = p.passes;
-      // The S2MM consumes a kept header without writing it into the BD, whose
-      // length is the object's, as the objectfifo lowering emits.
-      uint64_t perPacket =
-          *smallest + (s.keepsPktHeader ? pktHeaderBytes : 0);
-      if (std::optional<uint64_t> sent = sendVolume(s); sent && perPacket)
-        packets = std::min<uint64_t>(packets,
-                                     llvm::divideCeil(*sent, perPacket));
+      // Its volume leaves out the headers this receiver does not store, so a
+      // packet is its BD's length, the object's, as the objectfifo lowering
+      // emits.
+      if (std::optional<uint64_t> sent = sendVolume(s); sent && *smallest)
+        packets =
+            std::min<uint64_t>(packets, llvm::divideCeil(*sent, *smallest));
       tokens += packets * released;
     }
     return std::min(tokens, p.passes * most);
@@ -868,6 +879,21 @@ StreamVolumeAnalysis::releasesOver(const DmaChannelProgram &p,
     }
   }
   return std::nullopt;
+}
+
+bool StreamVolumeAnalysis::receivesOutOfOrder(
+    const StreamEndpoint &endpoint) const {
+  if (endpoint.port.bundle != WireBundle::DMA)
+    return false;
+  auto it = programs.find(
+      {endpoint.tile, DMAChannelDir::S2MM, endpoint.port.channel});
+  if (it == programs.end())
+    return false;
+  return llvm::any_of(it->second, [](const DmaChannelProgram &p) {
+    auto start = dyn_cast<DMAStartOp>(p.op);
+    auto dmaOp = dyn_cast<DMAOp>(p.op);
+    return (start && start.getOutOfOrder()) || (dmaOp && dmaOp.getOutOfOrder());
+  });
 }
 
 static std::optional<uint64_t> programCapacity(const DmaChannelProgram &p,
