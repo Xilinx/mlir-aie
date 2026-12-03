@@ -407,6 +407,36 @@ Be sure you have the latest BIOS for your laptop or mini PC, this will ensure th
 
 > **NOTE:** Some manufacturers only provide Windows executables to update the BIOS, please do this before installing Ubuntu.
 
+### Long-running kernels fail with `ERT_CMD_STATE_TIMEOUT`
+
+If one run on the NPU takes more than a few seconds, it can fail with
+`Kernel returned ert_cmd_state.ERT_CMD_STATE_TIMEOUT` (or
+`Kernel did not complete. Returned status: 8`), and the kernel log shows:
+
+```
+amdxdna 0000:06:00.1: [drm] *ERROR* aie2_tdr_detect: TDR timeout detected
+```
+
+This is the XDNA™ driver's timeout detection and recovery (TDR), not the
+timeout argument of `xrt::run::wait()`. The driver ends a command when no
+command on the device starts or finishes for about two periods of its
+`tdr_timeout_ms` module parameter (default 2000 ms, so about 4 s). The same
+message also appears when a design really is stuck, for example a
+`dma_wait` on data that never arrives, so check the design first.
+
+For a kernel that legitimately needs longer, raise the timeout and reload
+the driver (the parameter cannot be changed while the module is loaded;
+`0` disables the TDR):
+
+```bash
+echo "options amdxdna tdr_timeout_ms=150000" | sudo tee /etc/modprobe.d/amdxdna-tdr.conf
+sudo modprobe -r amdxdna && sudo modprobe amdxdna
+```
+
+> Check the parameter name with `modinfo amdxdna | grep parm`. Older
+> xdna-driver releases use `timeout_in_sec` (in seconds). The in-tree driver
+> in Linux 6.17 to 6.19 has a fixed 60 s timeout and no parameter.
+
 # Detailed Getting Started Guides and Documentation
 
 [IRON AIE Application Programming Guide](programming_guide)
