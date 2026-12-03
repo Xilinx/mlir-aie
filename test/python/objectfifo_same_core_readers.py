@@ -38,6 +38,11 @@ def drain(src):
         src.release(1)
 
 
+def tanh_and_drain(y_tanh, y_drained, t, tanh):
+    stage(y_tanh, t, tanh)
+    drain(y_drained)
+
+
 def silu_relu_drain(x, y, y_relu, y_drained, r, silu, relu):
     stage(x, y, silu)
     stage(y_relu, r, relu)
@@ -218,6 +223,49 @@ def another_worker():
     print(module)
 
 
+# A Worker elsewhere reading y twice takes it into one pool on its tile, a
+# whole-object segment per handle, through one receiving channel.
+# CHECK-LABEL: far worker reading twice
+# CHECK-DAG: aie.objectfifo.pool @y__cons2__pool(%[[FAR:[a-z0-9_]+]]) {depth = 2 : i32} : memref<1024xbf16> {
+# CHECK-DAG: aie.objectfifo.dma_endpoint @y__cons2__dma(%[[FAR]]) fills @y__cons2__pool {segments = [@y__cons2__pool_s0, @y__cons2__pool_s1]}
+# CHECK-DAG: aie.objectfifo.core_endpoint @y__cons2(%[[FAR]]) drains @y__cons2__pool {segments = [@y__cons2__pool_s0]}
+# CHECK-DAG: aie.objectfifo.core_endpoint @y__cons3(%[[FAR]]) drains @y__cons2__pool {segments = [@y__cons2__pool_s1]}
+# CHECK-DAG: aie.route from @y__prod__dma to [@y__cons2__dma]
+# CHECK-NOT: @y__cons3__dma
+# CHECK-LABEL: far worker reading twice resourced
+# CHECK-DAG: sym_name = "y__cons2__prodlock1"
+def far_worker_reading_twice():
+    (silu, relu, tanh), (x_in, y, relu_out, tanh_out) = fifos()
+    writer = Worker(
+        silu_relu_drain,
+        fn_args=[
+            x_in.cons(),
+            y.prod(),
+            y.cons(),
+            y.cons(),
+            relu_out.prod(),
+            silu,
+            relu,
+        ],
+        name="writer",
+    )
+    far = Worker(
+        tanh_and_drain,
+        fn_args=[y.cons(), y.cons(), tanh_out.prod(), tanh],
+        name="far",
+    )
+    module = build([writer, far], x_in, relu_out, tanh_out)
+    print("far worker reading twice")
+    print(module)
+    PassManager.parse(
+        "builtin.module(aie-resource-stages{placer=sequential_placer "
+        "load-pdi-to-ctrl-pkt=false})",
+        context=module.context,
+    ).run(module.operation)
+    print("far worker reading twice resourced")
+    print(module)
+
+
 # The runtime draining y too takes it from the same broadcast, through a shim
 # end its task names.
 # CHECK-LABEL: the runtime
@@ -287,6 +335,7 @@ def the_runtime():
 # CHECK-NEXT: pad_value: ValueError: {{.*}}so it lowers to a pool on that core's tile, which takes no pad_value
 # CHECK-NEXT: release_strategy cycle_buffers: aie.objectfifo.pool @y
 # CHECK-NEXT: delegate_tile the writer's: aie.objectfifo.pool @y
+# CHECK-NEXT: delegate_tile at the writer's coordinates: aie.objectfifo.pool @y
 def refusals():
     print("refusals")
     walk = TensorAccessPattern((N,), 0, [N], [1])
@@ -313,6 +362,7 @@ def refusals():
             {},
         ),
         ("delegate_tile the writer's", {}, {}, {}),
+        ("delegate_tile at the writer's coordinates", {}, {}, {}),
     ]
     for label, fifo_args, prod_args, cons_args in cases:
         (silu, relu, tanh), (x_in, _, relu_out, tanh_out) = fifos()
@@ -334,10 +384,13 @@ def refusals():
                     tanh,
                 ],
                 name="writer",
+                tile=Tile(0, 2),
             )
         ]
         if label == "delegate_tile the writer's":
             y.delegate_tile = workers[0].tile
+        if label == "delegate_tile at the writer's coordinates":
+            y.delegate_tile = Tile(0, 2)
         if label == "a link to two readers":
             forwarded = y.cons().forward(name="y_far")
             workers += [
@@ -358,5 +411,6 @@ def refusals():
 one_worker()
 joined_workers()
 another_worker()
+far_worker_reading_twice()
 the_runtime()
 refusals()

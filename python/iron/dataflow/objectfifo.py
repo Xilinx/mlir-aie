@@ -714,7 +714,12 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 (
                     "delegate_tile",
                     self._delegate_tile is not None
-                    and self._delegate_tile is not core.tile,
+                    and self._delegate_tile is not core.tile
+                    and (
+                        self._delegate_tile.col is None
+                        or (self._delegate_tile.col, self._delegate_tile.row)
+                        != (core.tile.col, core.tile.row)
+                    ),
                 ),
                 ("init_values", self._init_values is not None),
                 ("repeat_count", self._repeat_count is not None),
@@ -885,18 +890,29 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                         receivers.append(receiver_name)
                         con._shim_symbol = receiver_name
                         continue
+                    # A Worker reading the fifo several times takes it into one
+                    # pool, a whole-object segment per handle, built with its
+                    # first.
+                    group = [(i, c) for i, c in apart if c.endpoint is con.endpoint]
+                    if group[0][1] is not con:
+                        continue
+                    far_segments = [PoolSegment(elems) for _ in group]
                     far = ObjectFifoPool(
                         self._obj_type,
                         tile=con.endpoint.tile,
-                        depth=con.depth,
+                        depth=max(c.depth for _, c in group),
                         name=f"{self.name}__cons{index}__pool",
+                        segments=far_segments,
                     )
                     receiver = far.dma(ObjectFifoRole.Fill, receiver_name)
                     receiver.resolve(loc=fifo_loc, ip=ip)
                     receivers.append(receiver.name)
-                    con._pool_handle = far.cons(name=f"{self.name}__cons{index}")
-                    con._pool_handle.endpoint = con.endpoint
-                    con._pool_handle.resolve(loc=fifo_loc, ip=ip)
+                    for (i, c), segment in zip(group, far_segments):
+                        c._pool_handle = far.cons(
+                            [segment], name=f"{self.name}__cons{i}"
+                        )
+                        c._pool_handle.endpoint = c.endpoint
+                        c._pool_handle.resolve(loc=fifo_loc, ip=ip)
                 route([sender.name], receivers, loc=fifo_loc, ip=ip)
                 return
             self._check_walk_sizes()
