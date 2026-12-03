@@ -31,6 +31,12 @@ std::string assembleAie2ConfigElf(
     std::vector<std::pair<std::string, std::vector<char>>> &&files,
     std::vector<char> &elf);
 
+// As assembleAie2ConfigElf, for an AIE4 full ELF (`aiebu-asm -t aie4_config`).
+std::string assembleAie4ConfigElf(
+    const std::string &configJson,
+    std::vector<std::pair<std::string, std::vector<char>>> &&files,
+    std::vector<char> &elf);
+
 } // namespace xilinx::aiecc
 
 #endif // AIECC_AIEBU_CONFIG_ELF_H

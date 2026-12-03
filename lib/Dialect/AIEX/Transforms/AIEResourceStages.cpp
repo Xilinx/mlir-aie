@@ -63,6 +63,8 @@ void AIEX::addLoweringStage(OpPassManager &pm, bool dynamicObjFifos,
   pm.addPass(createAIEImportOverlayPass());
   pm.addPass(createAIEAnnotateShimSharingPass());
   OpPassManager &dpm = pm.nest<DeviceOp>();
+  // Before packet ids, which must avoid the ids of the token routes.
+  dpm.addPass(createAIEAssignTaskCompleteTokenRoutesPass());
   dpm.addPass(createAIEAssignPacketIdsPass(packetSwObjFifos, ctrlPktOverlay));
   dpm.addPass(createAIEObjectFifoAllocatePass());
   AIEObjectFifoInsertCoreQueuePushesOptions pushOptions;

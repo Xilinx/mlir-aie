@@ -106,7 +106,7 @@ struct ControlPacketSplitPattern
       uint32_t wordInLine = (address / sizeof(uint32_t)) % max_payload_size;
       uint32_t count =
           std::min<uint32_t>(max_payload_size - wordInLine, data->end() - it);
-      SmallVector<int32_t, 4> chunkData(it, it + count);
+      SmallVector<int32_t, 16> chunkData(it, it + count);
       AIEX::NpuControlPacketOp::create(
           rewriter, loc, rewriter.getUI32IntegerAttr(address), nullptr,
           op.getOpcodeAttr(), op.getStreamIdAttr(),
@@ -147,15 +147,18 @@ struct AIELegalizeControlPacketPass
           AIELegalizeControlPacketPass> {
   void runOnOperation() override {
     AIE::DeviceOp device = getOperation();
+    // A line is as many words as one packet carries.
+    uint32_t lineWords = device.getTargetModel().getCtrlPktMaxPayloadWords();
 
     ConversionTarget target(getContext());
-    target.addDynamicallyLegalOp<AIEX::NpuControlPacketOp>([](Operation *op) {
-      auto packetOp = cast<AIEX::NpuControlPacketOp>(op);
-      return !packetOp.getData() || fitsInLine(packetOp, 4);
-    });
+    target.addDynamicallyLegalOp<AIEX::NpuControlPacketOp>(
+        [lineWords](Operation *op) {
+          auto packetOp = cast<AIEX::NpuControlPacketOp>(op);
+          return !packetOp.getData() || fitsInLine(packetOp, lineWords);
+        });
 
     RewritePatternSet patterns(&getContext());
-    patterns.add<ControlPacketSplitPattern>(&getContext(), 4);
+    patterns.add<ControlPacketSplitPattern>(&getContext(), lineWords);
 
     if (failed(applyPartialConversion(device, target, std::move(patterns)))) {
       signalPassFailure();

@@ -32,8 +32,7 @@ using namespace xilinx::AIEX;
 static ShimDMAAllocationOp getCtrlPktShimAlloc(DeviceOp device, int col) {
   AIEDialect::IsCtrlPktOverlayAttrHelper overlay(device.getContext());
   for (auto alloc : device.getOps<AIE::ShimDMAAllocationOp>())
-    if (overlay.isAttrPresent(alloc) &&
-        alloc.getChannelDir() == AIE::DMAChannelDir::MM2S &&
+    if (overlay.isAttrPresent(alloc) && AIE::isMM2S(alloc.getChannelDir()) &&
         alloc.getTileOp().colIndex() == col)
       return alloc;
   return {};
@@ -157,8 +156,7 @@ struct AIECtrlPacketToDmaPass
                   multicastRoutes.try_emplace(destination, *id);
               disjointMulticastRoutes &= inserted || found->second == *id;
               uint32_t address =
-                  (destination.col << targetModel.getColumnShift()) |
-                  (destination.row << targetModel.getRowShift()) |
+                  targetModel.getTileAddress(destination.col, destination.row) +
                   packet.getLocalAddress();
               unsigned words = packet.getData() ? packet.getData()->size()
                                                 : *packet.getLength();
@@ -185,7 +183,8 @@ struct AIECtrlPacketToDmaPass
 
           // Read requests must end their DMA transfer. A batch is one stream
           // packet, routed by its first header, so its packets share their
-          // destination.
+          // destination. AIE4 applies only the first packet of a multi-header
+          // transfer, so there each packet gets a transfer of its own.
           bool batchable = ctrlPktOp.getOpcode() == 0;
           std::optional<int32_t> multicast;
           if (auto id = ctrlPktOp.getMulticastId())
@@ -204,7 +203,7 @@ struct AIECtrlPacketToDmaPass
             if (multicast) {
               auto source = (*groups)[*multicast].allocation;
               alloc = symbols.lookup<ShimDMAAllocationOp>(source.getSymName());
-              if (!alloc || alloc.getChannelDir() != DMAChannelDir::MM2S ||
+              if (!alloc || !AIE::isMM2S(alloc.getChannelDir()) ||
                   alloc.getTileOp().getTileID() !=
                       source.getTileOp().getTileID() ||
                   alloc.getChannelIndex() != source.getChannelIndex()) {

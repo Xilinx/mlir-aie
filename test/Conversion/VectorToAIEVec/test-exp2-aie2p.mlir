@@ -150,3 +150,14 @@ func.func @test_exp2_aie2(%a: vector<16xbf16>) -> vector<16xbf16> {
     %0 = math.exp2 %a : vector<16xbf16>
     return %0 : vector<16xbf16>
 }
+
+// -----
+
+// CHECK-LABEL: func.func @exp2_f32_to_bf16
+// CHECK: %[[E:.*]] = aievec.exp2 %{{.*}} : vector<16xf32> -> vector<16xbf16>
+// CHECK: return %[[E]]
+func.func @exp2_f32_to_bf16(%a: vector<16xf32>) -> vector<16xbf16> {
+  %e = math.exp2 %a : vector<16xf32>
+  %r = arith.truncf %e : vector<16xf32> to vector<16xbf16>
+  return %r : vector<16xbf16>
+}

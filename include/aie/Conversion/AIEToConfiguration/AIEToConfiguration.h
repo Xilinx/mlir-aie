@@ -55,13 +55,14 @@ mlir::LogicalResult generateAndInsertConfigOps(
 // and a sequence's constants and payload globals are made once, at its head:
 // a device reloaded hundreds of times would otherwise repeat each per reload.
 // Control-packet output skips what is marked is_ctrl_pkt_overlay. A site that
-// is an aiex.npu.write_teardown gets the device's teardown ops instead.
+// is an aiex.npu.write_teardown gets the device's teardown ops instead, and an
+// aiex.npu.write_reset the reset of the device's partition.
 mlir::LogicalResult insertConfigOps(
     llvm::ArrayRef<std::pair<mlir::Operation *, xilinx::AIE::DeviceOp>> sites,
     AIEToConfigurationOutputType outputType);
 
-// Inlines each aiex.npu.write_config and write_teardown in `module`. The arith
-// and memref dialects must be loaded.
+// Inlines each aiex.npu.write_config, write_teardown and write_reset in
+// `module`. The arith and memref dialects must be loaded.
 mlir::LogicalResult inlineWriteConfigs(mlir::ModuleOp module);
 
 std::unique_ptr<mlir::OperationPass<mlir::ModuleOp>>
@@ -75,6 +76,21 @@ generateAndInsertTeardownOps(mlir::OpBuilder &builder,
                              AIEToConfigurationOutputType outputType =
                                  AIEToConfigurationOutputType::Transaction,
                              bool skipCtrlPktOverlay = false);
+
+// Whether `device` is an AIE4 pure dispatcher: it configures other devices and
+// nothing of its own beyond routing. It gets no configuration (so no reset);
+// the devices it configures set up their own routes after their reset.
+bool isPureDispatcher(xilinx::AIE::DeviceOp device);
+
+// Insert the AIE4 reset of `device`'s partition (see aiex.npu.write_reset).
+// `incoming`, if known, is the device configured next (see
+// AIERTControl::addPartitionReset).
+mlir::LogicalResult generateAndInsertPartitionResetOps(
+    mlir::OpBuilder &builder, xilinx::AIE::DeviceOp device,
+    xilinx::AIEX::BlockwriteData &blockwriteData,
+    AIEToConfigurationOutputType outputType =
+        AIEToConfigurationOutputType::Transaction,
+    mlir::Operation *incoming = nullptr);
 
 // --------------------------------------------------------------------------
 // Device reset

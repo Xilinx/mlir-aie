@@ -596,10 +596,33 @@ Operation *AIEX::getRuntimeDmaTile(Operation *op, SymbolTable &symbols) {
   return nullptr;
 }
 
+void AIEX::forEachTokenIssuingTile(AIE::DeviceOp device,
+                                   llvm::function_ref<void(AIE::TileID)> fn) {
+  for (AIE::TileOp tile : device.getOps<AIE::TileOp>())
+    if (tile.isShimNOCorPLTile())
+      fn(tile.getTileID());
+  SymbolTable symbols(device);
+  device.walk([&](Operation *op) {
+    bool issuesToken = false;
+    if (auto task = dyn_cast<AIEX::DMAConfigureTaskOp>(op))
+      issuesToken = bool(task.getIssueToken());
+    else if (auto task = dyn_cast<AIEX::DMAConfigureTaskForOp>(op))
+      issuesToken = bool(task.getIssueToken());
+    if (issuesToken)
+      if (auto tile =
+              dyn_cast_or_null<AIE::TileOp>(getRuntimeDmaTile(op, symbols)))
+        fn(tile.getTileID());
+    if (auto push = dyn_cast<AIEX::NpuPushQueueOp>(op);
+        push && push.getIssueToken())
+      fn({static_cast<int>(push.getColumn()), static_cast<int>(push.getRow())});
+  });
+}
+
 void AIEX::forEachRuntimePinnedBdId(
     AIE::DeviceOp device,
     llvm::function_ref<void(Operation *op, Operation *tile,
-                            std::optional<int> channel, int32_t id)>
+                            std::optional<int> channel,
+                            std::optional<AIE::DMAChannelDir> dir, int32_t id)>
         pinned) {
   SymbolTable symbols(device);
   device.walk([&](Operation *op) {
@@ -607,18 +630,22 @@ void AIEX::forEachRuntimePinnedBdId(
     if (!tile)
       return;
     std::optional<int> channel;
-    if (auto task = dyn_cast<AIEX::DMAConfigureTaskOp>(op))
+    std::optional<AIE::DMAChannelDir> dir;
+    if (auto task = dyn_cast<AIEX::DMAConfigureTaskOp>(op)) {
       channel = task.getChannel();
-    else if (auto alloc =
-                 symbols.lookup<AIE::ShimDMAAllocationOp>(runtimeDmaSymbol(op)))
+      dir = task.getDirection();
+    } else if (auto alloc = symbols.lookup<AIE::ShimDMAAllocationOp>(
+                   runtimeDmaSymbol(op))) {
       channel = alloc.getChannelIndex();
+      dir = alloc.getChannelDir();
+    }
     if (auto copy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op)) {
-      pinned(op, tile, channel, static_cast<int32_t>(copy.getId()));
+      pinned(op, tile, channel, dir, static_cast<int32_t>(copy.getId()));
       return;
     }
     cast<AIEX::DMAConfigureTaskLike>(op).getBody().walk([&](AIE::DMABDOp bd) {
       if (std::optional<int32_t> id = bd.getBdId())
-        pinned(op, tile, channel, *id);
+        pinned(op, tile, channel, dir, *id);
     });
   });
 }

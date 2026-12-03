@@ -98,6 +98,13 @@ This device is present on the VCK190 board.
 
 ### AIE Version 2
 
+For these AIE-ML devices, `aiecc --get-cdo` (or
+`aie-translate --aie-generate-cdo`) generates the CDO configuration, with
+absolute addresses from the Versal array base 0x200_0000_0000. PDI and xclbin
+generation (`--get-pdi`, `--get-xclbin`) and the runtime sequence are NPU-only,
+so loading a design on a Versal board needs its own bootgen and xclbin steps
+(see #4106).
+
 ```aie.device(xcve2302) {}```
 17 Columns and 4 Rows
 ```
