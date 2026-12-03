@@ -169,7 +169,8 @@ demandFirstOrder(llvm::ArrayRef<SpillPool> pools) {
 
 /// Where another configuration keeps `holder`'s global resident, at
 /// `tile`'s position, a buffer on `tile` holding the same bytes, unused, so
-/// this configuration's allocation keeps off them.
+/// this configuration's allocation keeps off them. It is aligned as `holder`
+/// is, since it sits at `holder`'s address.
 inline BufferOp reserveResident(mlir::OpBuilder &builder, TileOp tile,
                                 BufferOp holder) {
   mlir::FlatSymbolRefAttr global = holder.getResidentAttr();
@@ -181,7 +182,7 @@ inline BufferOp reserveResident(mlir::OpBuilder &builder, TileOp tile,
                           name, holder.getAddressAttr(),
                           /*initial_value=*/{}, /*mem_bank=*/{},
                           /*core_data=*/false, /*bank_reserved=*/false,
-                          /*aligned=*/true, global);
+                          holder.getAligned(), global);
 }
 
 /// The tiles a mem tile buffer homed at `home` may spill to: those in its row
