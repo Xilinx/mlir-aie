@@ -7,6 +7,7 @@
 
 #include "aie/Conversion/AIEToConfiguration/AIEToConfiguration.h"
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIEX/AIEUtils.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 #include "aie/Dialect/AIEX/Transforms/AIEXPasses.h"
 
@@ -85,10 +86,30 @@ static AIE::RuntimeSequenceOp findGeneratedConfigure(AIE::DeviceOp device) {
   return nullptr;
 }
 
+// On AIE4 loading a PDI does not reset the array, so generated configuration
+// (even an empty one) starts with a partition reset; hand-written code and pure
+// dispatchers are left alone.
+static LogicalResult prependPartitionReset(AIE::DeviceOp device) {
+  if (!isa<AIE::AIE4TargetModel>(device.getTargetModel()) ||
+      AIE::isPureDispatcher(device))
+    return success();
+  AIE::RuntimeSequenceOp seq = findGeneratedConfigure(device);
+  if (!seq)
+    return success();
+  if (seq.getBody().empty())
+    seq.getBody().emplaceBlock();
+  OpBuilder builder = OpBuilder::atBlockBegin(&seq.getBody().front());
+  AIEX::BlockwriteData payloads(device, "reset_");
+  return AIE::generateAndInsertPartitionResetOps(
+      builder, device, payloads, AIE::AIEToConfigurationOutputType::Transaction,
+      /*incoming=*/device);
+}
+
 // Returns the PDI id to use for a cert.load_pdi that references `deviceSymName`
 // within `parentDevice`. If a load_pdi for that symbol already exists, its id
 // is reused so repeated loads of the same PDI share an id; otherwise a fresh id
 // (1-based, one past the current maximum) is assigned.
+// These ids are provisional; aie-cert-assign-pdi-ids replaces them.
 static uint32_t getOrAssignPdiId(AIE::DeviceOp parentDevice,
                                  StringRef deviceSymName) {
   uint32_t pdiId = 1;
@@ -366,36 +387,21 @@ struct NpuSyncToCertWaitTCTS : OpConversionPattern<AIEX::NpuSyncOp> {
     uint32_t channel = *channelOpt;
     uint32_t direction = *directionOpt;
 
-    const std::vector<int> chan2actor_shim_s2mm = {0, 2, 3, 4};
-    const std::vector<int> chan2actor_shim_mm2s = {6, 7, 8, 9, 10, 11, 12, 13};
-    const std::vector<int> chan2actor_mem_s2mm = {1, 2, 3, 4, 5, 6, 7};
-    const std::vector<int> chan2actor_mem_mm2s = {16, 17, 18, 19, 20,
-                                                  22, 23, 24, 25, 26};
-    const std::vector<int> chan2actor_tile_s2mm = {0, 1};
-    const std::vector<int> chan2actor_tile_mm2s = {6};
-
-    const auto &tm = AIE::getTargetModel(op);
-    const bool isS2MM =
-        direction == static_cast<std::underlying_type_t<AIE::DMAChannelDir>>(
-                         AIE::DMAChannelDir::S2MM);
-
-    const std::vector<int> *chan2actor = nullptr;
-    if (tm.isCoreTile(col, row))
-      chan2actor = isS2MM ? &chan2actor_tile_s2mm : &chan2actor_tile_mm2s;
-    else if (tm.isMemTile(col, row))
-      chan2actor = isS2MM ? &chan2actor_mem_s2mm : &chan2actor_mem_mm2s;
-    else
-      chan2actor = isS2MM ? &chan2actor_shim_s2mm : &chan2actor_shim_mm2s;
-
-    size_t chanIdx = static_cast<size_t>(channel);
-    if (chanIdx >= chan2actor->size()) {
+    std::optional<AIE::DMAChannelDir> dir =
+        AIE::symbolizeDMAChannelDir(direction);
+    if (!dir)
+      return op.emitOpError("invalid DMA channel direction ")
+             << direction << " in NpuSyncToCertWaitTCTS conversion";
+    std::optional<uint32_t> actor =
+        AIE::getTargetModel(op).getDmaTctActorId(col, row, *dir, channel);
+    if (!actor) {
       op.emitError("invalid DMA channel ")
-          << channel << " for " << (isS2MM ? "S2MM" : "MM2S")
+          << channel << " for " << AIE::stringifyDMAChannelDir(*dir)
           << " direction in NpuSyncToCertWaitTCTS conversion";
       return failure();
     }
 
-    uint8_t actor_id = static_cast<uint8_t>((*chan2actor)[chanIdx]);
+    uint8_t actor_id = static_cast<uint8_t>(*actor);
     uint8_t num_tcts = 1;
     rewriter.replaceOpWithNewOp<AIEX::CertWaitTCTSOp>(op, tile_id, actor_id,
                                                       num_tcts);
@@ -1012,6 +1018,64 @@ struct SplitNpuBlockWriteOpPattern : OpRewritePattern<AIEX::NpuBlockWriteOp> {
   SymbolTableCollection &symbolTables;
 };
 
+// Whether `entry`'s program loads a device other than itself.
+static bool loadsOtherDevice(AIE::DeviceOp entry) {
+  StringRef self = entry.getSymName();
+  return entry
+      .walk([&](Operation *op) {
+        std::optional<StringRef> loaded;
+        if (auto configure = dyn_cast<AIEX::ConfigureOp>(op))
+          loaded = configure.getSymbol();
+        else if (auto load = dyn_cast<AIEX::NpuLoadPdiOp>(op))
+          loaded = load.getDeviceRef();
+        else if (auto load = dyn_cast<AIEX::CertLoadPdiOp>(op))
+          loaded = load.getSymbol();
+        return loaded && *loaded != self ? WalkResult::interrupt()
+                                         : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// Whether `entry`'s program writes another device's configuration in line.
+static bool writesOtherDeviceInLine(AIE::DeviceOp entry) {
+  return entry
+      .walk([&](AIEX::NpuWriteConfigOp write) {
+        return write.getDeviceRef() != entry.getSymName()
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// Whether `entry` has configuration of its own, counting the partition reset
+// prependPartitionReset adds to a generated sequence.
+static bool hasOwnConfiguration(AIE::DeviceOp entry) {
+  AIE::RuntimeSequenceOp configure = findGeneratedConfigure(entry);
+  if (configure)
+    return !AIE::isPureDispatcher(entry) ||
+           (!configure.getBody().empty() &&
+            !configure.getBody().front().empty());
+  for (auto seq : entry.getBody()->getOps<AIE::RuntimeSequenceOp>())
+    if (seq.getSymName() == "configure")
+      return llvm::any_of(seq.getBody().getOps(),
+                          [](Operation &op) { return !isa<AIE::EndOp>(op); });
+  return false;
+}
+
+static bool usesOtherUcs(AIE::DeviceOp entry) {
+  return entry
+      .walk([](Operation *op) {
+        if (auto group = dyn_cast<AIEX::CertAttachToGroupOp>(op))
+          if (group.getGroupId() != 0)
+            return WalkResult::interrupt();
+        if (auto page = dyn_cast<AIEX::CertPageOp>(op))
+          if (page.getPlacement().value_or(0) != 0)
+            return WalkResult::interrupt();
+        return WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 // Rewrite each tile- or buffer-relative write32, maskwrite32, maskpoll and
 // blockwrite to the absolute address it targets, so that splitting,
 // address_patch matching and lowering all use the raw address. This runs before
@@ -1079,6 +1143,34 @@ struct AIENpuToCertPass
     : xilinx::AIEX::impl::AIENpuToCertBase<AIENpuToCertPass> {
   void runOnOperation() override {
     auto moduleOp = getOperation();
+    // Checked before inlineWriteConfigs turns in-line configuration into
+    // plain writes.
+    auto entry = moduleOp.lookupSymbol<AIE::DeviceOp>(deviceName);
+    if (entry && isa<AIE::AIE4TargetModel>(entry.getTargetModel())) {
+      bool writesInLine = writesOtherDeviceInLine(entry);
+      // Unlike at a load site, nothing orders uC 0's reset against other uCs.
+      if (writesInLine && usesOtherUcs(entry)) {
+        entry.emitError("configuration written in line is not supported in a "
+                        "program on more than one microcontroller: uC 0 "
+                        "would reset and configure columns the other uCs may "
+                        "be using");
+        return signalPassFailure();
+      }
+      if ((writesInLine || loadsOtherDevice(entry)) &&
+          hasOwnConfiguration(entry)) {
+        entry.emitError(
+            "the entry device configures resources of its own and also "
+            "configures other devices, whose configuration starts with a "
+            "reset of the partition that would undo the entry's; move the "
+            "entry's resources into a device it configures");
+        return signalPassFailure();
+      }
+    }
+    // Before inlineWriteConfigs, which hides whether a device is a pure
+    // dispatcher, and before the name fallback tags hand-written configuration.
+    for (auto dev : moduleOp.getOps<AIE::DeviceOp>())
+      if (failed(prependPartitionReset(dev)))
+        return signalPassFailure();
     if (failed(AIE::inlineWriteConfigs(moduleOp)))
       return signalPassFailure();
 
@@ -1117,6 +1209,9 @@ struct AIENpuToCertPass
       return;
     }
 
+    if (failed(loadEntryConfiguration(mainDevice)))
+      return signalPassFailure();
+
     migrateGlobalsIntoMainDevice(mainDevice, devices);
     processDevice(mainDevice);
 
@@ -1139,6 +1234,72 @@ struct AIENpuToCertPass
     for (auto dev : devicesToRemove) {
       dev.erase();
     }
+  }
+
+  // On AIE4, moves the entry's generated configuration into a cert.section and
+  // leaves job 1 as just its LOAD_PDI, which the uC skips while the entry is
+  // still loaded. Multi-uC programs keep the configuration as job 1: a LOAD_PDI
+  // on uC 0 alone would leave the others out of step at the post-load barrier.
+  LogicalResult loadEntryConfiguration(AIE::DeviceOp entry) {
+    if (!isa<AIE::AIE4TargetModel>(entry.getTargetModel()))
+      return success();
+    AIE::RuntimeSequenceOp configure = findGeneratedConfigure(entry);
+    if (!configure || configure.getBody().empty())
+      return success();
+    Block &config = configure.getBody().front();
+    if (llvm::all_of(config, [](Operation &op) { return isa<AIE::EndOp>(op); }))
+      return success();
+    if (usesOtherUcs(entry))
+      return success();
+    StringRef self = entry.getSymName();
+    if (entry.lookupSymbol(self))
+      return entry.emitError("a symbol inside the device is named @")
+             << self << ", the name of its configuration section";
+
+    OpBuilder builder(entry.getContext());
+    Location loc = configure.getLoc();
+    builder.setInsertionPoint(entry.getBody()->getTerminator());
+    auto section =
+        AIEX::CertSectionOp::create(builder, loc, builder.getStringAttr(self));
+    section.getBody().push_back(new Block);
+    builder.setInsertionPointToStart(&section.getBody().front());
+    auto page = AIEX::CertPageOp::create(builder, loc);
+    page.getBody().push_back(new Block);
+    builder.setInsertionPointToStart(&page.getBody().front());
+    uint32_t maxJobId = 0;
+    entry.walk([&](AIEX::CertJobOp job) {
+      maxJobId = std::max(maxJobId, job.getJobId());
+    });
+    auto job = AIEX::CertJobOp::create(builder, loc, maxJobId + 1);
+    IRMapping mapper;
+    configure.getRegion().cloneInto(&job.getBody(), mapper);
+    AIEX::CertJobOp::ensureTerminator(job.getBody(), builder, loc);
+    AIEX::CertPageOp::ensureTerminator(page.getBody(), builder, loc);
+    AIEX::CertSectionOp::ensureTerminator(section.getBody(), builder, loc);
+
+    // A load of the entry heading the program is the same load.
+    for (auto seq : entry.getOps<AIE::RuntimeSequenceOp>()) {
+      if (seq == configure || seq.getBody().empty())
+        continue;
+      Block &body = seq.getBody().front();
+      if (!body.empty())
+        if (auto load = dyn_cast<AIEX::NpuLoadPdiOp>(body.front()))
+          if (load.getDeviceRef() == self)
+            load.erase();
+      break;
+    }
+
+    // Erase users before the values they use.
+    for (Operation &op :
+         llvm::make_early_inc_range(llvm::reverse(config.getOperations())))
+      if (!isa<AIE::EndOp>(op))
+        op.erase();
+    builder.setInsertionPointToStart(&config);
+    AIEX::NpuLoadPdiOp::create(
+        builder, loc, FlatSymbolRefAttr::get(builder.getContext(), self),
+        /*id=*/nullptr, /*size=*/nullptr, /*address=*/nullptr,
+        /*expand_mode=*/nullptr);
+    return success();
   }
 
   // Move globals into the surviving device and rename payload references before
@@ -1817,19 +1978,21 @@ static bool cutSeparatesSpan(ArrayRef<IndivisibleSpan> spans, int p,
 
 // Choose the span-safe cut closest to split_target, allowing both interior
 // and job-boundary cuts. Each half needs content so repeated splitting
-// progresses.
-static bool findLegalSplitPoint(AIEX::CertPageOp page,
-                                const SymbolTable &symbolTable,
-                                uint32_t split_target,
-                                const std::map<Operation *, int> &flatIndex,
-                                ArrayRef<IndivisibleSpan> spans,
-                                AIEX::CertJobOp &split_job,
-                                Block::iterator &split_iter) {
+// progresses. With `fill`, choose instead the cut that fills the earlier page
+// most without exceeding split_target, else the one that exceeds it least.
+static bool
+findLegalSplitPoint(AIEX::CertPageOp page, const SymbolTable &symbolTable,
+                    uint32_t split_target,
+                    const std::map<Operation *, int> &flatIndex,
+                    ArrayRef<IndivisibleSpan> spans, AIEX::CertJobOp &split_job,
+                    Block::iterator &split_iter, bool fill = false) {
   uint32_t text_cost = 32; // page header, mirrors estimateCost
   uint32_t data_cost = 0;
   PageDataSeen seen;
   bool found = false;
   uint32_t best_delta = 0;
+  bool best_fits = false;
+  uint32_t best_cost = 0;
   // Whether some job already visited holds a real op, i.e. whether cutting at
   // the current job's first op would leave content on the earlier page.
   bool sawOpInEarlierJob = false;
@@ -1853,9 +2016,20 @@ static bool findLegalSplitPoint(AIEX::CertPageOp page,
           uint32_t cost = text_cost + data_cost;
           uint32_t delta =
               cost > split_target ? cost - split_target : split_target - cost;
-          if (!found || delta < best_delta) {
+          // Filling compares what the earlier page will cost: an interior cut
+          // ends it with this job's END_JOB, and a job-boundary cut leaves
+          // this job's START_JOB to the later page.
+          uint32_t pageCost = sawOpInJob ? cost + cert_job_end_cost
+                                         : cost - cert_job_start_cost;
+          bool fits = pageCost <= split_target;
+          bool better = fill ? (fits && (!best_fits || pageCost > best_cost)) ||
+                                   (!fits && !best_fits && pageCost < best_cost)
+                             : delta < best_delta;
+          if (!found || better) {
             found = true;
             best_delta = delta;
+            best_fits = fits;
+            best_cost = pageCost;
             split_job = job;
             split_iter = current;
           }
@@ -2036,9 +2210,9 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
   // symbolTable is the device's; splitting only clones jobs, so it stays
   // current.
   SplitCertPageOpPattern(MLIRContext *context, const SymbolTable &symbolTable,
-                         bool *hadError)
-      : OpRewritePattern(context), symbolTable(symbolTable),
-        hadError(hadError) {}
+                         bool *hadError, bool fillPages)
+      : OpRewritePattern(context), symbolTable(symbolTable), hadError(hadError),
+        fill(fillPages) {}
 
   LogicalResult matchAndRewrite(AIEX::CertPageOp op,
                                 PatternRewriter &rewriter) const override {
@@ -2048,7 +2222,10 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
     AIEX::CertJobOp split_job;
     Block::iterator split_iter;
     bool found_split_point = false;
-    uint32_t cost = estimateCost(op, symbolTable, cert_page_size / 2, split_job,
+    // A page is split once its cost reaches split_threshold, so a filled
+    // page has to stay below it.
+    uint32_t split_target = fill ? split_threshold - 1 : cert_page_size / 2;
+    uint32_t cost = estimateCost(op, symbolTable, split_target, split_job,
                                  split_iter, found_split_point);
     LLVM_DEBUG(llvm::outs()
                << "Estimate cost for page: " << " is " << cost << "\n");
@@ -2063,13 +2240,14 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
     computeIndivisibleSpans(op, symbolTable, flatIndex, spans);
 
     // The initial estimate can miss a job-boundary cut or an earlier candidate;
-    // search all positions before declaring the page unsplittable. Spans are
-    // not applied here: a page whose cuts are all blocked by a span has split
-    // points, and the span check below reports which constraint blocks them.
-    if (!found_split_point)
+    // search all positions before declaring the page unsplittable (always,
+    // when filling). Spans are not applied here: a page whose cuts are all
+    // blocked by a span has split points, and the span check below reports
+    // which constraint blocks them.
+    if (fill || !found_split_point)
       found_split_point =
-          findLegalSplitPoint(op, symbolTable, cert_page_size / 2, flatIndex,
-                              {}, split_job, split_iter);
+          findLegalSplitPoint(op, symbolTable, split_target, flatIndex, {},
+                              split_job, split_iter, fill);
 
     // Over the split trigger but with nowhere to cut. Every cut has to leave at
     // least one op on each side, so a page whose bulk sits in a single one-op
@@ -2115,8 +2293,8 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
       int p = fi == flatIndex.end() ? 0 : fi->second;
       SpanKind kind = SpanKind::LocalBarrier;
       if (cutSeparatesSpan(spans, p, &kind)) {
-        if (!findLegalSplitPoint(op, symbolTable, cert_page_size / 2, flatIndex,
-                                 spans, split_job, split_iter)) {
+        if (!findLegalSplitPoint(op, symbolTable, split_target, flatIndex,
+                                 spans, split_job, split_iter, fill)) {
           // Leave the page whole: a severed span hangs the firmware or pushes
           // stale addresses, so an oversized page is the better of the two.
           // That is only survivable while the page still fits; past
@@ -2267,6 +2445,7 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
 
   const SymbolTable &symbolTable;
   bool *hadError;
+  bool fill;
 };
 
 // Explicit group 0 shares the default stream. Flatten it before page formation
@@ -2516,7 +2695,8 @@ struct AIECertPagesPass
     // illegal-to-split page would otherwise print an error and still compile.
     bool splitError = false;
     RewritePatternSet p1(&getContext());
-    p1.insert<SplitCertPageOpPattern>(&getContext(), symbolTable, &splitError);
+    p1.insert<SplitCertPageOpPattern>(&getContext(), symbolTable, &splitError,
+                                      fillPages);
     if (failed(applyPatternsGreedily(getOperation(), std::move(p1))))
       signalPassFailure();
     if (splitError)

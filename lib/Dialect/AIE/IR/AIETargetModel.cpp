@@ -65,7 +65,12 @@ const RegisterInfo *AIETargetModel::lookupRegister(llvm::StringRef name,
   const auto *db = getRegisterDatabase();
   if (!db)
     return nullptr;
-  return db->lookupRegister(name, getModuleForTile(*this, tile, isMem));
+  std::string module = getModuleForTile(*this, tile, isMem);
+  const RegisterInfo *reg = db->lookupRegister(name, module);
+  // AIE4 compute tiles keep both trace units and the timer in the core module.
+  if (!reg && module == "memory" && getTargetArch() == AIEArch::AIE4)
+    reg = db->lookupRegister(name, "core");
+  return reg;
 }
 
 bool AIETargetModel::isOrdinaryWriteAddress(TileID tile,
@@ -109,6 +114,24 @@ bool AIETargetModel::isOrdinaryWriteAddress(TileID tile,
           (name == "Mux_Config" || name == "Demux_Config"));
 }
 
+std::vector<const RegisterInfo *>
+AIETargetModel::getStreamSwitchRegisters(TileID tile) const {
+  const auto *db = getRegisterDatabase();
+  if (!db)
+    return {};
+  std::vector<const RegisterInfo *> regs =
+      db->getRegistersInModule(getModuleForTile(*this, tile, /*isMem=*/false));
+  // Selected by name: the AIE4 database has no access types. Names are matched
+  // case-insensitively, as register lookups are.
+  llvm::erase_if(regs, [](const RegisterInfo *reg) {
+    StringRef name = reg->name;
+    return !name.starts_with_insensitive("Stream_Switch_") ||
+           name.contains_insensitive("Parity") ||
+           name.contains_insensitive("Event_Port_Selection");
+  });
+  return regs;
+}
+
 std::optional<uint32_t> AIETargetModel::lookupEvent(llvm::StringRef name,
                                                     TileID tile,
                                                     bool isMem) const {
@@ -139,6 +162,16 @@ AIETargetModel::getFieldMask(const BitFieldInfo &field) const {
     return std::nullopt;
 
   return static_cast<uint32_t>(mask);
+}
+
+ControlPacketLayout AIETargetModel::getControlPacketLayout() const {
+  ControlPacketLayout l;
+  l.address = {0, 0, 20};
+  l.beats = {0, 20, 2};
+  l.opcode = {0, 22, 2};
+  l.streamId = {0, 24, 5};
+  l.oddParity = true;
+  return l;
 }
 
 DenseMap<TileID, int>
@@ -1794,6 +1827,32 @@ uint32_t AIETargetModel::getNumDMAChannels(int col, int row,
               : getNumDestSwitchboxConnections(col, row, bundle);
 }
 
+std::optional<uint32_t>
+AIETargetModel::getDmaTctActorId(int col, int row, AIE::DMAChannelDir dir,
+                                 uint32_t channel) const {
+  static constexpr uint32_t shimS2MM[] = {0, 2, 3, 4};
+  static constexpr uint32_t shimMM2S[] = {6, 7, 8, 9, 10, 11, 12, 13};
+  static constexpr uint32_t memS2MM[] = {1, 2, 3, 4, 5, 6, 7};
+  static constexpr uint32_t memMM2S[] = {16, 17, 18, 19, 20,
+                                         22, 23, 24, 25, 26};
+  static constexpr uint32_t coreS2MM[] = {0, 1};
+  static constexpr uint32_t coreMM2S[] = {6};
+
+  if (dir != AIE::DMAChannelDir::MM2S && dir != AIE::DMAChannelDir::S2MM)
+    return std::nullopt;
+  bool s2mm = dir == AIE::DMAChannelDir::S2MM;
+  ArrayRef<uint32_t> actors;
+  if (isCoreTile(col, row))
+    actors = s2mm ? ArrayRef<uint32_t>(coreS2MM) : ArrayRef<uint32_t>(coreMM2S);
+  else if (isMemTile(col, row))
+    actors = s2mm ? ArrayRef<uint32_t>(memS2MM) : ArrayRef<uint32_t>(memMM2S);
+  else
+    actors = s2mm ? ArrayRef<uint32_t>(shimS2MM) : ArrayRef<uint32_t>(shimMM2S);
+  if (channel >= actors.size())
+    return std::nullopt;
+  return actors[channel];
+}
+
 bool AIETargetModel::isSupportedBlockFormat(std::string const &format) const {
   return false;
 }
@@ -1911,8 +1970,44 @@ uint32_t AIE4TargetModel::getRowFromAddress(uint32_t address) const {
   return addressRow - 4 * memTileRows;
 }
 
+ControlPacketLayout AIE4TargetModel::getControlPacketLayout() const {
+  ControlPacketLayout l;
+  l.address = {0, 0, 21};
+  l.addressGranuleBytes = 4;
+  l.tileRelativeAddress = true;
+  l.beats = {0, 21, 4};
+  l.opcode = {0, 25, 2};
+  l.streamId = {0, 27, 5};
+  l.oddParity = false;
+  return l;
+}
+
 uint32_t AIE4TargetModel::getDataMemoryOffset(int col, int row) const {
   return isMemTile(col, row) ? 0x00100000 : 0;
+}
+
+std::optional<uint32_t>
+AIE4TargetModel::getDmaTctActorId(int col, int row, AIE::DMAChannelDir dir,
+                                  uint32_t channel) const {
+  static constexpr uint32_t shimControlMM2S[] = {16, 17};
+  static constexpr uint32_t shimTraceS2MM[] = {1};
+  static constexpr uint32_t numMemS2MMActors = 8;
+
+  if (dir == AIE::DMAChannelDir::ControlMM2S ||
+      dir == AIE::DMAChannelDir::TraceS2MM) {
+    if (!isShimNOCTile(col, row))
+      return std::nullopt;
+    ArrayRef<uint32_t> actors = dir == AIE::DMAChannelDir::ControlMM2S
+                                    ? ArrayRef<uint32_t>(shimControlMM2S)
+                                    : ArrayRef<uint32_t>(shimTraceS2MM);
+    if (channel >= actors.size())
+      return std::nullopt;
+    return actors[channel];
+  }
+  if (dir == AIE::DMAChannelDir::S2MM && isMemTile(col, row))
+    return channel < numMemS2MMActors ? std::optional<uint32_t>(channel)
+                                      : std::nullopt;
+  return AIETargetModel::getDmaTctActorId(col, row, dir, channel);
 }
 
 std::optional<TileID> AIE4TargetModel::getMemEast(TileID src) const {

@@ -117,6 +117,14 @@ inline std::string detectAIETarget(mlir::ModuleOp m,
   return "aie2";
 }
 
+// True if a device of `m` targets AIE4.
+inline bool moduleHasAie4Device(mlir::ModuleOp m) {
+  return llvm::any_of(
+      m.getOps<xilinx::AIE::DeviceOp>(), [](xilinx::AIE::DeviceOp d) {
+        return llvm::isa<xilinx::AIE::AIE4TargetModel>(d.getTargetModel());
+      });
+}
+
 // Per-core key `"<devName>_core_<col>_<row>"` — shared across compiled-elfs /
 // pre-baked-elfs / ldscripts nodes for bundle-by-key zips.
 inline std::string coreKey(xilinx::AIE::CoreOp coreOp) {
@@ -2276,6 +2284,25 @@ getTransactionPipeline(mlir::MLIRContext *ctx, llvm::StringRef elfDir,
   if (mlir::failed(mlir::parsePassPipeline(pipelineStr, dpm))) {
     return nullptr;
   }
+  return pm;
+}
+
+// The AIE4 full-ELF pipeline: lowers `entryDevice`'s runtime sequences to one
+// CERT program with a section per loaded device. Pages are filled because a
+// configuration is a long run of writes. Returns nullptr on a parse failure.
+inline std::unique_ptr<mlir::PassManager>
+getAie4CertPipeline(mlir::MLIRContext *ctx, llvm::StringRef entryDevice) {
+  auto pm = std::make_unique<mlir::PassManager>(ctx);
+  std::string pipeline =
+      ("aie.device(convert-aie-to-transaction), "
+       "aie-npu-to-cert{device-name=" +
+       entryDevice +
+       "}, aie.device(cert-legalize-pages{fill-pages=true}, "
+       "aie-cert-per-site-sections, aie-cert-assign-pdi-ids, "
+       "aie-cert-verify)")
+          .str();
+  if (mlir::failed(mlir::parsePassPipeline(pipeline, *pm)))
+    return nullptr;
   return pm;
 }
 

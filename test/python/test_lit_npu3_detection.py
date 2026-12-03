@@ -86,7 +86,6 @@ def _detect(helper, bin_dir, **kwargs):
 @pytest.mark.parametrize("name", ["RyzenAI-npu9", "RyzenAI-npu3"])
 def test_npu3_with_aie4_peano(helper, tmp_path, name):
     config = _detect(helper, _xrt_bin(tmp_path, name), can_use_peano_aie4=True)
-    # Only the npu3 feature: the generic ryzen_ai tests target AIE2 and AIE2P.
     assert config.features == ["ryzen_ai_npu3"]
     run_on_npu3 = config.substitutions["%run_on_npu3%"]
     assert "run_on_npu.py" in run_on_npu3 and run_on_npu3.endswith('"npu3"')

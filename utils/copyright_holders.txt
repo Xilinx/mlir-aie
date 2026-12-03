@@ -17,6 +17,7 @@ Advanced Micro Devices, Inc.
 Xilinx, Inc.
 
 # Third-party / vendored
+Denis Ryndine
 Google, Inc.
 Jarryd Beck
 SAFARI Research Group at ETH Zurich and Carnegie Mellon University

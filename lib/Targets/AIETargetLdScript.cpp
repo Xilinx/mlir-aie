@@ -259,6 +259,17 @@ SECTIONS
   .stack_sizes : {
      *(.stack_sizes)
   }
+  /* Memory tables that Peano emits into core objects. They are not loaded.
+     An object without them gets no output section, so the link is unchanged. */
+  .tctmemstrtab : {
+     *(.tctmemstrtab)
+  }
+  .tctmemtabl : {
+     *(.tctmemtabl)
+  }
+  .tctmemtab : {
+     *(.tctmemtab)
+  }
   /* Bitcode an object carries for aiecc's own analysis. It describes the core
      rather than running on it, and --orphan-handling=error rejects any section
      with no home, so name it here to drop it. */

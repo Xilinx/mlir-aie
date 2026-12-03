@@ -113,6 +113,11 @@ _MULTI_CONFIGURATION_OUTPUTS = (
     "does not produce xclbin, instruction, wrapped-ELF, standalone-PDI, or "
     "C++ builder outputs."
 )
+_FULL_ELF_DEVICE_OUTPUTS = (
+    "A design for an AIE4 device requires full-ELF compilation and does not "
+    "produce xclbin, instruction, wrapped-ELF, standalone-PDI, or C++ builder "
+    "outputs."
+)
 
 # The Program options forwarded to aiecc. Each is an ``iron.<name>`` module
 # attribute, passed as ``--<name with dashes>=true|false``.
@@ -251,10 +256,35 @@ class _GeneratedDesign:
 
     @property
     def requires_full_elf(self) -> bool:
-        """Whether aiecc must build the program as a full ELF."""
-        return self.configuration_count > 1 or any(
-            value for name, value in self.reconfiguration if name in _FULL_ELF_OPTIONS
+        """Whether aiecc must build the program as a full ELF.
+
+        A program needs one when it has several configurations or a full-ELF-only
+        option, or when one of its devices dispatches nothing else.
+        """
+        return (
+            self.configuration_count > 1
+            or any(
+                value
+                for name, value in self.reconfiguration
+                if name in _FULL_ELF_OPTIONS
+            )
+            or self.has_full_elf_only_device
         )
+
+    @property
+    def has_full_elf_only_device(self) -> bool:
+        """Whether one of the program's devices dispatches only a full ELF."""
+        # aie.iron imports this module.
+        from aie.iron.device import NamedDevice
+
+        return any(NamedDevice.of(kind).requires_full_elf for kind in self.devices)
+
+    @property
+    def full_elf_outputs_error(self) -> str:
+        """Why the program builds no output but a full ELF."""
+        if self.has_full_elf_only_device:
+            return _FULL_ELF_DEVICE_OUTPUTS
+        return _MULTI_CONFIGURATION_OUTPUTS
 
     @property
     def entry_stream_options(self) -> list[str]:
@@ -750,6 +780,7 @@ class CompilableDesign:
         ``get_dispatch_lib_path()``. It takes no ``inst_path``.
         """
         try:
+            self._forget_inferred_full_elf()
             has_dispatch = bool(self.dispatch_params)
 
             requested_full_elf = self.full_elf_requested or full_elf_path is not None
@@ -774,11 +805,24 @@ class CompilableDesign:
                     "None. Retrieve it with get_dispatch_lib_path()."
                 )
             full_elf = self.full_elf or full_elf_path is not None
-            if self._inferred_full_elf and any(
-                path is not None
-                for path in (xclbin_path, inst_path, elf_path, pdi_path, npu_cpp_path)
-            ):
-                raise ValueError(_MULTI_CONFIGURATION_OUTPUTS)
+            other_outputs = (
+                self.insts_only
+                or image is not None
+                or any(
+                    path is not None
+                    for path in (
+                        xclbin_path,
+                        inst_path,
+                        elf_path,
+                        pdi_path,
+                        npu_cpp_path,
+                    )
+                )
+            )
+            if self._inferred_full_elf and other_outputs:
+                raise ValueError(
+                    self._generated_for(full_elf=False).full_elf_outputs_error
+                )
             if full_elf and has_dispatch:
                 # Architectural boundary, not a TODO: full-ELF bakes one static TXN
                 # into the ELF, and XRT's full-ELF dispatch path has no instruction-
@@ -796,6 +840,16 @@ class CompilableDesign:
                     "compile(): npu_cpp_path is not supported with full_elf=True; "
                     "a full ELF bakes one static instruction stream, leaving no "
                     "runtime sequence left to re-express as a C++ builder."
+                )
+            # A device that dispatches nothing but a full ELF can use no other
+            # output, even when full-ELF mode was asked for.
+            if (
+                full_elf
+                and other_outputs
+                and self._generated_for(full_elf=False).has_full_elf_only_device
+            ):
+                raise ValueError(
+                    self._generated_for(full_elf=False).full_elf_outputs_error
                 )
             if full_elf:
                 return self._compile_full_elf(full_elf_path)
@@ -1031,7 +1085,11 @@ class CompilableDesign:
                 try:
                     if self._infer_full_elf():
                         if explicit_paths:
-                            raise ValueError(_MULTI_CONFIGURATION_OUTPUTS)
+                            raise ValueError(
+                                self._generated_for(
+                                    full_elf=False
+                                ).full_elf_outputs_error
+                            )
                         if has_dispatch:
                             raise NotImplementedError(
                                 "DispatchTime[T] parameters in a multi-configuration "
@@ -1215,7 +1273,17 @@ class CompilableDesign:
         except Exception as exc:
             raise hide_internal_frames(exc)
 
+    def _forget_inferred_full_elf(self) -> None:
+        """Drop a full-ELF mode inferred for another device."""
+        if (
+            self._inferred_full_elf
+            and not self._generated_for(full_elf=False).requires_full_elf
+        ):
+            self.full_elf = False
+            self._inferred_full_elf = False
+
     def _infer_full_elf(self) -> bool:
+        self._forget_inferred_full_elf()
         if self.full_elf:
             return False
         if not self._generated_for(full_elf=False).requires_full_elf:
@@ -1480,7 +1548,7 @@ class CompilableDesign:
             try:
                 generated = self._generated_for(full_elf=False)
                 if generated.requires_full_elf:
-                    raise ValueError(_MULTI_CONFIGURATION_OUTPUTS)
+                    raise ValueError(generated.full_elf_outputs_error)
                 if len(generated.entries) > 1:
                     raise ValueError(
                         f"{self.generator_name!r} has several entries "
@@ -2161,7 +2229,9 @@ class CompilableDesign:
             "include_paths": [p.as_posix() for p in self.include_paths],
             "aiecc_flags": self.aiecc_flags,
             "object_files": [of.as_posix() for of in self.object_files],
-            "full_elf": self.full_elf,
+            # Only a requested full-ELF mode: an inferred one is re-derived for
+            # the device the restored design compiles for.
+            "full_elf": self.full_elf_requested,
             "insts_only": self.insts_only,
             "cache_hash": self._compute_cache_hash(),
         }

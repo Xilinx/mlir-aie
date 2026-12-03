@@ -65,9 +65,9 @@ def AIE2MatMulRHS : MatMulOperand<[AnyI4, AnyI8, AnyI16, BF16],
                                   "a rhs operand of matrix-multiply">;
 def AIE2MatMulACC
     : MatMulOperand<[AnyI32, AnyI64, F32], "an accumulator of matrix-multiply">;
-def AIE2PMatMulLHS : MatMulOperand<[AnyI8, AnyI16, BF16],
+def AIE2PMatMulLHS : MatMulOperand<[AnyI8, AnyI16, BF16, F32],
                                    "a lhs operand of AIE2P matrix-multiply">;
-def AIE2PMatMulRHS : MatMulOperand<[AnyI8, AnyI16, BF16],
+def AIE2PMatMulRHS : MatMulOperand<[AnyI8, AnyI16, BF16, F32],
                                    "a rhs operand of AIE2P matrix-multiply">;
 def AIE2PMatMulACC
     : MatMulOperand<[AnyI32, F32], "an accumulator of AIE2P matrix-multiply">;

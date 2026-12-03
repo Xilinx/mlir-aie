@@ -271,11 +271,16 @@ LogicalResult AIEPathfinderPass::runOnFlow(DeviceOp d,
 }
 
 /// Whether the connection out of `out` at `tile` leads, through `settings`, to
-/// `finalPort` at `finalTile`.
+/// `finalPort` at `finalTile`. `visited` holds the outputs already followed: a
+/// width bridge leads back into the same tile, so the settings of a tile with
+/// two stream switches can loop.
 static bool findPathToDest(const SwitchSettings &settings, TileID tile,
-                           Port out, TileID finalTile, Port finalPort) {
+                           Port out, TileID finalTile, Port finalPort,
+                           std::set<std::pair<TileID, Port>> &visited) {
   if (tile == finalTile && out == finalPort)
     return true;
+  if (!visited.insert({tile, out}).second)
+    return false;
   std::optional<std::pair<TileID, Port>> next = getLinkedInput(tile, out);
   if (!next)
     return false;
@@ -287,9 +292,15 @@ static bool findPathToDest(const SwitchSettings &settings, TileID tile,
   return llvm::any_of(
       llvm::zip(setting->second.srcs, setting->second.dsts), [&](auto link) {
         auto [src, dest] = link;
-        return src == in &&
-               findPathToDest(settings, neighbour, dest, finalTile, finalPort);
+        return src == in && findPathToDest(settings, neighbour, dest, finalTile,
+                                           finalPort, visited);
       });
+}
+
+static bool findPathToDest(const SwitchSettings &settings, TileID tile,
+                           Port out, TileID finalTile, Port finalPort) {
+  std::set<std::pair<TileID, Port>> visited;
+  return findPathToDest(settings, tile, out, finalTile, finalPort, visited);
 }
 
 /// Every node `successors` reaches from `start`, with the node a breadth-first
@@ -1332,6 +1343,8 @@ struct PacketPlan {
   // ports it reaches, provided it alone feeds them and every packet goes to
   // all of them.
   std::map<TileID, SmallVector<Connect, 4>> circuitHops;
+  // The circuit hops that carry priority-route flows, emitted with the mark.
+  std::set<std::pair<TileID, Connect>> markedCircuitHops;
   std::map<TileID, ArbiterPlan> plans;
 };
 
@@ -1687,6 +1700,55 @@ void PacketFlowRouting::findCircuitHops() {
         for (Port p : setting.dsts)
           claimedMasters.insert({tileId, p});
       }
+  // A control DMA (DMAControl) feeds its switch by a circuit connection,
+  // whatever circuitSwitchHops says, when every packet id it sends reaches the
+  // same masters, nothing else drives them, and none is a stream endpoint: a
+  // circuit master ignores drop-header, and the in-band header must not reach
+  // an endpoint. Otherwise the port is packet-switched like any other slave.
+  for (auto &[tileId, connects] : switchboxes) {
+    std::set<Port> injecting;
+    for (const auto &[conn, flowID] : connects)
+      if (conn.src.bundle == WireBundle::DMAControl)
+        injecting.insert(conn.src);
+    for (Port slave : injecting) {
+      std::set<Port> reached;
+      std::map<int, std::set<Port>> reachedByID;
+      for (const auto &[conn, flowID] : connects)
+        if (conn.src == slave) {
+          reached.insert(conn.dst);
+          reachedByID[flowID].insert(conn.dst);
+        }
+      bool exclusive =
+          !claimedSlaves.count({tileId, slave}) &&
+          llvm::all_of(reached,
+                       [&, tileId = tileId](Port m) {
+                         return getLinkedInput(tileId, m).has_value() &&
+                                !claimedMasters.count({tileId, m});
+                       }) &&
+          llvm::all_of(
+              reachedByID,
+              [&](const auto &ids) { return ids.second == reached; }) &&
+          llvm::all_of(connects, [&](const auto &entry) {
+            return !reached.count(entry.first.dst) || entry.first.src == slave;
+          });
+      if (!exclusive)
+        continue;
+      for (const auto &[conn, flowID] : connects) {
+        if (conn.src != slave)
+          continue;
+        SmallVector<Connect, 4> &hops = circuitHops[tileId];
+        if (!llvm::is_contained(hops, conn))
+          hops.push_back(conn);
+        if (markedFlows.contains({{tileId, conn.src}, flowID}))
+          markedCircuitHops.insert({tileId, conn});
+        claimedMasters.insert({tileId, conn.dst});
+      }
+      claimedSlaves.insert({tileId, slave});
+      llvm::erase_if(connects, [&](const auto &entry) {
+        return entry.first.src == slave;
+      });
+    }
+  }
   for (auto &[tileId, connects] : switchboxes) {
     if (!circuitSwitchHops || targetModel.hasShimMux(tileId.col, tileId.row))
       continue;
@@ -2741,8 +2803,11 @@ LogicalResult PacketPlan::emit(DeviceOp device, OpBuilder &builder,
         for (const auto &flow : llvm::make_first_range(slaveFlowLocs))
           if (flow.first == PhysPort{tileId, hop.src})
             passing.push_back(flow);
-        ConnectOp::create(builder, locOf(passing, tileLoc), hop.src.bundle,
-                          hop.src.channel, hop.dst.bundle, hop.dst.channel);
+        auto connect =
+            ConnectOp::create(builder, locOf(passing, tileLoc), hop.src.bundle,
+                              hop.src.channel, hop.dst.bundle, hop.dst.channel);
+        if (markedCircuitHops.count({tileId, hop}))
+          priority.setAttr(connect, unit);
       }
 
     // The master sets of this tile, in port order, and the amsels they take.
@@ -3463,6 +3528,52 @@ void AIEPathfinderPass::runOnOperation() {
       if (!tile || !sw)
         continue;
       Location loc = tile.getLoc();
+      const AIETargetModel &targetModel = d.getTargetModel();
+      auto inputs = [&](TileID at, WireBundle bundle) {
+        return targetModel.getNumSourceSwitchboxConnections(at.col, at.row,
+                                                            bundle);
+      };
+      auto outputs = [&](TileID at, WireBundle bundle) {
+        return targetModel.getNumDestSwitchboxConnections(at.col, at.row,
+                                                          bundle);
+      };
+      // A tile with Switch512 ports also has 32-bit and control links to its
+      // neighbours, and its endpoints, shim DMA included, attach to the
+      // switches directly.
+      if (outputs({col, row}, WireBundle::Switch512) ||
+          inputs({col, row}, WireBundle::Switch512)) {
+        // A wire stands for both directions of an adjacency; emit it where
+        // either direction has a driving and a receiving port.
+        auto link = [&](SwitchboxOp a, WireBundle out, SwitchboxOp b,
+                        WireBundle in) {
+          TileID from = a.getTileOp().getTileID();
+          TileID to = b.getTileOp().getTileID();
+          if ((outputs(from, out) && inputs(to, in)) ||
+              (outputs(to, in) && inputs(from, out)))
+            wire(loc, a, out, b, in);
+        };
+        link(sw, WireBundle::Switch512, sw, WireBundle::Switch32);
+        if (col > 0)
+          if (SwitchboxOp west = analyzer.lookupSwitchbox({col - 1, row})) {
+            link(west, WireBundle::East, sw, WireBundle::West);
+            link(west, WireBundle::East32, sw, WireBundle::West32);
+          }
+        if (row > 0)
+          if (SwitchboxOp south = analyzer.lookupSwitchbox({col, row - 1})) {
+            link(south, WireBundle::North, sw, WireBundle::South);
+            link(south, WireBundle::North32, sw, WireBundle::South32);
+            link(south, WireBundle::NorthControl, sw, WireBundle::SouthControl);
+          }
+        for (WireBundle bundle :
+             {WireBundle::Core, WireBundle::DMA, WireBundle::DMAControl,
+              WireBundle::DMATrace, WireBundle::Control32,
+              WireBundle::Controller32, WireBundle::TileControl,
+              WireBundle::Trace, WireBundle::Trace32, WireBundle::PLIO,
+              WireBundle::PLIO32, WireBundle::NOC})
+          if (inputs({col, row}, bundle) || outputs({col, row}, bundle))
+            wire(loc, tile, bundle, sw, bundle);
+        continue;
+      }
       // connections east-west between stream switches
       if (col > 0)
         if (SwitchboxOp westsw = analyzer.lookupSwitchbox({col - 1, row}))

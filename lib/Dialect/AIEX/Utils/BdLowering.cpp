@@ -9,12 +9,16 @@
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIE/IR/AIETargetModel.h"
+#include "aie/Dialect/AIEX/AIEUtils.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
+#include "aie/Dialect/AIEX/Utils/DmaQueueModel.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Iterators.h"
+#include "mlir/IR/SymbolTable.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "llvm/Support/MathExtras.h"
 
 #include <limits>
@@ -353,33 +357,550 @@ Value getBdRegisterBase(OpBuilder &builder, Location loc,
                       addrForFirst;
   uint64_t addrForId0 = addrForFirst - first * bdStride;
   Value bdIdVal = getAsValue(builder, loc, bdId, i32ty);
-  return arith::AddIOp::create(
-      builder, loc, createConstantI32(builder, loc, addrForId0),
-      arith::MulIOp::create(builder, loc, bdIdVal,
-                            createConstantI32(builder, loc, bdStride)));
+  Value baseVal = createConstantI32(builder, loc, addrForId0);
+  Value offsetVal = arith::MulIOp::create(
+      builder, loc, bdIdVal, createConstantI32(builder, loc, bdStride));
+  return arith::AddIOp::create(builder, loc, baseVal, offsetVal);
 }
 
 LogicalResult verifyRuntimeBdTarget(Operation *op,
                                     const AIE::AIETargetModel &targetModel,
                                     int tileCol, int tileRow,
-                                    AIE::DMAChannelDir direction) {
-  if (AIE::getDMAChannelBundle(direction) != AIE::WireBundle::DMA)
+                                    AIE::DMAChannelDir direction,
+                                    bool runtimeValued) {
+  if (direction == AIE::DMAChannelDir::TraceS2MM)
     return op->emitOpError("cannot write a buffer descriptor for a ")
            << AIE::stringifyDMAChannelDir(direction)
            << " channel from the runtime sequence yet";
+  if (runtimeValued &&
+      AIE::getDMAChannelBundle(direction) != AIE::WireBundle::DMA)
+    return op->emitOpError("runtime-valued buffer descriptor fields are not "
+                           "supported on a ")
+           << AIE::stringifyDMAChannelDir(direction) << " channel";
   return success();
 }
 
-LogicalResult verifyBdPacketType(Operation *op,
-                                 const AIE::AIETargetModel &targetModel,
-                                 int tileCol, int tileRow,
-                                 uint32_t packetType) {
+bool hasChannelPacketType(const AIE::AIETargetModel &targetModel, int tileCol,
+                          int tileRow) {
   const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(tileCol, tileRow);
-  if (!packetType || !layout || layout->packetType.exists())
+  return layout && !layout->packetType.exists();
+}
+
+// Only MM2S channels have a Packet_Type; elsewhere only type 0 is accepted.
+static LogicalResult
+verifyChannelPacketTypeDirection(Operation *op, int tileCol, int tileRow,
+                                 int channel, AIE::DMAChannelDir direction,
+                                 uint32_t packetType) {
+  if (direction == AIE::DMAChannelDir::MM2S || packetType == 0)
     return success();
-  return op->emitOpError("the buffer descriptors of tile (")
-         << tileCol << ", " << tileRow
-         << ") have no packet type field: it is a DMA channel setting";
+  return op->emitOpError("packet type ")
+         << packetType << " on " << AIE::stringifyDMAChannelDir(direction)
+         << " channel " << channel << " of tile (" << tileCol << ", " << tileRow
+         << "): the packet type is a setting of the MM2S channels that "
+            "send the packets on this tile";
+}
+
+LogicalResult emitChannelPacketType(OpBuilder &builder, Operation *op,
+                                    const AIE::AIETargetModel &targetModel,
+                                    int tileCol, int tileRow, int channel,
+                                    AIE::DMAChannelDir direction,
+                                    uint32_t packetType) {
+  if (direction != AIE::DMAChannelDir::MM2S)
+    return verifyChannelPacketTypeDirection(op, tileCol, tileRow, channel,
+                                            direction, packetType);
+  std::string ctrlRegName = "DMA_MM2S_" + std::to_string(channel) + "_Ctrl";
+  const AIE::RegisterInfo *ctrlReg = targetModel.lookupRegister(
+      ctrlRegName, {tileCol, tileRow}, /*isMem=*/true);
+  if (!ctrlReg)
+    return op->emitOpError("target has no ")
+           << ctrlRegName << " register in its register database";
+  const AIE::BitFieldInfo *field = ctrlReg->getField("Packet_Type");
+  if (!field)
+    return op->emitOpError()
+           << ctrlRegName
+           << " has no Packet_Type field in the register database";
+  std::optional<uint32_t> mask = targetModel.getFieldMask(*field);
+  std::optional<uint32_t> value =
+      targetModel.encodeFieldValue(*field, packetType);
+  if (!mask || !value)
+    return op->emitOpError("packet type ")
+           << packetType << " does not fit the Packet_Type field of "
+           << ctrlRegName;
+  Location loc = op->getLoc();
+  uint32_t ctrlAddr = targetModel.getLocalDmaControlAddress(
+      tileCol, tileRow, channel, AIE::DMAChannelDir::MM2S);
+  Value addrVal = createConstantI32(builder, loc, ctrlAddr);
+  Value dataVal = createConstantI32(builder, loc, *value);
+  Value maskVal = createConstantI32(builder, loc, *mask);
+  NpuMaskWrite32Op::create(builder, loc, addrVal, dataVal, maskVal, nullptr,
+                           builder.getI32IntegerAttr(tileCol),
+                           builder.getI32IntegerAttr(tileRow));
+  return success();
+}
+
+namespace {
+
+// See placeChannelPacketTypeWrites.
+class ChannelPacketTypePlacer {
+public:
+  ChannelPacketTypePlacer(Operation *device, ChannelPacketTypeOwner owner)
+      : device(device), tm(AIE::getTargetModel(device)), owner(owner),
+        symbols(device) {}
+
+  LogicalResult run() {
+    bool anyTile = false;
+    device->walk([&](AIE::TileOp tile) {
+      anyTile |= hasChannelPacketType(tm, tile.getCol(), tile.getRow());
+    });
+    if (!anyTile)
+      return success();
+    if (failed(verifyOps()))
+      return failure();
+    WalkResult result = device->walk([&](AIE::RuntimeSequenceOp seq) {
+      for (Block &block : seq.getBody()) {
+        State st;
+        if (failed(visitBlock(block, st, /*emit=*/true)))
+          return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    return failure(result.wasInterrupted());
+  }
+
+private:
+  // {col, row, MM2S channel}.
+  using Key = std::array<int, 3>;
+
+  // A push on a channel not yet known to have completed.
+  struct InFlight {
+    Operation *op;
+    // One per push executed; copies of a state along paths share it.
+    unsigned id;
+    bool issuesToken;
+    // Whether the transfer takes a packet header from the channel's type.
+    bool stamped;
+    std::optional<uint32_t> type;
+    // Pushed in a loop body: any number of instances may be queued.
+    bool repeated = false;
+  };
+  struct Channel {
+    // The type the channel was last given; nullopt when unknown.
+    std::optional<uint32_t> type;
+    SmallVector<InFlight, 4> inFlight;
+  };
+  using State = std::map<Key, Channel>;
+
+  struct Effect {
+    enum class Kind { None, Push, Await, CtrlWrite };
+    Kind kind = Kind::None;
+    Key key{};
+    bool issuesToken = false;
+    bool stamped = false;
+    // A raw push stamps whatever type the channel has.
+    bool channelType = false;
+    std::optional<uint32_t> type;
+    bool owned = false;
+  };
+
+  std::optional<Key> keyOf(int col, int row, AIE::DMAChannelDir dir,
+                           int64_t channel) const {
+    if (dir != AIE::DMAChannelDir::MM2S || !hasChannelPacketType(tm, col, row))
+      return std::nullopt;
+    return Key{col, row, static_cast<int>(channel)};
+  }
+
+  std::optional<Key> keyOf(DMAConfigureTaskOp cfg) const {
+    AIE::TileOp tile = cfg ? cfg.tryGetTileOp() : nullptr;
+    if (!tile)
+      return std::nullopt;
+    return keyOf(tile.getCol(), tile.getRow(), cfg.getDirection(),
+                 cfg.getChannel());
+  }
+
+  AIE::ShimDMAAllocationOp allocationOf(SymbolRefAttr sym) {
+    auto allocation =
+        symbols.lookup<AIE::ShimDMAAllocationOp>(sym.getRootReference());
+    return allocation && allocation.getTileOp() ? allocation : nullptr;
+  }
+
+  static std::optional<AIE::PacketInfoAttr>
+  memcpyPacket(NpuDmaMemcpyNdOp op, AIE::ShimDMAAllocationOp allocation) {
+    return op.getPacket() ? op.getPacket() : allocation.getPacket();
+  }
+
+  // The per-op checks: the BDs of a task share one type, and only MM2S
+  // channels take one other than 0.
+  LogicalResult verifyOps() {
+    if (owner == ChannelPacketTypeOwner::Tasks) {
+      WalkResult result = device->walk([&](DMAConfigureTaskOp cfg) {
+        AIE::TileOp tile = cfg.tryGetTileOp();
+        if (!tile || !hasChannelPacketType(tm, tile.getCol(), tile.getRow()))
+          return WalkResult::advance();
+        int col = tile.getCol(), row = tile.getRow();
+        std::optional<uint32_t> packetType;
+        WalkResult walk = cfg.getBody().walk([&](AIE::DMABDOp bd) {
+          auto info =
+              bd.getPacket().value_or(cfg.getPacket().value_or(nullptr));
+          if (!info)
+            return WalkResult::advance();
+          uint32_t type = info.getPktType();
+          if (packetType && *packetType != type) {
+            bd.emitOpError("has packet type ")
+                << type << ", but another BD of the task has " << *packetType
+                << ": the packet type is a setting of the channel on tile ("
+                << col << ", " << row << ")";
+            return WalkResult::interrupt();
+          }
+          packetType = type;
+          return WalkResult::advance();
+        });
+        if (walk.wasInterrupted())
+          return WalkResult::interrupt();
+        if (!packetType)
+          return WalkResult::advance();
+        if (failed(verifyChannelPacketTypeDirection(
+                cfg, col, row, cfg.getChannel(), cfg.getDirection(),
+                *packetType)))
+          return WalkResult::interrupt();
+        taskTypes[cfg] = *packetType;
+        return WalkResult::advance();
+      });
+      return failure(result.wasInterrupted());
+    }
+    WalkResult result = device->walk([&](NpuDmaMemcpyNdOp op) {
+      AIE::ShimDMAAllocationOp allocation = allocationOf(op.getMetadata());
+      if (!allocation)
+        return WalkResult::advance();
+      AIE::TileOp tile = allocation.getTileOp();
+      if (!hasChannelPacketType(tm, tile.getCol(), tile.getRow()))
+        return WalkResult::advance();
+      std::optional<AIE::PacketInfoAttr> packet = memcpyPacket(op, allocation);
+      if (packet &&
+          failed(verifyChannelPacketTypeDirection(
+              op, tile.getCol(), tile.getRow(), allocation.getChannelIndex(),
+              allocation.getChannelDir(), packet->getPktType())))
+        return WalkResult::interrupt();
+      return WalkResult::advance();
+    });
+    return failure(result.wasInterrupted());
+  }
+
+  // The MM2S channel whose control register is at `addr` on tile (col, row),
+  // and that register's Packet_Type field.
+  std::optional<std::pair<int, const AIE::BitFieldInfo *>>
+  ctrlRegister(int col, int row, uint32_t addr) {
+    if (!hasChannelPacketType(tm, col, row))
+      return std::nullopt;
+    auto [it, inserted] = ctrlRegs.try_emplace({col, row});
+    if (inserted) {
+      for (int ch = 0; ch < 16; ++ch) {
+        const AIE::RegisterInfo *reg = tm.lookupRegister(
+            "DMA_MM2S_" + std::to_string(ch) + "_Ctrl", {col, row},
+            /*isMem=*/true);
+        if (!reg)
+          break;
+        if (const AIE::BitFieldInfo *field = reg->getField("Packet_Type"))
+          it->second[tm.getLocalDmaControlAddress(
+              col, row, ch, AIE::DMAChannelDir::MM2S)] = {ch, field};
+      }
+    }
+    auto found = it->second.find(addr);
+    if (found == it->second.end())
+      return std::nullopt;
+    return found->second;
+  }
+
+  // A raw write of a channel control register: the type it sets, if known.
+  Effect classifyCtrlWrite(Value address, Value value, Value mask,
+                           std::optional<uint32_t> col,
+                           std::optional<uint32_t> row) {
+    std::optional<uint32_t> addr = getConstantIntOperand(address);
+    if (!addr || !col || !row)
+      return {};
+    auto reg = ctrlRegister(*col, *row, *addr);
+    if (!reg)
+      return {};
+    std::optional<uint32_t> fieldMask = tm.getFieldMask(*reg->second);
+    if (!fieldMask)
+      return {};
+    std::optional<uint32_t> maskVal =
+        mask ? getConstantIntOperand(mask) : std::optional<uint32_t>(~0u);
+    if (maskVal && (*maskVal & *fieldMask) == 0)
+      return {};
+    Effect e;
+    e.kind = Effect::Kind::CtrlWrite;
+    e.key = {static_cast<int>(*col), static_cast<int>(*row), reg->first};
+    std::optional<uint32_t> val = getConstantIntOperand(value);
+    if (!val || !maskVal || (*maskVal & *fieldMask) != *fieldMask)
+      return e;
+    uint32_t limit = *fieldMask >> llvm::countr_zero(*fieldMask);
+    for (uint32_t t = 0; t <= limit; ++t) {
+      if (tm.encodeFieldValue(*reg->second, t) == (*val & *fieldMask)) {
+        e.type = t;
+        break;
+      }
+    }
+    return e;
+  }
+
+  Effect classify(Operation *op) {
+    Effect e;
+    if (auto start = dyn_cast<DMAStartTaskOp>(op)) {
+      if (owner != ChannelPacketTypeOwner::Tasks)
+        return {};
+      DMAConfigureTaskOp cfg = start.getTaskOp();
+      if (!cfg && !start.getTask().getDefiningOp<DMAConfigureTaskForOp>())
+        cfg = getUniqueReachableConfigure(start.getTask());
+      std::optional<Key> key = keyOf(cfg);
+      if (!key)
+        return {};
+      e.kind = Effect::Kind::Push;
+      e.key = *key;
+      e.issuesToken = start.getPushIssueToken(cfg);
+      if (auto it = taskTypes.find(cfg); it != taskTypes.end()) {
+        e.stamped = true;
+        e.type = it->second;
+      }
+      e.owned = true;
+      return e;
+    }
+    if (auto await = dyn_cast<DMAAwaitTaskOp>(op)) {
+      if (owner != ChannelPacketTypeOwner::Tasks)
+        return {};
+      DMAConfigureTaskOp cfg = await.getTaskOp();
+      if (!cfg) {
+        SmallVector<DMAConfigureTaskOp> configures;
+        (void)getReachableConfigures(await.getTask(), configures);
+        cfg = configures.empty() ? nullptr : configures.front();
+      }
+      std::optional<Key> key = keyOf(cfg);
+      if (!key)
+        return {};
+      e.kind = Effect::Kind::Await;
+      e.key = *key;
+      return e;
+    }
+    if (auto copy = dyn_cast<NpuDmaMemcpyNdOp>(op)) {
+      AIE::ShimDMAAllocationOp allocation = allocationOf(copy.getMetadata());
+      if (!allocation)
+        return {};
+      AIE::TileOp tile = allocation.getTileOp();
+      std::optional<Key> key =
+          keyOf(tile.getCol(), tile.getRow(), allocation.getChannelDir(),
+                allocation.getChannelIndex());
+      if (!key)
+        return {};
+      e.kind = Effect::Kind::Push;
+      e.key = *key;
+      e.issuesToken = copy.getIssueToken();
+      if (std::optional<AIE::PacketInfoAttr> packet =
+              memcpyPacket(copy, allocation)) {
+        e.stamped = true;
+        e.type = packet->getPktType();
+      }
+      e.owned = owner == ChannelPacketTypeOwner::Memcpys;
+      return e;
+    }
+    if (auto push = dyn_cast<NpuPushQueueOp>(op)) {
+      std::optional<Key> key = keyOf(push.getColumn(), push.getRow(),
+                                     push.getDirection(), push.getChannel());
+      if (!key)
+        return {};
+      e.kind = Effect::Kind::Push;
+      e.key = *key;
+      e.issuesToken = push.getIssueToken();
+      e.stamped = true;
+      e.channelType = true;
+      return e;
+    }
+    if (auto write = dyn_cast<NpuMaskWrite32Op>(op))
+      return write.getBuffer()
+                 ? Effect{}
+                 : classifyCtrlWrite(write.getAddress(), write.getValue(),
+                                     write.getMask(), write.getColumn(),
+                                     write.getRow());
+    if (auto write = dyn_cast<NpuWrite32Op>(op))
+      return write.getBuffer()
+                 ? Effect{}
+                 : classifyCtrlWrite(write.getAddress(), write.getValue(),
+                                     Value(), write.getColumn(),
+                                     write.getRow());
+    std::optional<Key> awaited;
+    if (auto sync = dyn_cast<NpuSyncOp>(op)) {
+      if (std::optional<DmaQueueModel::ChannelKey> k = syncChannelKey(sync))
+        awaited = keyOf((*k)[0], (*k)[1],
+                        static_cast<AIE::DMAChannelDir>((*k)[2]), (*k)[3]);
+    } else if (auto wait = dyn_cast<NpuDmaWaitOp>(op)) {
+      if (AIE::ShimDMAAllocationOp allocation =
+              allocationOf(wait.getSymbolAttr()))
+        awaited = keyOf(
+            allocation.getTileOp().getCol(), allocation.getTileOp().getRow(),
+            allocation.getChannelDir(), allocation.getChannelIndex());
+    }
+    if (!awaited)
+      return {};
+    e.kind = Effect::Kind::Await;
+    e.key = *awaited;
+    return e;
+  }
+
+  LogicalResult apply(Operation *op, const Effect &e, State &st, bool emit) {
+    Channel &ch = st[e.key];
+    switch (e.kind) {
+    case Effect::Kind::None:
+      return success();
+    case Effect::Kind::CtrlWrite:
+      ch.type = e.type;
+      return success();
+    case Effect::Kind::Await: {
+      // The await takes the oldest token, as in DmaQueueModel::awaitToken.
+      auto *tok = llvm::find_if(
+          ch.inFlight, [](const InFlight &f) { return f.issuesToken; });
+      if (tok == ch.inFlight.end())
+        return success();
+      // A repeated push may have instances behind the one that completed.
+      ch.inFlight.erase(ch.inFlight.begin(),
+                        tok->repeated ? tok : std::next(tok));
+      return success();
+    }
+    case Effect::Kind::Push:
+      break;
+    }
+    std::optional<uint32_t> type = e.channelType ? ch.type : e.type;
+    std::optional<uint32_t> newType =
+        e.stamped && !e.channelType ? e.type : std::nullopt;
+    if (newType && ch.type != newType) {
+      uint32_t t = *newType;
+      auto *running = llvm::find_if(ch.inFlight, [&](const InFlight &f) {
+        return f.stamped && f.type != t;
+      });
+      if (running != ch.inFlight.end() && emit) {
+        auto diag = op->emitOpError("sets the packet type of tile (")
+                    << e.key[0] << ", " << e.key[1] << ") MM2S channel "
+                    << e.key[2] << " to " << t
+                    << " while an earlier transfer on that channel ";
+        if (running->type)
+          diag << "with packet type " << *running->type;
+        else
+          diag << "of unknown packet type";
+        diag << " may not have finished; a transfer takes its packet header "
+                "from the channel's packet type when it starts. Await the "
+                "earlier transfer first";
+        diag.attachNote(running->op->getLoc()) << "earlier transfer here";
+        return failure();
+      }
+      if (e.owned && emit) {
+        OpBuilder builder(op);
+        if (failed(emitChannelPacketType(builder, op, tm, e.key[0], e.key[1],
+                                         e.key[2], AIE::DMAChannelDir::MM2S,
+                                         t)))
+          return failure();
+      }
+      ch.type = t;
+    }
+    ch.inFlight.push_back({op, nextId++, e.issuesToken, e.stamped, type});
+    return success();
+  }
+
+  bool isRelevant(Operation *regionOp) {
+    return regionOp
+        ->walk([&](Operation *op) {
+          if (isa<DMAConfigureTaskOp, DMAConfigureTaskForOp>(op))
+            return WalkResult::skip();
+          return classify(op).kind == Effect::Kind::None
+                     ? WalkResult::advance()
+                     : WalkResult::interrupt();
+        })
+        .wasInterrupted();
+  }
+
+  // Add src's in-flight pushes to dst, once per push.
+  static void merge(State &dst, const State &src) {
+    for (const auto &[key, ch] : src) {
+      SmallVector<InFlight, 4> &into = dst[key].inFlight;
+      for (const InFlight &f : ch.inFlight) {
+        auto *it = llvm::find_if(
+            into, [&](const InFlight &g) { return g.id == f.id; });
+        if (it == into.end())
+          into.push_back(f);
+        else
+          it->repeated |= f.repeated;
+      }
+    }
+  }
+
+  static void forgetTypes(State &st) {
+    for (auto &entry : st)
+      entry.second.type.reset();
+  }
+
+  // A region is visited from what may be in flight on entry, plus for a loop
+  // body what an earlier iteration may leave. Its awaits are not credited after
+  // it, since it may not run, and the types it leaves are unknown.
+  LogicalResult visitRegionOp(Operation *op, State &st, bool emit) {
+    if (!isRelevant(op))
+      return success();
+    State entry = st;
+    forgetTypes(entry);
+    State exit = entry;
+    auto branch = dyn_cast<RegionBranchOpInterface>(op);
+    for (auto [index, region] : llvm::enumerate(op->getRegions())) {
+      bool repetitive = !branch || branch.isRepetitiveRegion(index);
+      for (Block &block : region) {
+        State seed = entry;
+        if (repetitive) {
+          State once = entry;
+          (void)visitBlock(block, once, /*emit=*/false);
+          merge(seed, once);
+        }
+        State s = seed;
+        if (failed(visitBlock(block, s, emit)))
+          return failure();
+        if (repetitive)
+          for (auto &channel : s)
+            for (InFlight &f : channel.second.inFlight)
+              f.repeated |= region.isAncestor(f.op->getParentRegion());
+        merge(exit, s);
+      }
+    }
+    forgetTypes(exit);
+    st = std::move(exit);
+    return success();
+  }
+
+  LogicalResult visitBlock(Block &block, State &st, bool emit) {
+    for (Operation &op : block) {
+      if (isa<DMAConfigureTaskOp, DMAConfigureTaskForOp>(op))
+        continue;
+      if (op.getNumRegions()) {
+        if (failed(visitRegionOp(&op, st, emit)))
+          return failure();
+        continue;
+      }
+      Effect e = classify(&op);
+      if (e.kind != Effect::Kind::None && failed(apply(&op, e, st, emit)))
+        return failure();
+    }
+    return success();
+  }
+
+  Operation *device;
+  const AIE::AIETargetModel &tm;
+  ChannelPacketTypeOwner owner;
+  SymbolTable symbols;
+  // The packet type of each packet-enabled task on a channel-typed tile.
+  llvm::DenseMap<Operation *, uint32_t> taskTypes;
+  std::map<std::pair<int, int>,
+           llvm::DenseMap<uint32_t, std::pair<int, const AIE::BitFieldInfo *>>>
+      ctrlRegs;
+  unsigned nextId = 1;
+};
+
+} // namespace
+
+LogicalResult placeChannelPacketTypeWrites(Operation *device,
+                                           ChannelPacketTypeOwner owner) {
+  return ChannelPacketTypePlacer(device, owner).run();
 }
 
 namespace {

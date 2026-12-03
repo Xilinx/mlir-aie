@@ -78,6 +78,10 @@ public:
   const RegisterInfo *lookupRegisterByOffset(uint32_t offset,
                                              llvm::StringRef module) const;
 
+  /// Registers of `module` (case-insensitive), sorted by offset.
+  std::vector<const RegisterInfo *>
+  getRegistersInModule(llvm::StringRef module) const;
+
   /// Lookup event by name and module
   std::optional<uint32_t> lookupEvent(llvm::StringRef name,
                                       llvm::StringRef module) const;

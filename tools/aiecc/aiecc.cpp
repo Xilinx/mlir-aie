@@ -1011,6 +1011,44 @@ static constexpr llvm::StringLiteral kAddressesEdge =
 static constexpr llvm::StringLiteral kWithSymbolsEdge =
     "input_with_symbols.mlir";
 
+// Refuse what aiecc does not compile for AIE4 devices. `aie4Graph` is whether
+// main() built the AIE4 full-ELF graph.
+static mlir::LogicalResult verifyAie4Module(mlir::ModuleOp module,
+                                            bool aie4Graph) {
+  using xilinx::AIE::DeviceOp;
+  auto isAie4 = [](DeviceOp d) {
+    return llvm::isa<xilinx::AIE::AIE4TargetModel>(d.getTargetModel());
+  };
+  auto devices = module.getOps<DeviceOp>();
+  auto aie4 = llvm::find_if(devices, isAie4);
+  if (aie4 == devices.end())
+    return mlir::success();
+  if (auto other = llvm::find_if_not(devices, isAie4); other != devices.end())
+    return (*other).emitOpError("cannot be compiled with the AIE4 device '")
+           << (*aie4).getSymName() << "'";
+  // The AIE4 partition may be reset whenever the context is idle, so every
+  // sequence must keep its own reset.
+  if (reconfigInitEntry)
+    return (*aie4).emitOpError(
+        "cannot take --reconfig-init-entry: the AIE4 array does not keep its "
+        "state for a hardware context");
+  if (loadPdiToCtrlPkt || ctrlPktOverlay || generateCtrlpkt)
+    return (*aie4).emitOpError(
+        "aiecc does not generate control packets for AIE4 yet "
+        "(--load-pdi-to-ctrl-pkt, --generate-ctrl-pkt-overlay, "
+        "--get-ctrlpkt)");
+  if (generateXclbin || generatePdi || generateCdo || generateNpuInsts ||
+      generateElf)
+    return (*aie4).emitOpError(
+        "has no xclbin, PDI, CDO or instruction stream on AIE4 (--get-xclbin, "
+        "--get-pdi, --get-cdo, --get-npu-insts, --get-elf); compile it to a "
+        "full ELF with --get-full-elf");
+  if (wantFullElf && !aie4Graph)
+    return (*aie4).emitOpError(
+        "needs its input as a file to compile to an AIE4 full ELF");
+  return mlir::success();
+}
+
 // Assemble the full compilation artifact graph into `g` and return the list of
 // requested output edges. Edges named via `--cut` are appended to `cutEdges`
 // (and built) so a `--checkpoint` can capture them as its cut points. Edges
@@ -1020,14 +1058,15 @@ static constexpr llvm::StringLiteral kWithSymbolsEdge =
 // empty to keep all. `measuredCores` receives the probe link's measurements,
 // which placing again charges. `sharedObjects` is main()'s one instance, so a
 // later placement attempt's core objects reuse an earlier attempt's where the
-// canonical IR, arch and stack space did not change.
-std::vector<EdgeBase *>
+// canonical IR, arch and stack space did not change. `aie4` builds the AIE4
+// full ELF instead of the PDI one.
+static std::vector<EdgeBase *>
 buildMainGraph(mlir::MLIRContext &context, Graph &g,
                std::vector<EdgeBase *> &cutEdges,
                std::vector<EdgeBase *> &checkEdges, DeviceCache *cache,
                llvm::StringSet<> keptDevices, MeasuredCoreData &measuredCores,
                const std::shared_ptr<SharedCoreObjects> &sharedObjects,
-               GraphPurpose purpose) {
+               GraphPurpose purpose, bool aie4) {
   bool measuring = purpose == GraphPurpose::MeasureCoreSections;
 
   //--------------------------------------------------------------------------//
@@ -1124,20 +1163,14 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
   // stack-size check, and the core, BCF and ldscript emitters.
   auto &withDefaultStackSize = input.map<ModRef>(
       "default_stack_size.mlir",
-      [stackSize = defaultStackSize.getValue(), ctx = &context](
-          const Item<File> &in, Item<ModRef> &out) -> mlir::LogicalResult {
+      [stackSize = defaultStackSize.getValue(), ctx = &context,
+       aie4](const Item<File> &in, Item<ModRef> &out) -> mlir::LogicalResult {
         out.value = asModule(in, ctx);
         if (!out.value->get()) {
           return mlir::failure();
         }
-        // The configuration, ELF and core-compile flows below are AIE2-shaped.
-        for (DeviceOp device : out.value->get().getOps<DeviceOp>()) {
-          if (llvm::isa<xilinx::AIE::AIE4TargetModel>(
-                  device.getTargetModel())) {
-            return device.emitOpError(
-                "aiecc does not yet support the AIE4 architecture");
-          }
-        }
+        if (mlir::failed(verifyAie4Module(out.value->get(), aie4)))
+          return mlir::failure();
         if (stackSize > 0) {
           populateDefaultStackSize(out.value->get(), stackSize);
         }
@@ -1916,8 +1949,10 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
   //   * --load-pdi-to-ctrl-pkt expands the configuration into control packets
   //     (via the same expand-load-pdi machinery), which likewise needs the
   //     compiled cores.
+  //   * the AIE4 full ELF embeds the cores' programs in its control code.
   bool npuTransactionsNeedCoresLowered =
-      expandLoadPdis.getValue() || generateTxn || loadPdiToCtrlPkt.getValue();
+      expandLoadPdis.getValue() || generateTxn || loadPdiToCtrlPkt.getValue() ||
+      (aie4 && wantFullElf);
   auto &sequencePlacement =
       physical.filter("sequencePlacement", [](const ModRef &) { return true; });
   EdgeWithTypedOutput<ModRef> &npuLoweringInput =
@@ -2032,12 +2067,14 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
       [](const Item<OpInModule<DeviceOp>> &item,
          Item<Directory> &out) -> mlir::LogicalResult {
         DeviceOp d = item.get().op;
-        // CDO (and the PDI/xclbin built from it) is NPU-only
+        // CDO: NPU and AIE-ML (AIE2) devices. The PDI/xclbin built from it
+        // are NPU-only (checked in the BIF step).
         if (!d.getTargetModel().hasProperty(
-                xilinx::AIE::AIETargetModel::IsNPU)) {
-          llvm::errs() << "aiecc: --get-cdo/-pdi/-xclbin require an NPU "
+                xilinx::AIE::AIETargetModel::IsNPU) &&
+            d.getTargetModel().getTargetArch() != xilinx::AIE::AIEArch::AIE2) {
+          llvm::errs() << "aiecc: --get-cdo requires an NPU or AIE-ML (AIE2) "
                           "device, but '"
-                       << d.getSymName() << "' is not NPU\n";
+                       << d.getSymName() << "' is neither\n";
           return mlir::failure();
         }
         const std::string &cdoDir = out.filePath;
@@ -2068,6 +2105,15 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
                  const Item<Directory> &cdoItem,
                  Item<std::string> &out) -> mlir::LogicalResult {
                 DeviceOp d = devItem.get().op;
+                // The BIF (id_code, image id) and the xclbin built from the
+                // PDI are NPU-specific.
+                if (!d.getTargetModel().hasProperty(
+                        xilinx::AIE::AIETargetModel::IsNPU)) {
+                  llvm::errs() << "aiecc: --get-pdi/-xclbin are NPU-only, "
+                                  "but '"
+                               << d.getSymName() << "' is not an NPU device\n";
+                  return mlir::failure();
+                }
                 // The real path drops Windows 8.3 short names
                 // (ADMINI~1), which bootgen cannot read.
                 llvm::SmallString<256> dir;
@@ -2753,6 +2799,141 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
           .output());
 #endif // AIECC_HAS_AIEBU_CONFIG_ELF
 
+  // The AIE4 full ELF holds one CERT program for the entry device, with the
+  // devices it loads as sections; aiebu reads them from the work directory.
+  EdgeWithTypedOutput<File> *aie4FullElf = nullptr;
+  if (aie4) {
+    std::string entry = deviceName.empty() ? "main" : deviceName.getValue();
+    // The entry device, if it keeps exactly one runtime sequence: the program
+    // runs every sequence it holds, so a second would run in each instance.
+    auto findEntry =
+        [entry, matchesSequenceFilter,
+         seqFilter = sequenceName.getValue()](mlir::ModuleOp mod) -> DeviceOp {
+      DeviceOp device = mod.lookupSymbol<DeviceOp>(entry);
+      if (!device) {
+        llvm::errs() << "aiecc: no device '" << entry
+                     << "' to be the AIE4 full ELF's program; name it with "
+                        "--device-name\n";
+        return {};
+      }
+      auto kept = llvm::count_if(device.getOps<RuntimeSequenceOp>(),
+                                 matchesSequenceFilter);
+      if (kept == 1)
+        return device;
+      if (!seqFilter.empty())
+        llvm::errs() << "aiecc: no runtime sequence '" << seqFilter
+                     << "' in device '" << entry << "'\n";
+      else if (kept == 0)
+        llvm::errs() << "aiecc: device '" << entry
+                     << "' has no runtime sequence to be the AIE4 full ELF's "
+                        "program\n";
+      else
+        llvm::errs() << "aiecc: device '" << entry << "' has " << kept
+                     << " runtime sequences, but an AIE4 full ELF holds one; "
+                        "select it with --sequence-name\n";
+      return {};
+    };
+    auto &certAsm = npuLowered.map<std::string>(
+        "full_elf_cert.asm",
+        [findEntry,
+         matchesSequenceFilter](const Item<ModRef> &item,
+                                Item<std::string> &out) -> mlir::LogicalResult {
+          out.value.emplace();
+          // A dry run has not built the cores the program embeds.
+          if (dryRun)
+            return mlir::success();
+          ModRef clone = item.get().get().clone();
+          DeviceOp device = findEntry(*clone);
+          if (!device)
+            return mlir::failure();
+          for (RuntimeSequenceOp seq :
+               llvm::make_early_inc_range(device.getOps<RuntimeSequenceOp>()))
+            if (!matchesSequenceFilter(seq))
+              seq.erase();
+          auto pm =
+              getAie4CertPipeline(clone->getContext(), device.getSymName());
+          if (!pm || mlir::failed(runPasses(*pm, *clone)))
+            return mlir::failure();
+          return xilinx::AIE::AIETranslateToUcDma(*clone, *out.value,
+                                                  out.filePath);
+        });
+    auto &aie4Config =
+        bundle(npuLowered.out, certAsm.out)
+            .map<llvm::json::Value>(
+                "full_elf_config.json",
+                [findEntry, matchesSequenceFilter](
+                    const Item<ModRef> &mod, const Item<std::string> &asmItem,
+                    Item<llvm::json::Value> &out) -> mlir::LogicalResult {
+                  DeviceOp device = findEntry(mod.get().get());
+                  if (!device)
+                    return mlir::failure();
+                  out.value =
+                      makeAie4ConfigJson(device, matchesSequenceFilter,
+                                         absolutePath(asmItem.asFile()));
+                  return mlir::success();
+                });
+    std::string elfName =
+        llvm::sys::path::filename(fullElfName.getValue()).str() + ".unstamped";
+#ifdef AIECC_HAS_AIEBU_CONFIG_ELF
+    aie4FullElf =
+        &bundle(aie4Config.out, certAsm.out)
+             .map<File>(
+                 elfName,
+                 [](const Item<llvm::json::Value> &config,
+                    const Item<std::string> &program,
+                    Item<File> &out) -> mlir::LogicalResult {
+                   // Written for the Python JIT, which reads the kernel name
+                   // from it.
+                   (void)config.asFile();
+                   if (dryRun) {
+                     std::error_code ec;
+                     llvm::raw_fd_ostream f(out.filePath, ec);
+                     out.value = File{};
+                     return mlir::success();
+                   }
+                   // The in-process assembler looks up included files by
+                   // name, not beside the program, so pass each section.
+                   std::vector<std::pair<std::string, std::vector<char>>> files;
+                   llvm::StringRef dir =
+                       llvm::sys::path::parent_path(program.filePath);
+                   llvm::SmallVector<llvm::StringRef> lines;
+                   llvm::StringRef(program.get()).split(lines, '\n');
+                   for (llvm::StringRef line : lines) {
+                     line = line.trim();
+                     if (!line.consume_front(".include"))
+                       continue;
+                     std::string name = line.trim().str();
+                     if (llvm::any_of(files, [&](const auto &file) {
+                           return file.first == name;
+                         }))
+                       continue;
+                     llvm::SmallString<256> path(dir);
+                     llvm::sys::path::append(path, name);
+                     auto buf = llvm::MemoryBuffer::getFile(path);
+                     if (!buf) {
+                       llvm::errs()
+                           << "aiecc: cannot read '" << path
+                           << "': " << buf.getError().message() << "\n";
+                       return mlir::failure();
+                     }
+                     files.emplace_back(
+                         name, std::vector<char>((*buf)->getBufferStart(),
+                                                 (*buf)->getBufferEnd()));
+                   }
+                   return assembleFullElf(config.asString(), std::move(files),
+                                          out, verbose, /*aie4=*/true);
+                 });
+#else
+    aie4FullElf = &aie4Config.map<File>(elfName, ShellCommand{"aiebu-asm"}
+                                                     .arg("-t")
+                                                     .arg("aie4_config")
+                                                     .arg("-j")
+                                                     .input()
+                                                     .arg("-o")
+                                                     .output());
+#endif // AIECC_HAS_AIEBU_CONFIG_ELF
+  }
+
   //--------------------------------------------------------------------------//
   // Host program
   //--------------------------------------------------------------------------//
@@ -2814,7 +2995,8 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
   };
   auto &stampedInstElf = stampElf(instElf, elfName.getValue());
   auto &stampedCtrlpktElf = stampElf(ctrlpktElf, ctrlpktElfOutName);
-  auto &stampedFullElf = stampElf(fullElf, fullElfName.getValue());
+  auto &stampedFullElf =
+      stampElf(aie4FullElf ? *aie4FullElf : fullElf, fullElfName.getValue());
 
   //--------------------------------------------------------------------------//
   // Output selection
@@ -3243,22 +3425,31 @@ int main(int argc, char **argv) {
   // --device-name keeps the named device, and a full ELF also the devices
   // whose PDIs it carries. Later stages lower away the sequences' load_pdi and
   // configure references, so those come from the input.
+  // Whether the input targets AIE4 is also read here, since the AIE4 full ELF
+  // has its own static graph. Without an input (--emit-dot, or --resume with
+  // the input gone) the non-AIE4 graph is built.
   llvm::StringSet<> keptDevices;
-  if (!deviceName.empty()) {
+  if (!deviceName.empty())
     keptDevices.insert(deviceName);
-    if (generateFullElf && !emitDot && !getInputFilename().empty()) {
-      mlir::OwningOpRef<mlir::ModuleOp> input =
-          parseModuleFromFile(getInputFilename(), &context);
-      if (!input)
-        return 1;
+  bool keepsLoadedDevices = !deviceName.empty() && generateFullElf;
+  bool inputReadable =
+      getInputFilename() != "-" && llvm::sys::fs::exists(getInputFilename());
+  bool aie4 = false;
+  if (!emitDot && !getInputFilename().empty() &&
+      (keepsLoadedDevices || (wantFullElf && inputReadable))) {
+    mlir::OwningOpRef<mlir::ModuleOp> input =
+        parseModuleFromFile(getInputFilename(), &context);
+    if (!input)
+      return 1;
+    aie4 = wantFullElf && moduleHasAie4Device(*input);
+    if (keepsLoadedDevices)
       keptDevices = devicesReachedFrom(*input, deviceName);
-    }
   }
   MeasuredCoreData measuredCores;
   auto sharedObjects = std::make_shared<SharedCoreObjects>();
   std::vector<EdgeBase *> outputs = buildMainGraph(
       context, g, cutEdges, checkEdges, deviceCache ? &*deviceCache : nullptr,
-      keptDevices, measuredCores, sharedObjects, GraphPurpose::Build);
+      keptDevices, measuredCores, sharedObjects, GraphPurpose::Build, aie4);
 
   // --emit-dot: visualize the (pruned) static graph and exit without running.
   // Needs no input file (the graph is static), so it runs before the input-file
@@ -3559,9 +3750,10 @@ int main(int argc, char **argv) {
     {
       Graph measure;
       std::vector<EdgeBase *> noCuts, noChecks;
-      std::vector<EdgeBase *> measurements = buildMainGraph(
-          context, measure, noCuts, noChecks, /*cache=*/nullptr, keptDevices,
-          measuredCores, sharedObjects, GraphPurpose::MeasureCoreSections);
+      std::vector<EdgeBase *> measurements =
+          buildMainGraph(context, measure, noCuts, noChecks, /*cache=*/nullptr,
+                         keptDevices, measuredCores, sharedObjects,
+                         GraphPurpose::MeasureCoreSections, aie4);
       Engine::Options measureOptions = engineOptions;
       measureOptions.outputDir = getWorkDir() + "/measure";
       measureOptions.verbose = false;
@@ -3597,10 +3789,10 @@ int main(int argc, char **argv) {
                      << *measuredFirst << "\n";
       graph = std::make_unique<Graph>();
       checkEdges.clear();
-      outputs =
-          buildMainGraph(context, *graph, cutEdges, checkEdges,
-                         deviceCache ? &*deviceCache : nullptr, keptDevices,
-                         measuredCores, sharedObjects, GraphPurpose::Build);
+      outputs = buildMainGraph(context, *graph, cutEdges, checkEdges,
+                               deviceCache ? &*deviceCache : nullptr,
+                               keptDevices, measuredCores, sharedObjects,
+                               GraphPurpose::Build, aie4);
     }
   }
   PlacementAttempts attempts(context, diagHandler, runOutputs, satisfied,
@@ -3621,7 +3813,7 @@ int main(int argc, char **argv) {
           return buildMainGraph(context, next, cutEdges, checkEdges,
                                 deviceCache ? &*deviceCache : nullptr,
                                 keptDevices, measuredCores, sharedObjects,
-                                GraphPurpose::Build);
+                                GraphPurpose::Build, aie4);
         });
   };
   if (mayPlaceAgain && attempts.unroutable()) {

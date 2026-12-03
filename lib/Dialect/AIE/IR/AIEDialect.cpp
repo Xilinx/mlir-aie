@@ -1599,10 +1599,17 @@ LogicalResult verifyEndpoint(Operation *op, ObjectFifoPoolOp pool,
   return success();
 }
 
+// The pool named `name` in `op`'s device. Only pools are compared: a generic
+// symbol lookup asks every op of the device for its name through an interface,
+// and endpoints, verifiers and passes look pools up often.
 ObjectFifoPoolOp lookupPool(Operation *op, StringRef name) {
   auto device = op->getParentOfType<DeviceOp>();
-  return SymbolTable::lookupNearestSymbolFrom<ObjectFifoPoolOp>(
-      device, StringAttr::get(op->getContext(), name));
+  if (!device)
+    return nullptr;
+  for (auto pool : device.getOps<ObjectFifoPoolOp>())
+    if (pool.getSymName() == name)
+      return pool;
+  return nullptr;
 }
 
 } // namespace
@@ -4375,13 +4382,21 @@ ObjectFifoCreateOp ObjectFifoRegisterExternalBuffersOp::getObjectFifo() {
 namespace {
 
 /// Symbol an objectFifo access names: the fifo it belongs to, or the core
-/// endpoint it works through.
+/// endpoint it works through. Only those two kinds of op are compared (see
+/// lookupPool).
 Operation *lookupAccessTarget(Operation *op, StringRef name) {
   for (Operation *parent = op->getParentOp(); parent;
        parent = parent->getParentOp()) {
-    if (parent->hasTrait<OpTrait::SymbolTable>()) {
-      if (Operation *target = SymbolTable::lookupSymbolIn(parent, name)) {
-        return target;
+    if (!parent->hasTrait<OpTrait::SymbolTable>() ||
+        parent->getNumRegions() != 1 || parent->getRegion(0).empty())
+      continue;
+    for (Operation &target : parent->getRegion(0).front()) {
+      if (auto fifo = dyn_cast<ObjectFifoCreateOp>(target)) {
+        if (fifo.getSymName() == name)
+          return fifo;
+      } else if (auto endpoint = dyn_cast<ObjectFifoCoreEndpointOp>(target)) {
+        if (endpoint.getSymName() == name)
+          return endpoint;
       }
     }
   }
@@ -6727,6 +6742,12 @@ LogicalResult xilinx::AIE::verifyBdLockPair(Block &block, bool outOfOrder,
     return success();
   if (release && (acquire || outOfOrder))
     return success();
+  // A BD that acquires on the first BD of a transfer and releases on the
+  // last, or a zero-length BD that only synchronizes, uses one lock alone.
+  if (Operation *parent = block.getParentOp())
+    if (getTargetModel(parent).hasProperty(
+            AIETargetModel::SupportsOneSidedBdLocks))
+      return success();
   return reject(acquire ? acquire : release);
 }
 
@@ -8420,17 +8441,26 @@ std::optional<std::pair<TileID, Port>>
 xilinx::AIE::getLinkedInput(TileID tile, Port output) {
   switch (output.bundle) {
   case WireBundle::North:
+  case WireBundle::North32:
+  case WireBundle::NorthControl:
     tile.row++;
     break;
   case WireBundle::South:
+  case WireBundle::South32:
     tile.row--;
     break;
   case WireBundle::East:
+  case WireBundle::East32:
     tile.col++;
     break;
   case WireBundle::West:
+  case WireBundle::West32:
     tile.col--;
     break;
+  case WireBundle::Switch512:
+    return std::pair(tile, Port{WireBundle::Switch32, output.channel});
+  case WireBundle::Switch32:
+    return std::pair(tile, Port{WireBundle::Switch512, output.channel});
   default:
     return std::nullopt;
   }

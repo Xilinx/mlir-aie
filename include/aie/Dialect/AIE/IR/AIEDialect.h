@@ -293,8 +293,10 @@ using Port = struct Port {
 };
 
 /// The switchbox input driven by an output's physical wire, with the channel
-/// preserved. Endpoint bundles have no wire and return nullopt. This describes
-/// geometry, not device bounds or port availability, which callers validate.
+/// preserved. Switch512/Switch32 bridge a tile's two switches, so they link to
+/// the same tile. Endpoint bundles have no wire and return nullopt. This
+/// describes geometry, not device bounds or port availability, which callers
+/// validate.
 std::optional<std::pair<TileID, Port>> getLinkedInput(TileID tile, Port output);
 
 /// getLinkedInput, restricted to tiles on the device.
@@ -686,8 +688,9 @@ verifyOutOfOrderChannel(mlir::Operation *op, DMAChannelDir dir, bool outOfOrder,
 
 // Validate the use_locks of one BD block and return them. A BD has one acquire
 // field and one release field; by convention the block uses either no lock or
-// both, except that an out-of-order BD may release alone. Either result is
-// null when the block has no such lock.
+// both, except that an out-of-order BD may release alone, and any BD may use
+// one alone with SupportsOneSidedBdLocks. Either result is null when the block
+// has no such lock.
 mlir::LogicalResult verifyBdLockPair(mlir::Block &block, bool outOfOrder,
                                      UseLockOp &acquire, UseLockOp &release);
 

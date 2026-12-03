@@ -639,9 +639,9 @@ struct AIELowerScratchpadParametersPass
 
     for (auto &[stateIdx, bufRef] : paramEntries) {
       // Zero the destination before the additive UpdateScratchpad.
-      NpuWrite32Op::create(builder, loc,
-                           /*address=*/createConstantI32(builder, loc, 0),
-                           /*value=*/createConstantI32(builder, loc, 0), bufRef,
+      Value addrVal = /*address=*/createConstantI32(builder, loc, 0);
+      Value dataVal = /*value=*/createConstantI32(builder, loc, 0);
+      NpuWrite32Op::create(builder, loc, addrVal, dataVal, bufRef,
                            /*column=*/nullptr, /*row=*/nullptr);
       NpuUpdateFromScratchpadOp::create(
           builder, loc, stateIdx, StateTableFunc::Incr,

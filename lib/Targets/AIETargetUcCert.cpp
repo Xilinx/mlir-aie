@@ -39,6 +39,21 @@ using namespace xilinx::AIEX;
 
 namespace {
 
+// The assembler `.target` directive, or empty for none. Required on AIE4,
+// where it selects the control-code ELF layout.
+StringRef certTargetName(const AIETargetModel &tm) {
+  switch (tm.getTargetArch()) {
+  case AIEArch::AIE4:
+    return "aie4";
+  case AIEArch::AIE1:
+  case AIEArch::AIE2:
+  case AIEArch::AIE2p:
+  case AIEArch::AIE2ps:
+    return "";
+  }
+  return "";
+}
+
 // NOP
 void emitNop(CertNopOp op, std::string &text) { text += "  NOP\n"; }
 
@@ -525,6 +540,9 @@ LogicalResult xilinx::AIE::AIETranslateToUcDma(ModuleOp module,
   chains.emplace_back("\n;\n; Data (chains)\n;\n\n");
 
   auto &tm = deviceOp.getTargetModel();
+  StringRef target = certTargetName(tm);
+  if (!target.empty())
+    text[0] += ".target " + target.str() + "\n";
   text[0] += ".partition " + std::to_string(tm.columns()) + "column\n";
 
   // Process sections first
