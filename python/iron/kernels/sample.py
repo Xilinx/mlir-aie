@@ -394,6 +394,8 @@ def sample_select(
             ),
             # Each traced call starts a position: its state and summaries
             # zero, and an x written in place (padding, ranges) zero logits.
+            # KernelDesign refuses that in-place form (three InOut drains on
+            # a core's two MM2S channels), so x's initializer is never traced.
             initializers=tuple(
                 (i, partial(_zero_argument, index=i))
                 for i, role in enumerate(roles)
