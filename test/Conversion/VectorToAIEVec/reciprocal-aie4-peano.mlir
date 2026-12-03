@@ -7,7 +7,7 @@
 // REQUIRES: peano_aie4
 // RUN: rm -rf reciprocal_aie4_peano && mkdir -p reciprocal_aie4_peano
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4 aie4-flush-subnormals" \
-// RUN:   --convert-aievec-to-llvm="aie-target=aie4" --convert-to-llvm \
+// RUN:   --convert-aievec-to-llvm="aie-target=aie4 aie4-flush-subnormals" --convert-to-llvm \
 // RUN:   --reconcile-unrealized-casts \
 // RUN:   | aie-translate --mlir-to-llvmir \
 // RUN:   | %PEANO_INSTALL_DIR/bin/opt -S -O2 -mtriple=aie4 \

@@ -687,15 +687,20 @@ struct AIE4InvOpConversion : ConvertOpToLLVMPattern<aievec::AIE4InvOp> {
   }
 };
 
-// f32 math.rsqrt with fastmath<afn>: INVSQRT is approximate (1 ULP) and
-// flushes subnormal inputs. There is no vector INVSQRT, so vectors unroll.
+// f32 math.rsqrt with fastmath<afn> and aie4-flush-subnormals: INVSQRT is
+// approximate (1 ULP), which afn allows, and reads a subnormal input as
+// zero, so rsqrt(2^-128) is +inf rather than 2^64. There is no vector
+// INVSQRT, so vectors unroll.
 struct AIE4RsqrtOpConversion : ConvertOpToLLVMPattern<math::RsqrtOp> {
-  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+  AIE4RsqrtOpConversion(const LLVMTypeConverter &converter,
+                        bool flushSubnormals)
+      : ConvertOpToLLVMPattern(converter), flushSubnormals(flushSubnormals) {}
 
   LogicalResult
   matchAndRewrite(math::RsqrtOp rsqrtOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (!arith::bitEnumContainsAll(rsqrtOp.getFastmath(),
+    if (!flushSubnormals ||
+        !arith::bitEnumContainsAll(rsqrtOp.getFastmath(),
                                    arith::FastMathFlags::afn))
       return failure();
     Location loc = rsqrtOp.getLoc();
@@ -738,12 +743,16 @@ struct AIE4RsqrtOpConversion : ConvertOpToLLVMPattern<math::RsqrtOp> {
     rewriter.replaceOp(rsqrtOp, result);
     return success();
   }
+
+private:
+  bool flushSubnormals;
 };
 
 } // namespace
 
 void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
-                                                RewritePatternSet &patterns) {
+                                                RewritePatternSet &patterns,
+                                                bool flushSubnormals) {
   patterns.add<AIE4MulEwiseF32OpConversion, AIE4MacEwiseI16I32OpConversion,
                AIE4MacEwiseF32OpConversion, AIE4MscEwiseF32OpConversion,
                AIE4MulEwiseBf16F32OpConversion, AIE4MacEwiseBf16F32OpConversion,
@@ -754,7 +763,8 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
                AIE4FMinMaxOpConversion, AIE4FCmpOpConversion,
                AIE4ReduceOpConversion, AIE4ShuffleOpConversion,
                AIE4BiasedExp2OpConversion, AIE4TanhOpConversion,
-               AIE4InvOpConversion, AIE4RsqrtOpConversion>(converter);
+               AIE4InvOpConversion>(converter);
+  patterns.add<AIE4RsqrtOpConversion>(converter, flushSubnormals);
   patterns.add<AIE4UnpackI8I16OpConversion>(converter);
 }
 

@@ -5421,10 +5421,13 @@ class FdivOpConversion : public mlir::ConvertOpToLLVMPattern<arith::DivFOp> {
 public:
   using ConvertOpToLLVMPattern<arith::DivFOp>::ConvertOpToLLVMPattern;
 
-  FdivOpConversion(const LLVMTypeConverter &typeConverter, StringRef device)
-      : ConvertOpToLLVMPattern(typeConverter), deviceName(device.str()) {}
+  FdivOpConversion(const LLVMTypeConverter &typeConverter, StringRef device,
+                   bool flushSubnormals = false)
+      : ConvertOpToLLVMPattern(typeConverter), deviceName(device.str()),
+        flushSubnormals(flushSubnormals) {}
 
   std::string deviceName;
+  bool flushSubnormals;
 
   LogicalResult
   matchAndRewrite(arith::DivFOp divOp, OpAdaptor adaptor,
@@ -5453,10 +5456,11 @@ public:
     // Select device-specific body for the scalar helper function.
     // AIE2P: use inv(b) * a (hardware reciprocal intrinsic is reliable).
     // AIE2: use scalar fdiv directly.
-    // AIE4: a * INV(b) only with `arcp` and `afn`. INV is approximate and
-    // flushes subnormals, so 2^127 / 2^127 through INV is 0, not 1.
+    // AIE4: a * INV(b) only with `arcp` and `afn`, and with
+    // aie4-flush-subnormals. INV is approximate and flushes subnormals, so
+    // 2^127 / 2^127 through INV is 0, not 1.
     bool aie4Reciprocal =
-        deviceName == "aie4" &&
+        deviceName == "aie4" && flushSubnormals &&
         arith::bitEnumContainsAll(divOp.getFastmath(),
                                   arith::FastMathFlags::arcp |
                                       arith::FastMathFlags::afn);
@@ -5667,14 +5671,16 @@ void populateAIEVecToLLVMAIE2pConversionPatterns(
 
 void populateAIEVecToLLVMConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns,
-    Aie2Fp32Emulation aie2Fp32EmulationOption, AIEVecTargetInfo aieTarget) {
+    Aie2Fp32Emulation aie2Fp32EmulationOption, AIEVecTargetInfo aieTarget,
+    bool aie4FlushSubnormals) {
   assert(aieTarget.hasAIEVecToLLVMLowering() &&
          "no AIEVec lowering for target");
   // AIE4 shares no intrinsics with AIE1/AIE2/AIE2P.
   if (aieTarget.isAIE4()) {
-    populateAIEVecToLLVMAIE4ConversionPatterns(converter, patterns);
+    populateAIEVecToLLVMAIE4ConversionPatterns(converter, patterns,
+                                               aie4FlushSubnormals);
     // Pairs with the divf rule in configureAIEVecToLLVMLegalizations.
-    patterns.add<FdivOpConversion>(converter, "aie4");
+    patterns.add<FdivOpConversion>(converter, "aie4", aie4FlushSubnormals);
     return;
   }
   populateAIEVecToLLVMCommonConversionPatterns(converter, patterns);
@@ -5773,7 +5779,8 @@ struct ConvertAIEVecToLLVMPass
         [&](VectorType type) -> std::optional<Type> { return type; });
 
     populateAIEVecToLLVMConversionPatterns(converter, patterns,
-                                           aie2Fp32Emulation, *targetInfo);
+                                           aie2Fp32Emulation, *targetInfo,
+                                           aie4FlushSubnormals);
 
     // AIE4 lowers only some AIEVec ops. Report any other one before
     // converting, rather than as a legalization failure.

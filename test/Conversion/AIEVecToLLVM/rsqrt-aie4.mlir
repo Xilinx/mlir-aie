@@ -1,7 +1,13 @@
 // Copyright (C) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie4" | FileCheck %s
+// RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie4 aie4-flush-subnormals" | FileCheck %s
+// RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie4" | FileCheck %s --check-prefix=STRICT --implicit-check-not=xllvm.intr.aie4.invsqrt
+
+// INVSQRT reads a subnormal input as zero: rsqrt(2^-128) would be +inf, not
+// 2^64. Without aie4-flush-subnormals an afn rsqrt stays generic.
+// STRICT-LABEL: @rsqrt_f32
+// STRICT: math.rsqrt %{{.*}} fastmath<afn> : f32
 
 // afn rsqrt is INVSQRT (fast includes afn). The ISA has no vector invsqrt,
 // so the scalar case is the direct one and every vector unrolls into it.

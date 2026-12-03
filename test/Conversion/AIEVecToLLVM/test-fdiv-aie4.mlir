@@ -5,7 +5,13 @@
 //
 //===----------------------------------------------------------------------===//
 
-// RUN: aie-opt %s -split-input-file --convert-aievec-to-llvm="aie-target=aie4" | FileCheck %s
+// RUN: aie-opt %s -split-input-file --convert-aievec-to-llvm="aie-target=aie4 aie4-flush-subnormals" | FileCheck %s
+// RUN: aie-opt %s -split-input-file --convert-aievec-to-llvm="aie-target=aie4" | FileCheck %s --check-prefix=STRICT --implicit-check-not=__aie4_scalar_fdiv_inv
+
+// INV flushes subnormals, so without aie4-flush-subnormals even arcp+afn
+// keeps a real division.
+// STRICT-LABEL: @vector_4xf32_fdiv_arcp_afn
+// STRICT-COUNT-4: llvm.call @__aie4_scalar_fdiv(
 
 // Scalar stays put; only the vector form is claimed.
 
