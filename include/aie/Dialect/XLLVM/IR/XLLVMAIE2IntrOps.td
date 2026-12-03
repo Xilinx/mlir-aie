@@ -133,6 +133,20 @@ def MscConfBF16IntrOp
           "bf.msc16.conf", [TypeIs<"res", VectorOfLengthAndType<[8], [I64]>>]>,
       AIE2BF16MACConf;
 
+def MscConfBF16I512ACC1024AIE2pIntrOp
+    : AIEVec2p_IntrOp<"I512.I512.ACC1024.bf.msc.conf",
+                      [TypeIs<"res", VectorOfLengthAndType<[32], [F32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[32], [BF16]>:$lhs,
+          VectorOfLengthAndType<[32], [BF16]>:$rhs,
+          VectorOfLengthAndType<[32], [F32]>:$acc, I32:$conf)>;
+
+def MscConfBF16I512ACC512AIE2pIntrOp
+    : AIEVec2p_IntrOp<"I512.I512.ACC512.bf.msc.conf",
+                      [TypeIs<"res", VectorOfLengthAndType<[16], [F32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[32], [BF16]>:$lhs,
+          VectorOfLengthAndType<[32], [BF16]>:$rhs,
+          VectorOfLengthAndType<[16], [F32]>:$acc, I32:$conf)>;
+
 // ----- MUL -----
 
 def MulConfAcc32IntrOp

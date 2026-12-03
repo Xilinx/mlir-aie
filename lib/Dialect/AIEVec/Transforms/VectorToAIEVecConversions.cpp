@@ -1381,7 +1381,9 @@ struct ConvertVectorFMAOpToAIEVecFMAElemOpAIE2PPattern
   }
 };
 
-// The multiply-only form of the pattern above, for 32 or 64 lanes.
+// The multiply-only form of the pattern above, for 32 or 64 lanes. A 32-lane
+// f32 product of f32 inputs is a 32-lane f32 mul_elem, which the LLVM lowering
+// emulates on the bf16 multiplier.
 struct ConvertMulFToAIEVecMulElemOpAIE2PPattern
     : OpConversionPattern<arith::MulFOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -1392,10 +1394,20 @@ struct ConvertMulFToAIEVecMulElemOpAIE2PPattern
     auto resVecTy = dyn_cast<VectorType>(mulOp.getType());
     if (!resVecTy || !resVecTy.getElementType().isF32() ||
         resVecTy.getRank() != 1 ||
-        (resVecTy.getNumElements() != 32 && resVecTy.getNumElements() != 64) ||
-        !holdsBF16(adaptor.getLhs()) || !holdsBF16(adaptor.getRhs()))
+        (resVecTy.getNumElements() != 32 && resVecTy.getNumElements() != 64))
+      return failure();
+    bool bf16Inputs =
+        holdsBF16(adaptor.getLhs()) && holdsBF16(adaptor.getRhs());
+    if (!bf16Inputs && resVecTy.getNumElements() != 32)
       return failure();
     Location loc = mulOp.getLoc();
+    if (!bf16Inputs) {
+      auto mulElemOp = aievec::MulElemOp::create(
+          rewriter, loc, resVecTy, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOpWithNewOp<aievec::CastOp>(mulOp, resVecTy, mulElemOp,
+                                                  /*isResAcc=*/false);
+      return success();
+    }
     Value lhs = getBF16Source(rewriter, loc, adaptor.getLhs());
     Value rhs = getBF16Source(rewriter, loc, adaptor.getRhs());
     auto mulElemOp =
@@ -6524,6 +6536,8 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
         resultType.getRank() == 1 && holdsBF16(op.getLhs()) &&
         holdsBF16(op.getRhs()))
       return false; // illegal - bf16 inputs, f32 product
+    if (laneSize == 32 && resultElWidth == 32 && resultType.getRank() == 1)
+      return false; // illegal - f32 product of f32 inputs, emulated
 
     return true; // legal - not supported
   });

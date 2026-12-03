@@ -86,11 +86,12 @@ func.func @fma_32_constant(%a: vector<32xbf16>, %acc: vector<32xf32>) -> vector<
 
 // -----
 
-// A constant that is not exact in bf16 is not a bf16 input: the multiply is
-// left as it is.
+// A constant that is not exact in bf16 is not a bf16 input: AIE2P multiplies
+// in f32 (an f32 mul_elem, emulated); AIE2 leaves the multiply as it is.
 // CHECK-LABEL: func @mulf_32_inexact_constant
-// CHECK-NOT: aievec.mul_elem
-// CHECK: arith.mulf {{.*}} : vector<32xf32>
+// AIE2P: aievec.mul_elem {{.*}} : vector<32xf32>, vector<32xf32>, vector<32xf32>
+// AIE2-NOT: aievec.mul_elem
+// AIE2: arith.mulf {{.*}} : vector<32xf32>
 func.func @mulf_32_inexact_constant(%a: vector<32xbf16>) -> vector<32xf32> {
   %c = arith.constant dense<0.797884> : vector<32xf32>
   %0 = arith.extf %a : vector<32xbf16> to vector<32xf32>
