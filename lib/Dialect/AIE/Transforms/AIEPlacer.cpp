@@ -1323,7 +1323,7 @@ SequentialPlacer::buildChannelRequirements(
             (atLink(alloc->getDelegateTile()) ||
              (delegate && linkAt &&
               ObjectFifoCreateOp::allocatedHome(*targetModel, *linkAt, *linkAt,
-                                                *delegate, *linkAt))))
+                                                *delegate, linkAt))))
           continue;
         if (besideCore)
           ++(input ? numOutputChannels : numInputChannels);
@@ -3775,8 +3775,8 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
       }
       if (auto start = dyn_cast<AIEX::DMAStartTaskOp>(op)) {
         if (auto it = taskOf.find(start.getTask()); it != taskOf.end()) {
-          queued[channelOf[it->second]].push_back(
-              {it->second, tokenOf[it->second]});
+          queued[channelOf[it->second]].emplace_back(it->second,
+                                                     tokenOf[it->second]);
           ++running[it->second];
           retired.remove(it->second);
         }
@@ -3880,7 +3880,7 @@ Placer::RuntimeBdIds::meeting(ArrayRef<Operation *> onTile,
       auto [index, configured] = event;
       if (configured)
         spans.try_emplace(index, at, events.size());
-      else if (auto span = spans.find(index); span != spans.end())
+      else if (auto *span = spans.find(index); span != spans.end())
         span->second.second = std::min(span->second.second, at);
     }
     for (auto &[r, held] : spans) {
@@ -4083,20 +4083,22 @@ bool SequentialPlacer::fitsStreamBudgets(Operation *logicalTile,
   StreamDemand streams = availability.streamsUsed.lookup(tile);
   streams += demand;
   const AIETargetModel &tm = *targetModel;
-  if ((demand.northIn &&
-       streams.northIn > static_cast<int>(tm.getNumSourceSwitchboxConnections(
-                             tile.col, tile.row, WireBundle::North))) ||
-      (demand.southIn &&
-       streams.southIn > static_cast<int>(tm.getNumSourceSwitchboxConnections(
-                             tile.col, tile.row, WireBundle::South))) ||
-      (demand.northOut &&
-       streams.northOut > static_cast<int>(tm.getNumDestSwitchboxConnections(
-                              tile.col, tile.row, WireBundle::North))) ||
-      (demand.southOut &&
-       streams.southOut > static_cast<int>(tm.getNumDestSwitchboxConnections(
-                              tile.col, tile.row, WireBundle::South))))
-    return false;
-  return true;
+  return (!demand.northIn ||
+          streams.northIn <=
+              static_cast<int>(tm.getNumSourceSwitchboxConnections(
+                  tile.col, tile.row, WireBundle::North))) &&
+         (!demand.southIn ||
+          streams.southIn <=
+              static_cast<int>(tm.getNumSourceSwitchboxConnections(
+                  tile.col, tile.row, WireBundle::South))) &&
+         (!demand.northOut ||
+          streams.northOut <=
+              static_cast<int>(tm.getNumDestSwitchboxConnections(
+                  tile.col, tile.row, WireBundle::North))) &&
+         (!demand.southOut ||
+          streams.southOut <=
+              static_cast<int>(tm.getNumDestSwitchboxConnections(
+                  tile.col, tile.row, WireBundle::South)));
 }
 
 llvm::SetVector<Operation *>

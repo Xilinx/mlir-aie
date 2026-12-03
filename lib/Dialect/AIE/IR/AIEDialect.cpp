@@ -1840,7 +1840,7 @@ ObjectFifoDmaEndpointOp::getUnchainedReason(size_t position) {
     return StringRef("it pads the segment");
   if (getOutOfOrder())
     return StringRef("it tags each buffer out of order");
-  if (getTurns() && !getTurns()->empty())
+  if (std::optional<ArrayAttr> turns = getTurns(); turns && !turns->empty())
     return StringRef("it takes turns on its channel with other ends");
   if (getReleaseStrategy() == ObjectFifoRelease::PushQueue)
     return StringRef("its core pushes one task per object (push_queue)");
@@ -2107,7 +2107,7 @@ LogicalResult ObjectFifoDmaEndpointOp::verify() {
                << dims.getValue().size()
                << " dimensions, more than one buffer descriptor on its tile "
                   "walks, in one descriptor: "
-               << *getUnchainedReason(position);
+               << getUnchainedReason(position).value_or("");
       continue;
     }
     if (descriptorChain(target, tileType, selected[position].getSize(),
@@ -2119,7 +2119,7 @@ LogicalResult ObjectFifoDmaEndpointOp::verify() {
              << selected[position].getSize()
              << " elements, past one buffer descriptor's length on its "
                 "tile, in one descriptor: "
-             << *getUnchainedReason(position);
+             << getUnchainedReason(position).value_or("");
   }
   return success();
 }
@@ -4116,13 +4116,14 @@ LinkPoolPlan ObjectFifoLinkOp::getPoolPlan() {
   // and size it only then (depthAt); one reading through the broadcast keeps
   // a pool of its own.
   std::optional<unsigned> linkedAt = owner.linkedInPlace();
-  if (linkedAt && plan.linkTile)
+  std::optional<ObjectFifoAllocateOp> ownerAlloc = owner.getAllocate();
+  if (linkedAt && plan.linkTile && ownerAlloc)
     for (unsigned index = 0, e = owner.getConsumerTiles().size(); index < e;
          ++index)
       if (index != *linkedAt)
         plan.sharers.push_back(
             {owner.getProducerTile(), owner.getConsumerTiles()[index],
-             owner.getAllocate()->getDelegateTile(), owner.dmaDepth(index)});
+             ownerAlloc->getDelegateTile(), owner.dmaDepth(index)});
   // The owner's allocate puts both its ends in the pool; another
   // participant's puts there only its end off the link's tile, the one its
   // no-allocate twin keeps in a pool of its own (no core acquires on the

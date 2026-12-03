@@ -269,7 +269,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
               !provenFinished.contains(live) &&
               gen.targetModel.getBdPoolId(tile.col, tile.row, live.getChannel(),
                                           live.getDirection()) == pool)
-            live.walk([&](AIE::DMABDOp bd) {
+            live.walk([&, id = id](AIE::DMABDOp bd) {
               if (bd.getBdId() == id)
                 task = live;
             });

@@ -669,10 +669,9 @@ AIEObjectFifoSplitPass::timeLinkEndpointFor(ObjectFifoLinkOp link, PoolRef ref,
             .str(),
         ref.pool.getTile(), ref,
         link.isMerge() ? ObjectFifoRole::Fill : ObjectFifoRole::Drain, owner,
-        link.isMerge()
-            ? layout.getDimensionsFromStreamPerConsumer()[*link.getInputEnd(
-                  layout)]
-            : layout.getDimensionsToStreamAttr(),
+        link.isMerge() ? layout.getDimensionsFromStreamPerConsumer()
+                             [link.getInputEnd(layout).value_or(0)]
+                       : layout.getDimensionsToStreamAttr(),
         channel, layout);
   }
   return endpoint;

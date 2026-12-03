@@ -1534,7 +1534,12 @@ static LogicalResult allocateTile(TileOp tile, int64_t budget,
   for (BufferOp alias : aliases) {
     auto base =
         lookupNamedOp<BufferOp>(device, alias.getAliasOfAttr().getAttr());
-    int64_t address = *base.getAddress() + *alias.getAliasOffset();
+    std::optional<int32_t> baseAddress = base.getAddress();
+    std::optional<int32_t> offset = alias.getAliasOffset();
+    if (!baseAddress || !offset)
+      return alias.emitOpError("aliases a buffer with no address, or names "
+                               "no offset");
+    int64_t address = *baseAddress + *offset;
     // A core reads the alias as a buffer of its own, at the alignment one
     // the allocator places would have.
     uint32_t alignBits = requiredBufferAlignBits(problem.tileAlignBitWidth,
@@ -1542,8 +1547,8 @@ static LogicalResult allocateTile(TileOp tile, int64_t budget,
                                                  alias.getAllocationSize());
     if (alias.getAligned() && alignBits >= 8 && address % (alignBits / 8)) {
       alias.emitOpError("")
-          << bufferLabel(alias) << " at byte " << *alias.getAliasOffset()
-          << " of " << bufferLabel(base) << " lands at address 0x"
+          << bufferLabel(alias) << " at byte " << *offset << " of "
+          << bufferLabel(base) << " lands at address 0x"
           << llvm::utohexstr(address) << ", not aligned to the required "
           << alignBits << " bits";
       return failure();

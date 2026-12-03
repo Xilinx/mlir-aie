@@ -255,7 +255,7 @@ static Operation *findEndlessSend(AIE::DeviceOp device) {
       });
     });
   }
-  auto sending = llvm::find_if(loops, [](Loop &loop) { return loop.start; });
+  auto *sending = llvm::find_if(loops, [](Loop &loop) { return loop.start; });
   return sending == loops.end() ? nullptr : sending->start;
 }
 

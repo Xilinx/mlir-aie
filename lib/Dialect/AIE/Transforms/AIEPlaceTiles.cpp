@@ -223,28 +223,30 @@ struct AIEPlaceTilesPass
     for (auto &[global, buffers] : holders) {
       auto [first, at] = residents.lookup(global);
       BufferOp named;
+      std::optional<int> namedAddress;
       for (BufferOp holder : buffers) {
         std::optional<int> own = holder.getAddress();
         if (!own)
           continue;
-        if (!named) {
+        if (!namedAddress) {
           named = holder;
+          namedAddress = own;
           continue;
         }
-        if (*own != *named.getAddress()) {
+        if (*own != *namedAddress) {
           InFlightDiagnostic diag =
               holder.emitError("buffer resident for @")
               << global.getValue() << " has address " << *own
               << ", but the earlier buffer resident for it has "
-              << *named.getAddress();
+              << *namedAddress;
           diag.attachNote(named.getLoc()) << "the earlier buffer";
           return diag;
         }
       }
       int64_t bytes = first.getAllocationSize();
       int64_t address;
-      if (named) {
-        address = *named.getAddress();
+      if (namedAddress) {
+        address = *namedAddress;
       } else {
         const AIETargetModel &target =
             first->getParentOfType<DeviceOp>().getTargetModel();
@@ -463,10 +465,11 @@ struct AIEPlaceTilesPass
     if (sequentialPlacer) {
       DenseMap<TileID, int64_t> residentBytes;
       for (auto &[global, resident] : residents)
-        if (llvm::none_of(device.getOps<BufferOp>(), [&](BufferOp buffer) {
-              FlatSymbolRefAttr held = buffer.getResidentAttr();
-              return held && held.getAttr() == global;
-            }))
+        if (llvm::none_of(device.getOps<BufferOp>(),
+                          [&, global = global](BufferOp buffer) {
+                            FlatSymbolRefAttr held = buffer.getResidentAttr();
+                            return held && held.getAttr() == global;
+                          }))
           residentBytes[resident.second] += resident.first.getAllocationSize();
       sequentialPlacer->setResidentBytes(std::move(residentBytes));
     }

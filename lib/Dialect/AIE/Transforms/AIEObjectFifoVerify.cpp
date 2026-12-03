@@ -1925,7 +1925,10 @@ struct AIEObjectFifoVerifyPass
       for (const Reach &reach : reaches)
         work.push_back({reach, 0});
       while (!work.empty()) {
-        auto [reach, hops] = work.pop_back_val();
+        auto [popped, poppedHops] = work.pop_back_val();
+        // Named apart, as C++17 lambdas cannot capture structured bindings.
+        Reach reach = popped;
+        int hops = poppedHops;
         if (auto output = dyn_cast<RouteEndpointOp>(reach.far)) {
           prove(output, reach);
           continue;
@@ -2057,7 +2060,8 @@ struct AIEObjectFifoVerifyPass
                           SmallVector<std::pair<RuntimeSequenceOp, Reach>>>
               within;
           for (auto &[sequence, at] : dispatched)
-            through(at.ratio, [&](const Reach &composed) {
+            through(at.ratio, [&, &sequence = sequence,
+                               &at = at](const Reach &composed) {
               auto output = dyn_cast<RouteEndpointOp>(composed.far);
               if (output && !composed.lagObject &&
                   everySetterAwaits(device, at.barrier, output.getSymName()))
@@ -2074,7 +2078,7 @@ struct AIEObjectFifoVerifyPass
       // sharing takes one in each sequence or none.
       DenseSet<Operation *> stronger;
       for (auto &[key, share] : withinProofs) {
-        auto unscoped = proofs.find(key.first);
+        auto *unscoped = proofs.find(key.first);
         if (unscoped == proofs.end() || unscoped->second.granule ||
             unscoped->second.in * share.out < share.in * unscoped->second.out)
           stronger.insert(key.first);
