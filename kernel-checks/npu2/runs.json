@@ -3615,6 +3615,53 @@
     "offered": 149,
     "checked": 127
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu2",
+   "id": "47048773655",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47048773655",
+   "date": "2026-12-03T06:16:22+00:00",
+   "commit": {
+    "id": "07aa9bd0de6c96a487854791004d9525a6b9f268",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/07aa9bd0de6c96a487854791004d9525a6b9f268",
+    "message": "[AIEVec] AIE2P lowerings for f32/bf16 mulf, math.fma, absf, and bf16 tanh/exp2 (#4127)",
+    "timestamp": "2026-12-03T04:15:21Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "07aa9bd0de",
+    "peano": "22.0.0+4f5df13d",
+    "kernels": "9735b0db428a",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2728,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 1005,
+    "failed": 0,
+    "timed": 461,
+    "timing_failed": 0,
+    "untimed": 548,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 149,
+    "checked": 127
+   }
   }
  ]
 }
