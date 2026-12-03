@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from aie.iron import In, InOut, Out, kernels
+from aie.iron.algorithms import kernel_design as kd
 from aie.iron.device import from_name
 from aie.iron.kernels import moe, sample
 from aie.iron.kernels._common import ARCH_TRAITS
@@ -991,3 +992,72 @@ def test_a_summary_routes_as_the_logits_it_summarizes(slice_size, top_k):
         np.testing.assert_array_equal(
             weights[0].view(np.uint16), want_weights.view(np.uint16)
         )
+
+
+# sample.h's summary words.
+_TAU, _ENTRIES, _MAX, _ARGMAX, _TIES = 0, 1, 2, 3, 4
+
+
+@pytest.mark.parametrize("probability_rule", [False, True])
+def test_combine_s_traced_inputs_are_summaries_select_writes(probability_rule):
+    """sample_combine is traced on summaries of real logits: every count in them is one its loops can walk."""
+    columns, size, k_max = 4, 256, 64
+    fn = sample.sample_combine(
+        columns=columns,
+        slice_size=size,
+        k_max=k_max,
+        probability_rule=probability_rule,
+    )
+    summaries, rows = kd.KernelDesign(fn, calls=3).sample_inputs()
+    column = (
+        sample.rule_column_words(size, k_max)
+        if probability_rule
+        else sample.summary_words(size, k_max)
+    )
+    assert summaries.shape == (3, columns * column)
+    assert rows.shape == (3, sample.combine_row_words(probability_rule))
+    words = sample.summary_words(size, k_max)
+    for call in range(3):
+        for c in range(columns):
+            start = c * column
+            # The column's summary, then with the rule its [split, ...) one.
+            for summary in [summaries[call, start : start + words]] + (
+                [summaries[call, start + words : start + 2 * words]]
+                if probability_rule
+                else []
+            ):
+                assert 0 <= summary[_ENTRIES] < k_max, summary[:5]
+                assert 1 <= summary[_TIES] <= size, summary[:5]
+                assert summary[_ENTRIES] + summary[_TIES] >= min(k_max, size)
+                assert 0 <= summary[_ARGMAX] < size
+                assert 0 <= summary[_TAU] <= summary[_MAX] < 1 << 16
+        assert 1 <= rows[call, 1] <= k_max
+
+
+@pytest.mark.parametrize(
+    "kwargs, logits_in",
+    [
+        (dict(slice_size=512, chunk=256, k_max=64), True),
+        (dict(slice_size=512, chunk=256, k_max=64, valid=500, max_ranges=2), False),
+        (dict(slice_size=512, chunk=256, k_max=64, probability_rule=True), True),
+    ],
+    ids=["plain", "padded_ranges", "probability_rule"],
+)
+def test_select_is_traced_from_zeroed_state_on_real_rows(kwargs, logits_in):
+    """sample_select's state and summaries start zero before each traced call, and its row is a draw row."""
+    fn = sample.sample_select(**kwargs)
+    design = kd.KernelDesign(fn, calls=2)
+    inouts = [i for i, r in enumerate(fn.contract.roles) if r is InOut]
+    assert [i for i, _ in design._initializers] == inouts
+    inputs = design.sample_inputs()
+    row = inputs[-1]
+    assert row.shape == (
+        2,
+        sample.select_row_words(
+            kwargs.get("max_ranges", 0), kwargs.get("probability_rule", False)
+        ),
+    )
+    assert (row[:, 1] >= 1).all()
+    assert len(inputs) == (2 if logits_in else 1)
+    if logits_in:
+        assert inputs[0].shape == (2, kwargs["chunk"]) and inputs[0].dtype == bfloat16

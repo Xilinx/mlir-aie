@@ -35,8 +35,9 @@ A draw is passed to the device as a four-word int32 row, ``draw_row``.
 
 import re
 from bisect import bisect_right
-from functools import cache
+from functools import cache, partial
 from itertools import accumulate
+from typing import get_args
 
 import numpy as np
 from aie.iron.kernel import ExternalFunction
@@ -51,6 +52,7 @@ from ._common import (
     _kernel_source,
     _make_extern,
 )
+from .zero import zero
 
 # int32 words of a draw row: temperature bits, top-k, n53 low, n53 high.
 ROW_WORDS = 4
@@ -167,6 +169,112 @@ def split_word(split: int) -> np.ndarray:
     return np.array([split], dtype=np.int32)
 
 
+def _zero_argument(fn, *, index: int) -> ExternalFunction:
+    """Build the ``zero`` that clears argument ``index`` of ``fn`` before each traced call."""
+    shape, dtype = get_args(fn.arg_types()[index])
+    return zero(shape, get_args(dtype)[0], use_chess=fn.use_chess)
+
+
+def sample_select_sample(
+    rng,
+    calls: int,
+    *,
+    chunk: int,
+    max_ranges: int,
+    probability_rule: bool,
+    logits_in: bool,
+) -> list[np.ndarray]:
+    """Return ``sample_select``'s inputs for ``calls`` independent calls.
+
+    Args:
+        rng: The generator to draw from.
+        calls: How many calls.
+        chunk: Logits per call.
+        max_ranges: Range slots in a row, left unused.
+        probability_rule: Whether a row carries its split word.
+        logits_in: Whether ``x`` is an input (not written in place).
+
+    Returns:
+        ``x`` (``calls`` chunks of bf16 logits) where it is an input, then
+        each call's row: a ``draw_row`` at a top-k the kernel clamps to its
+        k_max, its unused range slots and, with ``probability_rule``, a split.
+    """
+    rows = []
+    for _ in range(calls):
+        row = [
+            draw_row(
+                np.float32(rng.uniform(0.5, 2.0)),
+                int(rng.integers(1, 1 << 10)),
+                int(rng.integers(0, 1 << 53)),
+            ),
+            range_words([], max_ranges),
+        ]
+        if probability_rule:
+            row.append(split_word(int(rng.integers(0, chunk))))
+        rows.append(np.concatenate(row))
+    x = rng.standard_normal((calls, chunk)).astype(bfloat16)
+    return [x, np.stack(rows)] if logits_in else [np.stack(rows)]
+
+
+def sample_combine_sample(
+    rng,
+    calls: int,
+    *,
+    columns: int,
+    slice_size: int,
+    k_max: int,
+    last_slice: int,
+    probability_rule: bool,
+) -> list[np.ndarray]:
+    """Return ``sample_combine``'s inputs for ``calls`` independent calls.
+
+    Each call's summaries are what ``sample_select`` writes for its column of
+    a row of random bf16 logits (``select_summary_ref``), so every count in
+    them is one the kernel can walk; with ``probability_rule`` each column
+    also carries its ``[split, ...)``-only summary and its reduction.
+
+    Args:
+        rng: The generator to draw from.
+        calls: How many calls.
+        columns: Summaries per call.
+        slice_size: Each column's slice.
+        k_max: The largest top-k the summaries carry.
+        last_slice: The last column's slice.
+        probability_rule: Whether columns carry the rule's words and rows a
+            split.
+
+    Returns:
+        The summaries, then the rows, one per call.
+    """
+    sizes = [slice_size] * (columns - 1) + [last_slice]
+    summaries, rows = [], []
+    for _ in range(calls):
+        row = draw_row(
+            np.float32(rng.uniform(0.5, 2.0)),
+            int(rng.integers(1, k_max + 1)),
+            int(rng.integers(0, 1 << 53)),
+        )
+        logits = [rng.standard_normal(n).astype(bfloat16) for n in sizes]
+        if probability_rule:
+            split = int(rng.integers(0, columns * slice_size))
+            words = []
+            for c, column in enumerate(logits):
+                local = min(max(split - c * slice_size, 0), slice_size)
+                words += [
+                    select_summary_ref(column, k_max),
+                    select_summary_ref(apply_ranges_ref(column, [(0, local)]), k_max),
+                    np.array(logsumexp_reduction_ref(column, local), np.float32).view(
+                        np.int32
+                    ),
+                ]
+            row = np.concatenate([row, split_word(split)])
+        else:
+            words = [select_summary_ref(column, k_max) for column in logits]
+        summaries.append(np.concatenate(words))
+        rows.append(row)
+    return [np.stack(summaries), np.stack(rows)]
+
+
 def select_streams(slice_size: int, chunk: int) -> int:
     """How often ``sample_select`` takes its slice per position.
 
@@ -277,6 +385,20 @@ def sample_select(
             trace=Trace.whole_call(),
             roles=tuple(roles),
             ops_per_call=0,
+            sample=partial(
+                sample_select_sample,
+                chunk=chunk,
+                max_ranges=max_ranges,
+                probability_rule=probability_rule,
+                logits_in=roles[0] is In,
+            ),
+            # Each traced call starts a position: its state and summaries
+            # zero, and an x written in place (padding, ranges) zero logits.
+            initializers=tuple(
+                (i, partial(_zero_argument, index=i))
+                for i, role in enumerate(roles)
+                if role is InOut
+            ),
             # A position's calls are not equal work: the first of each pass
             # (begin(), zeroing the bitmap, and a cut=0 scan keeping every
             # key) and the last (end_pass()) do more than the steady-state
@@ -372,7 +494,17 @@ def sample_combine(
         arg_types,
         compile_flags=compile_flags,
         contract=KernelContract(
-            trace=Trace.whole_call(), roles=tuple(roles), ops_per_call=0
+            trace=Trace.whole_call(),
+            roles=tuple(roles),
+            ops_per_call=0,
+            sample=partial(
+                sample_combine_sample,
+                columns=columns,
+                slice_size=slice_size,
+                k_max=k_max,
+                last_slice=last,
+                probability_rule=probability_rule,
+            ),
         ),
     )
 
