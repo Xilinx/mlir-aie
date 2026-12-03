@@ -80,3 +80,18 @@ func.func @mul_then_fms(%a: vector<16xbf16>, %b: vector<16xbf16>, %c: vector<16x
   %6 = vector.fma %5, %3, %4 : vector<16xf32>
   return %6 : vector<16xf32>
 }
+
+// -----
+
+// math.fma takes the same form.
+// CHECK-LABEL: func @math_fms_32
+// CHECK: aievec.mac_elem {{.*}} {fmsub = true} : vector<32xbf16>, vector<32xbf16>, vector<32xf32>
+// LLVM-LABEL: func @math_fms_32
+// LLVM: "xllvm.intr.aie2p.I512.I512.ACC1024.bf.msc.conf"
+func.func @math_fms_32(%a: vector<32xbf16>, %b: vector<32xbf16>, %acc: vector<32xf32>) -> vector<32xf32> {
+  %0 = arith.extf %a : vector<32xbf16> to vector<32xf32>
+  %1 = arith.extf %b : vector<32xbf16> to vector<32xf32>
+  %2 = arith.negf %0 : vector<32xf32>
+  %3 = math.fma %2, %1, %acc : vector<32xf32>
+  return %3 : vector<32xf32>
+}

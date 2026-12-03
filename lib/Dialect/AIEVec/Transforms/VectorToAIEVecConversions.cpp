@@ -313,6 +313,27 @@ static Value getBF16Source(OpBuilder &builder, Location loc, Value src) {
   return aievec::SRSOp::create(builder, loc, bf16Type, src, shift);
 }
 
+// The factors of an f32 fma(a, b, acc) whose inputs hold bf16 values, and
+// whether it subtracts: fma(-a, b, acc) is acc - a*b. `lhs` and `rhs` stand
+// for `a` and `b` where those are not negated (their converted values in a
+// conversion pattern).
+static std::optional<std::tuple<Value, Value, bool>>
+getBF16FMAFactors(Value a, Value b, Value lhs, Value rhs) {
+  bool fmsub = false;
+  auto unnegate = [&](Value operand, Value converted) {
+    auto neg = operand.getDefiningOp<arith::NegFOp>();
+    if (!neg || !holdsBF16(neg.getOperand()))
+      return converted;
+    fmsub = !fmsub;
+    return neg.getOperand();
+  };
+  lhs = unnegate(a, lhs);
+  rhs = unnegate(b, rhs);
+  if (!holdsBF16(lhs) || !holdsBF16(rhs))
+    return std::nullopt;
+  return std::make_tuple(lhs, rhs, fmsub);
+}
+
 // Given a Value, if it is defined by an integer widening op, return whether
 // that widening is signed: arith.extsi -> signed, arith.extui -> unsigned, and
 // an aievec.srs (from an already-rewritten extsi/extui) -> its own `sign`
@@ -1286,16 +1307,19 @@ struct ConvertVectorFMAOpToAIEVecFMAElemOpPattern
     Value acc = adaptor.getAcc();
 
     if (resElemTy.isF32()) {
-      if (!holdsBF16(lhs) || !holdsBF16(rhs))
+      auto factors =
+          getBF16FMAFactors(fmaOp.getLhs(), fmaOp.getRhs(), lhs, rhs);
+      if (!factors)
         return rewriter.notifyMatchFailure(
             fmaOp, "vector.fma operands are f32 and do not hold bf16 values; "
                    "can't lower to aievec.");
+      auto [lhsF32, rhsF32, fmsub] = *factors;
       Location loc = fmaOp.getLoc();
-      lhs = getBF16Source(rewriter, loc, lhs);
-      rhs = getBF16Source(rewriter, loc, rhs);
+      lhs = getBF16Source(rewriter, loc, lhsF32);
+      rhs = getBF16Source(rewriter, loc, rhsF32);
       if (numElems == 16) {
-        rewriter.replaceOpWithNewOp<aievec::FMAElemOp>(
-            fmaOp, acc.getType(), lhs, rhs, acc, /*fmsub=*/false);
+        rewriter.replaceOpWithNewOp<aievec::FMAElemOp>(fmaOp, acc.getType(),
+                                                       lhs, rhs, acc, fmsub);
         return success();
       }
       // 32 lanes: two 16-lane halves.
@@ -1309,9 +1333,8 @@ struct ConvertVectorFMAOpToAIEVecFMAElemOpPattern
             aievec::ExtOp::create(rewriter, loc, bf16HalfTy, rhs, idx);
         Value accHalf =
             aievec::ExtOp::create(rewriter, loc, f32HalfTy, acc, idx);
-        halves.push_back(aievec::FMAElemOp::create(rewriter, loc, f32HalfTy,
-                                                   lhsHalf, rhsHalf, accHalf,
-                                                   /*fmsub=*/false));
+        halves.push_back(aievec::FMAElemOp::create(
+            rewriter, loc, f32HalfTy, lhsHalf, rhsHalf, accHalf, fmsub));
       }
       rewriter.replaceOpWithNewOp<aievec::ConcatOp>(fmaOp, resVecTy, halves);
       return success();
@@ -1365,7 +1388,7 @@ static bool isAIE2PFMAElem(Type type, Value lhs, Value rhs) {
   auto vecTy = dyn_cast<VectorType>(type);
   return vecTy && !vecTy.isScalable() && vecTy.getElementType().isF32() &&
          vecTy.getRank() == 1 && vecTy.getNumElements() == 32 &&
-         holdsBF16(lhs) && holdsBF16(rhs);
+         getBF16FMAFactors(lhs, rhs, lhs, rhs);
 }
 
 template <typename FMAOpTy>
@@ -1377,13 +1400,16 @@ struct ConvertFMAToAIEVecFMAElemOpAIE2PPattern : OpConversionPattern<FMAOpTy> {
   matchAndRewrite(FMAOpTy fmaOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     ValueRange ops = adaptor.getOperands();
-    if (!isAIE2PFMAElem(fmaOp.getType(), ops[0], ops[1]))
+    if (!isAIE2PFMAElem(fmaOp.getType(), fmaOp->getOperand(0),
+                        fmaOp->getOperand(1)))
       return failure();
+    auto [lhsF32, rhsF32, fmsub] = *getBF16FMAFactors(
+        fmaOp->getOperand(0), fmaOp->getOperand(1), ops[0], ops[1]);
     Location loc = fmaOp.getLoc();
-    Value lhs = getBF16Source(rewriter, loc, ops[0]);
-    Value rhs = getBF16Source(rewriter, loc, ops[1]);
-    rewriter.replaceOpWithNewOp<aievec::FMAElemOp>(
-        fmaOp, fmaOp.getType(), lhs, rhs, ops[2], /*fmsub=*/false);
+    Value lhs = getBF16Source(rewriter, loc, lhsF32);
+    Value rhs = getBF16Source(rewriter, loc, rhsF32);
+    rewriter.replaceOpWithNewOp<aievec::FMAElemOp>(fmaOp, fmaOp.getType(), lhs,
+                                                   rhs, ops[2], fmsub);
     return success();
   }
 };
@@ -1611,6 +1637,12 @@ struct ConvertMulFToAIEVecMulElemOpPattern
     auto rval = adaptor.getRhs();
     lval = getSourceOfWideningOp(lval).value_or(lval);
     rval = getSourceOfWideningOp(rval).value_or(rval);
+    // A widened operand times an f32 one: multiply both as f32.
+    if (resultElWidth == 32 && isa<FloatType>(resultType.getElementType()) &&
+        lval.getType() != rval.getType()) {
+      lval = adaptor.getLhs();
+      rval = adaptor.getRhs();
+    }
     auto lSrcType = cast<VectorType>(lval.getType());
     auto rSrcType = cast<VectorType>(rval.getType());
     unsigned lBitWidth = lSrcType.getElementType().getIntOrFloatBitWidth();
