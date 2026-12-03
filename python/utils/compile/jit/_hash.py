@@ -548,9 +548,25 @@ def _python_identity(
                                 continue
                             derived_values.append(derived)
                             at = f"{where}.{attr}"
+                            marks = (len(modules), len(todo), len(digests))
+                            marks_snapshot = len(snapshot or ())
                             if describe(derived, at, depth + 1) == describe(
                                 member, at, depth + 1
                             ):
+                                # A memo left out adds nothing to the key: drop
+                                # the module stamps, code and digests (which
+                                # would skip a later walk of the same objects)
+                                # its comparison gathered.
+                                for obj in todo[marks[1] :]:
+                                    seen.discard(id(obj))
+                                del modules[marks[0] :]
+                                del todo[marks[1] :]
+                                for added in list(digests)[marks[2] :]:
+                                    del digests[added]
+                                for added in list(snapshot or ())[marks_snapshot:]:
+                                    del snapshot[added]
+                                    if obj_snapshot is not None:
+                                        obj_snapshot.pop(added, None)
                                 continue
                         kept[attr] = member
                     kept_states[id(value)] = kept

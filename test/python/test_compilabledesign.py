@@ -1020,6 +1020,39 @@ def test_an_assigned_or_stale_memo_keys_the_design():
     assert _compute_recipe_hash(ns["gen"], {}, (), ()) == before
 
 
+class _LazyMemo:
+    """A memo whose value is a function from a module nothing else reaches."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    @functools.cached_property
+    def helper(self):
+        return importlib.import_module("lazy_helper").tile
+
+
+def test_a_memo_left_out_adds_nothing_to_the_key(tmp_path):
+    """Comparing a memo with its derivation leaves no trace in the key.
+
+    The comparison describes both values, which can reach a module (here
+    lazy_helper, through the function the memo holds) or code the design
+    never reads otherwise. A memo left out as equal must not add that
+    module's stamp or that code to the key.
+    """
+    (tmp_path / "lazy_helper.py").write_text("def tile():\n    return 1\n")
+    sys.path.insert(0, str(tmp_path))
+    try:
+        lazy = _LazyMemo(2)
+        ns = {"__name__": "memo_lazy_mod", "held": lazy}
+        exec("def gen(a, b, N=None):\n    return held.rows\n", ns)
+        before = _compute_recipe_hash(ns["gen"], {}, (), ())
+        assert lazy.helper() == 1 and "helper" in vars(lazy)
+        assert _compute_recipe_hash(ns["gen"], {}, (), ()) == before
+    finally:
+        sys.path.remove(str(tmp_path))
+        sys.modules.pop("lazy_helper", None)
+
+
 def test_cache_key_covers_state_of_modules_reached_through_containers(tmp_path):
     """A module held in a container is more than its file stamp.
 
