@@ -49,16 +49,48 @@ static StringRef getArchTargetTriple(AIEArch arch) {
     return "aie2p";
   case AIEArch::AIE2ps:
     return "aie2ps";
+  case AIEArch::AIE4:
+    return "aie4";
   }
   llvm::report_fatal_error("unsupported arch");
 }
 
-// AIE2PS has no core intrinsic set (see declareAIEIntrinsics), so an op that
-// lowers to an intrinsic call is diagnosed rather than left behind.
+// AIE2PS has no core intrinsic set (see declareAIEIntrinsics).
+static bool hasCoreIntrinsics(const AIETargetModel &targetModel) {
+  return !isa<AIE2PSTargetModel>(targetModel);
+}
+
+// Whether the rounding and saturation modes that aievec.srs and bf16 matmuls
+// rely on can be set at core entry. AIE4 has its own control registers, which
+// this lowering does not write.
+static bool canSetCoreEntryModes(const AIETargetModel &targetModel) {
+  return !isa<AIE2PSTargetModel, AIE4TargetModel>(targetModel);
+}
+
+// The prefix of the core intrinsics of `arch`. Only for targets with a core
+// intrinsic set: every caller is guarded by checkCoreIntrinsics.
+static std::string getIntrinsicPrefix(AIEArch arch) {
+  switch (arch) {
+  case AIEArch::AIE1:
+    return "llvm.aie.";
+  case AIEArch::AIE2:
+    return "llvm.aie2.";
+  case AIEArch::AIE2p:
+    return "llvm.aie2p.";
+  case AIEArch::AIE4:
+    return "llvm.aie4.";
+  case AIEArch::AIE2ps:
+    break;
+  }
+  llvm_unreachable("target without core intrinsics");
+}
+
 static LogicalResult checkCoreIntrinsics(Operation *op) {
-  if (!isa<AIE2PSTargetModel>(op->getParentOfType<DeviceOp>().getTargetModel()))
+  const auto &targetModel = op->getParentOfType<DeviceOp>().getTargetModel();
+  if (hasCoreIntrinsics(targetModel))
     return success();
-  return op->emitOpError("has no core lowering for AIE2ps");
+  return op->emitOpError("has no core lowering for ")
+         << stringifyAIEArch(targetModel.getTargetArch());
 }
 
 using IntrinsicDecl =
@@ -161,6 +193,46 @@ static auto getAIE2pIntrinsics(OpBuilder &builder) {
   return functions;
 }
 
+// Names and signatures follow the AIE4 intrinsics of llvm-aie (Peano).
+static auto getAIE4Intrinsics(OpBuilder &builder) {
+  Type int32Type = IntegerType::get(builder.getContext(), 32);
+  // The cascade is 512 bits wide.
+  Type accType = VectorType::get({16}, int32Type);
+  IntrinsicDecls functions = {
+      {"debug_i32", {int32Type}, {}},
+      {"llvm.aie4.event", {int32Type}, {}}, //(%event_id) -> ()
+      {"llvm.aie4.acquire",
+       {int32Type, int32Type},
+       {}}, //(%lock_id, %lock_val) -> ()
+      {"llvm.aie4.release",
+       {int32Type, int32Type},
+       {}}, //(%lock_id, %lock_val) -> ()
+      // The one output stream takes 32, 256 or 512 bits at a time.
+      {"llvm.aie4.put.ms", {int32Type, int32Type}, {}}, //(%value, %tlast) -> ()
+      {"llvm.aie4.put.ms.v8",
+       {VectorType::get({8}, int32Type), int32Type},
+       {}}, //(%value, %tlast) -> ()
+      {"llvm.aie4.put.ms.v16",
+       {VectorType::get({16}, int32Type), int32Type},
+       {}}, //(%value, %tlast) -> ()
+      // The operand selects input stream 0 or 1, read 1024 or 512 bits at a
+      // time.
+      {"llvm.aie4.get.ss",
+       {int32Type},
+       {VectorType::get({32}, int32Type)}}, //(%stream) -> (%value)
+      {"llvm.aie4.getl.wss",
+       {int32Type},
+       {VectorType::get({16}, int32Type)}}, //(%stream) -> (%value)
+      {"llvm.aie4.mcd.write.vec",
+       {accType, int32Type},
+       {}}, // (%value, %enable) -> ()
+      {"llvm.aie4.scd.read.vec",
+       {int32Type},
+       {accType}}, // (%enable) -> (%value)
+  };
+  return functions;
+}
+
 static void declareAIEIntrinsics(AIEArch arch, OpBuilder &builder) {
   auto registerIntrinsics = [&builder](const IntrinsicDecls &functions) {
     for (auto &i : functions) {
@@ -181,6 +253,9 @@ static void declareAIEIntrinsics(AIEArch arch, OpBuilder &builder) {
   case AIEArch::AIE2p:
     registerIntrinsics(getAIE2pIntrinsics(builder));
     return;
+  case AIEArch::AIE4:
+    registerIntrinsics(getAIE4Intrinsics(builder));
+    return;
   case AIEArch::AIE2ps:
     // No intrinsic set: checkCoreIntrinsics rejects ops that need one.
     return;
@@ -197,6 +272,39 @@ static void outlineOps(DeviceOp device) {
 
   for (const auto &op : ops)
     op->moveBefore(device);
+}
+
+// The outlined core function must not use values of the device, which is
+// erased. Give the core its own copy of each outside constant it uses and
+// diagnose any other outside value.
+static LogicalResult sinkOutsideValuesIntoCore(CoreOp core) {
+  Region &body = core.getBody();
+  OpBuilder builder = OpBuilder::atBlockBegin(&body.front());
+  DenseMap<Value, Value> copies;
+  WalkResult result = body.walk([&](Operation *op) {
+    for (OpOperand &operand : op->getOpOperands()) {
+      Value value = operand.get();
+      if (body.isAncestor(value.getParentRegion()))
+        continue;
+      Operation *def = value.getDefiningOp();
+      if (!def || !def->hasTrait<OpTrait::ConstantLike>()) {
+        InFlightDiagnostic diag =
+            op->emitOpError("uses a value defined outside its aie.core, "
+                            "which cannot be outlined");
+        diag.attachNote(value.getLoc()) << "value defined here";
+        return WalkResult::interrupt();
+      }
+      Value &copy = copies[value];
+      if (!copy) {
+        Operation *clone = builder.clone(*def);
+        builder.setInsertionPointAfter(clone);
+        copy = clone->getResult(cast<OpResult>(value).getResultNumber());
+      }
+      operand.set(copy);
+    }
+    return WalkResult::advance();
+  });
+  return failure(result.wasInterrupted());
 }
 
 namespace {
@@ -258,15 +366,13 @@ struct AIEPutStreamToStdLowering : OpConversionPattern<PutStreamOp> {
       return failure();
     auto device = op->getParentOfType<DeviceOp>();
     const auto &targetModel = device.getTargetModel();
-    std::string funcName;
-    if (targetModel.getTargetArch() == AIEArch::AIE1)
-      funcName = "llvm.aie.put.";
-    else if (targetModel.getTargetArch() == AIEArch::AIE2)
-      funcName = "llvm.aie2.put.";
-    else
-      funcName = "llvm.aie2p.put.";
+    std::string funcName =
+        getIntrinsicPrefix(targetModel.getTargetArch()) + "put.";
 
-    if (op.isWideStream())
+    // Only AIE4 writes vectors (see PutStreamOp::verify).
+    if (auto vectorType = dyn_cast<VectorType>(op.getStreamValue().getType()))
+      funcName += vectorType.getNumElements() == 8 ? "ms.v8" : "ms.v16";
+    else if (op.isWideStream())
       funcName += "wms";
     else if (op.isFloatStream())
       funcName += "fms";
@@ -308,13 +414,10 @@ struct AIEGetStreamToStdLowering : OpConversionPattern<GetStreamOp> {
       return failure();
     auto device = op->getParentOfType<DeviceOp>();
     const auto &targetModel = device.getTargetModel();
-    std::string funcName;
-    if (targetModel.getTargetArch() == AIEArch::AIE1)
-      funcName = "llvm.aie.get.";
-    else if (targetModel.getTargetArch() == AIEArch::AIE2)
-      funcName = "llvm.aie2.get.";
-    else
-      funcName = "llvm.aie2p.get.";
+    if (isa<AIE4TargetModel>(targetModel))
+      return lowerAIE4(op, rewriter);
+    std::string funcName =
+        getIntrinsicPrefix(targetModel.getTargetArch()) + "get.";
 
     if (op.isWideStream())
       funcName += "wss";
@@ -336,6 +439,36 @@ struct AIEGetStreamToStdLowering : OpConversionPattern<GetStreamOp> {
     // Capture TLAST in AIEv2?
     return success();
   }
+
+  // The verifier guarantees a fixed rank-1 vector of 16 or 32 i32 elements and
+  // rejects constant stream indices other than 0 and 1.
+  LogicalResult lowerAIE4(GetStreamOp op,
+                          ConversionPatternRewriter &rewriter) const {
+    auto vectorType = cast<VectorType>(op.getStreamValue().getType());
+    StringRef funcName = vectorType.getNumElements() == 32
+                             ? "llvm.aie4.get.ss"
+                             : "llvm.aie4.getl.wss";
+    auto getSSFunc = module.lookupSymbol<func::FuncOp>(funcName);
+    if (!getSSFunc)
+      return op.emitOpError("Could not find the intrinsic function ")
+             << funcName;
+
+    Location loc = op.getLoc();
+    Value stream = op.getChannel();
+    if (!stream.getType().isSignlessInteger())
+      return op.emitOpError("AIE4 stream index must be a signless integer");
+    Type i32Type = rewriter.getI32Type();
+    unsigned width = stream.getType().getIntOrFloatBitWidth();
+    if (width < 32)
+      stream = arith::ExtUIOp::create(rewriter, loc, i32Type, stream);
+    else if (width > 32)
+      stream = arith::TruncIOp::create(rewriter, loc, i32Type, stream);
+
+    auto call =
+        func::CallOp::create(rewriter, loc, getSSFunc, ValueRange{stream});
+    rewriter.replaceOp(op, call.getResult(0));
+    return success();
+  }
 };
 
 struct AIEPutCascadeToStdLowering : OpConversionPattern<PutCascadeOp> {
@@ -353,13 +486,10 @@ struct AIEPutCascadeToStdLowering : OpConversionPattern<PutCascadeOp> {
       return failure();
     auto device = op->getParentOfType<DeviceOp>();
     const auto &targetModel = device.getTargetModel();
-    std::string funcName;
-    if (targetModel.getTargetArch() == AIEArch::AIE1)
-      funcName = "llvm.aie.put.mcd";
-    else if (targetModel.getTargetArch() == AIEArch::AIE2)
-      funcName = "llvm.aie2.mcd.write.vec";
-    else
-      funcName = "llvm.aie2p.mcd.write.vec";
+    AIEArch arch = targetModel.getTargetArch();
+    std::string funcName = arch == AIEArch::AIE1
+                               ? "llvm.aie.put.mcd"
+                               : getIntrinsicPrefix(arch) + "mcd.write.vec";
     auto putMCDFunc = module.lookupSymbol<func::FuncOp>(funcName);
     if (!putMCDFunc)
       return op.emitOpError("Could not find the intrinsic function ")
@@ -379,7 +509,8 @@ struct AIEPutCascadeToStdLowering : OpConversionPattern<PutCascadeOp> {
     }
 
     args.push_back(cascadeValue);
-    if (isa<AIE2TargetModel>(targetModel))
+    // Every architecture after AIE1 takes an enable operand.
+    if (arch != AIEArch::AIE1)
       args.push_back(arith::ConstantOp::create(
           rewriter, op.getLoc(), IntegerType::get(rewriter.getContext(), 32),
           rewriter.getI32IntegerAttr(1))); // enable
@@ -405,19 +536,16 @@ struct AIEGetCascadeToStdLowering : OpConversionPattern<GetCascadeOp> {
       return failure();
     auto device = op->getParentOfType<DeviceOp>();
     const auto &targetModel = device.getTargetModel();
-    std::string funcName;
-    if (targetModel.getTargetArch() == AIEArch::AIE1)
-      funcName = "llvm.aie.get.scd";
-    else if (targetModel.getTargetArch() == AIEArch::AIE2)
-      funcName = "llvm.aie2.scd.read.vec";
-    else
-      funcName = "llvm.aie2p.scd.read.vec";
+    AIEArch arch = targetModel.getTargetArch();
+    std::string funcName = arch == AIEArch::AIE1
+                               ? "llvm.aie.get.scd"
+                               : getIntrinsicPrefix(arch) + "scd.read.vec";
     auto getSCDFunc = module.lookupSymbol<func::FuncOp>(funcName);
     if (!getSCDFunc)
       return op.emitOpError("Could not find the intrinsic function ")
              << funcName;
     SmallVector<Value, 2> args;
-    if (isa<AIE2TargetModel>(targetModel))
+    if (arch != AIEArch::AIE1)
       args.push_back(arith::ConstantOp::create(
           rewriter, op.getLoc(), IntegerType::get(rewriter.getContext(), 32),
           rewriter.getI32IntegerAttr(1))); // enable
@@ -461,7 +589,7 @@ struct AIEUseLockToStdLowering : OpConversionPattern<UseLockOp> {
       // A lock in a core or in any function needs an intrinsic, whether or
       // not an exported core calls the function. Any other lock (DMA
       // regions, runtime sequences) is erased with its parent.
-      if (isa<AIE2PSTargetModel>(targetModel)) {
+      if (!hasCoreIntrinsics(targetModel)) {
         if (useLock->getParentOfType<CoreOp>() ||
             useLock->getParentOfType<func::FuncOp>())
           return checkCoreIntrinsics(useLock);
@@ -470,13 +598,9 @@ struct AIEUseLockToStdLowering : OpConversionPattern<UseLockOp> {
       }
 
       // Generate the intrinsic name
-      std::string funcName;
+      std::string funcName = getIntrinsicPrefix(targetModel.getTargetArch());
       if (targetModel.getTargetArch() == AIEArch::AIE1)
-        funcName = "llvm.aie.lock.";
-      else if (targetModel.getTargetArch() == AIEArch::AIE2)
-        funcName = "llvm.aie2.";
-      else
-        funcName = "llvm.aie2p.";
+        funcName += "lock.";
       if (useLock.acquire() || useLock.acquireGE())
         funcName += "acquire";
       else if (useLock.release())
@@ -494,8 +618,8 @@ struct AIEUseLockToStdLowering : OpConversionPattern<UseLockOp> {
                                                 i32Ty, useLock.getLock()));
 
       Value value = adaptor.getValue();
-      // AIE2 acquire-greater-equal is encoded as a negative value, so negate
-      // it at runtime.
+      // AIE2 and AIE4 acquire-greater-equal is encoded as a negative value, so
+      // negate it at runtime.
       if (useLock.acquireGE()) {
         Value zero = arith::ConstantOp::create(
             rewriter, useLock.getLoc(), i32Ty, rewriter.getI32IntegerAttr(0));
@@ -635,9 +759,8 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
     };
     coreFunc.walk(scan);
     auto device = op->getParentOfType<DeviceOp>();
-    // AIE2ps cannot set the modes anywhere, so the functions the core calls
-    // must be free of these ops too.
-    if (device && isa<AIE2PSTargetModel>(device.getTargetModel())) {
+    // The ops may sit in a func the core calls.
+    if (device) {
       SmallVector<func::FuncOp> worklist;
       DenseSet<Operation *> visited;
       auto addCallees = [&](Operation *root) {
@@ -657,10 +780,11 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
     }
     if (hasSRS || hasBF16Matmul) {
       if (device) {
-        if (isa<AIE2PSTargetModel>(device.getTargetModel()))
+        if (!canSetCoreEntryModes(device.getTargetModel()))
           return op.emitOpError("needs the rounding and saturation modes set "
                                 "for aievec.srs or bf16 matmul, which has no "
-                                "lowering for AIE2ps");
+                                "lowering for ")
+                 << stringifyAIEArch(device.getTargetModel().getTargetArch());
         AIEArch arch = device.getTargetModel().getTargetArch();
         if (arch == AIEArch::AIE2 || arch == AIEArch::AIE2p) {
           std::string ctrlRegFuncName = (arch == AIEArch::AIE2p)
@@ -740,24 +864,22 @@ struct AIEEventOpToStdLowering : OpConversionPattern<EventOp> {
     auto device = op->getParentOfType<DeviceOp>();
     std::string funcName;
     SmallVector<Value, 1> args;
-    switch (device.getTargetModel().getTargetArch()) {
+    AIEArch arch = device.getTargetModel().getTargetArch();
+    switch (arch) {
     case AIEArch::AIE1:
       funcName = "llvm.aie.event" + std::to_string(op.getVal());
       break;
     case AIEArch::AIE2:
-      funcName = "llvm.aie2.event";
-      args.push_back(arith::ConstantOp::create(
-          rewriter, op.getLoc(), rewriter.getI32Type(),
-          rewriter.getI32IntegerAttr(op.getVal())));
-      break;
     case AIEArch::AIE2p:
-      funcName = "llvm.aie2p.event";
+    case AIEArch::AIE4:
+      funcName = getIntrinsicPrefix(arch) + "event";
       args.push_back(arith::ConstantOp::create(
           rewriter, op.getLoc(), rewriter.getI32Type(),
           rewriter.getI32IntegerAttr(op.getVal())));
       break;
     case AIEArch::AIE2ps:
-      return op.emitOpError("has no core lowering for AIE2ps");
+      return op.emitOpError("has no core lowering for ")
+             << stringifyAIEArch(arch);
     }
     auto eventFunc = module.lookupSymbol<func::FuncOp>(funcName);
     if (!eventFunc)
@@ -847,6 +969,17 @@ struct AIECoreToStandardPass
     patterns.add<AIEBufferToStandard>(m.getContext(), m, /*benefit*/ 1);
     if (failed(applyPartialConversion(deviceOp, target, std::move(patterns))))
       return signalPassFailure();
+
+    // Unselected cores are erased, not outlined.
+    int col = static_cast<int>(tileCol);
+    int row = static_cast<int>(tileRow);
+    for (CoreOp core : deviceOp.getOps<CoreOp>()) {
+      if ((row != core.rowIndex() && row != -1) ||
+          (col != core.colIndex() && col != -1))
+        continue;
+      if (failed(sinkOutsideValuesIntoCore(core)))
+        return signalPassFailure();
+    }
 
     RewritePatternSet outlinePatterns(&getContext());
     outlinePatterns.add<AIECoreToStandardFunc>(m.getContext(), m, mapper,

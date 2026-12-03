@@ -37,6 +37,19 @@ using namespace xilinx::AIE;
 
 namespace {
 
+// The DMA channel sending (or, if not `sending`, receiving) at a tile port;
+// data, control and trace DMAs use distinct bundles (getDMAChannelBundle).
+std::optional<TileDMAChannel> dmaChannelAt(const StreamEndpoint &endpoint,
+                                           bool sending) {
+  for (DMAChannelDir dir :
+       {DMAChannelDir::MM2S, DMAChannelDir::S2MM, DMAChannelDir::ControlMM2S,
+        DMAChannelDir::TraceS2MM})
+    if (isMM2S(dir) == sending &&
+        getDMAChannelBundle(dir) == endpoint.port.bundle)
+      return TileDMAChannel{endpoint.tile, dir, endpoint.port.channel};
+  return std::nullopt;
+}
+
 std::optional<TileID> tileOf(Value tile) {
   if (auto tileOp = dyn_cast_or_null<TileOp>(tile.getDefiningOp()))
     return tileOp.getTileID();
@@ -107,19 +120,6 @@ std::optional<DmaChannelProgram> makeProgram(Operation *op, DeviceOp device) {
     return p;
   }
   return std::nullopt;
-}
-
-// Every DMA channel program: aie.dma_start and aie.dma inside the tile DMA
-// ops, and runtime-configured tasks.
-SmallVector<DmaChannelProgram> collectDmaPrograms(DeviceOp device) {
-  SmallVector<DmaChannelProgram> programs;
-  device.walk([&](Operation *op) {
-    if (isa<DMAStartOp, DMAOp, AIEX::DMAConfigureTaskOp,
-            AIEX::DMAConfigureTaskForOp>(op))
-      if (std::optional<DmaChannelProgram> p = makeProgram(op, device))
-        programs.push_back(std::move(*p));
-  });
-  return programs;
 }
 
 template <typename OpT>
@@ -222,7 +222,7 @@ void walkLoopsTwice(Region &region, function_ref<void(Operation *)> fn) {
 std::map<TileDMAChannel, std::set<int>> collectSentPacketIDs(DeviceOp device) {
   std::map<TileDMAChannel, std::set<int>> ids;
   for (const DmaChannelProgram &p : collectDmaPrograms(device)) {
-    if (p.dma.dir != DMAChannelDir::MM2S)
+    if (!isMM2S(p.dma.dir))
       continue;
     forEachInProgram<DMABDOp>(p, [&](DMABDOp bd) {
       if (std::optional<PacketInfoAttr> packet = bd.getPacket())
@@ -266,7 +266,10 @@ public:
           traceFrom({tile, p}, mux, p);
     for (auto &[tile, sb] : switchboxes)
       for (Port p : inputPorts(sb.getConnections()))
-        if (!isDirectional(p.bundle))
+        // A bundle with a wire to another switchbox carries streams both ways,
+        // so its inputs are not where streams enter the fabric; nor are those
+        // of SouthControl, the input end of the northbound control wires.
+        if (p.bundle != WireBundle::SouthControl && !getLinkedInput(tile, p))
           traceFrom({tile, p}, sb, p);
     return std::move(streams);
   }
@@ -293,9 +296,8 @@ private:
 
   void traceFrom(StreamEndpoint src, Interconnect interconnect, Port input) {
     std::optional<std::set<int>> ids;
-    // A tile sends from its MM2S channel on the port of the same number.
-    if (src.port.bundle == WireBundle::DMA) {
-      auto it = sentIDs.find({src.tile, DMAChannelDir::MM2S, src.port.channel});
+    if (auto dma = dmaChannelAt(src, /*sending=*/true)) {
+      auto it = sentIDs.find(*dma);
       if (it != sentIDs.end())
         ids = it->second;
     }
@@ -317,33 +319,12 @@ private:
           return Hop{sb->second, {WireBundle::South, out.channel}};
       return StreamEndpoint{here, out};
     }
-    if (!isDirectional(out.bundle))
-      return StreamEndpoint{here, out};
     if (out.bundle == WireBundle::South)
       if (auto mux = shimMuxes.find(here); mux != shimMuxes.end())
         return Hop{mux->second, {WireBundle::North, out.channel}};
-    TileID next = here;
-    WireBundle in = WireBundle::South;
-    switch (out.bundle) {
-    case WireBundle::North:
-      next.row++;
-      in = WireBundle::South;
-      break;
-    case WireBundle::South:
-      next.row--;
-      in = WireBundle::North;
-      break;
-    case WireBundle::East:
-      next.col++;
-      in = WireBundle::West;
-      break;
-    default:
-      next.col--;
-      in = WireBundle::East;
-      break;
-    }
-    if (auto sb = switchboxes.find(next); sb != switchboxes.end())
-      return Hop{sb->second, {in, out.channel}};
+    if (auto next = getLinkedInput(here, out))
+      if (auto sb = switchboxes.find(next->first); sb != switchboxes.end())
+        return Hop{sb->second, next->second};
     return StreamEndpoint{here, out};
   }
 
@@ -411,6 +392,17 @@ private:
 };
 
 } // namespace
+
+SmallVector<DmaChannelProgram> AIE::collectDmaPrograms(DeviceOp device) {
+  SmallVector<DmaChannelProgram> programs;
+  device.walk([&](Operation *op) {
+    if (isa<DMAStartOp, DMAOp, AIEX::DMAConfigureTaskOp,
+            AIEX::DMAConfigureTaskForOp>(op))
+      if (std::optional<DmaChannelProgram> p = makeProgram(op, device))
+        programs.push_back(std::move(*p));
+  });
+  return programs;
+}
 
 std::vector<RoutedStream> AIE::traceRoutedStreams(DeviceOp device) {
   return StreamTracer(device).trace();
@@ -510,10 +502,11 @@ constexpr int maxBDSteps = 1024;
 
 std::optional<uint64_t>
 StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
-  if (stream.src.port.bundle != WireBundle::DMA)
+  std::optional<TileDMAChannel> sender =
+      dmaChannelAt(stream.src, /*sending=*/true);
+  if (!sender)
     return std::nullopt;
-  TileDMAChannel dma{stream.src.tile, DMAChannelDir::MM2S,
-                     stream.src.port.channel};
+  TileDMAChannel dma = *sender;
   constexpr uint64_t pktHeaderBytes = 4;
   auto headerBytes = [&](std::optional<PacketInfoAttr> packet) -> uint64_t {
     return packet && stream.keepsPktHeader ? pktHeaderBytes : 0;
@@ -614,8 +607,8 @@ std::optional<uint64_t> StreamVolumeAnalysis::loopedVolume(
 
 bool StreamVolumeAnalysis::walkLoop(const DmaChannelProgram &p,
                                     function_ref<void(DMABDOp)> visit) const {
-  // AIE1 locks hold a state rather than count tokens.
-  if (getTargetModel(device).getTargetArch() == AIEArch::AIE1 ||
+  // Binary locks hold a state rather than count tokens.
+  if (!getTargetModel(device).hasProperty(AIETargetModel::UsesSemaphoreLocks) ||
       !visiting.insert(&p).second)
     return false;
   llvm::scope_exit done([&] { visiting.erase(&p); });
@@ -705,10 +698,11 @@ StreamVolumeAnalysis::maySendAfter(const RoutedStream &first,
       ((*first.packetID ^ *then.packetID) & first.packetMask &
        then.packetMask) == 0)
     return true;
-  if (first.src.port.bundle != WireBundle::DMA)
+  std::optional<TileDMAChannel> sender =
+      dmaChannelAt(first.src, /*sending=*/true);
+  if (!sender)
     return std::nullopt;
-  TileDMAChannel dma{first.src.tile, DMAChannelDir::MM2S,
-                     first.src.port.channel};
+  TileDMAChannel dma = *sender;
   auto it = programs.find(dma);
   if (it == programs.end() || it->second.size() != 1 ||
       !isa<DMAStartOp, DMAOp>(it->second.front().op) || memcpys.count(dma))
@@ -751,9 +745,10 @@ StreamVolumeAnalysis::releasesOver(const DmaChannelProgram &p,
     return perPass * p.passes;
   }
   // A looping receiver finishes only the BDs what it is sent fills.
-  if (p.dma.dir != DMAChannelDir::S2MM || sequence.empty())
+  if (!isS2MM(p.dma.dir) || sequence.empty())
     return std::nullopt;
-  StreamEndpoint endpoint{p.dma.tile, {WireBundle::DMA, p.dma.channel}};
+  StreamEndpoint endpoint{p.dma.tile,
+                          {getDMAChannelBundle(p.dma.dir), p.dma.channel}};
   uint64_t received = 0;
   for (const RoutedStream &s : streams) {
     if (s.dst != endpoint)
@@ -792,9 +787,11 @@ static std::optional<uint64_t> programCapacity(const DmaChannelProgram &p,
   SmallVector<Block *> sequence = chainBlocks(p);
   if (sequence.empty())
     return 0;
-  // AIE1 locks hold a state an acquire waits to equal and a release sets; later
-  // locks count, and an acquire waiting for an exact count is taken to block.
-  bool stateLocks = getTargetModel(device).getTargetArch() == AIEArch::AIE1;
+  // Binary locks hold a state an acquire waits to equal and a release sets;
+  // semaphore locks count, and an acquire waiting for an exact count is taken
+  // to block.
+  bool stateLocks =
+      !getTargetModel(device).hasProperty(AIETargetModel::UsesSemaphoreLocks);
   DenseMap<Operation *, int64_t> lockValues;
   uint64_t bytes = 0;
   // Lock values and bytes when the cycle last began. A cycle that leaves every
@@ -853,10 +850,11 @@ static std::optional<uint64_t> programCapacity(const DmaChannelProgram &p,
 
 std::optional<uint64_t>
 StreamVolumeAnalysis::receiveCapacity(const StreamEndpoint &endpoint) const {
-  if (endpoint.port.bundle != WireBundle::DMA)
+  std::optional<TileDMAChannel> receiver =
+      dmaChannelAt(endpoint, /*sending=*/false);
+  if (!receiver)
     return 0;
-  auto it = programs.find(
-      {endpoint.tile, DMAChannelDir::S2MM, endpoint.port.channel});
+  auto it = programs.find(*receiver);
   if (it == programs.end())
     return 0;
   std::optional<uint64_t> capacity;
@@ -888,9 +886,9 @@ StreamWaitGraph::StreamWaitGraph(DeviceOp device,
                                  const StreamVolumeAnalysis &volumes) {
   std::set<TileDMAChannel> neverFull;
   for (const RoutedStream &s : streams)
-    if (s.dst.port.bundle == WireBundle::DMA &&
-        !volumes.canFill(s.dst, streams))
-      neverFull.insert({s.dst.tile, DMAChannelDir::S2MM, s.dst.port.channel});
+    if (auto receiver = dmaChannelAt(s.dst, /*sending=*/false))
+      if (!volumes.canFill(s.dst, streams))
+        neverFull.insert(*receiver);
   auto waitsOnLocks = [&](unsigned agent) {
     const Agent &a = agents[agent];
     return a.kind == Agent::Kind::Core || !neverFull.count(a.dma);
@@ -973,7 +971,8 @@ StreamWaitGraph::StreamWaitGraph(DeviceOp device,
              push.getDirection(),
              static_cast<int>(push.getChannel())}};
       if (isa<AIEX::NpuWrite32Op, AIEX::NpuMaskWrite32Op, AIEX::NpuBlockWriteOp,
-              AIEX::NpuWriteConfigOp, AIEX::NpuWriteTeardownOp>(op))
+              AIEX::NpuWriteConfigOp, AIEX::NpuWriteTeardownOp,
+              AIEX::NpuWriteResetOp>(op))
         return SmallVector<TileDMAChannel>{};
       return std::nullopt;
     };
@@ -992,11 +991,16 @@ StreamWaitGraph::StreamWaitGraph(DeviceOp device,
                                rows = getConstantIntValue(sync.getRowNum());
         if (!col || !row || !dir || !channel || !cols || !rows)
           return SmallVector<TileDMAChannel>{};
+        std::optional<DMAChannelDir> direction =
+            *dir < 0 ? std::nullopt
+                     : symbolizeDMAChannelDir(static_cast<uint32_t>(*dir));
+        if (!direction)
+          return SmallVector<TileDMAChannel>{};
         SmallVector<TileDMAChannel> keys;
         for (int64_t c = *col; c < *col + *cols; c++)
           for (int64_t r = *row; r < *row + *rows; r++)
             keys.push_back({{static_cast<int>(c), static_cast<int>(r)},
-                            *dir ? DMAChannelDir::MM2S : DMAChannelDir::S2MM,
+                            *direction,
                             static_cast<int>(*channel)});
         return keys;
       }
@@ -1078,14 +1082,13 @@ std::optional<StreamWaitGraph::Agent>
 StreamWaitGraph::Agent::at(const StreamEndpoint &endpoint, bool sending) {
   if (endpoint.port.bundle == WireBundle::Core)
     return core(endpoint.tile);
-  if (endpoint.port.bundle == WireBundle::TileControl && sending)
+  if (sending && (endpoint.port.bundle == WireBundle::TileControl ||
+                  endpoint.port.bundle == WireBundle::Control32))
     return controller(endpoint.tile);
-  if (endpoint.port.bundle == WireBundle::DMA)
-    return channel({endpoint.tile,
-                    sending ? DMAChannelDir::MM2S : DMAChannelDir::S2MM,
-                    endpoint.port.channel});
-  // Other ports (PLIO, NOC, a receiving TileControl) are taken to always
-  // drain, so the streams into them never block.
+  if (std::optional<TileDMAChannel> dma = dmaChannelAt(endpoint, sending))
+    return channel(*dma);
+  // Other ports (PLIO, NOC, a receiving TileControl or Controller32) are taken
+  // to always drain, so the streams into them never block.
   return std::nullopt;
 }
 
@@ -1463,9 +1466,9 @@ namespace {
 struct WaitEdge {
   size_t to;
   std::optional<HoldCycle::Step> step;
-  // Where the trees a link wait is between merged above the link: the
-  // switchbox and the arbiter that granted them the link in turn.
-  std::optional<std::pair<TileID, int>> merged = std::nullopt;
+  // For a link wait, each switchbox and arbiter above the link that granted
+  // both trees it in turn.
+  SmallVector<std::pair<TileID, int>, 4> orders = {};
 };
 // The graph holdCycle searches, built as it is walked. Node `entry` leads to
 // every root.
@@ -1600,22 +1603,36 @@ StreamConflicts::holdCycle(ArrayRef<SmallVector<StreamHop, 8>> routes,
       passing[trees[t].hops[h].first].push_back({t, h});
     }
 
-  // The arbiter both trees took to leave the switchbox above a hop they share
-  // where they came into it apart.
+  // The arbiters that granted two trees a hop they share in one order: the
+  // one both took to leave the switchbox above it where they came into it
+  // apart. Also each arbiter on their shared path below it, provided each
+  // tree passes it only once.
   using Grant = std::pair<TileID, int>;
-  auto mergedAt = [&](size_t a, int ha, size_t b,
-                      int hb) -> std::optional<Grant> {
+  auto orderedBy = [&](size_t a, int ha, size_t b, int hb) {
+    SmallVector<Grant, 4> grants;
+    auto once = [&](size_t t, const Grant &g) {
+      return llvm::count_if(llvm::seq<size_t>(0, trees[t].hops.size()),
+                            [&](size_t h) {
+                              return trees[t].hops[h].first == g.first &&
+                                     trees[t].arbiter[h] == g.second;
+                            }) == 1;
+    };
     for (;;) {
       int pa = trees[a].parent[ha], pb = trees[b].parent[hb];
       if (pa < 0 || pb < 0)
-        return std::nullopt;
-      if (trees[a].hops[pa] != trees[b].hops[pb]) {
-        std::optional<int> arbiter = trees[a].arbiter[pa];
-        if (trees[a].hops[pa].first != trees[b].hops[pb].first || !arbiter ||
-            arbiter != trees[b].arbiter[pb])
-          return std::nullopt;
-        return Grant{trees[a].hops[pa].first, *arbiter};
+        return grants;
+      std::optional<int> arbiter = trees[a].arbiter[pa];
+      bool shared = trees[a].hops[pa] == trees[b].hops[pb];
+      if (trees[a].hops[pa].first == trees[b].hops[pb].first && arbiter &&
+          arbiter == trees[b].arbiter[pb]) {
+        Grant g{trees[a].hops[pa].first, *arbiter};
+        if (!shared)
+          grants.insert(grants.begin(), g);
+        else if (once(a, g) && once(b, g))
+          grants.push_back(g);
       }
+      if (!shared)
+        return grants;
       ha = pa;
       hb = pb;
     }
@@ -1649,7 +1666,7 @@ StreamConflicts::holdCycle(ArrayRef<SmallVector<StreamHop, 8>> routes,
               {pastNode(t, ht),
                HoldCycle::Step{HoldCycle::Wait::Link, waiting, sharer, sharer,
                                tile, input, input, -1, sameId},
-               mergedAt(node.tree, node.index, t, ht)});
+               orderedBy(node.tree, node.index, t, ht)});
         std::optional<int> arbiter = trees[t].arbiter[ht];
         if (!arbiter)
           continue;
@@ -1730,9 +1747,9 @@ StreamConflicts::holdCycle(ArrayRef<SmallVector<StreamHop, 8>> routes,
 
   // A counted wait within one component lies on a closed walk. No state has two
   // trees holding one arbiter (see HoldCycle), so a walk that needs that is no
-  // deadlock. Nor is one where each packet is behind the next on links below
-  // one arbiter they merged at, which granted them those links in one order, so
-  // a walk from a link wait below one must also wait otherwise. The search
+  // deadlock. Nor is one where each packet is behind the next on links one
+  // arbiter granted them all in one order, so a walk from a link wait must,
+  // for each arbiter that ordered that link, also wait otherwise. The search
   // fixes or rules out a holder per arbiter until the shortest walk left
   // agrees. Each clash splits it in two, so past maxWalkSearches it keeps the
   // first walk, which at worst steers the router off a routing that cannot
@@ -1752,18 +1769,27 @@ StreamConflicts::holdCycle(ArrayRef<SmallVector<StreamHop, 8>> routes,
     return it->second.fixed ? *it->second.fixed == holder
                             : !llvm::is_contained(it->second.excluded, holder);
   };
+  // Arbiters past these that ordered a link go untracked, which at worst steers
+  // the router off a routing that cannot deadlock.
+  constexpr size_t maxOrders = 8;
   auto closeWalk =
       [&](size_t x, const Edge &e,
           const Constraints &c) -> std::optional<SmallVector<const Edge *>> {
     if (!allowed(e, c))
       return std::nullopt;
-    // A state is a node and whether the walk there has waited other than on
-    // a link below e's merge.
-    auto ordered = [&](const Edge &edge) {
-      return !edge.step || edge.merged == e.merged;
+    // A state is a node and, per arbiter that ordered e's link, whether the
+    // walk there has waited other than on a link it ordered too.
+    size_t k = std::min<size_t>(e.orders.size(), maxOrders);
+    auto unordered = [&](const Edge &edge) {
+      size_t mask = 0;
+      for (size_t i = 0; i < k; i++)
+        if (edge.step && !llvm::is_contained(edge.orders, e.orders[i]))
+          mask |= size_t(1) << i;
+      return mask;
     };
-    auto state = [](size_t node, bool waited) { return 2 * node + waited; };
-    size_t start = state(e.to, !e.merged), end = state(x, true);
+    size_t all = (size_t(1) << k) - 1;
+    auto state = [&](size_t node, size_t mask) { return (node << k) | mask; };
+    size_t start = state(e.to, 0), end = state(x, all);
     DenseMap<size_t, std::pair<size_t, const Edge *>> via;
     via[start] = {start, nullptr};
     std::deque<size_t> worklist{start};
@@ -1772,8 +1798,8 @@ StreamConflicts::holdCycle(ArrayRef<SmallVector<StreamHop, 8>> routes,
         return std::nullopt;
       size_t n = worklist.front();
       worklist.pop_front();
-      for (const Edge &next : successors(n / 2)) {
-        size_t to = state(next.to, n % 2 || !ordered(next));
+      for (const Edge &next : successors(n >> k)) {
+        size_t to = state(next.to, (n & all) | unordered(next));
         if (component[next.to] == component[x] && allowed(next, c) &&
             via.try_emplace(to, n, &next).second)
           worklist.push_back(to);

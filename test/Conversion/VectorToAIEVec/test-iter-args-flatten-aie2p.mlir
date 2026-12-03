@@ -15,10 +15,9 @@
 // CHECK: %[[FLAT:.*]] = vector.shape_cast %[[INIT]] : vector<2x16xbf16> to vector<32xbf16>
 // CHECK: %[[R:.*]] = scf.for {{.*}} iter_args(%[[ACC:.*]] = %[[FLAT]]) -> (vector<32xbf16>) {
 // CHECK-NOT: vector.shape_cast
-// CHECK: aievec.ext %[[ACC]] {index = 0 : i8} : vector<32xbf16>, vector<16xbf16>
-// CHECK: aievec.ext %[[ACC]] {index = 1 : i8} : vector<32xbf16>, vector<16xbf16>
+// CHECK: %[[M:.*]] = aievec.mul_elem %[[ACC]], %{{.*}} : vector<32xbf16>, vector<32xbf16>, vector<32xf32>
 // CHECK-NOT: vector.shape_cast
-// CHECK: %[[PROD:.*]] = aievec.concat %{{.*}}, %{{.*}} : vector<16xbf16>, vector<32xbf16>
+// CHECK: %[[PROD:.*]] = aievec.srs %[[M]], %{{.*}} : vector<32xf32>, i32, vector<32xbf16>
 // CHECK-NEXT: scf.yield %[[PROD]] : vector<32xbf16>
 // CHECK: vector.shape_cast %[[R]] : vector<32xbf16> to vector<2x16xbf16>
 func.func @iter(%m: memref<4x2x16xbf16>, %init: vector<2x16xbf16>) -> vector<2x16xbf16> {

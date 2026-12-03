@@ -14,12 +14,15 @@ def AIEX_CertRegisterAttr
     : ConfinedAttr<I32Attr, [IntMinValue<0>, IntMaxValue<23>]>;
 
 def AIE_CertUcDmaChainOp
-    : AIEX_Op<"cert.uc_dma_chain", [AIESymbol, SingleBlockImplicitTerminator<
-                                                   "AIE::EndOp">]> {
+    : AIEX_Op<
+          "cert.uc_dma_chain", [HasParent<"AIE::DeviceOp">, AIESymbol,
+                                SingleBlockImplicitTerminator<"AIE::EndOp">]> {
   let summary = "uC DMA Chain operation";
   let description = [{
     This operation defines a chain of uC DMA buffer descriptors. It contains a
-    single region where the buffer descriptors can be specified.
+    single region where the buffer descriptors can be specified. A chain is
+    defined at device level; uC DMA operations in any controller group refer
+    to it by name.
 
     Example:
     ```
@@ -262,11 +265,17 @@ def AIE_CertApplyOffset57Op
   let summary = "Apply offset 57 operation";
   let description = [{
     This operation adds a 57-bit offset to Shim DMA BD base address fields.
-    The offset is loaded from the 32-bit registers arg[offset] and arg[offset+1]
-    from the current argument list.
-    'symbol' - A symbol pointing to the data to be patched
-    'num_entries' - the number of Shim DMA BD entries to patch
-    'offset' - index into the argument list to the start of offset data
+    The offset is the 64-bit argument at index `offset` in the current argument
+    list.
+
+    - `symbol`: a symbol pointing to the data to be patched.
+    - `num_entries`: the number of Shim DMA BD entries to patch, at least 1.
+      When there is more than one entry the sets of BDs must be contiguous.
+    - `offset`: index into the argument list of the offset. 65535 instead
+      patches relative to the base of the control code.
+
+    Both are unsigned 16-bit fields of the encoded instruction, so they print
+    as written (65535, not -1) and negative spellings are rejected.
 
     Example:
     ```
@@ -275,11 +284,12 @@ def AIE_CertApplyOffset57Op
       cert.apply_offset_57(@bd_table, 1, 2)
     ```
   }];
-  let arguments = (ins FlatSymbolRefAttr:$symbol, I16Attr:$num_entries,
-      I16Attr:$offset);
+  let arguments = (ins FlatSymbolRefAttr:$symbol, UI16Attr:$num_entries,
+      UI16Attr:$offset);
   let assemblyFormat = [{
     `(` $symbol `,` $num_entries `,` $offset `)` attr-dict
   }];
+  let hasVerifier = 1;
 }
 
 def AIE_CertWaitTCTSOp : AIEX_Op<"cert.wait_tcts", [HasParent<"CertJobOp">]> {
@@ -540,10 +550,15 @@ def AIE_CertLoadPdiOp : AIEX_Op<"cert.load_pdi", [HasParent<"CertJobOp">]> {
   let summary = "Load PDI (Platform Device Image)";
   let description = [{
     This operation loads a PDI (Platform Device Image), which is a piece of control code.
-    It can be loaded by other control code at any time. The `pdi_id` is an ELF-wide unique
-    identifier that specifies a unique PDI. Consecutive loading of the same PDI results in
-    subsequent loads being skipped by the microcontroller. The `symbol` operand refers to
+    It can be loaded by other control code at any time. The `symbol` operand refers to
     a cert.section containing the PDI jobs.
+
+    The microcontroller skips a load whose `pdi_id` equals that of the PDI it
+    loaded last, across every ELF on a hardware context, so equal ids must mean
+    the same PDI across compilations. `aie-npu-to-cert` assigns provisional ids;
+    `aie-cert-assign-pdi-ids` replaces them with content-derived ones. Ids 0 and
+    0xFFFFFFFF are reserved: a uC can hold them as its last id after a reset or
+    a restored preemption.
 
     This opcode should take one whole job which in turn should take one whole page.
 

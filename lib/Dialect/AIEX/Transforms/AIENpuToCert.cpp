@@ -7,6 +7,7 @@
 
 #include "aie/Conversion/AIEToConfiguration/AIEToConfiguration.h"
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIEX/AIEUtils.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 #include "aie/Dialect/AIEX/Transforms/AIEXPasses.h"
 
@@ -85,10 +86,30 @@ static AIE::RuntimeSequenceOp findGeneratedConfigure(AIE::DeviceOp device) {
   return nullptr;
 }
 
+// On AIE4 loading a PDI does not reset the array, so generated configuration
+// (even an empty one) starts with a partition reset; hand-written code and pure
+// dispatchers are left alone.
+static LogicalResult prependPartitionReset(AIE::DeviceOp device) {
+  if (!isa<AIE::AIE4TargetModel>(device.getTargetModel()) ||
+      AIE::isPureDispatcher(device))
+    return success();
+  AIE::RuntimeSequenceOp seq = findGeneratedConfigure(device);
+  if (!seq)
+    return success();
+  if (seq.getBody().empty())
+    seq.getBody().emplaceBlock();
+  OpBuilder builder = OpBuilder::atBlockBegin(&seq.getBody().front());
+  AIEX::BlockwriteData payloads(device, "reset_");
+  return AIE::generateAndInsertPartitionResetOps(
+      builder, device, payloads, AIE::AIEToConfigurationOutputType::Transaction,
+      /*incoming=*/device);
+}
+
 // Returns the PDI id to use for a cert.load_pdi that references `deviceSymName`
 // within `parentDevice`. If a load_pdi for that symbol already exists, its id
 // is reused so repeated loads of the same PDI share an id; otherwise a fresh id
 // (1-based, one past the current maximum) is assigned.
+// These ids are provisional; aie-cert-assign-pdi-ids replaces them.
 static uint32_t getOrAssignPdiId(AIE::DeviceOp parentDevice,
                                  StringRef deviceSymName) {
   uint32_t pdiId = 1;
@@ -149,6 +170,20 @@ struct RuntimeSequenceToCertJob : OpConversionPattern<AIE::RuntimeSequenceOp> {
   }
 };
 
+// Tile coordinates replace the upper bits of a tile-relative address. Warn
+// when the given address has upper bits of its own that disagree.
+static void warnOnMismatchedTileBits(Operation *op, uint32_t address,
+                                     uint32_t col, uint32_t row) {
+  const auto &tm = AIE::getTargetModel(op);
+  uint32_t expectedUpperBits = tm.getTileAddress(col, row);
+  uint32_t upperBits = address & ~0xfffff;
+  if (upperBits != 0 && upperBits != expectedUpperBits)
+    op->emitWarning() << "address upper bits (0x" << llvm::utohexstr(upperBits)
+                      << ") don't match row=" << row << " col=" << col
+                      << " computed bits (0x"
+                      << llvm::utohexstr(expectedUpperBits) << ")";
+}
+
 struct NpuWrite32ToCertWrite32 : OpConversionPattern<AIEX::NpuWrite32Op> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -170,25 +205,12 @@ struct NpuWrite32ToCertWrite32 : OpConversionPattern<AIEX::NpuWrite32Op> {
 
     uint32_t absoluteAddr = *absAddress;
 
-    // If row and col are specified, validate that the address upper bits match
+    // An address that became constant only after resolveRelativeAddresses,
+    // by folding or run inlining, still carries its tile coordinates.
     std::optional<uint32_t> col = op.getColumn();
     std::optional<uint32_t> row = op.getRow();
-    if (col && row) {
-      const auto &tm = AIE::getTargetModel(op);
-      uint32_t expectedUpperBits = ((*col & 0xff) << tm.getColumnShift()) |
-                                   ((*row & 0xff) << tm.getRowShift());
-
-      // Warn if the original address had non-zero upper bits that don't match
-      uint32_t origAddress = *address;
-      uint32_t origUpperBits = origAddress & ~0xfffff;
-      if (origUpperBits != 0 && origUpperBits != expectedUpperBits) {
-        op.emitWarning() << "address upper bits (0x"
-                         << llvm::utohexstr(origUpperBits)
-                         << ") don't match row=" << *row << " col=" << *col
-                         << " computed bits (0x"
-                         << llvm::utohexstr(expectedUpperBits) << ")";
-      }
-    }
+    if (col && row)
+      warnOnMismatchedTileBits(op, *address, *col, *row);
 
     rewriter.replaceOpWithNewOp<AIEX::CertWrite32Op>(op, absoluteAddr, *value);
     return success();
@@ -219,25 +241,10 @@ struct NpuMaskWrite32ToCertMaskWrite32
 
     uint32_t absoluteAddr = *absAddress;
 
-    // If row and col are specified, validate that the address upper bits match
     std::optional<uint32_t> col = op.getColumn();
     std::optional<uint32_t> row = op.getRow();
-    if (col && row) {
-      const auto &tm = AIE::getTargetModel(op);
-      uint32_t expectedUpperBits = ((*col & 0xff) << tm.getColumnShift()) |
-                                   ((*row & 0xff) << tm.getRowShift());
-
-      // Warn if the original address had non-zero upper bits that don't match
-      uint32_t origAddress = *address;
-      uint32_t origUpperBits = origAddress & ~0xfffff;
-      if (origUpperBits != 0 && origUpperBits != expectedUpperBits) {
-        op.emitWarning() << "address upper bits (0x"
-                         << llvm::utohexstr(origUpperBits)
-                         << ") don't match row=" << *row << " col=" << *col
-                         << " computed bits (0x"
-                         << llvm::utohexstr(expectedUpperBits) << ")";
-      }
-    }
+    if (col && row)
+      warnOnMismatchedTileBits(op, *address, *col, *row);
 
     rewriter.replaceOpWithNewOp<AIEX::CertMaskWrite32Op>(op, absoluteAddr,
                                                          *mask, *value);
@@ -272,8 +279,11 @@ struct NpuMaskPollToCertMaskPoll32 : OpConversionPattern<AIEX::NpuMaskPollOp> {
 struct NpuBlockWriteToCertUcDma : OpConversionPattern<AIEX::NpuBlockWriteOp> {
   // nextChainId is owned by the caller and shared by every rewrite in one
   // conversion, so each name search resumes after the last name allocated.
-  NpuBlockWriteToCertUcDma(MLIRContext *ctx, unsigned &nextChainId)
-      : OpConversionPattern(ctx), nextChainId(nextChainId) {}
+  // symbolTable is the device's; each new chain is added to it.
+  NpuBlockWriteToCertUcDma(MLIRContext *ctx, unsigned &nextChainId,
+                           SymbolTable &symbolTable)
+      : OpConversionPattern(ctx), nextChainId(nextChainId),
+        symbolTable(symbolTable) {}
 
   LogicalResult
   matchAndRewrite(AIEX::NpuBlockWriteOp op, OpAdaptor adaptor,
@@ -293,7 +303,7 @@ struct NpuBlockWriteToCertUcDma : OpConversionPattern<AIEX::NpuBlockWriteOp> {
     }
 
     std::string symbolName = "chain_" + std::to_string(nextChainId++);
-    while (op->getParentOfType<AIE::DeviceOp>().lookupSymbol(symbolName))
+    while (symbolTable.lookup(symbolName))
       symbolName = "chain_" + std::to_string(nextChainId++);
 
     // Create a new uc_dma_write_des_sync operation
@@ -309,15 +319,19 @@ struct NpuBlockWriteToCertUcDma : OpConversionPattern<AIEX::NpuBlockWriteOp> {
 
     // Insert after the last existing uc_dma_chain (before any pages/jobs),
     // preserving the order of blockwrite ops. Globals are allowed to precede
-    // the chains, so skip over them too.
+    // the chains, so skip over them too. The previous chain ends that leading
+    // run, so resume the scan there instead of at the start of the body.
     Block *deviceBody = parentDevice.getBody();
     Operation *insertAfter = nullptr;
-    for (Operation &bodyOp : *deviceBody) {
-      if (isa<AIEX::CertUcDmaChainOp>(bodyOp) || isa<memref::GlobalOp>(bodyOp))
-        insertAfter = &bodyOp;
-      else
-        break;
+    Block::iterator it = deviceBody->begin();
+    if (lastChain && lastChain->getBlock() == deviceBody) {
+      insertAfter = lastChain;
+      it = std::next(Block::iterator(lastChain));
     }
+    for (; it != deviceBody->end() &&
+           isa<AIEX::CertUcDmaChainOp, memref::GlobalOp>(*it);
+         ++it)
+      insertAfter = &*it;
     if (insertAfter)
       rewriter.setInsertionPointAfter(insertAfter);
     else
@@ -326,6 +340,8 @@ struct NpuBlockWriteToCertUcDma : OpConversionPattern<AIEX::NpuBlockWriteOp> {
     auto symbolAttr = rewriter.getStringAttr(symbolName);
     auto chainOp =
         AIEX::CertUcDmaChainOp::create(rewriter, op.getLoc(), symbolAttr);
+    symbolTable.insert(chainOp);
+    lastChain = chainOp;
 
     Block *bb = new Block();
     chainOp.getRegion().push_back(bb);
@@ -339,6 +355,8 @@ struct NpuBlockWriteToCertUcDma : OpConversionPattern<AIEX::NpuBlockWriteOp> {
   }
 
   unsigned &nextChainId;
+  SymbolTable &symbolTable;
+  mutable Operation *lastChain = nullptr;
 };
 
 struct NpuSyncToCertWaitTCTS : OpConversionPattern<AIEX::NpuSyncOp> {
@@ -369,36 +387,21 @@ struct NpuSyncToCertWaitTCTS : OpConversionPattern<AIEX::NpuSyncOp> {
     uint32_t channel = *channelOpt;
     uint32_t direction = *directionOpt;
 
-    const std::vector<int> chan2actor_shim_s2mm = {0, 2, 3, 4};
-    const std::vector<int> chan2actor_shim_mm2s = {6, 7, 8, 9, 10, 11, 12, 13};
-    const std::vector<int> chan2actor_mem_s2mm = {1, 2, 3, 4, 5, 6, 7};
-    const std::vector<int> chan2actor_mem_mm2s = {16, 17, 18, 19, 20,
-                                                  22, 23, 24, 25, 26};
-    const std::vector<int> chan2actor_tile_s2mm = {0, 1};
-    const std::vector<int> chan2actor_tile_mm2s = {6};
-
-    const auto &tm = AIE::getTargetModel(op);
-    const bool isS2MM =
-        direction == static_cast<std::underlying_type_t<AIE::DMAChannelDir>>(
-                         AIE::DMAChannelDir::S2MM);
-
-    const std::vector<int> *chan2actor = nullptr;
-    if (tm.isCoreTile(col, row))
-      chan2actor = isS2MM ? &chan2actor_tile_s2mm : &chan2actor_tile_mm2s;
-    else if (tm.isMemTile(col, row))
-      chan2actor = isS2MM ? &chan2actor_mem_s2mm : &chan2actor_mem_mm2s;
-    else
-      chan2actor = isS2MM ? &chan2actor_shim_s2mm : &chan2actor_shim_mm2s;
-
-    size_t chanIdx = static_cast<size_t>(channel);
-    if (chanIdx >= chan2actor->size()) {
+    std::optional<AIE::DMAChannelDir> dir =
+        AIE::symbolizeDMAChannelDir(direction);
+    if (!dir)
+      return op.emitOpError("invalid DMA channel direction ")
+             << direction << " in NpuSyncToCertWaitTCTS conversion";
+    std::optional<uint32_t> actor =
+        AIE::getTargetModel(op).getDmaTctActorId(col, row, *dir, channel);
+    if (!actor) {
       op.emitError("invalid DMA channel ")
-          << channel << " for " << (isS2MM ? "S2MM" : "MM2S")
+          << channel << " for " << AIE::stringifyDMAChannelDir(*dir)
           << " direction in NpuSyncToCertWaitTCTS conversion";
       return failure();
     }
 
-    uint8_t actor_id = static_cast<uint8_t>((*chan2actor)[chanIdx]);
+    uint8_t actor_id = static_cast<uint8_t>(*actor);
     uint8_t num_tcts = 1;
     rewriter.replaceOpWithNewOp<AIEX::CertWaitTCTSOp>(op, tile_id, actor_id,
                                                       num_tcts);
@@ -486,8 +489,27 @@ struct RunOpInlining : OpRewritePattern<AIEX::RunOp> {
 struct ConfigureOpToCertSection : OpRewritePattern<AIEX::ConfigureOp> {
   using OpRewritePattern::OpRewritePattern;
 
+  // Clone the configure body at the rewriter's insertion point. The body is
+  // an optional region, so `aiex.configure @device {}` has no block to clone.
+  static void cloneConfigureBody(AIEX::ConfigureOp op,
+                                 PatternRewriter &rewriter) {
+    if (op.getRegion().empty())
+      return;
+    IRMapping bodyMapper;
+    for (Operation &o : op.getRegion().front().getOperations()) {
+      if (isa<AIE::EndOp>(o))
+        continue;
+      rewriter.clone(o, bodyMapper);
+    }
+  }
+
   LogicalResult matchAndRewrite(AIEX::ConfigureOp op,
                                 PatternRewriter &rewriter) const override {
+    // A run resolves its callee through the enclosing configure, so the
+    // configure is lowered only once RunOpInlining has expanded its runs.
+    if (!op.getRegion().getOps<AIEX::RunOp>().empty())
+      return failure();
+
     // Get the referenced device
     AIE::DeviceOp referencedDevice = op.getReferencedDeviceOp();
     if (!referencedDevice)
@@ -515,12 +537,7 @@ struct ConfigureOpToCertSection : OpRewritePattern<AIEX::ConfigureOp> {
           FlatSymbolRefAttr::get(rewriter.getContext(), deviceSymName));
 
       // Clone configure body operations after the load_pdi
-      IRMapping bodyMapper;
-      for (Operation &o : op.getRegion().front().getOperations()) {
-        if (isa<AIE::EndOp>(o))
-          continue;
-        rewriter.clone(o, bodyMapper);
-      }
+      cloneConfigureBody(op, rewriter);
 
       rewriter.eraseOp(op);
       return success();
@@ -566,12 +583,15 @@ struct ConfigureOpToCertSection : OpRewritePattern<AIEX::ConfigureOp> {
         findGeneratedConfigure(referencedDevice);
 
     if (configureSeq) {
-      // Clone operations from the "configure" runtime_sequence
+      // Clone operations from the "configure" runtime_sequence. An empty
+      // sequence (`{}`) has no block, and leaves the section job empty.
       IRMapping mapper;
-      for (Operation &o : configureSeq.getRegion().front().getOperations()) {
-        if (isa<AIE::EndOp>(o))
-          continue;
-        rewriter.clone(o, mapper);
+      if (!configureSeq.getRegion().empty()) {
+        for (Operation &o : configureSeq.getRegion().front().getOperations()) {
+          if (isa<AIE::EndOp>(o))
+            continue;
+          rewriter.clone(o, mapper);
+        }
       }
     } else {
       // "configure" was already converted - find the first cert.page
@@ -618,12 +638,7 @@ struct ConfigureOpToCertSection : OpRewritePattern<AIEX::ConfigureOp> {
     // Clone configure body operations after the load_pdi
     // Operations that reference external values were not cloned into the
     // section, so we clone them here into the main control flow
-    IRMapping bodyMapper;
-    for (Operation &o : op.getRegion().front().getOperations()) {
-      if (isa<AIE::EndOp>(o))
-        continue;
-      rewriter.clone(o, bodyMapper);
-    }
+    cloneConfigureBody(op, rewriter);
 
     // Erase the original configure op
     rewriter.eraseOp(op);
@@ -637,8 +652,8 @@ static AIEX::NpuBlockWriteOp
 findPatchedBlockWrite(AIEX::NpuAddressPatchOp patch) {
   const auto &tm = AIE::getTargetModel(patch);
   uint32_t addr = patch.getAddr();
-  int col = (addr >> tm.getColumnShift()) & 0x1f;
-  int row = (addr >> tm.getRowShift()) & 0x1f;
+  int col = tm.getColumnFromAddress(addr);
+  int row = tm.getRowFromAddress(addr);
   if (!tm.isValidTile({col, row}))
     return {};
   for (Block::iterator it(patch); it != patch->getBlock()->begin();) {
@@ -651,6 +666,11 @@ findPatchedBlockWrite(AIEX::NpuAddressPatchOp patch) {
   }
   return {};
 }
+
+// apply_offset_57 names an argument by its first 32-bit register, 2 * arg_idx,
+// in a 16-bit field, and reserves the index 0xFFFF for the control code's own
+// address. So the largest usable arg_idx is the one whose double still fits.
+static constexpr uint32_t kMaxApplyOffsetArgIdx = 0x7FFF;
 
 // An address_patch writes buffer address + arg_plus into a BD register, but
 // cert.apply_offset_57 adds the buffer address to the BD template in memory.
@@ -673,6 +693,14 @@ static LogicalResult prepareAddressPatchTemplates(AIE::DeviceOp device) {
   SmallVector<AIEX::NpuAddressPatchOp> patches;
   device.walk([&](AIEX::NpuAddressPatchOp patch) { patches.push_back(patch); });
   for (AIEX::NpuAddressPatchOp patch : patches) {
+    std::optional<uint32_t> argIdx = patch.getArgIdx();
+    if (argIdx && *argIdx > kMaxApplyOffsetArgIdx) {
+      patch.emitError("arg_idx ")
+          << *argIdx << " does not fit apply_offset_57's 16-bit argument "
+          << "offset; the largest is " << kMaxApplyOffsetArgIdx;
+      result = failure();
+      continue;
+    }
     AIEX::NpuBlockWriteOp blockWrite = findPatchedBlockWrite(patch);
     if (!blockWrite)
       continue;
@@ -770,7 +798,14 @@ struct NpuAddressPatchToCertApplyOffset57
 
 struct MergeConsecutiveCertUcDmaWriteDesSyncOps
     : OpRewritePattern<AIEX::CertUcDmaWriteDesSyncOp> {
-  using OpRewritePattern::OpRewritePattern;
+  // symbolTable is the device's. useCounts holds the symbol uses in the device,
+  // counted once up front: a merge erases the earlier chain and its one
+  // enqueue and moves no other chain reference.
+  MergeConsecutiveCertUcDmaWriteDesSyncOps(
+      MLIRContext *context, SymbolTable &symbolTable,
+      llvm::DenseMap<StringAttr, unsigned> &useCounts)
+      : OpRewritePattern(context), symbolTable(symbolTable),
+        useCounts(useCounts) {}
 
   LogicalResult matchAndRewrite(AIEX::CertUcDmaWriteDesSyncOp op,
                                 PatternRewriter &rewriter) const override {
@@ -801,11 +836,8 @@ struct MergeConsecutiveCertUcDmaWriteDesSyncOps
     // find the uc_dma_chain
     StringRef sym_name = op.getSymbol();
     StringRef prev_sym_name = prevWriteDesSync.getSymbol();
-    auto chain = dyn_cast_if_present<AIEX::CertUcDmaChainOp>(
-        op->getParentOfType<AIE::DeviceOp>().lookupSymbol(sym_name));
-    auto prevChain = dyn_cast_if_present<AIEX::CertUcDmaChainOp>(
-        prevWriteDesSync->getParentOfType<AIE::DeviceOp>().lookupSymbol(
-            prev_sym_name));
+    auto chain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(sym_name);
+    auto prevChain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(prev_sym_name);
     if (!chain || !prevChain)
       return failure();
 
@@ -816,10 +848,8 @@ struct MergeConsecutiveCertUcDmaWriteDesSyncOps
     // other enqueues, and erasing a shared @prevChain would leave a dangling
     // symbol reference that neither the verifier nor the page cost model
     // notices. Decline the merge instead.
-    auto deviceOp = op->getParentOfType<AIE::DeviceOp>();
     auto isSingleUse = [&](AIEX::CertUcDmaChainOp c) {
-      auto uses = SymbolTable::getSymbolUses(c, deviceOp);
-      return uses && llvm::hasSingleElement(*uses);
+      return useCounts.lookup(c.getSymNameAttr()) == 1;
     };
     if (!isSingleUse(chain) || !isSingleUse(prevChain))
       return failure();
@@ -850,14 +880,23 @@ struct MergeConsecutiveCertUcDmaWriteDesSyncOps
           rewriter, bdOp.getLoc(), bdOp.getRemoteAddress(),
           bdOp.getLocalAddress(), bdOp.getLength(), true);
     }
+    useCounts.erase(prevChain.getSymNameAttr());
+    symbolTable.remove(prevChain);
     rewriter.eraseOp(prevChain);
     rewriter.eraseOp(prevWriteDesSync);
     return success();
   }
+
+  SymbolTable &symbolTable;
+  llvm::DenseMap<StringAttr, unsigned> &useCounts;
 };
 
 struct SplitNpuBlockWriteOpPattern : OpRewritePattern<AIEX::NpuBlockWriteOp> {
-  using OpRewritePattern::OpRewritePattern;
+  // The pattern runs over the module, so it keeps a table per device and adds
+  // the globals it creates to it.
+  SplitNpuBlockWriteOpPattern(MLIRContext *context,
+                              SymbolTableCollection &symbolTables)
+      : OpRewritePattern(context), symbolTables(symbolTables) {}
 
   LogicalResult matchAndRewrite(AIEX::NpuBlockWriteOp op,
                                 PatternRewriter &rewriter) const override {
@@ -883,8 +922,9 @@ struct SplitNpuBlockWriteOpPattern : OpRewritePattern<AIEX::NpuBlockWriteOp> {
 
     // Find the original memref.global operation
     auto deviceOp = op->getParentOfType<AIE::DeviceOp>();
-    auto originalGlobal = dyn_cast_if_present<memref::GlobalOp>(
-        deviceOp.lookupSymbol(dataOperand.getName()));
+    SymbolTable &symbolTable = symbolTables.getSymbolTable(deviceOp);
+    auto originalGlobal =
+        symbolTable.lookup<memref::GlobalOp>(dataOperand.getName());
     if (!originalGlobal)
       return failure();
 
@@ -924,25 +964,27 @@ struct SplitNpuBlockWriteOpPattern : OpRewritePattern<AIEX::NpuBlockWriteOp> {
 
     // Ensure unique names
     int counter = 0;
-    while (deviceOp.lookupSymbol(firstName)) {
+    while (symbolTable.lookup(firstName)) {
       firstName =
           dataOperand.getName().str() + "_split_0_" + std::to_string(counter++);
     }
     counter = 0;
-    while (deviceOp.lookupSymbol(secondName)) {
+    while (symbolTable.lookup(secondName)) {
       secondName =
           dataOperand.getName().str() + "_split_1_" + std::to_string(counter++);
     }
 
     // Create the new global operations
     rewriter.setInsertionPoint(originalGlobal);
-    memref::GlobalOp::create(rewriter, loc, firstName,
-                             rewriter.getStringAttr("private"), firstChunkType,
-                             firstChunkAttr, true, nullptr);
+    auto firstGlobal = memref::GlobalOp::create(
+        rewriter, loc, firstName, rewriter.getStringAttr("private"),
+        firstChunkType, firstChunkAttr, true, nullptr);
+    symbolTable.insert(firstGlobal);
 
-    memref::GlobalOp::create(rewriter, loc, secondName,
-                             rewriter.getStringAttr("private"), secondChunkType,
-                             secondChunkAttr, true, nullptr);
+    auto secondGlobal = memref::GlobalOp::create(
+        rewriter, loc, secondName, rewriter.getStringAttr("private"),
+        secondChunkType, secondChunkAttr, true, nullptr);
+    symbolTable.insert(secondGlobal);
 
     // Create get_global operations for the new data
     rewriter.setInsertionPoint(op);
@@ -972,27 +1014,127 @@ struct SplitNpuBlockWriteOpPattern : OpRewritePattern<AIEX::NpuBlockWriteOp> {
 
     return success();
   }
+
+  SymbolTableCollection &symbolTables;
 };
 
-// Rewrite each tile- or buffer-relative blockwrite to the absolute address it
-// targets, so that splitting, address_patch matching and lowering all use the
-// raw address. This runs before configure sequences are cloned into another
-// device, where the buffer symbol would no longer resolve.
-static LogicalResult resolveBlockWriteAddresses(AIE::DeviceOp device) {
+// Whether `entry`'s program loads a device other than itself.
+static bool loadsOtherDevice(AIE::DeviceOp entry) {
+  StringRef self = entry.getSymName();
+  return entry
+      .walk([&](Operation *op) {
+        std::optional<StringRef> loaded;
+        if (auto configure = dyn_cast<AIEX::ConfigureOp>(op))
+          loaded = configure.getSymbol();
+        else if (auto load = dyn_cast<AIEX::NpuLoadPdiOp>(op))
+          loaded = load.getDeviceRef();
+        else if (auto load = dyn_cast<AIEX::CertLoadPdiOp>(op))
+          loaded = load.getSymbol();
+        return loaded && *loaded != self ? WalkResult::interrupt()
+                                         : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// Whether `entry`'s program writes another device's configuration in line.
+static bool writesOtherDeviceInLine(AIE::DeviceOp entry) {
+  return entry
+      .walk([&](AIEX::NpuWriteConfigOp write) {
+        return write.getDeviceRef() != entry.getSymName()
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// Whether `entry` has configuration of its own, counting the partition reset
+// prependPartitionReset adds to a generated sequence.
+static bool hasOwnConfiguration(AIE::DeviceOp entry) {
+  AIE::RuntimeSequenceOp configure = findGeneratedConfigure(entry);
+  if (configure)
+    return !AIE::isPureDispatcher(entry) ||
+           (!configure.getBody().empty() &&
+            !configure.getBody().front().empty());
+  for (auto seq : entry.getBody()->getOps<AIE::RuntimeSequenceOp>())
+    if (seq.getSymName() == "configure")
+      return llvm::any_of(seq.getBody().getOps(),
+                          [](Operation &op) { return !isa<AIE::EndOp>(op); });
+  return false;
+}
+
+static bool usesOtherUcs(AIE::DeviceOp entry) {
+  return entry
+      .walk([](Operation *op) {
+        if (auto group = dyn_cast<AIEX::CertAttachToGroupOp>(op))
+          if (group.getGroupId() != 0)
+            return WalkResult::interrupt();
+        if (auto page = dyn_cast<AIEX::CertPageOp>(op))
+          if (page.getPlacement().value_or(0) != 0)
+            return WalkResult::interrupt();
+        return WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// Rewrite each tile- or buffer-relative write32, maskwrite32, maskpoll and
+// blockwrite to the absolute address it targets, so that splitting,
+// address_patch matching and lowering all use the raw address. This runs before
+// configure sequences are cloned into another device, where the buffer symbol
+// would no longer resolve.
+static LogicalResult resolveRelativeAddresses(AIE::DeviceOp device) {
   AIE::NamedOpTable names(device);
   LogicalResult result = success();
-  device.walk([&](AIEX::NpuBlockWriteOp op) {
-    if (!op.getBuffer() && !(op.getColumn() && op.getRow()))
+  auto isRelative = [](auto op) {
+    return op.getBuffer() || (op.getColumn() && op.getRow());
+  };
+  auto dropRelative = [](auto op) {
+    op.removeBufferAttr();
+    op.removeColumnAttr();
+    op.removeRowAttr();
+  };
+  // These take the address as an operand. A runtime address is left to the
+  // lowering, which rejects it.
+  auto resolveOperand = [&](auto op, bool warnOnTileBits) {
+    if (!isRelative(op))
+      return;
+    std::optional<uint32_t> offset =
+        AIEX::getConstantIntOperand(op.getAddress());
+    if (!offset)
       return;
     std::optional<uint32_t> address = op.getAbsoluteAddress(&names);
     if (!address) {
       result = failure();
       return;
     }
-    op.setAddress(*address);
-    op.removeBufferAttr();
-    op.removeColumnAttr();
-    op.removeRowAttr();
+    std::optional<uint32_t> col = op.getColumn();
+    std::optional<uint32_t> row = op.getRow();
+    if (warnOnTileBits && col && row)
+      warnOnMismatchedTileBits(op, *offset, *col, *row);
+    OpBuilder builder(op);
+    Value absolute = arith::ConstantOp::create(
+        builder, op.getLoc(),
+        builder.getI32IntegerAttr(static_cast<int32_t>(*address)));
+    op.getAddressMutable().set(absolute);
+    dropRelative(op);
+  };
+  device.walk([&](Operation *op) {
+    if (auto write = dyn_cast<AIEX::NpuWrite32Op>(op)) {
+      resolveOperand(write, /*warnOnTileBits=*/true);
+    } else if (auto write = dyn_cast<AIEX::NpuMaskWrite32Op>(op)) {
+      resolveOperand(write, /*warnOnTileBits=*/true);
+    } else if (auto poll = dyn_cast<AIEX::NpuMaskPollOp>(op)) {
+      resolveOperand(poll, /*warnOnTileBits=*/false);
+    } else if (auto write = dyn_cast<AIEX::NpuBlockWriteOp>(op)) {
+      if (!isRelative(write))
+        return;
+      std::optional<uint32_t> address = write.getAbsoluteAddress(&names);
+      if (!address) {
+        result = failure();
+        return;
+      }
+      write.setAddress(*address);
+      dropRelative(write);
+    }
   });
   return result;
 }
@@ -1001,6 +1143,34 @@ struct AIENpuToCertPass
     : xilinx::AIEX::impl::AIENpuToCertBase<AIENpuToCertPass> {
   void runOnOperation() override {
     auto moduleOp = getOperation();
+    // Checked before inlineWriteConfigs turns in-line configuration into
+    // plain writes.
+    auto entry = moduleOp.lookupSymbol<AIE::DeviceOp>(deviceName);
+    if (entry && isa<AIE::AIE4TargetModel>(entry.getTargetModel())) {
+      bool writesInLine = writesOtherDeviceInLine(entry);
+      // Unlike at a load site, nothing orders uC 0's reset against other uCs.
+      if (writesInLine && usesOtherUcs(entry)) {
+        entry.emitError("configuration written in line is not supported in a "
+                        "program on more than one microcontroller: uC 0 "
+                        "would reset and configure columns the other uCs may "
+                        "be using");
+        return signalPassFailure();
+      }
+      if ((writesInLine || loadsOtherDevice(entry)) &&
+          hasOwnConfiguration(entry)) {
+        entry.emitError(
+            "the entry device configures resources of its own and also "
+            "configures other devices, whose configuration starts with a "
+            "reset of the partition that would undo the entry's; move the "
+            "entry's resources into a device it configures");
+        return signalPassFailure();
+      }
+    }
+    // Before inlineWriteConfigs, which hides whether a device is a pure
+    // dispatcher, and before the name fallback tags hand-written configuration.
+    for (auto dev : moduleOp.getOps<AIE::DeviceOp>())
+      if (failed(prependPartitionReset(dev)))
+        return signalPassFailure();
     if (failed(AIE::inlineWriteConfigs(moduleOp)))
       return signalPassFailure();
 
@@ -1014,7 +1184,7 @@ struct AIENpuToCertPass
 
     bool resolved = true;
     for (auto dev : devices)
-      resolved &= succeeded(resolveBlockWriteAddresses(dev));
+      resolved &= succeeded(resolveRelativeAddresses(dev));
     if (!resolved)
       return signalPassFailure();
 
@@ -1038,6 +1208,9 @@ struct AIENpuToCertPass
       signalPassFailure();
       return;
     }
+
+    if (failed(loadEntryConfiguration(mainDevice)))
+      return signalPassFailure();
 
     migrateGlobalsIntoMainDevice(mainDevice, devices);
     processDevice(mainDevice);
@@ -1063,6 +1236,72 @@ struct AIENpuToCertPass
     }
   }
 
+  // On AIE4, moves the entry's generated configuration into a cert.section and
+  // leaves job 1 as just its LOAD_PDI, which the uC skips while the entry is
+  // still loaded. Multi-uC programs keep the configuration as job 1: a LOAD_PDI
+  // on uC 0 alone would leave the others out of step at the post-load barrier.
+  LogicalResult loadEntryConfiguration(AIE::DeviceOp entry) {
+    if (!isa<AIE::AIE4TargetModel>(entry.getTargetModel()))
+      return success();
+    AIE::RuntimeSequenceOp configure = findGeneratedConfigure(entry);
+    if (!configure || configure.getBody().empty())
+      return success();
+    Block &config = configure.getBody().front();
+    if (llvm::all_of(config, [](Operation &op) { return isa<AIE::EndOp>(op); }))
+      return success();
+    if (usesOtherUcs(entry))
+      return success();
+    StringRef self = entry.getSymName();
+    if (entry.lookupSymbol(self))
+      return entry.emitError("a symbol inside the device is named @")
+             << self << ", the name of its configuration section";
+
+    OpBuilder builder(entry.getContext());
+    Location loc = configure.getLoc();
+    builder.setInsertionPoint(entry.getBody()->getTerminator());
+    auto section =
+        AIEX::CertSectionOp::create(builder, loc, builder.getStringAttr(self));
+    section.getBody().push_back(new Block);
+    builder.setInsertionPointToStart(&section.getBody().front());
+    auto page = AIEX::CertPageOp::create(builder, loc);
+    page.getBody().push_back(new Block);
+    builder.setInsertionPointToStart(&page.getBody().front());
+    uint32_t maxJobId = 0;
+    entry.walk([&](AIEX::CertJobOp job) {
+      maxJobId = std::max(maxJobId, job.getJobId());
+    });
+    auto job = AIEX::CertJobOp::create(builder, loc, maxJobId + 1);
+    IRMapping mapper;
+    configure.getRegion().cloneInto(&job.getBody(), mapper);
+    AIEX::CertJobOp::ensureTerminator(job.getBody(), builder, loc);
+    AIEX::CertPageOp::ensureTerminator(page.getBody(), builder, loc);
+    AIEX::CertSectionOp::ensureTerminator(section.getBody(), builder, loc);
+
+    // A load of the entry heading the program is the same load.
+    for (auto seq : entry.getOps<AIE::RuntimeSequenceOp>()) {
+      if (seq == configure || seq.getBody().empty())
+        continue;
+      Block &body = seq.getBody().front();
+      if (!body.empty())
+        if (auto load = dyn_cast<AIEX::NpuLoadPdiOp>(body.front()))
+          if (load.getDeviceRef() == self)
+            load.erase();
+      break;
+    }
+
+    // Erase users before the values they use.
+    for (Operation &op :
+         llvm::make_early_inc_range(llvm::reverse(config.getOperations())))
+      if (!isa<AIE::EndOp>(op))
+        op.erase();
+    builder.setInsertionPointToStart(&config);
+    AIEX::NpuLoadPdiOp::create(
+        builder, loc, FlatSymbolRefAttr::get(builder.getContext(), self),
+        /*id=*/nullptr, /*size=*/nullptr, /*address=*/nullptr,
+        /*expand_mode=*/nullptr);
+    return success();
+  }
+
   // Move globals into the surviving device and rename payload references before
   // cloning configure bodies. Reserve device names for sections, including when
   // renaming the main device's globals: processDevice skips names that resolve.
@@ -1074,6 +1313,10 @@ struct AIENpuToCertPass
       });
     };
 
+    // Names and payload uses are indexed once per device and kept current
+    // below; scanning the device per global is quadratic in the globals.
+    DeviceNames mainNames = collectNames(mainDevice);
+    std::optional<PayloadUses> mainUses;
     for (auto global : llvm::to_vector(mainDevice.getOps<memref::GlobalOp>())) {
       StringRef oldName = global.getSymName();
       if (!isDeviceName(oldName))
@@ -1082,14 +1325,20 @@ struct AIENpuToCertPass
       unsigned counter = 0;
       do
         newName = oldName.str() + "_" + std::to_string(counter++);
-      while (nameTaken(mainDevice, newName) || isDeviceName(newName));
-      renamePayloadUses(mainDevice, oldName, newName);
+      while (mainNames.contains(newName) || isDeviceName(newName));
+      if (!mainUses)
+        mainUses = collectPayloadUses(mainDevice);
+      renamePayloadUses(*mainUses, oldName, newName);
+      removeName(mainNames, oldName);
+      ++mainNames[newName];
       global.setSymName(newName);
     }
 
     for (auto dev : devices) {
       if (dev == mainDevice)
         continue;
+      DeviceNames devNames = collectNames(dev);
+      PayloadUses devUses = collectPayloadUses(dev);
       auto globals = llvm::to_vector(dev.getOps<memref::GlobalOp>());
       for (auto global : globals) {
         StringRef oldName = global.getSymName();
@@ -1098,150 +1347,205 @@ struct AIENpuToCertPass
         // Avoid a temporary collision with another source global: rewriting
         // its uses later would otherwise redirect both payloads to one symbol.
         auto taken = [&](StringRef candidate) {
-          return nameTaken(mainDevice, candidate) || isDeviceName(candidate) ||
-                 (candidate != oldName && nameTaken(dev, candidate));
+          return mainNames.contains(candidate) || isDeviceName(candidate) ||
+                 (candidate != oldName && devNames.contains(candidate));
         };
         while (taken(newName))
           newName = oldName.str() + "_" + std::to_string(counter++);
         if (newName != oldName) {
-          renamePayloadUses(dev, oldName, newName);
+          renamePayloadUses(devUses, oldName, newName);
           global.setSymName(newName);
         }
+        removeName(devNames, oldName);
+        ++mainNames[newName];
         global->moveBefore(mainDevice.getBody(), mainDevice.getBody()->begin());
       }
     }
   }
 
-  // The device verifier rejects duplicate sym_names among all body ops,
-  // including SSA ops such as aie.buffer that the symbol table does not index.
-  static bool nameTaken(AIE::DeviceOp dev, StringRef name) {
-    return llvm::any_of(dev.getBody()->getOperations(), [&](Operation &op) {
-      auto symName =
-          op.getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName());
-      return symName && symName.getValue() == name;
-    });
+  // The sym_names of a device's body ops, with their counts. The device
+  // verifier rejects duplicates among all of them, including SSA ops such as
+  // aie.buffer that the symbol table does not index.
+  using DeviceNames = llvm::StringMap<unsigned>;
+  static DeviceNames collectNames(AIE::DeviceOp dev) {
+    DeviceNames names;
+    for (Operation &op : dev.getBody()->getOperations())
+      if (auto symName =
+              op.getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName()))
+        ++names[symName.getValue()];
+    return names;
+  }
+  static void removeName(DeviceNames &names, StringRef name) {
+    auto it = names.find(name);
+    if (it != names.end() && --it->second == 0)
+      names.erase(it);
   }
 
-  // Rewrite only references that name a payload global. A generic symbol-use
-  // rewrite would also rename same-named device references, such as
-  // load_pdi's device_ref, which resolve against the module. Nested symbol
-  // tables resolve their own names, so their uses are left alone.
-  static void renamePayloadUses(AIE::DeviceOp dev, StringRef oldName,
-                                StringRef newName) {
-    auto newRef = FlatSymbolRefAttr::get(dev.getContext(), newName);
+  // The ops that reference a payload global, by the name they reference. A
+  // generic symbol-use rewrite would also rename same-named device references,
+  // such as load_pdi's device_ref, which resolve against the module. Nested
+  // symbol tables resolve their own names, so their uses are left alone.
+  using PayloadUses = llvm::StringMap<SmallVector<Operation *>>;
+  static PayloadUses collectPayloadUses(AIE::DeviceOp dev) {
+    PayloadUses uses;
     dev.walk<WalkOrder::PreOrder>([&](Operation *op) {
       if (op != dev && op->hasTrait<OpTrait::SymbolTable>())
         return WalkResult::skip();
-      if (auto get = dyn_cast<memref::GetGlobalOp>(op)) {
-        if (get.getName() == oldName)
-          get.setNameAttr(newRef);
-      } else if (auto bd = dyn_cast<AIEX::CertUcDmaBdOp>(op)) {
-        if (bd.getRemoteAddress() == oldName)
-          bd.setRemoteAddressAttr(newRef);
-      } else if (auto patch = dyn_cast<AIEX::CertApplyOffset57Op>(op)) {
-        if (patch.getSymbol() == oldName)
-          patch.setSymbolAttr(newRef);
-      }
+      if (auto get = dyn_cast<memref::GetGlobalOp>(op))
+        uses[get.getName()].push_back(op);
+      else if (auto bd = dyn_cast<AIEX::CertUcDmaBdOp>(op))
+        uses[bd.getRemoteAddress()].push_back(op);
+      else if (auto patch = dyn_cast<AIEX::CertApplyOffset57Op>(op))
+        uses[patch.getSymbol()].push_back(op);
       return WalkResult::advance();
     });
+    return uses;
+  }
+
+  // Point the indexed references to `oldName` at `newName`.
+  static void renamePayloadUses(PayloadUses &uses, StringRef oldName,
+                                StringRef newName) {
+    auto it = uses.find(oldName);
+    if (it == uses.end())
+      return;
+    SmallVector<Operation *> ops = std::move(it->second);
+    uses.erase(it);
+    for (Operation *op : ops) {
+      auto newRef = FlatSymbolRefAttr::get(op->getContext(), newName);
+      if (auto get = dyn_cast<memref::GetGlobalOp>(op))
+        get.setNameAttr(newRef);
+      else if (auto bd = dyn_cast<AIEX::CertUcDmaBdOp>(op))
+        bd.setRemoteAddressAttr(newRef);
+      else if (auto patch = dyn_cast<AIEX::CertApplyOffset57Op>(op))
+        patch.setSymbolAttr(newRef);
+    }
+    llvm::append_range(uses[newName], ops);
+  }
+
+  // Absorb each device that an npu.load_pdi in `currentDevice` names as a
+  // same-named cert.section built from the device's configuration.
+  LogicalResult absorbLoadedDevices(AIE::DeviceOp currentDevice,
+                                    ModuleOp moduleOp) {
+    // Collect npu.load_pdi operations, before they become cert.load_pdi. An
+    // absorbed configuration can load further devices, so its loads are
+    // collected too.
+    llvm::SmallVector<AIEX::NpuLoadPdiOp, 4> loads;
+    auto collectLoads = [&](Operation *root) {
+      root->walk([&](AIEX::NpuLoadPdiOp loadPdiOp) {
+        if (loadPdiOp.getDeviceRef())
+          loads.push_back(loadPdiOp);
+      });
+    };
+    collectLoads(currentDevice);
+
+    OpBuilder builder(&getContext());
+    // Worklist in collection order: absorbing a device appends its loads, so
+    // `loads` can grow (and reallocate) while it is being walked.
+    size_t next = 0;
+    while (next < loads.size()) {
+      AIEX::NpuLoadPdiOp load = loads[next++];
+      std::optional<StringRef> deviceRef = load.getDeviceRef();
+      if (!deviceRef)
+        continue;
+      StringRef refSymName = *deviceRef;
+      // Skip if section already exists
+      Operation *existing = AIE::lookupNamedOpIn(currentDevice, refSymName);
+      if (isa_and_present<AIEX::CertSectionOp>(existing))
+        continue;
+
+      // Find referenced device
+      AIE::DeviceOp refDevice = nullptr;
+      for (auto &op : moduleOp.getBody()->getOperations()) {
+        if (auto dev = dyn_cast<AIE::DeviceOp>(op)) {
+          if (dev.getSymName() == refSymName) {
+            refDevice = dev;
+            break;
+          }
+        }
+      }
+
+      if (!refDevice)
+        continue;
+
+      // Find the generated configuration sequence
+      AIE::RuntimeSequenceOp configureSeq = findGeneratedConfigure(refDevice);
+
+      if (!configureSeq)
+        continue;
+
+      // Any other symbol of that name would leave the load without its
+      // section.
+      if (existing) {
+        load.emitError("cannot absorb device @")
+            << refSymName << " as a cert.section: @" << refSymName
+            << " is already defined by '" << existing->getName() << "'";
+        return failure();
+      }
+
+      // Create cert.section in current device
+      builder.setInsertionPoint(currentDevice.getBody()->getTerminator());
+      auto sectionOp = AIEX::CertSectionOp::create(
+          builder, configureSeq.getLoc(), builder.getStringAttr(refSymName));
+
+      Block *sectionBlock = new Block();
+      sectionOp.getBody().push_back(sectionBlock);
+      builder.setInsertionPointToStart(sectionBlock);
+
+      // Create page
+      auto pageOp = AIEX::CertPageOp::create(builder, configureSeq.getLoc());
+      Block *pageBlock = new Block();
+      pageOp.getBody().push_back(pageBlock);
+      builder.setInsertionPointToStart(pageBlock);
+
+      // Get unique job ID
+      uint32_t maxJobId = 0;
+      currentDevice.walk([&](AIEX::CertJobOp certJobOp) {
+        maxJobId = std::max(maxJobId, certJobOp.getJobId());
+      });
+
+      // Create job
+      auto jobOp =
+          AIEX::CertJobOp::create(builder, configureSeq.getLoc(), maxJobId + 1);
+
+      // Clone configure sequence body into job
+      IRMapping mapper;
+      configureSeq.getRegion().cloneInto(&jobOp.getBody(), mapper);
+
+      // Ensure terminators
+      AIEX::CertJobOp::ensureTerminator(jobOp.getBody(), builder,
+                                        configureSeq.getLoc());
+      AIEX::CertPageOp::ensureTerminator(pageOp.getBody(), builder,
+                                         configureSeq.getLoc());
+      AIEX::CertSectionOp::ensureTerminator(sectionOp.getBody(), builder,
+                                            configureSeq.getLoc());
+      collectLoads(jobOp);
+    }
+    return success();
   }
 
   void processDevice(AIE::DeviceOp currentDevice) {
     auto moduleOp = currentDevice->getParentOfType<ModuleOp>();
 
-    // Identify and convert referenced "configure" sequences early, before the
-    // RuntimeSequenceOp conversion runs on other devices.
-    if (moduleOp) {
+    // Inline RunOps and convert ConfigureOps to cert.section + cert.load_pdi.
+    // ConfigureOpToCertSection waits for the runs of a configure to be inlined.
+    RewritePatternSet p_expand(&getContext());
+    p_expand.insert<RunOpInlining, ConfigureOpToCertSection>(&getContext());
+    FrozenRewritePatternSet expandPatterns(std::move(p_expand));
 
-      // Collect npu.load_pdi operations (before they are converted below)
-      llvm::SmallVector<StringRef, 4> referencedDeviceSyms;
-      currentDevice.walk([&](AIEX::NpuLoadPdiOp loadPdiOp) {
-        if (loadPdiOp.getDeviceRef())
-          referencedDeviceSyms.push_back(*loadPdiOp.getDeviceRef());
-      });
+    // Absorbing a device can clone in run and configure ops, and expanding
+    // those can clone in further loads. Repeat until the expansion that follows
+    // an absorption changes nothing.
+    bool changed = true;
+    while (changed) {
+      // Identify and convert referenced "configure" sequences, before the
+      // RuntimeSequenceOp conversion runs on other devices.
+      if (moduleOp && failed(absorbLoadedDevices(currentDevice, moduleOp)))
+        return signalPassFailure();
 
-      if (!referencedDeviceSyms.empty()) {
-        OpBuilder builder(&getContext());
-
-        for (StringRef refSymName : referencedDeviceSyms) {
-          // Skip if section already exists
-          if (currentDevice.lookupSymbol(refSymName))
-            continue;
-
-          // Find referenced device
-          AIE::DeviceOp refDevice = nullptr;
-          for (auto &op : moduleOp.getBody()->getOperations()) {
-            if (auto dev = dyn_cast<AIE::DeviceOp>(op)) {
-              if (dev.getSymName() == refSymName) {
-                refDevice = dev;
-                break;
-              }
-            }
-          }
-
-          if (!refDevice)
-            continue;
-
-          // Find the generated configuration sequence
-          AIE::RuntimeSequenceOp configureSeq =
-              findGeneratedConfigure(refDevice);
-
-          if (!configureSeq)
-            continue;
-
-          // Create cert.section in current device
-          builder.setInsertionPoint(currentDevice.getBody()->getTerminator());
-          auto sectionOp =
-              AIEX::CertSectionOp::create(builder, configureSeq.getLoc(),
-                                          builder.getStringAttr(refSymName));
-
-          Block *sectionBlock = new Block();
-          sectionOp.getBody().push_back(sectionBlock);
-          builder.setInsertionPointToStart(sectionBlock);
-
-          // Create page
-          auto pageOp =
-              AIEX::CertPageOp::create(builder, configureSeq.getLoc());
-          Block *pageBlock = new Block();
-          pageOp.getBody().push_back(pageBlock);
-          builder.setInsertionPointToStart(pageBlock);
-
-          // Get unique job ID
-          uint32_t maxJobId = 0;
-          currentDevice.walk([&](AIEX::CertJobOp certJobOp) {
-            maxJobId = std::max(maxJobId, certJobOp.getJobId());
-          });
-
-          // Create job
-          auto jobOp = AIEX::CertJobOp::create(builder, configureSeq.getLoc(),
-                                               maxJobId + 1);
-
-          // Clone configure sequence body into job
-          IRMapping mapper;
-          configureSeq.getRegion().cloneInto(&jobOp.getBody(), mapper);
-
-          // Ensure terminators
-          AIEX::CertJobOp::ensureTerminator(jobOp.getBody(), builder,
-                                            configureSeq.getLoc());
-          AIEX::CertPageOp::ensureTerminator(pageOp.getBody(), builder,
-                                             configureSeq.getLoc());
-          AIEX::CertSectionOp::ensureTerminator(sectionOp.getBody(), builder,
-                                                configureSeq.getLoc());
-        }
-      }
+      if (failed(applyPatternsGreedily(currentDevice, expandPatterns,
+                                       GreedyRewriteConfig(), &changed)))
+        return signalPassFailure();
     }
-
-    // Inline RunOps first
-    RewritePatternSet p_run_inline(&getContext());
-    p_run_inline.insert<RunOpInlining>(&getContext());
-    if (failed(applyPatternsGreedily(currentDevice, std::move(p_run_inline))))
-      return signalPassFailure();
-
-    // Then convert ConfigureOps to cert.section + cert.load_pdi
-    RewritePatternSet p_configure(&getContext());
-    p_configure.insert<ConfigureOpToCertSection>(&getContext());
-    if (failed(applyPatternsGreedily(currentDevice, std::move(p_configure))))
-      return signalPassFailure();
 
     ConversionTarget target(getContext());
     target.addIllegalOp<AIE::RuntimeSequenceOp>();
@@ -1281,8 +1585,9 @@ struct AIENpuToCertPass
 
     // Split oversized NpuBlockWriteOps before lowering them to cert ops
     {
+      SymbolTableCollection symbolTables;
       RewritePatternSet p(&getContext());
-      p.insert<SplitNpuBlockWriteOpPattern>(&getContext());
+      p.insert<SplitNpuBlockWriteOpPattern>(&getContext(), symbolTables);
       if (failed(applyPatternsGreedily(getOperation(), std::move(p))))
         signalPassFailure();
     }
@@ -1296,8 +1601,10 @@ struct AIENpuToCertPass
     target.addIllegalOp<AIEX::NpuLoadPdiOp>();
 
     unsigned nextChainId = 0;
+    SymbolTable symbolTable(currentDevice);
     RewritePatternSet p2(&getContext());
-    p2.insert<NpuBlockWriteToCertUcDma>(&getContext(), nextChainId);
+    p2.insert<NpuBlockWriteToCertUcDma>(&getContext(), nextChainId,
+                                        symbolTable);
     p2.insert<NpuMaskWrite32ToCertMaskWrite32>(&getContext());
     p2.insert<NpuMaskPollToCertMaskPoll32>(&getContext());
     p2.insert<NpuWrite32ToCertWrite32>(&getContext());
@@ -1471,16 +1778,14 @@ struct PageDataSeen {
 
 // A pushed chain's BDs and payloads, charged the first time the page names
 // them.
-static void addChainDataCost(StringRef sym_name, AIE::DeviceOp deviceOp,
+static void addChainDataCost(StringRef sym_name, const SymbolTable &symbolTable,
                              uint32_t &data_cost, PageDataSeen &seen) {
-  auto chain = dyn_cast_if_present<AIEX::CertUcDmaChainOp>(
-      deviceOp.lookupSymbol(sym_name));
+  auto chain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(sym_name);
   if (!chain || !seen.chains.insert(chain).second)
     return;
   for (auto bdOp : chain.getBody().front().getOps<AIEX::CertUcDmaBdOp>()) {
     data_cost += 16; // bd op
-    auto global = dyn_cast_if_present<memref::GlobalOp>(
-        deviceOp.lookupSymbol(bdOp.getRemoteAddress()));
+    auto global = symbolTable.lookup<memref::GlobalOp>(bdOp.getRemoteAddress());
     if (!global || !seen.payloads.insert(global).second)
       continue;
     auto initVal = global.getInitialValue();
@@ -1498,7 +1803,7 @@ static void addChainDataCost(StringRef sym_name, AIE::DeviceOp deviceOp,
 // and emitter in sync when adding a cert op:
 // an op the emitter can emit but this function ignores is counted as free,
 // which makes the page look smaller than it is.
-static void updateCostForOp(Operation &o, AIE::DeviceOp deviceOp,
+static void updateCostForOp(Operation &o, const SymbolTable &symbolTable,
                             uint32_t &text_cost, uint32_t &data_cost,
                             PageDataSeen &seen) {
   // Several distinct op kinds share an encoded instruction size below --
@@ -1527,10 +1832,10 @@ static void updateCostForOp(Operation &o, AIE::DeviceOp deviceOp,
     // NOLINTEND(bugprone-branch-clone)
   } else if (auto syncOp = dyn_cast<AIEX::CertUcDmaWriteDesSyncOp>(o)) {
     text_cost += 4; // ISA_OPSIZE_UC_DMA_WRITE_DES_SYNC
-    addChainDataCost(syncOp.getSymbol(), deviceOp, data_cost, seen);
+    addChainDataCost(syncOp.getSymbol(), symbolTable, data_cost, seen);
   } else if (auto desOp = dyn_cast<AIEX::CertUcDmaWriteDesOp>(o)) {
     text_cost += 8; // ISA_OPSIZE_UC_DMA_WRITE_DES
-    addChainDataCost(desOp.getSymbol(), deviceOp, data_cost, seen);
+    addChainDataCost(desOp.getSymbol(), symbolTable, data_cost, seen);
   } else if (isa<AIEX::CertWaitUcDmaOp>(o)) {
     text_cost += 4; // ISA_OPSIZE_WAIT_UC_DMA
   } else if (isa<AIEX::CertRead32Op>(o)) {
@@ -1546,15 +1851,15 @@ static void updateCostForOp(Operation &o, AIE::DeviceOp deviceOp,
   }
 }
 
-static uint32_t estimateCost(AIEX::CertPageOp op, uint32_t split_target,
-                             AIEX::CertJobOp &split_job,
+static uint32_t estimateCost(AIEX::CertPageOp op,
+                             const SymbolTable &symbolTable,
+                             uint32_t split_target, AIEX::CertJobOp &split_job,
                              Block::iterator &split_iter,
                              bool &found_split_point) {
   uint32_t text_cost = 32; // page header: `.align 16` padding plus `.eop`
   uint32_t data_cost = 0;
   PageDataSeen seen;
   found_split_point = false;
-  AIE::DeviceOp deviceOp = op->getParentOfType<AIE::DeviceOp>();
 
   for (auto job : op.getBody().front().getOps<AIEX::CertJobOp>()) {
     // Cuts inside a job that uses local registers would lose their values.
@@ -1572,7 +1877,7 @@ static uint32_t estimateCost(AIEX::CertPageOp op, uint32_t split_target,
         found_split_point = true;
       }
 
-      updateCostForOp(o, deviceOp, text_cost, data_cost, seen);
+      updateCostForOp(o, symbolTable, text_cost, data_cost, seen);
 
       if (splittable && !found_split_point &&
           (text_cost + data_cost) >= split_target) {
@@ -1611,17 +1916,16 @@ struct IndivisibleSpan {
 
 // Index non-terminator ops in textual order and record indivisible spans.
 static void computeIndivisibleSpans(AIEX::CertPageOp page,
+                                    const SymbolTable &symbolTable,
                                     std::map<Operation *, int> &flatIndex,
                                     SmallVectorImpl<IndivisibleSpan> &spans) {
-  AIE::DeviceOp deviceOp = page->getParentOfType<AIE::DeviceOp>();
   std::map<int, std::pair<int, int>> barriers;
   // Patches accumulate and survive pushes, so later pushes depend on the
   // earliest patch of their payload.
   llvm::StringMap<int> firstPatch;
   auto payloadsOf = [&](StringRef chainSym) {
     SmallVector<StringRef> payloads;
-    auto chain = dyn_cast_if_present<AIEX::CertUcDmaChainOp>(
-        deviceOp ? deviceOp.lookupSymbol(chainSym) : nullptr);
+    auto chain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(chainSym);
     if (!chain || chain.getBody().empty())
       return payloads;
     for (auto bd : chain.getBody().front().getOps<AIEX::CertUcDmaBdOp>())
@@ -1674,18 +1978,21 @@ static bool cutSeparatesSpan(ArrayRef<IndivisibleSpan> spans, int p,
 
 // Choose the span-safe cut closest to split_target, allowing both interior
 // and job-boundary cuts. Each half needs content so repeated splitting
-// progresses.
-static bool findLegalSplitPoint(AIEX::CertPageOp page, uint32_t split_target,
-                                const std::map<Operation *, int> &flatIndex,
-                                ArrayRef<IndivisibleSpan> spans,
-                                AIEX::CertJobOp &split_job,
-                                Block::iterator &split_iter) {
-  AIE::DeviceOp deviceOp = page->getParentOfType<AIE::DeviceOp>();
+// progresses. With `fill`, choose instead the cut that fills the earlier page
+// most without exceeding split_target, else the one that exceeds it least.
+static bool
+findLegalSplitPoint(AIEX::CertPageOp page, const SymbolTable &symbolTable,
+                    uint32_t split_target,
+                    const std::map<Operation *, int> &flatIndex,
+                    ArrayRef<IndivisibleSpan> spans, AIEX::CertJobOp &split_job,
+                    Block::iterator &split_iter, bool fill = false) {
   uint32_t text_cost = 32; // page header, mirrors estimateCost
   uint32_t data_cost = 0;
   PageDataSeen seen;
   bool found = false;
   uint32_t best_delta = 0;
+  bool best_fits = false;
+  uint32_t best_cost = 0;
   // Whether some job already visited holds a real op, i.e. whether cutting at
   // the current job's first op would leave content on the earlier page.
   bool sawOpInEarlierJob = false;
@@ -1709,15 +2016,26 @@ static bool findLegalSplitPoint(AIEX::CertPageOp page, uint32_t split_target,
           uint32_t cost = text_cost + data_cost;
           uint32_t delta =
               cost > split_target ? cost - split_target : split_target - cost;
-          if (!found || delta < best_delta) {
+          // Filling compares what the earlier page will cost: an interior cut
+          // ends it with this job's END_JOB, and a job-boundary cut leaves
+          // this job's START_JOB to the later page.
+          uint32_t pageCost = sawOpInJob ? cost + cert_job_end_cost
+                                         : cost - cert_job_start_cost;
+          bool fits = pageCost <= split_target;
+          bool better = fill ? (fits && (!best_fits || pageCost > best_cost)) ||
+                                   (!fits && !best_fits && pageCost < best_cost)
+                             : delta < best_delta;
+          if (!found || better) {
             found = true;
             best_delta = delta;
+            best_fits = fits;
+            best_cost = pageCost;
             split_job = job;
             split_iter = current;
           }
         }
       }
-      updateCostForOp(o, deviceOp, text_cost, data_cost, seen);
+      updateCostForOp(o, symbolTable, text_cost, data_cost, seen);
       sawOpInJob = true;
     }
     text_cost += cert_job_end_cost; // mirrors estimateCost
@@ -1889,8 +2207,12 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
   // the pass -- so without this the "cannot split" error below would print and
   // the oversized page would still reach codegen. The pass checks the flag
   // after applyPatternsGreedily and calls signalPassFailure().
-  SplitCertPageOpPattern(MLIRContext *context, bool *hadError)
-      : OpRewritePattern(context), hadError(hadError) {}
+  // symbolTable is the device's; splitting only clones jobs, so it stays
+  // current.
+  SplitCertPageOpPattern(MLIRContext *context, const SymbolTable &symbolTable,
+                         bool *hadError, bool fillPages)
+      : OpRewritePattern(context), symbolTable(symbolTable), hadError(hadError),
+        fill(fillPages) {}
 
   LogicalResult matchAndRewrite(AIEX::CertPageOp op,
                                 PatternRewriter &rewriter) const override {
@@ -1900,8 +2222,11 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
     AIEX::CertJobOp split_job;
     Block::iterator split_iter;
     bool found_split_point = false;
-    uint32_t cost = estimateCost(op, cert_page_size / 2, split_job, split_iter,
-                                 found_split_point);
+    // A page is split once its cost reaches split_threshold, so a filled
+    // page has to stay below it.
+    uint32_t split_target = fill ? split_threshold - 1 : cert_page_size / 2;
+    uint32_t cost = estimateCost(op, symbolTable, split_target, split_job,
+                                 split_iter, found_split_point);
     LLVM_DEBUG(llvm::outs()
                << "Estimate cost for page: " << " is " << cost << "\n");
 
@@ -1912,15 +2237,17 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
 
     std::map<Operation *, int> flatIndex;
     SmallVector<IndivisibleSpan> spans;
-    computeIndivisibleSpans(op, flatIndex, spans);
+    computeIndivisibleSpans(op, symbolTable, flatIndex, spans);
 
     // The initial estimate can miss a job-boundary cut or an earlier candidate;
-    // search all positions before declaring the page unsplittable. Spans are
-    // not applied here: a page whose cuts are all blocked by a span has split
-    // points, and the span check below reports which constraint blocks them.
-    if (!found_split_point)
-      found_split_point = findLegalSplitPoint(op, cert_page_size / 2, flatIndex,
-                                              {}, split_job, split_iter);
+    // search all positions before declaring the page unsplittable (always,
+    // when filling). Spans are not applied here: a page whose cuts are all
+    // blocked by a span has split points, and the span check below reports
+    // which constraint blocks them.
+    if (fill || !found_split_point)
+      found_split_point =
+          findLegalSplitPoint(op, symbolTable, split_target, flatIndex, {},
+                              split_job, split_iter, fill);
 
     // Over the split trigger but with nowhere to cut. Every cut has to leave at
     // least one op on each side, so a page whose bulk sits in a single one-op
@@ -1966,8 +2293,8 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
       int p = fi == flatIndex.end() ? 0 : fi->second;
       SpanKind kind = SpanKind::LocalBarrier;
       if (cutSeparatesSpan(spans, p, &kind)) {
-        if (!findLegalSplitPoint(op, cert_page_size / 2, flatIndex, spans,
-                                 split_job, split_iter)) {
+        if (!findLegalSplitPoint(op, symbolTable, split_target, flatIndex,
+                                 spans, split_job, split_iter, fill)) {
           // Leave the page whole: a severed span hangs the firmware or pushes
           // stale addresses, so an oversized page is the better of the two.
           // That is only survivable while the page still fits; past
@@ -2116,7 +2443,9 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
     return success();
   }
 
+  const SymbolTable &symbolTable;
   bool *hadError;
+  bool fill;
 };
 
 // Explicit group 0 shares the default stream. Flatten it before page formation
@@ -2345,6 +2674,10 @@ struct AIECertPagesPass
     // split/isolated pages, emitting them on group 0.)
     lowerPagePlacementToGroups(getOperation());
 
+    // The steps below look chains and payloads up many times per op. None of
+    // them creates a symbol, and the merge removes the chains it erases.
+    SymbolTable symbolTable(getOperation());
+
     // First, isolate load_pdi and preempt operations into their own job/page
     bool isolateError = false;
     RewritePatternSet isolatePatterns(&getContext());
@@ -2362,7 +2695,8 @@ struct AIECertPagesPass
     // illegal-to-split page would otherwise print an error and still compile.
     bool splitError = false;
     RewritePatternSet p1(&getContext());
-    p1.insert<SplitCertPageOpPattern>(&getContext(), &splitError);
+    p1.insert<SplitCertPageOpPattern>(&getContext(), symbolTable, &splitError,
+                                      fillPages);
     if (failed(applyPatternsGreedily(getOperation(), std::move(p1))))
       signalPassFailure();
     if (splitError)
@@ -2371,9 +2705,15 @@ struct AIECertPagesPass
     if (failed(allocateJobIds(getOperation())))
       return signalPassFailure();
 
-    // Add the merge pattern for CertUcDmaWriteDesSyncOps
+    // Add the merge pattern for CertUcDmaWriteDesSyncOps. With an op whose
+    // symbol uses are unknown, no use is counted and nothing merges.
+    llvm::DenseMap<StringAttr, unsigned> useCounts;
+    if (auto uses = SymbolTable::getSymbolUses(&getOperation().getRegion()))
+      for (const SymbolTable::SymbolUse &use : *uses)
+        ++useCounts[use.getSymbolRef().getRootReference()];
     RewritePatternSet p3(&getContext());
-    p3.insert<MergeConsecutiveCertUcDmaWriteDesSyncOps>(&getContext());
+    p3.insert<MergeConsecutiveCertUcDmaWriteDesSyncOps>(&getContext(),
+                                                        symbolTable, useCounts);
     if (failed(applyPatternsGreedily(getOperation(), std::move(p3))))
       return signalPassFailure();
   }
