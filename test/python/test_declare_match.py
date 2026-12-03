@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from enum import StrEnum
+from enum import Enum
 
 import pytest
 from aie.utils.compile.jit.markers import In, Out
@@ -17,7 +17,7 @@ from aie.utils.compile.jit.operator import Operator
 from aie.utils.compile.jit.params import Match, Select, param, tunable
 
 
-class Mode(StrEnum):
+class Mode(str, Enum):
     NORMALIZED = "normalized"
     ONLINE = "online"
 
