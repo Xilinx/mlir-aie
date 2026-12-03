@@ -18,6 +18,7 @@ include "aie/Dialect/AIEVec/IR/AIEVecTypeConstraints.td"
 include "mlir/Dialect/LLVMIR/LLVMOpBase.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
+include "mlir/Dialect/Arith/IR/ArithBase.td"
 
 // Base class for AIE dialect ops.
 class AIEVec_Op<string mnemonic, list<Trait> traits = []>
@@ -181,7 +182,8 @@ def AIEVec_SRSOp
       Arguments<(ins AnyVectorOfNonZeroRank:$source, AnyInteger:$shift,
           DefaultValuedAttr<
                      ConfinedAttr<AIEI32Attr, [IntMinValue<0>, IntMaxValue<1>]>,
-                     "1">:$sign)>,
+                     "1">:$sign,
+          OptionalAttr<Arith_RoundingModeAttr>:$roundingmode)>,
       Results<(outs AnyVectorOfNonZeroRank:$result)> {
   let summary = "AIE srs";
   let description = [{
@@ -190,7 +192,17 @@ def AIEVec_SRSOp
     precision is controlled by the shift parameter. The sign parameter
     controls signed (1) vs unsigned (0) saturation.
     `$result = srs($source, $shift, $sign)`
+
+    The optional `roundingmode` is the rounding the op it was lowered from
+    asks for (the `roundingmode` of an arith op). The core's rounding mode is
+    set from it; without it, the compiler chooses.
   }];
+  let builders = [OpBuilder<(ins "::mlir::Type":$result, "::mlir::Value":$source,
+                                 "::mlir::Value":$shift, CArg<"uint32_t", "1">:$sign),
+                            [{
+      build($_builder, $_state, result, source, shift, sign,
+            ::mlir::arith::RoundingModeAttr{});
+    }]>];
   let hasFolder = 1;
 }
 
