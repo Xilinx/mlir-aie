@@ -370,9 +370,8 @@ protected:
         v = view.getViewSource();
       return v;
     };
-    // Two arguments of a function the core calls that every call passes
-    // different buffers for; or such an argument and the function's own
-    // memory.
+    // Arguments that get distinct buffers at every call (passedBuffers), or
+    // one of them and the function's own memory.
     auto la = dyn_cast<BlockArgument>(root(lhs));
     auto ra = dyn_cast<BlockArgument>(root(rhs));
     if (la && ra && la != ra && la.getOwner() == ra.getOwner()) {
@@ -657,14 +656,14 @@ struct Stream {
 /// Picks the block order for a copy of T tiles so that a loop advancing
 /// through `reads` reads consecutive blocks, and returns the streams this
 /// enables.
-static std::pair<Layout, SmallVector<Stream>>
+static std::pair<Layout, SmallVector<Stream, 2>>
 chooseLayout(ArrayRef<vector::TransferReadOp> reads, int64_t T) {
   llvm::MapVector<Operation *, SmallVector<vector::TransferReadOp>> byLoop;
   for (vector::TransferReadOp rd : reads)
     if (std::optional<SteppedRead> sr = steppedRead(rd))
       byLoop[sr->loop].push_back(rd);
   std::optional<Layout> chosen;
-  SmallVector<Stream> streams;
+  SmallVector<Stream, 2> streams;
   for (auto &[loopOp, rds] : byLoop) {
     SteppedRead first = *steppedRead(rds.front());
     SmallVector<Value> syms;
@@ -1026,9 +1025,8 @@ static scf::ForOp loopOver(Value v, int64_t n) {
 /// `block` is b, an affine function of the tile grid indices: symbol k is the
 /// index of tile dim `dims[k]` (unit dims, indexed with 0, have none).
 struct Decode {
-  // the block and tile buffers; or, for a decode in a function the core
-  // calls, null, with the blocks an argument of the function and the tiles
-  // its own memref.alloca (bytesMem, tilesMem always set)
+  // null when the decode is in a called function; bytesMem and tilesMem
+  // are always set
   AIE::BufferOp bytes, tiles;
   Value bytesMem, tilesMem;
   scf::ForOp nest;
@@ -1597,14 +1595,6 @@ static FailureOr<AIE::UseLockOp> releaseToMove(Decode &d, Operation *last,
   return failure();
 }
 
-/// As ReadDecodedBFP16Pattern, for tiles that a function of the core reads,
-/// as a matmul kernel called with its operands does: a private function
-/// whose every call passes, as one argument, a tile buffer decoded before it
-/// in the call's block from blocks laid out alike, and which only reads that
-/// argument as whole tiles that untransposed conversions use. The function
-/// then takes the block buffer and loads the blocks; each call passes its
-/// block buffer, whose lock release moves after the call; the decodes and,
-/// once unused, the tile buffers are removed.
 /// Whether `fn`, or a function it calls, may take or release a lock. A
 /// function with no body may.
 static bool mayUseLocks(func::FuncOp fn,
@@ -1626,6 +1616,9 @@ static bool mayUseLocks(func::FuncOp fn,
   return r.wasInterrupted();
 }
 
+/// As ReadDecodedBFP16Pattern, for tiles a matmul kernel receives that each
+/// call decodes just before it: the kernel takes the block buffer instead,
+/// and each call's release of that buffer moves after the call.
 struct ReadDecodedThroughCallPattern : public OpRewritePattern<func::FuncOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -1730,7 +1723,7 @@ struct ReadDecodedThroughCallPattern : public OpRewritePattern<func::FuncOp> {
       return failure();
     // Each call passes tiles decoded before it in its block, which nothing
     // else uses, from blocks laid out as the others'.
-    SmallVector<CallSite> sites;
+    SmallVector<CallSite, 2> sites;
     for (func::CallOp call : calls) {
       AIE::BufferOp tiles = passed(call.getOperand(idx));
       if (!tiles)
@@ -2016,9 +2009,8 @@ static AIE::BufferOp wholeBuffer(Value v) {
 /// converts the tile and stores its block, and each conversion loads it
 /// instead. A tile then holds what the conversions would make of it, so the
 /// order of the accesses does not matter; an f32 tile is rounded to bfp16
-/// once. The accesses may be in a private function the cores call with the
-/// buffer; the buffers all its calls pass at that argument are stored as
-/// blocks together, and the function takes the blocks.
+/// once. Accesses in a called function count (isBufferArgument); the
+/// buffers its calls pass are stored as blocks together.
 struct StoreBFP16BlocksPattern : public OpRewritePattern<AIE::BufferOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -2467,7 +2459,7 @@ static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn) {
     scope = loop->getParentOfType<FunctionOpInterface>();
   if (!scope)
     scope = loop->getParentOp();
-  SmallVector<SteppedArg> stepped;
+  SmallVector<SteppedArg, 2> stepped;
   std::optional<SmallVector<Value>> ivs =
       outerIVs(loop, valuesFromOutside(loop, offsets), stepped);
   if (!ivs)
