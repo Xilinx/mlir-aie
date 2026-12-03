@@ -1351,11 +1351,20 @@ static FailureOr<AIE::UseLockOp> releaseToMove(Decode &d, Operation *last,
                                                bool lastMayWrite) {
   AIE::UseLockOp release;
   for (Operation *op = d.nest->getNextNode(); op; op = op->getNextNode()) {
-    bool usesLock = op->walk([&](AIE::UseLockOp ul) {
-                        return bytesLocks.contains(ul.getLock())
-                                   ? WalkResult::interrupt()
-                                   : WalkResult::advance();
-                      }).wasInterrupted();
+    // (a call may take the lock through an argument)
+    bool usesLock =
+        op->walk([&](Operation *o) {
+            auto ul = dyn_cast<AIE::UseLockOp>(o);
+            auto c = dyn_cast<func::CallOp>(o);
+            auto fn = c ? SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+                              c, c.getCalleeAttr())
+                        : nullptr;
+            SmallPtrSet<Operation *, 8> visited;
+            bool uses =
+                ul ? bytesLocks.contains(ul.getLock())
+                   : c && o != last && (!fn || mayUseLocks(fn, visited));
+            return uses ? WalkResult::interrupt() : WalkResult::advance();
+          }).wasInterrupted();
     auto ul = dyn_cast<AIE::UseLockOp>(op);
     if (ul && ul.release() && bytesLocks.contains(ul.getLock()) && !release)
       release = ul;
@@ -1364,8 +1373,10 @@ static FailureOr<AIE::UseLockOp> releaseToMove(Decode &d, Operation *last,
     // (a function reaches no buffer but those it is passed: a call not
     // passed the blocks cannot change them)
     auto passesBlocks = [&](func::CallOp c) {
-      return llvm::any_of(c.getOperands(),
-                          [&](Value v) { return viewRoot(v) == d.bytesMem; });
+      return llvm::any_of(c.getOperands(), [&](Value v) {
+        return isa<MemRefType>(v.getType()) &&
+               !BufferAliasAnalysis().alias(v, d.bytesMem).isNo();
+      });
     };
     bool writes = op->walk([&](Operation *o) {
                       auto c = dyn_cast<func::CallOp>(o);
@@ -1463,11 +1474,12 @@ static bool addTileConversions(vector::TransferReadOp rd,
 
 /// Replaces each conversion in `convs` by a load of its tile's block from
 /// `blocks`, at the offset `offsets` has for its read, right after that
-/// offset; one load per read. The reads and their shape casts go.
+/// offset; one load per read. The reads and their shape casts go; an
+/// `anchor` that is one of the reads becomes its load.
 static void loadConvertedTiles(RewriterBase &rewriter,
                                ArrayRef<TileConversion> convs,
                                const DenseMap<Operation *, Value> &offsets,
-                               Value blocks) {
+                               Value blocks, Operation **anchor = nullptr) {
   DenseMap<Operation *, LoadBFP16Op> loads;
   for (auto [conv, rd] : convs) {
     LoadBFP16Op &ld = loads[rd];
@@ -1480,6 +1492,8 @@ static void loadConvertedTiles(RewriterBase &rewriter,
     }
     rewriter.replaceOp(conv, ld.getResults());
   }
+  if (anchor && loads.count(*anchor))
+    *anchor = loads[*anchor];
   std::function<void(Operation *)> eraseDead = [&](Operation *op) {
     for (Operation *u : llvm::make_early_inc_range(op->getUsers()))
       if (isa<vector::ShapeCastOp>(u))
@@ -1660,7 +1674,7 @@ struct ReadDecodedBFP16Pattern : public OpRewritePattern<memref::StoreOp> {
       Value t = tileIndex(rewriter, l, rd);
       offsets[rd] = blockOf(rewriter, l, *d, t);
     }
-    loadConvertedTiles(rewriter, convs, offsets, flat);
+    loadConvertedTiles(rewriter, convs, offsets, flat, &last);
     if (*release && (*release)->isBeforeInBlock(last))
       rewriter.moveOpAfter(*release, last);
     rewriter.eraseOp(d->nest);
@@ -2093,7 +2107,8 @@ struct StoreBFP16BlocksPattern : public OpRewritePattern<AIE::BufferOp> {
       SmallVector<Value> syms;
       auto tileExpr = [&](vector::TransferWriteOp wr) {
         auto memTy = cast<MemRefType>(wr.getBase().getType());
-        AffineExpr e = getAffineConstantExpr(0, wr.getContext());
+        AffineExpr e =
+            getAffineConstantExpr(*contiguousOffset(memTy), wr.getContext());
         int64_t stride = 1;
         for (int64_t i = memTy.getRank() - 1; i >= 0; --i) {
           e = e + toExpr(wr.getIndices()[i], syms) * stride;
