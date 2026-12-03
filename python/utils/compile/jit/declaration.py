@@ -18,7 +18,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import MISSING
 from enum import Enum
-from types import FunctionType
+from types import FunctionType, SimpleNamespace
 from typing import Any, ClassVar, get_args, get_origin
 
 import numpy as np
@@ -407,15 +407,38 @@ class Declaration:
                     f"but another operand given needs {flag} to be {flags[flag]!r}"
                 )
         given |= flags
-        # An operand's flag left out is its plain default; a computed one is unknown, so false.
+        # An operand's flag left out is its default; a computed one reads the
+        # parameters given or plainly defaulted, and is unknown, so false,
+        # where it reads any other.
+        known = SimpleNamespace(
+            **{
+                n: p.default
+                for n, p in self.params.items()
+                if p.default is not MISSING and not isinstance(p.default, FunctionType)
+            }
+            | given
+        )
+        decided: dict[str, Any] = {}
+        for m in operands:
+            if m.when is None:
+                continue
+            name, default = m.when.reads.name, m.when.reads.default
+            if name in given:
+                decided[name] = given[name]
+            elif isinstance(default, FunctionType):
+                try:
+                    decided[name] = default(known)
+                except AttributeError:
+                    pass
+            elif default is not MISSING:
+                decided[name] = default
         present = {
             m.name
             for m in operands
             if m.when is None
             or (
-                (v := given.get(m.when.reads.name, m.when.reads.default)) is not MISSING
-                and not isinstance(v, FunctionType)
-                and m.when.holds(v)
+                m.when.reads.name in decided
+                and m.when.holds(decided[m.when.reads.name])
             )
         }
         ins = [m for m in operands if m.fills and m.name in present]
@@ -425,8 +448,7 @@ class Declaration:
             )
         for m in operands:
             if outputs and not m.fills and m.when is not None:
-                v = given.get(m.when.reads.name, m.when.reads.default)
-                if v is MISSING or isinstance(v, FunctionType):
+                if m.when.reads.name not in decided:
                     raise ValueError(
                         f"{self.name}: {m.when.reads.name} decides whether {m.name} is an output and has no default; pass it explicitly"
                     )

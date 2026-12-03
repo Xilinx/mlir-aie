@@ -352,15 +352,29 @@ def test_a_flag_a_function_computes_is_absent_until_given():
 
 class Produced(Base):
     M: int = param()
-    flagged: bool = param(default=lambda op: True)
+    K: int = param(default=2)
+    flagged: bool = param(default=lambda op: op.K > 1)
     x = In(M)
     y = Out(M, when=flagged)
 
 
-def test_an_output_whose_flag_a_function_computes_asks_for_it():
+class ProducedLater(Base):
+    M: int = param()
+    flagged: bool = param(default=lambda op: op.M > 4)
+    x = In(M)
+    y = Out(M, when=flagged)
+
+
+def test_an_output_whose_flag_a_function_computes_from_known_params_is_decided():
+    assert Produced.declaration.infer({"x": (8,)}, [(8,)]) == {"M": 8}
+    with pytest.raises(TypeError, match="produces 0 output\\(s\\)"):
+        Produced.declaration.infer({"x": (8,)}, [(8,)], K=1)
+
+
+def test_an_output_whose_flag_reads_an_inferred_param_asks_for_it():
     with pytest.raises(ValueError, match="flagged decides whether y is an output"):
-        Produced.declaration.infer({"x": (8,)}, [(8,)])
-    assert Produced.declaration.infer({"x": (8,)}, [(8,)], flagged=True) == {
+        ProducedLater.declaration.infer({"x": (8,)}, [(8,)])
+    assert ProducedLater.declaration.infer({"x": (8,)}, [(8,)], flagged=True) == {
         "flagged": True,
         "M": 8,
     }
