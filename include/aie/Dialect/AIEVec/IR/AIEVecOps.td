@@ -50,9 +50,12 @@ def AIEVec_AddElemOp
 //===----------------------------------------------------------------------===//
 //
 // The float ops read crFPVMask and crVecRnd, update srFPVFlags, and are not
-// `Pure`; they do not establish crVecRnd. VMAC flushes subnormal inputs
-// (except fp8/fp16) and results to zero, so subnormal * inf is NaN;
-// `contract` does not authorize that.
+// `Pure`; they do not establish crVecRnd. VMAC treats subnormal f32 and bf16
+// inputs, including the accumulator, as zero of the same sign, so
+// subnormal * inf is NaN. A result that is still subnormal after rounding
+// becomes zero of the same sign. `contract` does not authorize either, so
+// the vector-to-aievec lowering creates these ops only with
+// `aie4-flush-subnormals`, and only for the default rounding mode.
 
 // Separate from `aievec.mul_elem`, whose types are AIE2 accumulator shapes.
 def AIEVec_AIE4MulEwiseF32Op
@@ -157,6 +160,7 @@ def AIEVec_AIE4MulEwiseBf16F32Op
 
     Replaces `extf` + `extf` + `mulf` without contraction permission:
     bf16-to-f32 widening is exact, and the product is still rounded to f32.
+    Subnormal inputs and results flush to zero, as for the f32 ops.
   }];
   let assemblyFormat =
       "$lhs `,` $rhs attr-dict `:` type($lhs) `,` type($result)";

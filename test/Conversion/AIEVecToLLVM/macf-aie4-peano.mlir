@@ -6,7 +6,7 @@
 // REQUIRES: peano_aie4
 // RUN: rm -rf macf_aie4_peano && mkdir -p macf_aie4_peano
 // RUN: aie-opt %S/../../dialect/AIEVec/target-parsing-aie4b-lower-macf.mlir \
-// RUN:   --convert-vector-to-aievec="aie-target=aie4" \
+// RUN:   --convert-vector-to-aievec="aie-target=aie4 aie4-flush-subnormals" \
 // RUN:   --convert-aievec-to-llvm="aie-target=aie4" --convert-to-llvm \
 // RUN:   --reconcile-unrealized-casts \
 // RUN:   | aie-translate --mlir-to-llvmir \

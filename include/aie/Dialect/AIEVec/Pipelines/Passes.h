@@ -46,6 +46,14 @@ struct LowerVectorToAIEVecOptions
           "Select AIE version: \"aie\", \"aie2\", \"aie2p\", or \"aie4\". This "
           "will determine the vector size and available operations."),
       llvm::cl::init("aie")};
+  PassOptions::Option<bool> aie4FlushSubnormals{
+      *this, "aie4-flush-subnormals",
+      llvm::cl::desc(
+          "AIE4 only: accept that the native f32 multiply, multiply-add and "
+          "multiply-subtract treat subnormal inputs as zero and return zero "
+          "for subnormal results, keeping the sign. Without it those "
+          "operations stay generic arith."),
+      llvm::cl::init(false)};
 };
 
 /// Options for the "optimize-aievec" pipeline.
@@ -94,11 +102,20 @@ struct ConvertVectorToAIEVecOptions
           "Run f32 vector arithmetic on the bf16 datapath: multiplies and "
           "transcendentals take inputs rounded to bf16, sums stay f32."),
       llvm::cl::init(false)};
+  PassOptions::Option<bool> aie4FlushSubnormals{
+      *this, "aie4-flush-subnormals",
+      llvm::cl::desc(
+          "AIE4 only: accept that the native f32 multiply, multiply-add and "
+          "multiply-subtract treat subnormal inputs as zero and return zero "
+          "for subnormal results, keeping the sign. Without it those "
+          "operations stay generic arith."),
+      llvm::cl::init(false)};
 
   mlir::LogicalResult parseFromString(mlir::StringRef options) {
     auto res = PassPipelineOptions::parseFromString(options);
     if (!failed(res)) {
       lowerOptions.aieTarget = aieTarget;
+      lowerOptions.aie4FlushSubnormals = aie4FlushSubnormals;
       canonicalizeOptions.aieTarget = aieTarget;
       canonicalizeOptions.enableBF16Emulation = enableBF16Emulation;
       optimizeOptions.aieTarget = aieTarget;

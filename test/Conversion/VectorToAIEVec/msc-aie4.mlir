@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4b" -split-input-file | FileCheck %s
+// RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4b aie4-flush-subnormals" -split-input-file | FileCheck %s
 
 // CHECK-LABEL: @msc_f32
 // CHECK: aievec.aie4.msc_ewise_f32

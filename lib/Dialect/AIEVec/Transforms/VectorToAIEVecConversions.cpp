@@ -5682,8 +5682,6 @@ struct FlattenElementwiseVectorToRank1Pattern : OpConversionPattern<OpTy> {
 // AIE4
 //===----------------------------------------------------------------------===//
 
-// Generic LLVM lowering cannot legalize fmul on <32 x float>, so surviving
-// f32 products need the native lowering.
 static bool isVecF32x32(Type ty) {
   auto vecTy = dyn_cast<VectorType>(ty);
   return vecTy && !vecTy.isScalable() && vecTy.getRank() == 1 &&
@@ -5693,6 +5691,23 @@ static bool isVecBf16x32(Type ty) {
   auto vecTy = dyn_cast<VectorType>(ty);
   return vecTy && !vecTy.isScalable() && vecTy.getRank() == 1 &&
          vecTy.getShape()[0] == 32 && vecTy.getElementType().isBF16();
+}
+
+/// The native f32 multiply, MAC and MSC treat subnormal inputs as zero and
+/// return zero for subnormal results, keeping the sign. arith promises IEEE
+/// behavior, and `contract` permits only fusion, so the caller must accept the
+/// flushing separately (`aie4-flush-subnormals`). The native ops always round
+/// to nearest even, so an op that names any other rounding mode stays
+/// generic. Ops that stay generic reach Peano as generic
+/// <32 x float> arithmetic, which it cannot yet select for fmul.
+static bool allowsNativeFloat(Operation *op, bool flushSubnormals) {
+  if (!flushSubnormals)
+    return false;
+  auto rmOp = dyn_cast<arith::ArithRoundingModeInterface>(op);
+  if (!rmOp)
+    return false;
+  arith::RoundingModeAttr rm = rmOp.getRoundingModeAttr();
+  return !rm || rm.getValue() == arith::RoundingMode::to_nearest_even;
 }
 
 static bool hasContract(arith::FastMathFlagsAttr fmf) {
@@ -5727,15 +5742,19 @@ struct FloatMacMatch {
 };
 
 /// Both the multiply and add must permit contraction, since fusion removes
-/// the product's rounding. When both operands are products, the RHS is used.
-static std::optional<FloatMacMatch> matchFloatMacChain(arith::AddFOp addOp) {
-  if (!isVecF32x32(addOp.getType()) || !hasContract(addOp.getFastmathAttr()))
+/// the product's rounding, and both must allow the native semantics
+/// (allowsNativeFloat). When both operands are products, the RHS is used.
+static std::optional<FloatMacMatch> matchFloatMacChain(arith::AddFOp addOp,
+                                                       bool flushSubnormals) {
+  if (!isVecF32x32(addOp.getType()) || !hasContract(addOp.getFastmathAttr()) ||
+      !allowsNativeFloat(addOp, flushSubnormals))
     return std::nullopt;
   auto tryOperand = [&](Value mulSide,
                         Value accSide) -> std::optional<FloatMacMatch> {
     auto mulOp = mulSide.getDefiningOp<arith::MulFOp>();
     if (!mulOp || !isVecF32x32(mulOp.getType()) ||
-        !hasContract(mulOp.getFastmathAttr()))
+        !hasContract(mulOp.getFastmathAttr()) ||
+        !allowsNativeFloat(mulOp, flushSubnormals))
       return std::nullopt;
     Value a, b;
     if (matchBf16Product(mulOp, a, b))
@@ -5749,12 +5768,15 @@ static std::optional<FloatMacMatch> matchFloatMacChain(arith::AddFOp addOp) {
 
 /// Only the RHS can be the product: `%acc - %a * %b` is a multiply-subtract,
 /// `%a * %b - %acc` is not.
-static std::optional<FloatMacMatch> matchFloatMscChain(arith::SubFOp subOp) {
-  if (!isVecF32x32(subOp.getType()) || !hasContract(subOp.getFastmathAttr()))
+static std::optional<FloatMacMatch> matchFloatMscChain(arith::SubFOp subOp,
+                                                       bool flushSubnormals) {
+  if (!isVecF32x32(subOp.getType()) || !hasContract(subOp.getFastmathAttr()) ||
+      !allowsNativeFloat(subOp, flushSubnormals))
     return std::nullopt;
   auto mulOp = subOp.getRhs().getDefiningOp<arith::MulFOp>();
   if (!mulOp || !isVecF32x32(mulOp.getType()) ||
-      !hasContract(mulOp.getFastmathAttr()))
+      !hasContract(mulOp.getFastmathAttr()) ||
+      !allowsNativeFloat(mulOp, flushSubnormals))
     return std::nullopt;
   Value a, b;
   if (matchBf16Product(mulOp, a, b))
@@ -5767,15 +5789,16 @@ static std::optional<FloatMacMatch> matchFloatMscChain(arith::SubFOp subOp) {
 /// multiplies are not Pure, so lowering a fused-away product would leave a
 /// dead instruction; a surviving product must be lowered now, as dialect
 /// conversion does not revisit ops it has accepted as legal.
-static bool feedsFusableFloatMacChain(arith::MulFOp mulOp) {
+static bool feedsFusableFloatMacChain(arith::MulFOp mulOp,
+                                      bool flushSubnormals) {
   if (mulOp.getResult().use_empty())
     return false;
   return llvm::all_of(mulOp.getResult().getUsers(), [&](Operation *user) {
     std::optional<FloatMacMatch> match;
     if (auto addOp = dyn_cast<arith::AddFOp>(user))
-      match = matchFloatMacChain(addOp);
+      match = matchFloatMacChain(addOp, flushSubnormals);
     else if (auto subOp = dyn_cast<arith::SubFOp>(user))
-      match = matchFloatMscChain(subOp);
+      match = matchFloatMscChain(subOp, flushSubnormals);
     else
       return false;
     // For addf %m, %m, fusion still needs %m as its accumulator.
@@ -5783,17 +5806,28 @@ static bool feedsFusableFloatMacChain(arith::MulFOp mulOp) {
   });
 }
 
+/// Base for the AIE4 float patterns, which lower only where the caller
+/// accepts the native semantics (allowsNativeFloat).
+template <typename SrcOpTy>
+struct AIE4FloatPattern : OpConversionPattern<SrcOpTy> {
+  AIE4FloatPattern(MLIRContext *ctx, bool flushSubnormals)
+      : OpConversionPattern<SrcOpTy>(ctx), flushSubnormals(flushSubnormals) {}
+
+protected:
+  bool flushSubnormals;
+};
+
 // vector<32xf32> multiply, MAC and MSC. A product of widened bf16 operands
 // takes the bf16 form (matchBf16Product); MAC and MSC need contraction on
 // both ops (matchFloatMacChain, matchFloatMscChain).
-struct ConvertMulFToAIE4MulEwiseF32Pattern
-    : OpConversionPattern<arith::MulFOp> {
-  using OpConversionPattern::OpConversionPattern;
+struct ConvertMulFToAIE4MulEwiseF32Pattern : AIE4FloatPattern<arith::MulFOp> {
+  using AIE4FloatPattern::AIE4FloatPattern;
 
   LogicalResult
   matchAndRewrite(arith::MulFOp mulOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (!isVecF32x32(mulOp.getType()))
+    if (!isVecF32x32(mulOp.getType()) ||
+        !allowsNativeFloat(mulOp, flushSubnormals))
       return failure();
 
     // Let the bf16 pattern use the operands before widening.
@@ -5807,15 +5841,15 @@ struct ConvertMulFToAIE4MulEwiseF32Pattern
   }
 };
 
-struct ConvertMulFToAIE4MulEwiseBf16Pattern
-    : OpConversionPattern<arith::MulFOp> {
-  using OpConversionPattern::OpConversionPattern;
+struct ConvertMulFToAIE4MulEwiseBf16Pattern : AIE4FloatPattern<arith::MulFOp> {
+  using AIE4FloatPattern::AIE4FloatPattern;
 
   LogicalResult
   matchAndRewrite(arith::MulFOp mulOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Value a, b;
-    if (!matchBf16Product(mulOp, a, b))
+    if (!matchBf16Product(mulOp, a, b) ||
+        !allowsNativeFloat(mulOp, flushSubnormals))
       return failure();
 
     rewriter.replaceOpWithNewOp<aievec::AIE4MulEwiseBf16F32Op>(
@@ -5824,14 +5858,13 @@ struct ConvertMulFToAIE4MulEwiseBf16Pattern
   }
 };
 
-struct ConvertMacFToAIE4MacEwiseF32Pattern
-    : OpConversionPattern<arith::AddFOp> {
-  using OpConversionPattern::OpConversionPattern;
+struct ConvertMacFToAIE4MacEwiseF32Pattern : AIE4FloatPattern<arith::AddFOp> {
+  using AIE4FloatPattern::AIE4FloatPattern;
 
   LogicalResult
   matchAndRewrite(arith::AddFOp addOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto match = matchFloatMacChain(addOp);
+    auto match = matchFloatMacChain(addOp, flushSubnormals);
     if (!match || match->isBf16)
       return failure();
 
@@ -5841,14 +5874,13 @@ struct ConvertMacFToAIE4MacEwiseF32Pattern
   }
 };
 
-struct ConvertMacFToAIE4MacEwiseBf16Pattern
-    : OpConversionPattern<arith::AddFOp> {
-  using OpConversionPattern::OpConversionPattern;
+struct ConvertMacFToAIE4MacEwiseBf16Pattern : AIE4FloatPattern<arith::AddFOp> {
+  using AIE4FloatPattern::AIE4FloatPattern;
 
   LogicalResult
   matchAndRewrite(arith::AddFOp addOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto match = matchFloatMacChain(addOp);
+    auto match = matchFloatMacChain(addOp, flushSubnormals);
     if (!match || !match->isBf16)
       return failure();
 
@@ -5858,14 +5890,13 @@ struct ConvertMacFToAIE4MacEwiseBf16Pattern
   }
 };
 
-struct ConvertMscFToAIE4MscEwiseF32Pattern
-    : OpConversionPattern<arith::SubFOp> {
-  using OpConversionPattern::OpConversionPattern;
+struct ConvertMscFToAIE4MscEwiseF32Pattern : AIE4FloatPattern<arith::SubFOp> {
+  using AIE4FloatPattern::AIE4FloatPattern;
 
   LogicalResult
   matchAndRewrite(arith::SubFOp subOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto match = matchFloatMscChain(subOp);
+    auto match = matchFloatMscChain(subOp, flushSubnormals);
     if (!match || match->isBf16)
       return failure();
 
@@ -5875,14 +5906,13 @@ struct ConvertMscFToAIE4MscEwiseF32Pattern
   }
 };
 
-struct ConvertMscFToAIE4MscEwiseBf16Pattern
-    : OpConversionPattern<arith::SubFOp> {
-  using OpConversionPattern::OpConversionPattern;
+struct ConvertMscFToAIE4MscEwiseBf16Pattern : AIE4FloatPattern<arith::SubFOp> {
+  using AIE4FloatPattern::AIE4FloatPattern;
 
   LogicalResult
   matchAndRewrite(arith::SubFOp subOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto match = matchFloatMscChain(subOp);
+    auto match = matchFloatMscChain(subOp, flushSubnormals);
     if (!match || !match->isBf16)
       return failure();
 
@@ -6063,25 +6093,30 @@ struct ConvertExtFToAIE4ConvPattern : OpConversionPattern<arith::ExtFOp> {
   }
 };
 
-static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns) {
+static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
+                                               bool flushSubnormals) {
   patterns.add<
       ConvertMulFToAIE4MulEwiseF32Pattern, ConvertMulFToAIE4MulEwiseBf16Pattern,
       ConvertMacFToAIE4MacEwiseF32Pattern, ConvertMacFToAIE4MacEwiseBf16Pattern,
-      ConvertMscFToAIE4MscEwiseF32Pattern, ConvertMscFToAIE4MscEwiseBf16Pattern,
-      ConvertIntMulToAIE4MacPattern, ConvertIntMacToAIE4MacPattern,
-      ConvertExtSIToAIE4UPSPattern, ConvertExtUIToAIE4UPSPattern,
-      ConvertExtFToAIE4ConvPattern>(patterns.getContext());
+      ConvertMscFToAIE4MscEwiseF32Pattern,
+      ConvertMscFToAIE4MscEwiseBf16Pattern>(patterns.getContext(),
+                                            flushSubnormals);
+  patterns.add<ConvertIntMulToAIE4MacPattern, ConvertIntMacToAIE4MacPattern,
+               ConvertExtSIToAIE4UPSPattern, ConvertExtUIToAIE4UPSPattern,
+               ConvertExtFToAIE4ConvPattern>(patterns.getContext());
 }
 
-static void configureAIEVecV4Legalizations(ConversionTarget &target) {
+static void configureAIEVecV4Legalizations(ConversionTarget &target,
+                                           bool flushSubnormals) {
   // Arith ops are legal unless a rule below claims them. Each rule uses its
   // pattern's matcher, so every illegal op has a rewrite.
   target.addLegalDialect<aievec::AIEVecDialect, arith::ArithDialect>();
 
-  target.addDynamicallyLegalOp<arith::MulFOp>([](arith::MulFOp mulOp) {
-    if (!isVecF32x32(mulOp.getType()))
+  target.addDynamicallyLegalOp<arith::MulFOp>([=](arith::MulFOp mulOp) {
+    if (!isVecF32x32(mulOp.getType()) ||
+        !allowsNativeFloat(mulOp, flushSubnormals))
       return true;
-    return feedsFusableFloatMacChain(mulOp);
+    return feedsFusableFloatMacChain(mulOp, flushSubnormals);
   });
 
   target.addDynamicallyLegalOp<arith::MulIOp>([](arith::MulIOp mulOp) {
@@ -6092,10 +6127,12 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::AddIOp>(
       [](arith::AddIOp addOp) { return !matchIntMacChain(addOp); });
-  target.addDynamicallyLegalOp<arith::AddFOp>(
-      [](arith::AddFOp op) { return !matchFloatMacChain(op); });
-  target.addDynamicallyLegalOp<arith::SubFOp>(
-      [](arith::SubFOp op) { return !matchFloatMscChain(op); });
+  target.addDynamicallyLegalOp<arith::AddFOp>([=](arith::AddFOp op) {
+    return !matchFloatMacChain(op, flushSubnormals);
+  });
+  target.addDynamicallyLegalOp<arith::SubFOp>([=](arith::SubFOp op) {
+    return !matchFloatMscChain(op, flushSubnormals);
+  });
 
   target.addDynamicallyLegalOp<arith::ExtSIOp>([](arith::ExtSIOp op) {
     return !ConvertExtSIToAIE4UPSPattern::matches(op);
@@ -7508,6 +7545,7 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
   LowerVectorToAIEVec(const LowerVectorToAIEVecOptions &options)
       : LowerVectorToAIEVec() {
     aieTarget = options.aieTarget;
+    aie4FlushSubnormals = options.aie4FlushSubnormals;
   }
 
   // In case we want to register this pass as a standalone pass for test
@@ -7530,6 +7568,15 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
           "Select AIE version: \"aie\", \"aie2\", \"aie2p\", or \"aie4\". This "
           "will determine the vector size and available operations."),
       llvm::cl::init("aie")};
+
+  Option<bool> aie4FlushSubnormals{
+      *this, "aie4-flush-subnormals",
+      llvm::cl::desc(
+          "AIE4 only: accept that the native f32 multiply, multiply-add and "
+          "multiply-subtract treat subnormal inputs as zero and return zero "
+          "for subnormal results, keeping the sign. Without it those "
+          "operations stay generic arith."),
+      llvm::cl::init(false)};
 
   void runOnOperation() override {
     auto *op = getOperation();
@@ -7555,8 +7602,8 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
       // assume AIE1/AIE2 vector shapes and produce AIEVec ops that have no
       // AIE4 lowering, so AIE4 does not use them. Every op that no AIE4
       // pattern claims is left for the generic LLVM lowering.
-      populateAIEVecV4ConversionPatterns(patterns);
-      configureAIEVecV4Legalizations(target);
+      populateAIEVecV4ConversionPatterns(patterns, aie4FlushSubnormals);
+      configureAIEVecV4Legalizations(target, aie4FlushSubnormals);
     } else {
       populateAIEVecCommonConversionPatterns(patterns);
       configureAIEVecCommonLegalizations(target);

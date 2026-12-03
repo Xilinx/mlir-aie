@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// RUN: aie-opt %s --lower-vector-to-aievec="aie-target=aie4b" | FileCheck %s --implicit-check-not=aievec.aie4.conv_f32_bf16
-// RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4b" | FileCheck %s --implicit-check-not=aievec.aie4.conv_f32_bf16
+// RUN: aie-opt %s --lower-vector-to-aievec="aie-target=aie4b aie4-flush-subnormals" | FileCheck %s --implicit-check-not=aievec.aie4.conv_f32_bf16
+// RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4b aie4-flush-subnormals" | FileCheck %s --implicit-check-not=aievec.aie4.conv_f32_bf16
 
 // CHECK-LABEL: @scalar_and_native
 // CHECK: arith.addf %arg0, %arg1 : f32

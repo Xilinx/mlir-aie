@@ -4,11 +4,11 @@
 // Copyright (C) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// Only arith.mulf on vector<32xf32> becomes aievec.aie4.mul_ewise_f32; every
-// other mulf stays on the generic path.
+// With subnormal flushing accepted, only arith.mulf on vector<32xf32> becomes
+// aievec.aie4.mul_ewise_f32; every other mulf stays on the generic path.
 //
-// RUN: aie-opt %s --lower-vector-to-aievec="aie-target=aie4b" | FileCheck %s
-// RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4b" | FileCheck %s
+// RUN: aie-opt %s --lower-vector-to-aievec="aie-target=aie4b aie4-flush-subnormals" | FileCheck %s
+// RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4b aie4-flush-subnormals" | FileCheck %s
 
 // CHECK-LABEL: func.func @mulf_v32f32
 // CHECK: aievec.aie4.mul_ewise_f32 %arg0, %arg1 : vector<32xf32>

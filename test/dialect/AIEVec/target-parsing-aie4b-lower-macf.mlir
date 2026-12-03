@@ -6,8 +6,10 @@
 //
 // Float MAC fusion requires contract/fast on both mulf and addf.
 // Widened bf16 multiplication alone needs no contraction permission.
+// Every RUN line accepts subnormal flushing; without it nothing here lowers
+// (aie4-float-subnormal-permission.mlir).
 //
-// RUN: aie-opt %s -split-input-file --lower-vector-to-aievec="aie-target=aie4b" | FileCheck %s
+// RUN: aie-opt %s -split-input-file --lower-vector-to-aievec="aie-target=aie4b aie4-flush-subnormals" | FileCheck %s
 
 // CHECK-LABEL: func.func @f32_mac_contract_fuses
 // CHECK: aievec.aie4.mac_ewise_f32 %arg0, %arg1, %arg2 : vector<32xf32>

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// RUN: aie-opt %s --lower-vector-to-aievec="aie-target=aie4b" | FileCheck %s --implicit-check-not=arith.mulf
+// RUN: aie-opt %s --lower-vector-to-aievec="aie-target=aie4b aie4-flush-subnormals" | FileCheck %s --implicit-check-not=arith.mulf
 
 // A returned product must retain a native multiply even when another use fuses.
 // CHECK-LABEL: @returned_product
