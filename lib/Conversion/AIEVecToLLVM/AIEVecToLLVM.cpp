@@ -1627,20 +1627,28 @@ public:
 
       auto v32bf16Ty = VectorType::get({32}, rewriter.getBF16Type());
       auto v16f32Ty = VectorType::get({16}, rewriter.getF32Type());
-      macIntrOp = xllvm::MacConfBF16I512ACC512AIE2pIntrOp::create(
-          rewriter, loc, v16f32Ty,
-          forceCastOperandsToSignature(
-              rewriter, loc, {lhsPadded, rhsPadded, acc, confCst},
-              {v32bf16Ty, v32bf16Ty, v16f32Ty, i32ty}));
+      SmallVector<Value> operands = forceCastOperandsToSignature(
+          rewriter, loc, {lhsPadded, rhsPadded, acc, confCst},
+          {v32bf16Ty, v32bf16Ty, v16f32Ty, i32ty});
+      if (fmaOp.getFmsub())
+        macIntrOp = xllvm::MscConfBF16I512ACC512AIE2pIntrOp::create(
+            rewriter, loc, v16f32Ty, operands);
+      else
+        macIntrOp = xllvm::MacConfBF16I512ACC512AIE2pIntrOp::create(
+            rewriter, loc, v16f32Ty, operands);
     } else if (lhsLanes == 32) {
       // 32-lane bf16: direct, use I512.I512.ACC1024 intrinsic
       auto v32bf16Ty = VectorType::get({32}, rewriter.getBF16Type());
       auto v32f32Ty = VectorType::get({32}, rewriter.getF32Type());
-      macIntrOp = xllvm::MacConfBF16I512ACC1024AIE2pIntrOp::create(
-          rewriter, loc, v32f32Ty,
-          forceCastOperandsToSignature(
-              rewriter, loc, {lhs, rhs, acc, confCst},
-              {v32bf16Ty, v32bf16Ty, v32f32Ty, i32ty}));
+      SmallVector<Value> operands =
+          forceCastOperandsToSignature(rewriter, loc, {lhs, rhs, acc, confCst},
+                                       {v32bf16Ty, v32bf16Ty, v32f32Ty, i32ty});
+      if (fmaOp.getFmsub())
+        macIntrOp = xllvm::MscConfBF16I512ACC1024AIE2pIntrOp::create(
+            rewriter, loc, v32f32Ty, operands);
+      else
+        macIntrOp = xllvm::MacConfBF16I512ACC1024AIE2pIntrOp::create(
+            rewriter, loc, v32f32Ty, operands);
     } else {
       fmaOp.emitWarning()
           << "aievec.mac_elem AIE2p conversion: unsupported lane count "

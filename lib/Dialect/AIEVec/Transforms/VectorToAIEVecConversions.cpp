@@ -313,6 +313,26 @@ static Value getBF16Source(OpBuilder &builder, Location loc, Value src) {
   return aievec::SRSOp::create(builder, loc, bf16Type, src, shift);
 }
 
+// The factors of an f32 `vector.fma` whose inputs hold bf16 values, and whether
+// it subtracts: fma(-a, b, acc) is acc - a*b, a multiply-subtract. `lhs` and
+// `rhs` are the converted operands of `fmaOp`.
+static std::optional<std::tuple<Value, Value, bool>>
+getBF16FMAFactors(vector::FMAOp fmaOp, Value lhs, Value rhs) {
+  bool fmsub = false;
+  auto unnegate = [&](Value operand, Value converted) {
+    auto neg = operand.getDefiningOp<arith::NegFOp>();
+    if (!neg || !holdsBF16(neg.getOperand()))
+      return converted;
+    fmsub = !fmsub;
+    return neg.getOperand();
+  };
+  lhs = unnegate(fmaOp.getLhs(), lhs);
+  rhs = unnegate(fmaOp.getRhs(), rhs);
+  if (!holdsBF16(lhs) || !holdsBF16(rhs))
+    return std::nullopt;
+  return std::make_tuple(lhs, rhs, fmsub);
+}
+
 // Given a Value, if it is defined by an integer widening op, return whether
 // that widening is signed: arith.extsi -> signed, arith.extui -> unsigned, and
 // an aievec.srs (from an already-rewritten extsi/extui) -> its own `sign`
@@ -1286,16 +1306,18 @@ struct ConvertVectorFMAOpToAIEVecFMAElemOpPattern
     Value acc = adaptor.getAcc();
 
     if (resElemTy.isF32()) {
-      if (!holdsBF16(lhs) || !holdsBF16(rhs))
+      auto factors = getBF16FMAFactors(fmaOp, lhs, rhs);
+      if (!factors)
         return rewriter.notifyMatchFailure(
             fmaOp, "vector.fma operands are f32 and do not hold bf16 values; "
                    "can't lower to aievec.");
+      auto [lhsF32, rhsF32, fmsub] = *factors;
       Location loc = fmaOp.getLoc();
-      lhs = getBF16Source(rewriter, loc, lhs);
-      rhs = getBF16Source(rewriter, loc, rhs);
+      lhs = getBF16Source(rewriter, loc, lhsF32);
+      rhs = getBF16Source(rewriter, loc, rhsF32);
       if (numElems == 16) {
-        rewriter.replaceOpWithNewOp<aievec::FMAElemOp>(
-            fmaOp, acc.getType(), lhs, rhs, acc, /*fmsub=*/false);
+        rewriter.replaceOpWithNewOp<aievec::FMAElemOp>(fmaOp, acc.getType(),
+                                                       lhs, rhs, acc, fmsub);
         return success();
       }
       // 32 lanes: two 16-lane halves.
@@ -1309,9 +1331,8 @@ struct ConvertVectorFMAOpToAIEVecFMAElemOpPattern
             aievec::ExtOp::create(rewriter, loc, bf16HalfTy, rhs, idx);
         Value accHalf =
             aievec::ExtOp::create(rewriter, loc, f32HalfTy, acc, idx);
-        halves.push_back(aievec::FMAElemOp::create(rewriter, loc, f32HalfTy,
-                                                   lhsHalf, rhsHalf, accHalf,
-                                                   /*fmsub=*/false));
+        halves.push_back(aievec::FMAElemOp::create(
+            rewriter, loc, f32HalfTy, lhsHalf, rhsHalf, accHalf, fmsub));
       }
       rewriter.replaceOpWithNewOp<aievec::ConcatOp>(fmaOp, resVecTy, halves);
       return success();
@@ -1369,14 +1390,17 @@ struct ConvertVectorFMAOpToAIEVecFMAElemOpAIE2PPattern
                   ConversionPatternRewriter &rewriter) const override {
     auto resVecTy = cast<VectorType>(fmaOp.getType());
     if (!resVecTy.getElementType().isF32() || resVecTy.getRank() != 1 ||
-        resVecTy.getNumElements() != 32 || !holdsBF16(adaptor.getLhs()) ||
-        !holdsBF16(adaptor.getRhs()))
+        resVecTy.getNumElements() != 32)
       return failure();
+    auto factors = getBF16FMAFactors(fmaOp, adaptor.getLhs(), adaptor.getRhs());
+    if (!factors)
+      return failure();
+    auto [lhsF32, rhsF32, fmsub] = *factors;
     Location loc = fmaOp.getLoc();
-    Value lhs = getBF16Source(rewriter, loc, adaptor.getLhs());
-    Value rhs = getBF16Source(rewriter, loc, adaptor.getRhs());
-    rewriter.replaceOpWithNewOp<aievec::FMAElemOp>(
-        fmaOp, resVecTy, lhs, rhs, adaptor.getAcc(), /*fmsub=*/false);
+    Value lhs = getBF16Source(rewriter, loc, lhsF32);
+    Value rhs = getBF16Source(rewriter, loc, rhsF32);
+    rewriter.replaceOpWithNewOp<aievec::FMAElemOp>(fmaOp, resVecTy, lhs, rhs,
+                                                   adaptor.getAcc(), fmsub);
     return success();
   }
 };
