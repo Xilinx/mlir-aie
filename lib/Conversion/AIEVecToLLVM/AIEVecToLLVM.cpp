@@ -1329,6 +1329,7 @@ public:
       BF16_BF16_FP32_16x1x1x1, // 16-lane bf16 -> 16-lane f32
       BF16_BF16_FP32_32x1x2x1, // 32-lane bf16 -> 32-lane f32
       BF16_BF16_FP32_64x1x2x1, // 64-lane bf16 -> 64-lane f32
+      FP32_FP32_FP32_32x1x2x1, // 32-lane f32 -> 32-lane f32, emulated
       UNSUPPORTED
     };
     Kind kind;
@@ -1361,8 +1362,68 @@ public:
         return {DecodedMulElemOp::Kind::BF16_BF16_FP32_64x1x2x1, /*conf*/ 60};
       }
     }
+    if (lhsBitWidth == 32 && lhsLanes == 32)
+      return {DecodedMulElemOp::Kind::FP32_FP32_FP32_32x1x2x1, /*conf*/ 60};
 
     return {DecodedMulElemOp::Kind::UNSUPPORTED, -1};
+  }
+
+  // A 32-lane f32 multiply from bf16 multiplies: each operand split into
+  // three bf16 parts (x = a + b + c, y = d + e + f: a its bf16 rounding, b
+  // that of the rest, c that of what then remains), and the nine partial
+  // products, each a multiply of its own, added up by accumulator adds, the
+  // smallest first: c f, c e, b f, a f, b e, d c, b d, a e, a d. A
+  // multiply-accumulate would round differently. This is not IEEE
+  // multiplication: an infinite operand gives NaN, since its rest is
+  // inf - inf.
+  static Value emulateFP32Mul32(ConversionPatternRewriter &rewriter,
+                                Location loc, Value x, Value y, Value conf) {
+    auto bf16Ty = VectorType::get({32}, rewriter.getBF16Type());
+    auto f32Ty = VectorType::get({32}, rewriter.getF32Type());
+    auto oneCst = LLVM::ConstantOp::create(
+        rewriter, loc, bf16Ty,
+        DenseElementsAttr::get(bf16Ty,
+                               rewriter.getOneAttr(rewriter.getBF16Type())));
+    auto toBF16 = [&](Value v) -> Value {
+      return xllvm::Vector32AccFloatToV32BF16AIE2pIntrOp::create(rewriter, loc,
+                                                                 bf16Ty, v);
+    };
+    // the bf16 rounding of v, and v less it
+    auto split = [&](Value v) -> std::pair<Value, Value> {
+      Value hi = toBF16(v);
+      Value rest = xllvm::MscConfBF16I512ACC1024AIE2pIntrOp::create(
+          rewriter, loc, f32Ty, hi, oneCst, v, conf);
+      return {hi, rest};
+    };
+    auto parts = [&](Value v) -> std::tuple<Value, Value, Value> {
+      v = forceCastValueToType(rewriter, loc, v, f32Ty);
+      auto [p0, r0] = split(v);
+      auto [p1, r1] = split(r0);
+      return {p0, p1, toBF16(r1)};
+    };
+    auto [a, b, c] = parts(x);
+    auto [d, e, f] = parts(y);
+    auto mul = [&](Value l, Value r) -> Value {
+      return xllvm::MulConfBF16I512ACC1024AIE2pIntrOp::create(
+          rewriter, loc, f32Ty, l, r, conf);
+    };
+    // (the add takes 64 lanes: the upper 32 are poison)
+    SmallVector<int32_t> wide(64, -1), low(32);
+    std::iota(wide.begin(), wide.begin() + 32, 0);
+    std::iota(low.begin(), low.end(), 0);
+    auto f64Ty = VectorType::get({64}, rewriter.getF32Type());
+    auto add = [&](Value x, Value y) -> Value {
+      Value wx = LLVM::ShuffleVectorOp::create(rewriter, loc, x, x, wide);
+      Value wy = LLVM::ShuffleVectorOp::create(rewriter, loc, y, y, wide);
+      Value s = xllvm::AddACC2048AccFloatAIE2pIntrOp::create(
+          rewriter, loc, f64Ty, wx, wy, conf);
+      return LLVM::ShuffleVectorOp::create(rewriter, loc, s, s, low);
+    };
+    Value acc = mul(c, f);
+    for (auto [l, r] : SmallVector<std::pair<Value, Value>>{
+             {c, e}, {b, f}, {a, f}, {b, e}, {d, c}, {b, d}, {a, e}, {a, d}})
+      acc = add(acc, mul(l, r));
+    return acc;
   }
 
   LogicalResult
@@ -1424,6 +1485,10 @@ public:
               {VectorType::get({32}, rewriter.getBF16Type()),
                VectorType::get({32}, rewriter.getBF16Type()),
                rewriter.getI32Type()}));
+    } else if (decodedMulElemOp.kind ==
+               DecodedMulElemOp::Kind::FP32_FP32_FP32_32x1x2x1) {
+      mulElemOp = emulateFP32Mul32(rewriter, loc, adaptor.getLhs(),
+                                   adaptor.getRhs(), confCst);
     } else if (decodedMulElemOp.kind ==
                DecodedMulElemOp::Kind::BF16_BF16_FP32_64x1x2x1) {
       // 64-lane bfloat16: <64 x bfloat> x <64 x bfloat> -> <64 x float>
@@ -5212,9 +5277,10 @@ public:
              << op->getName()
              << " conversion only supports v16 and v32 of bfloat16 or float.\n";
 
-    rewriter.replaceOp(
-        op, applyAccFloatUnaryIntrinsic<IntrOpTy>(
-                rewriter, op.getLoc(), adaptor.getSource(), srcElemType));
+    rewriter.replaceOp(op,
+                       applyAccFloatUnaryIntrinsic<IntrOpTy>(
+                           rewriter, op.getLoc(), adaptor.getSource(),
+                           cast<VectorType>(op.getType()).getElementType()));
     return success();
   }
 };

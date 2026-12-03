@@ -445,7 +445,7 @@ def AIEVec_ExpOp
 }
 
 def AIEVec_TanhOp
-    : AIEVec_Op<"tanh", [Pure, AllTypesMatch<["source", "result"]>]>,
+    : AIEVec_Op<"tanh", [Pure]>,
       Arguments<(ins AnyVectorOfNonZeroRank:$source)>,
       Results<(outs AnyVectorOfNonZeroRank:$result)> {
   let summary = "AIE vector hyperbolic tangent";
@@ -453,13 +453,16 @@ def AIEVec_TanhOp
     AMD-specific intrinsic that computes the hyperbolic tangent of the input
     vector. For AIE2P, this is lowered to the hardware tanh intrinsic.
     `$result = tanh(`$source`).
+    The result has the shape of the source and its element type, or bf16
+    lanes from f32 ones, which the intrinsic yields without widening them
+    again.
   }];
-  let assemblyFormat = "$source attr-dict `:` type($result)";
-  let hasVerifier = 0;
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
 }
 
 def AIEVec_Exp2Op
-    : AIEVec_Op<"exp2", [Pure, AllTypesMatch<["source", "result"]>]>,
+    : AIEVec_Op<"exp2", [Pure]>,
       Arguments<(ins AnyVectorOfNonZeroRank:$source)>,
       Results<(outs AnyVectorOfNonZeroRank:$result)> {
   let summary = "AIE vector base-2 exponential";
@@ -467,9 +470,12 @@ def AIEVec_Exp2Op
     AMD-specific intrinsic that computes 2 raised to each element of the input
     vector. For AIE2P, this is lowered to the hardware exp2 intrinsic.
     `$result = exp2(`$source`).
+    The result has the shape of the source and its element type, or bf16
+    lanes from f32 ones, which the intrinsic yields without widening them
+    again.
   }];
-  let assemblyFormat = "$source attr-dict `:` type($result)";
-  let hasVerifier = 0;
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
 }
 
 def AIEVec_InvOp

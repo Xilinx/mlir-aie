@@ -110,3 +110,19 @@ func.func @invalidAIE2PShuffleModeMissingOperand(%v : vector<32xbf16>)
   %r = aievec.shuffle %v [t16_8x8_hi] : vector<32xbf16>
   return %r : vector<32xbf16>
 }
+
+// -----
+
+func.func @tanh_bf16_to_f32(%a: vector<16xbf16>) -> vector<16xf32> {
+  // expected-error @+1 {{result element type must be the source's, or bf16 from f32}}
+  %r = aievec.tanh %a : vector<16xbf16> -> vector<16xf32>
+  return %r : vector<16xf32>
+}
+
+// -----
+
+func.func @exp2_shape(%a: vector<32xf32>) -> vector<16xbf16> {
+  // expected-error @+1 {{result shape must match the source's}}
+  %r = aievec.exp2 %a : vector<32xf32> -> vector<16xbf16>
+  return %r : vector<16xbf16>
+}
