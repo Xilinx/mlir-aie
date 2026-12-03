@@ -13,6 +13,9 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/Object/ELF.h"
+#include "llvm/Support/MathExtras.h"
+#include "llvm/Support/MemoryBuffer.h"
 
 extern "C" {
 #include "aie_codegen.h"
@@ -598,6 +601,12 @@ configureBdInBlock(const AIE::AIETargetModel &targetModel,
                                      elementWidthIn32bWords);
       }
       stride = stride > 0 ? stride : 1;
+      // The tile's last dimension has no wrap field, the length bounding it,
+      // but aie-rt checks every wrap against the field's width.
+      AIE::AIETileType type = targetModel.getTileType(col, row);
+      uint16_t maxWrap = (1u << targetModel.getDmaBdWrapBits(type)) - 1;
+      if (j + 1 == static_cast<int>(targetModel.getBDMaxDims(type)))
+        size = std::min(size, maxWrap);
       // Assume AIE-ML architecture (ie use AieMlDimDesc instead of AieDimDesc);
       // asserted in AIETranslateToCDODirect).
       dmaTileBdTensor.Dim[j].AieMlDimDesc = {stride, size};
@@ -1301,12 +1310,19 @@ LogicalResult xilinx::AIE::AIERTControl::addCoreEnable(DeviceOp &targetOp) {
 
 LogicalResult xilinx::AIE::AIERTControl::addAieElf(uint8_t col, uint8_t row,
                                                    const StringRef elfPath,
-                                                   bool aieSim) {
+                                                   bool aieSim,
+                                                   bool keepProgram) {
   // loadSym: Load symbols from .map file. This argument is not used when
   // __AIESIM__ is not defined.
-  TRY_XAIE_API_LOGICAL_RESULT(XAie_LoadElf, &aiert->devInst,
-                              XAie_TileLoc(col, row), elfPath.str().c_str(),
-                              /*loadSym*/ aieSim);
+  if (keepProgram)
+    TRY_XAIE_API_LOGICAL_RESULT(XAie_LoadElfPartial, &aiert->devInst,
+                                XAie_TileLoc(col, row), elfPath.str().c_str(),
+                                XAIE_LOAD_ELF_BSS | XAIE_LOAD_ELF_DATA,
+                                /*loadSym*/ aieSim);
+  else
+    TRY_XAIE_API_LOGICAL_RESULT(XAie_LoadElf, &aiert->devInst,
+                                XAie_TileLoc(col, row), elfPath.str().c_str(),
+                                /*loadSym*/ aieSim);
 
   return success();
 }
@@ -1702,9 +1718,46 @@ LogicalResult xilinx::AIE::AIERTControl::resetPerfCounters(int col, int row) {
   return success();
 }
 
+// What a full load writes to a core's program memory, by address: each
+// loadable segment below `programMemorySize`, its memory size in whole words
+// read from the file, as aie-codegen's ELF loader writes it. None where the
+// file is no such ELF.
+static std::optional<SmallVector<std::pair<uint32_t, StringRef>>>
+programWrites(StringRef elf, uint32_t programMemorySize) {
+  auto file = llvm::object::ELF32LEFile::create(elf);
+  if (!file) {
+    llvm::consumeError(file.takeError());
+    return std::nullopt;
+  }
+  auto headers = file->program_headers();
+  if (!headers) {
+    llvm::consumeError(headers.takeError());
+    return std::nullopt;
+  }
+  SmallVector<std::pair<uint32_t, StringRef>> writes;
+  for (const auto &header : *headers) {
+    // <elf.h>, through aie_codegen.h, makes PT_LOAD a macro.
+    if (header.p_type != PT_LOAD || header.p_paddr >= programMemorySize)
+      continue;
+    uint64_t bytes = llvm::alignTo(header.p_memsz, 4);
+    if (header.p_offset + bytes > elf.size())
+      return std::nullopt;
+    writes.push_back({header.p_paddr, elf.substr(header.p_offset, bytes)});
+  }
+  return writes;
+}
+
 LogicalResult xilinx::AIE::AIERTControl::addAieElfs(DeviceOp &targetOp,
                                                     const StringRef elfPath,
-                                                    bool aieSim) {
+                                                    bool aieSim,
+                                                    DeviceOp after) {
+  // Absolute, or relative to `elfPath`.
+  auto pathOf = [&](StringRef fileName) {
+    if (std::filesystem::path(fileName.str()).is_absolute())
+      return fileName.str();
+    auto ps = std::filesystem::path::preferred_separator;
+    return (llvm::Twine(elfPath) + std::string(1, ps) + fileName).str();
+  };
   auto reset = [&](bool asserted) -> LogicalResult {
     for (auto core : targetOp.getOps<CoreOp>()) {
       if (!core.getElfFile())
@@ -1731,25 +1784,32 @@ LogicalResult xilinx::AIE::AIERTControl::addAieElfs(DeviceOp &targetOp,
       int col = tileOp.colIndex();
       int row = tileOp.rowIndex();
       if (auto coreOp = tileOp.getCoreOp()) {
-        std::string fileName;
-        if (auto fileAttr = coreOp.getElfFile()) {
-          fileName = fileAttr->str();
-        } else {
-          // Skip cores without elf_file (e.g., lightweight reset
-          // devices that only need DMA/lock reconfiguration).
+        // Skip cores without elf_file (e.g., lightweight reset devices that
+        // only need DMA/lock reconfiguration).
+        std::optional<StringRef> fileName = coreOp.getElfFile();
+        if (!fileName)
           continue;
+        std::string fullPath = pathOf(*fileName);
+        CoreOp previous;
+        if (after)
+          for (TileOp tile : after.getOps<TileOp>())
+            if (tile.colIndex() == col && tile.rowIndex() == row)
+              previous = tile.getCoreOp();
+        // The rest of the file, its symbol table naming the neighbours'
+        // buffers among it, may differ.
+        bool keepProgram = false;
+        if (std::optional<StringRef> previousName =
+                previous ? previous.getElfFile() : std::nullopt) {
+          auto mine = llvm::MemoryBuffer::getFile(fullPath);
+          auto theirs = llvm::MemoryBuffer::getFile(pathOf(*previousName));
+          uint32_t size = targetModel.getProgramMemorySize();
+          if (mine && theirs) {
+            auto myWrites = programWrites((*mine)->getBuffer(), size);
+            auto theirWrites = programWrites((*theirs)->getBuffer(), size);
+            keepProgram = myWrites && theirWrites && *myWrites == *theirWrites;
+          }
         }
-        // Check if fileName is already an absolute path.
-        // If so, use it directly. Otherwise, concatenate with elfPath.
-        std::string fullPath;
-        if (std::filesystem::path(fileName).is_absolute()) {
-          fullPath = fileName;
-        } else {
-          auto ps = std::filesystem::path::preferred_separator;
-          fullPath =
-              (llvm::Twine(elfPath) + std::string(1, ps) + fileName).str();
-        }
-        if (failed(addAieElf(col, row, fullPath, aieSim)))
+        if (failed(addAieElf(col, row, fullPath, aieSim, keepProgram)))
           return failure();
       }
     }

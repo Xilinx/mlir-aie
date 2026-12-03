@@ -15,11 +15,15 @@ from ...dialects._aie_enum_gen import (  # pyright: ignore[reportMissingImports]
     AIETileType,
     ObjectFifoLinkMode,
     ObjectFifoPort,
+    ObjectFifoRole,
+    WireBundle,
 )
 from ...dialects._aie_ops_gen import (  # pyright: ignore[reportMissingImports]
     ObjectFifoCreateOp,
+    route,
+    route_endpoint,
 )
-from ...dialects.aie import Port, Transport, object_fifo, object_fifo_link
+from ...dialects.aie import Port, Transport, buffer, object_fifo, object_fifo_link
 from ...helpers.npdtypes import (
     NpuDType,
     is_block_float,
@@ -33,11 +37,13 @@ from ...helpers.sourceloc import Declared, SourceSite, iron_name
 from ...helpers.taplib import TensorAccessPattern
 from ...helpers.taplib._symbolic import sprod
 from ...helpers.util import np_ndarray_type_to_memref_type
+from ..buffer import Resident
 from ..device import AnyComputeTile, AnyMemTile, AnyShimTile, Tile
 from ..resolvable import NotResolvedError, PerDeviceConfigurationResolvable
 from ..runtime._context import active_recording
 from ..scratchpad_parameter import ScratchpadParameter
 from .endpoint import ObjectFifoEndpoint
+from .objectfifopool import ObjectFifoPool, ObjectFifoPoolHandle, PoolSegment
 
 if TYPE_CHECKING:
     from ...utils.compile.jit.markers import In, InOut, Out
@@ -124,6 +130,7 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         init_values: list[np.ndarray] | None = None,
         consumer_obj_type: type[np.ndarray] | In | Out | InOut | None = None,
         release_strategy: str | None = None,
+        resident: Resident | None = None,
     ):
         """Construct an ObjectFifo.
 
@@ -187,13 +194,23 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
             consumer_obj_type (type[np.ndarray] | None, optional): Consumer element type for
                 asymmetric transfer granularity. When set, the producer sends obj_type-sized
                 transfers and the consumer receives consumer_obj_type-sized transfers.
-                Producer element count must be an integer multiple of consumer element count.
+                Either element count must be an integer multiple of the other.
+                Where the ends share memory and the consumer takes several of the
+                producer's objects, the producer fills each of the consumer's in
+                place, one piece per acquire and release; where it takes a piece
+                of one, it drains each of the producer's in place likewise.
                 Defaults to None.
             release_strategy (str | None, optional): What a release on the producer
                 handle starts. ``"cycle_buffers"``, the default, leaves the sending
                 DMA to walk the pool's buffers on its own. ``"push_queue"`` has the
                 core push the descriptor of each buffer it releases, which is what
                 lets two ObjectFifos share a sending channel. Defaults to None.
+            resident (Resident | None, optional): The producer's one object is
+                the data an earlier configuration left for ``resident`` on the
+                producer's tile: it starts full and nothing fills it, so with
+                no producer the tile sends it again whenever a consumer has
+                room, each call. Needs a depth of one and ``resident``'s type.
+                Defaults to None.
 
         Raises:
             TypeError: If a stream walk is not a ``TensorAccessPattern``.
@@ -231,11 +248,42 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         self._transport: Transport | None = Transport.coerce(transport)
         self._init_values: list[np.ndarray] | None = init_values
         self._release_strategy: str | None = release_strategy
+        if resident is not None and (
+            resident.type != self._obj_type
+            or init_values is not None
+            or self._depth != 1
+        ):
+            raise ValueError(
+                f"ObjectFifo resident for {resident.name!r} needs its type "
+                f"{resident.type}, a depth of 1 and no init_values."
+            )
+        self._resident: Resident | None = resident
 
     @property
     def depth(self) -> int | None:
         """The default depth of the ObjectFifo's endpoints; ``prod()`` and ``cons()`` may override it."""
         return self._depth
+
+    @property
+    def delegate_tile(self) -> Tile | None:
+        """The tile whose memory module keeps the objects (``aie.objectfifo.allocate``), or None; see ``__init__``."""
+        return self._delegate_tile
+
+    @delegate_tile.setter
+    def delegate_tile(self, tile: Tile | None) -> None:
+        if self._op is not None:
+            raise ValueError(
+                f"{self.display_name} is resolved; its objects' tile is set before"
+            )
+        self._delegate_tile = tile
+
+    @property
+    def links(self) -> list["ObjectFifoLink"]:
+        """The links this fifo's ends are bound to so far, its producer's first; an end bound to anything else, or not yet, is left out."""
+        ends = [self._prod, *self._cons] if self._prod else self._cons
+        return [
+            end.endpoint for end in ends if isinstance(end.endpoint, ObjectFifoLink)
+        ]
 
     @property
     def from_stream_per_cons(self) -> TensorAccessPattern | None:
@@ -272,6 +320,16 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
     def obj_type(self) -> type[np.ndarray]:
         """The tensor type of each buffer belonging to the ObjectFifo."""
         return self._obj_type
+
+    @property
+    def repeat_count(self) -> int | None:
+        """How many times the sending end replicates each object, or None; see ``__init__``."""
+        return self._repeat_count
+
+    @property
+    def transport(self) -> Transport | None:
+        """The hardware path asked for, or None for the lowering's choice; see ``__init__``."""
+        return self._transport
 
     @property
     def consumer_obj_type(self) -> type[np.ndarray]:
@@ -318,7 +376,16 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         exists, a new reference to this handle will be returned.
 
         Args:
-            depth (int | None, optional): The depth of the buffers at the endpoint corresponding to the producer handle. Defaults to None.
+            depth (int | None, optional): The depth of the buffers at the endpoint corresponding to the producer handle.
+                Given, it is that end's pool exactly, but on an out-of-order
+                ObjectFifo, where it is a floor: the end keeps at least one more
+                than its core's largest acquire, as with the ObjectFifo's depth.
+                A Worker's end not given one is then spread by its core's acquires
+                (a per-end 0); a runtime's or a link's end, an out-of-order end, a
+                depth of 1 and a producer filled by init_values keep the
+                ObjectFifo's depth. With no handle given a depth, every end takes
+                the ObjectFifo's depth, which the lowering spreads over the ends
+                by their acquires. Defaults to None.
             port (Port | None, optional): What drives the producer end:
                 ``Port.dma(1)`` pins DMA channel 1, and ``Port.stream(0)`` wires it to
                 the core's stream port 0. Defaults to None (a DMA channel allocation picks).
@@ -368,7 +435,16 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         consumer handle every time it is called.
 
         Args:
-            depth (int | None, optional): The depth of the buffers at the endpoint corresponding to this consumer handle. Defaults to None.
+            depth (int | None, optional): The depth of the buffers at the endpoint corresponding to this consumer handle.
+                Given, it is that end's pool exactly, but on an out-of-order
+                ObjectFifo, where it is a floor: the end keeps at least one more
+                than its core's largest acquire, as with the ObjectFifo's depth.
+                A Worker's end not given one is then spread by its core's acquires
+                (a per-end 0); a runtime's or a link's end, an out-of-order end, a
+                depth of 1 and a producer filled by init_values keep the
+                ObjectFifo's depth. With no handle given a depth, every end takes
+                the ObjectFifo's depth, which the lowering spreads over the ends
+                by their acquires. Defaults to None.
             from_stream (TensorAccessPattern | None, optional): How this consumer's DMA writes
                 the stream into its object (see ``from_stream_per_cons``). Defaults to None.
             port (Port | None, optional): What drives this consumer end:
@@ -384,11 +460,8 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         Returns:
             ObjectFifoHandle: A consumer handle to this ObjectFifo.
         """
-        if depth is None:
-            if self._depth is None:
-                raise ValueError("If depth is None, then depth must be specified.")
-            else:
-                depth = self._depth
+        if depth is None and self._depth is None:
+            raise ValueError("If depth is None, then depth must be specified.")
 
         self._cons.append(
             ObjectFifoHandle(
@@ -441,10 +514,30 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
             raise ValueError(
                 "Cannot return depths since no cons ObjectFifoHandles are created."
             )
-        depths = [self._prod.depth] + [con.depth for con in self._cons]
-        if len(set(depths)) == 1:
-            return depths[0]
-        return depths
+        handles = [self._prod, *self._cons]
+        if not any(handle._depth_given for handle in handles):
+            return self._prod.depth
+        # A depth a handle is given is its end's pool. A Worker's end given
+        # none takes 0, spread by its core's acquires as a single depth is.
+        # Every other end keeps the fifo's depth, which is what a single depth
+        # gives it: a runtime's or a link's end (no core acquires there), an
+        # out-of-order end, a depth of 1, and a producer the init values fill.
+        out_of_order = self._transport is not None and self._transport.out_of_order
+        return [
+            (
+                0
+                if not handle._depth_given
+                and not out_of_order
+                and handle.depth > 1
+                and not (handle is self._prod and self._init_values is not None)
+                and not isinstance(handle.endpoint, ObjectFifoLink)
+                and handle.endpoint is not None
+                and handle.endpoint.tile is not None
+                and handle.endpoint.tile.tile_type == AIETileType.CoreTile
+                else handle.depth
+            )
+            for handle in handles
+        ]
 
     def _get_endpoint(self, is_prod: bool) -> list[ObjectFifoEndpoint]:
         if is_prod:
@@ -491,13 +584,342 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 con.from_stream, sizes, emits, f"{self.display_name} from_stream"
             )
 
+    def _forward_refusal(self, link: "ObjectFifoLink") -> str | None:
+        """Return why a pool of this fifo cannot reach ``link``, or None where it can.
+
+        It can where ``link`` forwards this fifo's objects whole into one fifo
+        that one Worker reads, over the DMAs, its ends pinned to DMA channels
+        and taking packets in any order as that fifo asks.
+
+        Args:
+            link: The link a consumer handle of this fifo is bound to.
+
+        Returns:
+            What about the link or its output this lowering does not build,
+            or None.
+        """
+        if (
+            link._mode != ObjectFifoLinkMode.Space
+            or len(link._srcs) != 1
+            or len(link._dsts) != 1
+        ):
+            return "it is not a forward"
+        out = link._dsts[0].object_fifo
+        if len(out._cons) != 1:
+            return f"{out.display_name!r} has {len(out._cons)} consumers"
+        reader = out._cons[0].endpoint
+        if (
+            reader is None
+            or isinstance(reader, ObjectFifoLink)
+            or reader.tile is None
+            or reader.tile.tile_type != AIETileType.CoreTile
+        ):
+            return f"{out.display_name!r} is not read by a Worker"
+        assert out._prod is not None
+        asked = [
+            what
+            for what, given in (
+                ("to_stream", out._to_stream is not None),
+                ("from_stream", out._cons[0].from_stream is not None),
+                ("shared_mem", out._transport == Transport.shared_mem()),
+                ("plio", out._plio),
+                (
+                    "a stream port",
+                    any(
+                        h.port is not None and h.port.bundle != "DMA"
+                        for h in (out._prod, out._cons[0])
+                    ),
+                ),
+                ("delegate_tile", out._delegate_tile is not None),
+                ("init_values", out._init_values is not None),
+                ("repeat_count", out._repeat_count is not None),
+                ("iter_count", out._iter_count is not None),
+                ("consumer_obj_type", out._consumer_obj_type is not None),
+                (
+                    "release_strategy",
+                    out._release_strategy not in (None, "cycle_buffers"),
+                ),
+                ("resident", out._resident is not None),
+                ("disable_synchronization", out._disable_synchronization),
+                ("pad_value", out._pad_value != 0),
+                ("another object type", out._obj_type != self._obj_type),
+            )
+            if given
+        ]
+        if asked:
+            return f"{out.display_name!r} asks for {', '.join(asked)}"
+        return None
+
+    def _reading_core(self) -> ObjectFifoEndpoint | None:
+        """Return the Worker holding the producer and two or more consumer handles, if one does.
+
+        One fifo end cannot serve several readers on one core, so such a fifo
+        lowers to an ObjectFifoPool on that Worker's tile instead, with a
+        whole-object segment per consumer handle there, and one a DMA drains
+        to the Workers reading it elsewhere, to the runtime, and to the links
+        forwarding it to one Worker each (``_forward_refusal``).
+
+        Raises:
+            NotImplementedError: If such a fifo also has another end, which a
+                pool could serve but this lowering does not build yet.
+            ValueError: If such a fifo asks for anything a pool on one core
+                does not do: a stream walk, a transport, a port, a delegate
+                tile, initial values, repeats, an iteration count, an
+                asymmetric consumer type, a release strategy, resident data,
+                no synchronization or padding.
+        """
+        assert self._prod is not None
+        core = self._prod.endpoint
+        readers = [con for con in self._cons if con.endpoint is core]
+        if (
+            len(readers) < 2
+            or core is None
+            or isinstance(core, ObjectFifoLink)
+            or core.tile is None
+            or core.tile.tile_type != AIETileType.CoreTile
+        ):
+            return None
+        for con in self._cons:
+            end = con.endpoint
+            if end is core:
+                continue
+            if isinstance(end, ObjectFifoLink):
+                reason = self._forward_refusal(end)
+            elif end is None or end.tile is None:
+                reason = "it is not bound to a tile"
+            elif end.tile.tile_type not in (
+                AIETileType.CoreTile,
+                AIETileType.ShimNOCTile,
+                AIETileType.ShimPLTile,
+            ):
+                reason = f"it is on a {end.tile.tile_type}"
+            else:
+                reason = None
+            if reason is not None:
+                raise NotImplementedError(
+                    f"ObjectFifo {self.display_name!r} is read {len(readers)} times "
+                    f"by {core}, which writes it, so it lowers to a pool on that "
+                    f"core's tile, which is not yet built with another end reading "
+                    f"it, as {end} does: {reason}"
+                )
+        handles = [self._prod, *self._cons]
+        asked = [
+            what
+            for what, given in (
+                ("to_stream", self._to_stream is not None),
+                ("from_stream", any(con.from_stream is not None for con in self._cons)),
+                ("transport", self._transport is not None),
+                ("plio", self._plio),
+                ("port", any(handle.port is not None for handle in handles)),
+                # The writer's own tile is where the pool sits anyway.
+                (
+                    "delegate_tile",
+                    self._delegate_tile is not None
+                    and self._delegate_tile is not core.tile
+                    and (
+                        self._delegate_tile.col is None
+                        or (self._delegate_tile.col, self._delegate_tile.row)
+                        != (core.tile.col, core.tile.row)
+                    ),
+                ),
+                ("init_values", self._init_values is not None),
+                ("repeat_count", self._repeat_count is not None),
+                ("iter_count", self._iter_count is not None),
+                ("consumer_obj_type", self._consumer_obj_type is not None),
+                (
+                    "release_strategy",
+                    self._release_strategy not in (None, "cycle_buffers"),
+                ),
+                ("resident", self._resident is not None),
+                ("disable_synchronization", self._disable_synchronization),
+                ("pad_value", self._pad_value != 0),
+            )
+            if given
+        ]
+        if asked:
+            raise ValueError(
+                f"ObjectFifo {self.display_name!r} is read {len(readers)} times "
+                f"by {core}, which writes it, so it lowers to a pool on that "
+                f"core's tile, which takes no {', '.join(asked)}"
+            )
+        return core
+
     def resolve(
         self,
         loc: ir.Location | None = None,
         ip: ir.InsertionPoint | None = None,
     ) -> None:
+        # The output of a forward a pooled fifo reaches is built with that
+        # fifo's pool, whichever of the two resolves first.
+        link = self._prod.endpoint if self._prod is not None else None
+        if (
+            not self._resolving
+            and isinstance(link, ObjectFifoLink)
+            and len(link._srcs) == 1
+            and link._srcs[0].object_fifo._reading_core() is not None
+        ):
+            link._srcs[0].object_fifo.resolve(loc=loc, ip=ip)
+            return
         if not self._resolving:
             self._resolving = True
+            assert self.name is not None
+            core = self._reading_core()
+            if core is not None:
+                assert self._prod is not None and core.tile is not None
+                fifo_loc = ir.Location.name(
+                    iron_name(self.name), childLoc=loc or self._site.location()
+                )
+                elems = math.prod(self.shape)
+                apart = [
+                    (index, con)
+                    for index, con in enumerate(self._cons)
+                    if con.endpoint is not core
+                ]
+                # The Workers elsewhere share one whole-object segment, which a
+                # DMA broadcasts to a pool on each of their tiles.
+                broadcast = [PoolSegment(elems)] if apart else []
+                segments = {
+                    index: PoolSegment(elems)
+                    for index, con in enumerate(self._cons)
+                    if con.endpoint is core
+                }
+                pool = ObjectFifoPool(
+                    self._obj_type,
+                    tile=core.tile,
+                    depth=max(
+                        h.depth for h in [self._prod, *self._cons] if h.endpoint is core
+                    ),
+                    name=self.name,
+                    segments=[*broadcast, *segments.values()],
+                )
+                self._prod._pool_handle = pool.prod(name=f"{self.name}__prod")
+                for index, segment in segments.items():
+                    self._cons[index]._pool_handle = pool.cons(
+                        [segment], name=f"{self.name}__cons{index}"
+                    )
+                for handle in pool.handles:
+                    handle.endpoint = core
+                    handle.resolve(loc=fifo_loc, ip=ip)
+                if not apart:
+                    return
+                sender = pool.dma(
+                    ObjectFifoRole.Drain, f"{self.name}__prod__dma", broadcast
+                )
+                sender.resolve(loc=fifo_loc, ip=ip)
+                receivers = []
+                for index, con in apart:
+                    receiver_name = f"{self.name}__cons{index}__dma"
+                    if isinstance(con.endpoint, ObjectFifoLink):
+                        link = con.endpoint
+                        out = link._dsts[0].object_fifo
+                        reader = out._cons[0]
+                        assert link.tile is not None and out.name is not None
+                        assert out._prod is not None
+                        far_end = reader.endpoint
+                        assert far_end is not None and far_end.tile is not None
+                        # The link's pool on its tile takes this fifo's objects
+                        # and sends them on as the output's.
+                        hop = ObjectFifoPool(
+                            self._obj_type,
+                            tile=link.tile,
+                            depth=max(con.depth, link._dsts[0].depth),
+                            name=f"{self.name}__cons{index}__pool",
+                        )
+                        receiver = hop.dma(ObjectFifoRole.Fill, receiver_name)
+                        receiver.resolve(loc=fifo_loc, ip=ip)
+                        receivers.append(receiver.name)
+                        out_of_order = (
+                            out._transport is not None and out._transport.out_of_order
+                        )
+                        out_loc = ir.Location.name(
+                            iron_name(out.name), childLoc=loc or out._site.location()
+                        )
+                        sent = hop.dma(
+                            ObjectFifoRole.Drain,
+                            f"{out.name}__prod__dma",
+                            channel=(
+                                out._prod.port.channel
+                                if out._prod.port is not None
+                                else None
+                            ),
+                            out_of_order=out_of_order,
+                        )
+                        sent.resolve(loc=out_loc, ip=ip)
+                        far = ObjectFifoPool(
+                            out._obj_type,
+                            tile=far_end.tile,
+                            depth=reader.depth,
+                            name=f"{out.name}__cons__pool",
+                        )
+                        taken = far.dma(
+                            ObjectFifoRole.Fill,
+                            f"{out.name}__cons__dma",
+                            channel=(
+                                reader.port.channel if reader.port is not None else None
+                            ),
+                            out_of_order=out_of_order,
+                        )
+                        taken.resolve(loc=out_loc, ip=ip)
+                        reader._pool_handle = far.cons(name=f"{out.name}__cons")
+                        reader._pool_handle.endpoint = far_end
+                        reader._pool_handle.resolve(loc=out_loc, ip=ip)
+                        packet = (
+                            out._transport.packet
+                            if out._transport is not None
+                            else None
+                        )
+                        route(
+                            [sent.name],
+                            [taken.name],
+                            packet=(
+                                ir.Attribute.parse(str(packet))
+                                if packet is not None
+                                else None
+                            ),
+                            loc=out_loc,
+                            ip=ip,
+                        )
+                        out._resolving = True
+                        continue
+                    end = con.endpoint
+                    assert end is not None and end.tile is not None
+                    if end.tile.tile_type != AIETileType.CoreTile:
+                        # The runtime drains a shim end by its name, which the
+                        # split would give the fifo's runtime tasks.
+                        route_endpoint(
+                            receiver_name,
+                            end.tile.op,
+                            WireBundle.DMA,
+                            fifo_name=self.name,
+                            loc=fifo_loc,
+                            ip=ip,
+                        )
+                        receivers.append(receiver_name)
+                        con._shim_symbol = receiver_name
+                        continue
+                    # One pool per far Worker, built with its first handle.
+                    group = [(i, c) for i, c in apart if c.endpoint is end]
+                    if group[0][1] is not con:
+                        continue
+                    far_segments = [PoolSegment(elems) for _ in group]
+                    far = ObjectFifoPool(
+                        self._obj_type,
+                        tile=end.tile,
+                        depth=max(c.depth for _, c in group),
+                        name=f"{self.name}__cons{index}__pool",
+                        segments=far_segments,
+                    )
+                    receiver = far.dma(ObjectFifoRole.Fill, receiver_name)
+                    receiver.resolve(loc=fifo_loc, ip=ip)
+                    receivers.append(receiver.name)
+                    for (i, c), segment in zip(group, far_segments):
+                        c._pool_handle = far.cons(
+                            [segment], name=f"{self.name}__cons{i}"
+                        )
+                        c._pool_handle.endpoint = end
+                        c._pool_handle.resolve(loc=fifo_loc, ip=ip)
+                route([sender.name], receivers, loc=fifo_loc, ip=ip)
+                return
             self._check_walk_sizes()
             from_stream_per_cons = [con.from_stream for con in self._cons]
 
@@ -506,7 +928,15 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
                 if self._consumer_obj_type is not None
                 else None
             )
-            assert self.name is not None
+            if self._resident is not None:
+                buffer(
+                    tile=self._prod_tile_op(),
+                    datatype=np_ndarray_type_to_memref_type(self._obj_type),
+                    name=f"{self.name}_resident",
+                    resident=self._resident.declare(ip),
+                    loc=loc or self._site.location(),
+                    ip=ip,
+                )
             op = object_fifo(
                 self.name,
                 self._prod_tile_op(),
@@ -548,6 +978,9 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
             if self._release_strategy is not None:
                 op.set_release_strategy(self._release_strategy)
 
+            if self._resident is not None:
+                op.operation.attributes["resident"] = self._resident.declare(ip)
+
             # Shared-memory delegate: redirect the fifo's buffer pool to a tile
             # whose memory module is shared with both prod and cons. See the
             # delegate_tile docstring on ObjectFifo for the constraint.
@@ -565,17 +998,21 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
         self,
         port: ObjectFifoPort,
         num_elem: int,
+        pool_handle: ObjectFifoPoolHandle | None,
     ):
         if num_elem < 1:
             raise ValueError("Must consume at least one element")
         if (recording := active_recording()) is not None:
             recording.acquired(self, port, num_elem)
+        if pool_handle is not None:
+            return pool_handle.acquire(num_elem)
         return self.op.acquire(port, num_elem)
 
     def _release(
         self,
         port: ObjectFifoPort,
         num_elem: int,
+        pool_handle: ObjectFifoPoolHandle | None,
         *,
         assume_queue_space: bool = False,
     ):
@@ -583,6 +1020,9 @@ class ObjectFifo(Declared, PerDeviceConfigurationResolvable):
             raise ValueError("Must produce at least one element")
         if (recording := active_recording()) is not None:
             recording.released(self, port, num_elem)
+        if pool_handle is not None:
+            pool_handle.release(num_elem, assume_queue_space=assume_queue_space)
+            return
         self.op.release(port, num_elem, assume_queue_space=assume_queue_space)
 
 
@@ -619,6 +1059,7 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
         Raises:
             ValueError: Arguments are validated.
         """
+        self._depth_given = depth is not None
         if depth is None:
             if of.depth:
                 depth = of.depth
@@ -644,6 +1085,10 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
         self._shim_tile = tile
         self._endpoint = None
         self._from_stream = from_stream
+        # Set when the fifo lowers to a pool, one this handle reaches it through.
+        self._pool_handle: ObjectFifoPoolHandle | None = None
+        # Set when the fifo lowers to a pool, the shim end a runtime task names.
+        self._shim_symbol: str | None = None
 
     def acquire(
         self,
@@ -666,7 +1111,7 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
             raise ValueError(
                 f"Number of elements to acquire {num_elem} must be smaller than depth {self._depth}"
             )
-        return self._object_fifo._acquire(self._fifo_port, num_elem)
+        return self._object_fifo._acquire(self._fifo_port, num_elem, self._pool_handle)
 
     def release(
         self,
@@ -693,7 +1138,10 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
                 f"Number of elements to release {num_elem} must be smaller than depth {self._depth}"
             )
         self._object_fifo._release(
-            self._fifo_port, num_elem, assume_queue_space=assume_queue_space
+            self._fifo_port,
+            num_elem,
+            self._pool_handle,
+            assume_queue_space=assume_queue_space,
         )
 
     @property
@@ -787,6 +1235,8 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
         length_unit: int | None = None,
         repeat_parameter: ScratchpadParameter | str | None = None,
         out_of_order_id: int | None = None,
+        burst_length: int = 0,
+        taps: Sequence[TensorAccessPattern] | None = None,
     ):
         """Shared body for fill()/drain().
 
@@ -810,15 +1260,20 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
             self.endpoint = RuntimeEndpoint(self._shim_tile)
         active_sequence().note_fifo(self)
         if (recording := active_recording()) is not None:
-            recording.transferred(
-                self,
-                rt_data.default_tap() if tap is None else tap,
-                length_parameter is not None or repeat_parameter is not None,
-            )
+            for walk in (
+                [rt_data.default_tap() if tap is None else tap]
+                if taps is None
+                else taps
+            ):
+                recording.transferred(
+                    self,
+                    walk,
+                    length_parameter is not None or repeat_parameter is not None,
+                )
 
         assert self.name is not None
         return emit_shim_transfer(
-            self.name,
+            self._shim_symbol or self.name,
             rt_data,
             tap=tap,
             wait=wait,
@@ -830,6 +1285,8 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
             length_unit=length_unit,
             repeat_parameter=repeat_parameter,
             out_of_order_id=out_of_order_id,
+            burst_length=burst_length,
+            taps=None if taps is None else list(taps),
         )
 
     def fill(
@@ -845,6 +1302,8 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
         length_unit: int | None = None,
         repeat_parameter: ScratchpadParameter | str | None = None,
         out_of_order_id: int | None = None,
+        burst_length: int = 0,
+        taps: Sequence[TensorAccessPattern] | None = None,
     ):
         """Fill this producer ObjectFifo with data from the ``source`` runtime buffer.
 
@@ -856,6 +1315,8 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
         Call from within a [`Runtime`][aie.iron.Runtime] sequence body on a producer
         handle. See ``_emit_transfer`` for the shared arguments; returns a
         [`Task`][aie.iron.runtime.dmataskhandle.Task] handle to the transfer.
+        ``taps``, in place of ``tap``, moves each walk in turn as one task of
+        chained buffer descriptors (``emit_shim_transfer``).
         """
         if not self._is_prod:
             raise ValueError("fill() is only valid on a producer ObjectFifoHandle")
@@ -912,6 +1373,8 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
             length_unit,
             repeat_parameter,
             out_of_order_id,
+            burst_length,
+            taps,
         )
 
     def drain(
@@ -926,12 +1389,16 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
         length_parameter: ScratchpadParameter | str | None = None,
         length_unit: int | None = None,
         repeat_parameter: ScratchpadParameter | str | None = None,
+        burst_length: int = 0,
+        taps: Sequence[TensorAccessPattern] | None = None,
     ):
         """Drain this consumer ObjectFifo, writing data to the ``dest`` runtime buffer.
 
         Call from within a [`Runtime`][aie.iron.Runtime] sequence body on a consumer
         handle. See ``_emit_transfer`` for the shared arguments; returns a
         [`Task`][aie.iron.runtime.dmataskhandle.Task] handle to the transfer.
+        ``taps``, in place of ``tap``, moves each walk in turn as one task of
+        chained buffer descriptors (``emit_shim_transfer``).
         """
         if self._is_prod:
             raise ValueError("drain() is only valid on a consumer ObjectFifoHandle")
@@ -947,6 +1414,8 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
             length_parameter,
             length_unit,
             repeat_parameter,
+            burst_length=burst_length,
+            taps=taps,
         )
 
     def all_of_endpoints(self) -> list[ObjectFifoEndpoint]:
@@ -1042,8 +1511,7 @@ class ObjectFifoHandle(PerDeviceConfigurationResolvable):
             )
 
         subfifo_cons = [
-            s.cons(depth=depths[i], from_stream=from_stream[i])
-            for i, s in enumerate(subfifos)
+            s.cons(from_stream=from_stream[i]) for i, s in enumerate(subfifos)
         ]
         _ = ObjectFifoLink(subfifo_cons, self, tile, offsets, [])
         return subfifos
@@ -1493,7 +1961,9 @@ class ObjectFifoLink(Declared, ObjectFifoEndpoint, PerDeviceConfigurationResolva
         tap = out.to_stream
         if tap is None:
             return None
-        in_size = math.prod(self._srcs[0]._object_fifo.shape)
+        in_size = math.prod(
+            np_ndarray_type_get_shape(self._srcs[0]._object_fifo.consumer_obj_type)
+        )
         dims = tap.transformation_dims
         reach = sum((size - 1) * stride for size, stride in dims)
         inner = math.prod(size for size, _ in dims[1:])
@@ -1519,14 +1989,17 @@ class ObjectFifoLink(Declared, ObjectFifoEndpoint, PerDeviceConfigurationResolva
         The link holds one shared object. A join or distribute splits it at its
         offsets and each participant moves its own segment, while the single
         fifo on the other side walks every segment; a 1:1 link moves the
-        larger object, or the arriving one when the departing walk pads.
+        larger object, or the arriving one when the departing walk pads. The
+        link's tile holds an input's objects as its consumer receives them
+        (`consumer_obj_type`).
         """
         srcs = [h._object_fifo for h in self._srcs]
         dsts = [h._object_fifo for h in self._dsts]
         if self._mode == ObjectFifoLinkMode.Time:
             return [math.prod(of.shape)]
+        in_size = math.prod(np_ndarray_type_get_shape(srcs[0].consumer_obj_type))
         if len(srcs) == len(dsts) == 1:
-            in_size, out_size = math.prod(srcs[0].shape), math.prod(dsts[0].shape)
+            out_size = math.prod(dsts[0].shape)
             objects = self._walked_objects()
             if objects is not None:
                 return [objects * in_size if of is dsts[0] else in_size]
@@ -1537,7 +2010,7 @@ class ObjectFifoLink(Declared, ObjectFifoEndpoint, PerDeviceConfigurationResolva
             if len(srcs) > 1
             else (srcs[0], dsts, self._dst_offsets)
         )
-        ends = [*offsets[1:], math.prod(shared.shape)]
+        ends = [*offsets[1:], in_size if shared is srcs[0] else math.prod(shared.shape)]
         sizes = [end - start for start, end in zip(offsets, ends)]
         for i, participant in enumerate(side):
             if participant is of:

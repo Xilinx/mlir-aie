@@ -309,6 +309,7 @@ void ShimTransferSpans::analyzeGates(
     number(sequence);
 
     auto &byFifo = spans.emplace_back();
+    sequenceNames.push_back(sequence.getSymNameAttr());
     DenseMap<Value, StringAttr> tasks;
     DenseMap<Value, bool> tokens;
     DenseMap<StringAttr, std::optional<int64_t>> moved;
@@ -415,8 +416,11 @@ ShimTransferSpans::usableGates(StringAttr end) const {
   if (!gates || !receives) {
     usable.push_back(nullptr);
   } else if (auto it = gates->find(end); it != gates->end()) {
+    // contained() takes every proof of an input at once, so one gate an
+    // input.
+    DenseSet<StringAttr> inputs;
     for (const Gate &gate : it->second)
-      if (contained(end, gate))
+      if (inputs.insert(gate.input).second && contained(end, gate))
         usable.push_back(&gate);
   }
   return usableGatesCache[end] = usable;
@@ -435,7 +439,12 @@ bool ShimTransferSpans::before(const DenseMap<StringAttr, Span> &byFifo,
 }
 
 bool ShimTransferSpans::contained(StringAttr end, const Gate &gate) const {
-  return llvm::all_of(spans, [&](const DenseMap<StringAttr, Span> &byFifo) {
+  const SmallVector<Gate> &proven = gates->find(end)->second;
+  bool scoped = llvm::any_of(proven, [&](const Gate &other) {
+    return other.input == gate.input && other.proof.getSequence();
+  });
+  return llvm::all_of(llvm::enumerate(spans), [&](auto indexed) {
+    auto &[seq, byFifo] = indexed;
     auto in = byFifo.find(gate.input), out = byFifo.find(end);
     if (out == byFifo.end())
       return in == byFifo.end();
@@ -443,8 +452,16 @@ bool ShimTransferSpans::contained(StringAttr end, const Gate &gate) const {
     std::optional<int64_t> filled = in == byFifo.end() ? 0 : in->second.bytes;
     if (!filled || !drain.bytes || drain.lastAwaited <= drain.lastIssue)
       return false;
-    return AIEX::balanceUnder(gate.proof, {{-1, *filled}},
-                              {{-1, *drain.bytes}}) == AIEX::Unbalanced::No;
+    // Proofs within dispatches hold only while every dispatch's pass ends
+    // within it, which each sequence balancing under its own guarantees: where
+    // the input has them, every sequence draining the end takes its own.
+    return llvm::any_of(proven, [&](const Gate &other) {
+      FlatSymbolRefAttr scope = other.proof.getSequence();
+      return other.input == gate.input &&
+             (scope ? scope.getAttr() == sequenceNames[seq] : !scoped) &&
+             AIEX::balanceUnder(other.proof, {{-1, *filled}},
+                                {{-1, *drain.bytes}}) == AIEX::Unbalanced::No;
+    });
   });
 }
 
@@ -618,6 +635,13 @@ struct AIEAnnotateShimSharingPass
             StringAttr::get(&getContext(), std::to_string(keys.size()));
       return it->second;
     };
+    // A device another sequence writes into where it configures it keeps no
+    // proof: what verify proved from its own sequences need not hold. Gone
+    // here, before allocation and BD id assignment read them.
+    for (DeviceOp device : module.getOps<DeviceOp>())
+      if (AIEX::configuredFromOutside(device))
+        device.walk(
+            [](RouteEndpointOp endpoint) { endpoint.removeConsumedByAttr(); });
     ShimTransferSpans::Gates gates;
     for (DeviceOp device : module.getOps<DeviceOp>())
       for (auto &[output, proven] : ShimTransferSpans::provenGates(

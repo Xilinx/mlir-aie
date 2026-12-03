@@ -200,8 +200,64 @@ module {
       aie.dma_start(MM2S, 0, ^bd0, ^end)
       ^bd0:
         %buf = aie.external_buffer { sym_name = "buf_1048577" } : memref<1048581xi32>
-        // expected-error@+1 {{Stride may not exceed 1048576.}}
+        // expected-error@+1 {{Stride may not exceed 1048576 32-bit words.}}
         aie.dma_bd(%buf : memref<1048581xi32> offset = 0 len = 8 sizes = [2, 2] strides = [1048577, 1])
+        aie.next_bd ^end
+      ^end:
+        aie.end
+    }
+  }
+}
+
+// -----
+
+// Steps count 32-bit words, as the lowerings write them: a core BD of bf16
+// stepping 10230 elements is 5115 words, within the core's 8192.
+module {
+  aie.device(npu2_1col) {
+    %t = aie.tile(0, 2)
+    %buf = aie.buffer(%t) {sym_name = "buf_bf16"} : memref<20460xbf16>
+    %m = aie.mem(%t) {
+      %0 = aie.dma_start(MM2S, 0, ^bd0, ^end)
+    ^bd0:
+      aie.dma_bd(%buf : memref<20460xbf16> offset = 0 len = 512 sizes = [2, 256] strides = [10230, 1])
+      aie.next_bd ^end
+    ^end:
+      aie.end
+    }
+  }
+}
+
+// -----
+
+// An i64 step of 524288 elements is 1048576 words, the shim's limit.
+module {
+  aie.device(npu2) {
+    %t0 = aie.tile(0, 0)
+    aie.shim_dma(%t0) {
+      aie.dma_start(MM2S, 0, ^bd0, ^end)
+      ^bd0:
+        %buf = aie.external_buffer { sym_name = "buf_i64_limit" } : memref<1048580xi64>
+        aie.dma_bd(%buf : memref<1048580xi64> offset = 0 len = 8 sizes = [2, 2] strides = [524288, 1])
+        aie.next_bd ^end
+      ^end:
+        aie.end
+    }
+  }
+}
+
+// -----
+
+// One i64 element past it, 1048578 words, is refused.
+module {
+  aie.device(npu2) {
+    %t0 = aie.tile(0, 0)
+    aie.shim_dma(%t0) {
+      aie.dma_start(MM2S, 0, ^bd0, ^end)
+      ^bd0:
+        %buf = aie.external_buffer { sym_name = "buf_i64_past" } : memref<1048580xi64>
+        // expected-error@+1 {{Stride may not exceed 1048576 32-bit words.}}
+        aie.dma_bd(%buf : memref<1048580xi64> offset = 0 len = 8 sizes = [2, 2] strides = [524289, 1])
         aie.next_bd ^end
       ^end:
         aie.end

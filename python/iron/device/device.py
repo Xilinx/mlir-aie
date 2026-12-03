@@ -22,6 +22,7 @@ from ...dialects.aie import (
     dma_bd_fits,  # pyright: ignore[reportAttributeAccessIssue]
     get_target_model,
     logical_tile,
+    objectfifo_walk_bds,  # pyright: ignore[reportAttributeAccessIssue]
 )
 from ...dialects.aiex import shim_dims
 from ...helpers.taplib import TensorAccessPattern
@@ -201,7 +202,13 @@ class Device(Resolvable):
         return self._tm.get_dma_bd_iter_bits(col, row)
 
     def dma_bd_fits(
-        self, col: int, row: int, tap: TensorAccessPattern, dtype: type
+        self,
+        col: int,
+        row: int,
+        tap: TensorAccessPattern,
+        dtype: type,
+        *,
+        iteration: bool,
     ) -> bool:
         """Whether one DMA buffer descriptor of the tile at (`col`, `row`) holds `tap`.
 
@@ -212,16 +219,25 @@ class Device(Resolvable):
         length field. On a shim tile the tap is laid out as
         `shim_dma_single_bd_task` lays it out: coalesced, and a leading
         re-read kept in the iteration dimension. Elsewhere a tap of fewer
-        than four dimensions is padded in front with unit ones. The
-        descriptor's length is its three inner dimensions, and where that
-        is all of it, its unit dimensions go as `aie-normalize-dma-bd-dims`
-        drops them, which can move a large one into a wrap field.
+        than four dimensions is padded in front with unit ones. Where its
+        length is all of it, its unit dimensions go as
+        `aie-normalize-dma-bd-dims` drops them, which can move a large one
+        into a wrap field.
 
         Args:
             col: Column of the tile.
             row: Row of the tile.
             tap: The access pattern, in elements of `dtype`.
             dtype: The numpy element type the pattern moves.
+            iteration: Whether the descriptor's iteration may take the tap's
+                outermost dimension, as a runtime-sequence transfer's does,
+                its length the three inner ones. Without it the tap takes the
+                tile's descriptor dimensions alone
+                (`AIETargetModel::getBDMaxDims`: three on a core or shim
+                tile, four on a memtile), its length all of them. An
+                objectfifo's walk is asked of `objectfifo_walk_bds` instead:
+                the lowering chains a walk one descriptor does not hold, and
+                takes it as written where this coalesces contiguous ones.
 
         Returns:
             bool: False for more than four dimensions (after coalescing, on a
@@ -256,8 +272,91 @@ class Device(Resolvable):
                 offset,
                 sizes,
                 strides,
-                math.prod(sizes[1:]),
+                math.prod(sizes[1:] if iteration else sizes),
+                iteration,
             )
+
+    def objectfifo_walk_bds(
+        self,
+        col: int,
+        row: int,
+        tap: TensorAccessPattern | None,
+        dtype: type,
+        *,
+        length: int,
+    ) -> int:
+        """Return the buffer descriptors an objectfifo end on the tile at (`col`, `row`) moves each `length`-element object by, walking it by `tap`.
+
+        One where a descriptor of the tile moves it. A walk too deep or too
+        long for one moves as the stateful transform chains it: a descriptor
+        per index of the fewest outer dimensions that leave the rest one
+        descriptor's, each walking the rest from that index's offset; an end
+        with no walk (`tap` None) moves its object in order, in equal pieces
+        where it is past one descriptor's length. The first takes the
+        object's lock and the last gives it back.
+
+        What the end itself must hold is the caller's: the walk's furthest
+        index within the object (the descriptor is checked against no
+        buffer's bounds), a chained walk covering the object (the chain
+        moves only what it walks), a walk of one descriptor short of it
+        running its outer dimension on, the end's
+        descriptors are these times its pool's depth (and every copy and pass
+        it makes), and the end's own refusals of a chain (padding, out of
+        order, turns, `push_queue`, a fan-in source) rule it out.
+
+        Args:
+            col: Column of the tile.
+            row: Row of the tile.
+            tap: The walk, at offset 0, in elements of `dtype`, or None.
+            dtype: The numpy element type the walk moves.
+            length: The elements each object holds.
+
+        Returns:
+            int: The descriptors each object takes.
+
+        Raises:
+            ValueError: The coordinates are outside the device, or no chain
+                of descriptors walks `tap`: a piece past a descriptor's
+                limits, a chain on a tile whose locks are binary, an
+                innermost dimension alone past one descriptor's length, or
+                dimensions all of size one at a stride past 1, which moves the
+                object's elements past its end.
+        """
+        self._validate_coordinates(col, row)
+        context = Device._bd_context
+        if context is None:
+            context = Device._bd_context = ir.Context()
+        with context, ir.Location.unknown():
+            bds = objectfifo_walk_bds(
+                self._device.value,
+                col,
+                row,
+                np_dtype_to_mlir_type(np.dtype(dtype).type),
+                [] if tap is None else list(tap.sizes),
+                [] if tap is None else list(tap.strides),
+                length,
+            )
+        walk = "in order" if tap is None else f"by {tap}"
+        if bds == -1:
+            raise ValueError(
+                f"a {length}-element object moved {walk} needs a chain of tile "
+                f"({col}, {row})'s descriptors, whose locks are binary and so "
+                f"cannot chain them"
+            )
+        if bds == -2:
+            raise ValueError(
+                f"no chain of tile ({col}, {row})'s descriptors walks {tap}: its "
+                f"innermost dimension alone is past one descriptor's length, or "
+                f"its dimensions are all of size one at a stride past 1, which "
+                f"moves the object's elements past its end"
+            )
+        if bds == 0:
+            raise ValueError(
+                f"no chain of tile ({col}, {row})'s descriptors moves a "
+                f"{length}-element object {walk}: a piece is past a "
+                f"descriptor's limits"
+            )
+        return bds
 
     @property
     def address_gen_granularity(self) -> int:

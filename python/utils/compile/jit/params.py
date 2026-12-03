@@ -18,6 +18,7 @@ import copy
 import functools
 import sys
 import types
+from abc import ABC, abstractmethod
 from dataclasses import MISSING, dataclass
 from enum import Enum
 from typing import Any, Callable, overload
@@ -30,7 +31,20 @@ else:
 import numpy as np
 
 
-class OperatorParam:
+class Flag(ABC):
+    """What a ``Select`` or a ``when=`` decides by: a parameter and when it holds."""
+
+    @property
+    @abstractmethod
+    def reads(self) -> "OperatorParam":
+        """The parameter whose value decides."""
+
+    @abstractmethod
+    def holds(self, value: Any) -> bool:
+        """Return whether the flag holds where its parameter is ``value``."""
+
+
+class OperatorParam(Flag):
     """What ``param()`` and ``tunable()`` return: a parameter of its class.
 
     Attributes:
@@ -46,9 +60,13 @@ class OperatorParam:
         tunable: A tuner may choose it.
         domain: A tunable's search space, or None.
         exact: Every value of it computes bit-identical results.
+        optional: A tunable whose resolved value may be None, which its
+            operator's repr and keys leave out.
     """
 
-    def __init__(self, *, default, derive, array, repr, init, tunable, domain, exact):
+    def __init__(
+        self, *, default, derive, array, repr, init, tunable, domain, exact, optional
+    ):
         self.default = default
         self.derive = derive
         self.array = array
@@ -57,6 +75,7 @@ class OperatorParam:
         self.tunable = tunable
         self.domain = domain
         self.exact = exact
+        self.optional = optional
         self.name = ""
         self.owner: type | None = None
 
@@ -77,6 +96,45 @@ class OperatorParam:
 
     def __repr__(self) -> str:
         return f"<{'tunable' if self.tunable else 'param'} {self.name}>"
+
+    @property
+    def reads(self) -> "OperatorParam":
+        """As a flag, the parameter itself."""
+        return self
+
+    def holds(self, value: Any) -> bool:
+        """As a flag, it holds where its value is true."""
+        return bool(value)
+
+
+@dataclass(frozen=True, eq=True)
+class Match(Flag):
+    """A flag that holds where a parameter has one value.
+
+    ``Select(Match(mode, Mode.ONLINE), (Q, K), (B,))`` or ``In(...,
+    when=Match(mode, Mode.ONLINE))`` decide by ``mode`` being
+    ``Mode.ONLINE``; a bare ``mode`` would decide by its truth, which every
+    ``StrEnum`` value has.
+
+    Attributes:
+        param: The ``param()`` it reads.
+        value: The value it holds at.
+    """
+
+    param: OperatorParam
+    value: Any
+
+    @property
+    def reads(self) -> OperatorParam:
+        """The parameter whose value decides."""
+        return self.param
+
+    def holds(self, value: Any) -> bool:
+        """Return whether ``value`` is the one it holds at."""
+        return value == self.value
+
+    def __repr__(self) -> str:
+        return f"Match({self.param.name}, {self.value!r})"
 
 
 def param(
@@ -124,6 +182,7 @@ def param(
         tunable=False,
         domain=None,
         exact=True,
+        optional=False,
     )
 
 
@@ -134,11 +193,17 @@ def tunable(
     repr: bool = True,
     init: bool = True,
     exact: bool = True,
+    optional: bool = False,
 ) -> Any:
     """Declare a compile-time parameter a tuner may search.
 
     ``resolve`` fills it for the device when the caller does not. The cores
     always read it.
+
+    With ``optional=True`` None is a value of its own, the one an operator
+    built before the tunable existed has: resolving may leave it None, and
+    the operator's repr and keys leave a None out, so such an operator keeps
+    its name and key. A tuple ``domain`` may list None to search it.
 
     With ``init=False`` it is no constructor argument: a value ``resolve``
     computes, or a subclass's fixed value of an inherited tunable.
@@ -154,12 +219,15 @@ def tunable(
             value regroups or rounds the arithmetic (a vector width that
             splits a sum, a reduction's tiling), so a tuner holds a moved
             value to no input worse than before rather than to bit identity.
+        optional: None is a legal resolved value, left out of the
+            operator's repr and keys.
 
     Returns:
         The ``OperatorParam`` the class body binds to the parameter's name.
 
     Raises:
-        TypeError: `domain` is none of those.
+        TypeError: `domain` is none of those, or a tuple listing None for a
+            tunable that is not optional.
     """
     if not (
         domain is None
@@ -171,6 +239,11 @@ def tunable(
             f"tunable(domain={domain!r}): give a tuple, an Enum or a function "
             f"(op, dev, start) -> tuple"
         )
+    if isinstance(domain, tuple) and None in domain and not optional:
+        raise TypeError(
+            f"tunable(domain={domain!r}) lists None, which only an "
+            f"optional=True tunable may resolve to"
+        )
     return OperatorParam(
         default=default,
         derive=None,
@@ -180,6 +253,7 @@ def tunable(
         tunable=True,
         domain=domain,
         exact=exact,
+        optional=optional,
     )
 
 
@@ -191,7 +265,7 @@ class Member:
 
     name: str = ""
     owner: type | None = None
-    when: OperatorParam | None = None
+    when: Flag | None = None
 
     def __set_name__(self, owner: type | None, name: str) -> None:
         self.name = name
@@ -215,10 +289,16 @@ class Member:
         bound = vars(op).get("_bound", {})
         if self.name in bound:
             return bound[self.name]
-        if self.when is not None and not getattr(op, self.when.name):
+        if self.when is not None and not self.when.holds(
+            getattr(op, self.when.reads.name)
+        ):
             raise AttributeError(
                 f"{type(op).__name__}.{self.name} is declared when="
-                f"{self.when.name}, which is False on this instance"
+                + (
+                    f"{self.when!r}, which does not hold on this instance"
+                    if isinstance(self.when, Match)
+                    else f"{self.when.reads.name}, which is False on this instance"
+                )
             )
         raise AttributeError(f"{type(op).__name__}.{self.name} is not bound yet")
 
@@ -318,19 +398,19 @@ class Select:
     ``obj_shape``, a None branch is no stream: ``Select(feed_b, (K,), None)``.
     """
 
-    # A class body's param(), typed there as its annotation (bool).
+    # A class body's param() (its truth decides) or a Match of one.
     flag: Any
     when_true: tuple | None
     when_false: tuple | None
 
     def branch(self, op) -> tuple | None:
         """Return the dimensions the flag picks on ``op``."""
-        flag = getattr(op, self.flag.name)
-        if flag is None:
+        value = getattr(op, self.flag.reads.name)
+        if value is None:
             raise ValueError(
-                f"{self.flag.name} is None; a Select() on it needs a resolved operator"
+                f"{self.flag.reads.name} is None; a Select() on it needs a resolved operator"
             )
-        return self.when_true if flag else self.when_false
+        return self.when_true if self.flag.holds(value) else self.when_false
 
 
 def resolve(dims: tuple, op) -> tuple[int, ...]:
@@ -380,7 +460,7 @@ def _text(d) -> str:
             "None" if b is None else f"({', '.join(map(_text, b))})"
             for b in (d.when_true, d.when_false)
         )
-        return f"Select({d.flag.name}, {true}, {false})"
+        return f"Select({_text(d.flag)}, {true}, {false})"
     return d.name if isinstance(d, OperatorParam) else repr(d)
 
 

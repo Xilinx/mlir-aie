@@ -13,60 +13,8 @@
 // where its allocate is honoured): each end keeps enough for its largest acquire plus
 // one, or its declared depth when no core acquires there. A declared depth no
 // end uses would make the pool's DMA walk more BDs than a tile has, or fill its
-// memory.
-
-// in0 is declared 17 deep at its producer; the core there acquires one.
-// CHECK-LABEL: module @owner_declared_17
-// CHECK: aie.lock({{.*}}) {init = 2 : i32, sym_name = "in0__cons__prodlock0"}
-// CHECK-NOT: in0__cons__buf2
-module @owner_declared_17 {
-  aie.device(npu2_1col) {
-    %s = aie.tile(0, 0)
-    %a = aie.tile(0, 2)
-    %l = aie.tile(0, 3)
-    aie.objectfifo @in0(%a, {%l}, [17, 2]) : !aie.objectfifo<memref<16xi32>>
-    aie.objectfifo @out(%l, {%s}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
-    aie.objectfifo.link [@in0] -> [@out] ([] [])
-    aie.objectfifo.allocate @in0 (%l)
-    aie.core(%a) {
-      %0 = aie.objectfifo.acquire @in0(Produce, 1) : memref<16xi32>
-      aie.objectfifo.release @in0(Produce, 1)
-      aie.end
-    }
-  }
-}
-
-// -----
-
-// A time dispatch to four outputs walks lcm(depth, 4) BDs: 4 for the two
-// objects the ends use, 20 for the declared five.
-// CHECK-LABEL: module @dispatch_declared_5
-// CHECK: aie.lock({{.*}}) {init = 2 : i32, sym_name = "in0__cons__prodlock0"}
-// CHECK-NOT: in0__cons__buf2
-module @dispatch_declared_5 {
-  aie.device(npu2) {
-    %s0 = aie.tile(0, 0)
-    %s1 = aie.tile(1, 0)
-    %s2 = aie.tile(2, 0)
-    %s3 = aie.tile(3, 0)
-    %a = aie.tile(0, 2)
-    %l = aie.tile(0, 3)
-    aie.objectfifo @in0(%a, {%l}, [5, 2]) : !aie.objectfifo<memref<16xi32>>
-    aie.objectfifo @o0(%l, {%s0}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
-    aie.objectfifo @o1(%l, {%s1}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
-    aie.objectfifo @o2(%l, {%s2}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
-    aie.objectfifo @o3(%l, {%s3}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
-    aie.objectfifo.link [@in0] -> [@o0, @o1, @o2, @o3] ([] []) {mode = #aie.link_mode<time>}
-    aie.objectfifo.allocate @in0 (%l)
-    aie.core(%a) {
-      %0 = aie.objectfifo.acquire @in0(Produce, 1) : memref<16xi32>
-      aie.objectfifo.release @in0(Produce, 1)
-      aie.end
-    }
-  }
-}
-
-// -----
+// memory. A depth given per end is that end's pool, used or not
+// (allocate_link_pool_depth_refused.mlir).
 
 // out's allocate names (0, 3), but the link's tile (0, 2) and out's consumer
 // (0, 4) share no memory, so out falls back to DMA and its ends are not the

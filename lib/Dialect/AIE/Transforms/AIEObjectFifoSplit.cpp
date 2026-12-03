@@ -47,7 +47,8 @@ struct AIEObjectFifoSplitPass
           builder.getI32IntegerAttr(extent.first),
           builder.getI32IntegerAttr(extent.second),
           /*produceLock=*/FlatSymbolRefAttr(),
-          /*consumeLock=*/FlatSymbolRefAttr());
+          /*consumeLock=*/FlatSymbolRefAttr(), /*manualFill=*/UnitAttr(),
+          /*manualDrain=*/UnitAttr(), /*locksOf=*/FlatSymbolRefAttr());
     }
   }
 
@@ -79,27 +80,48 @@ struct AIEObjectFifoSplitPass
         disableSynchronization || from.getDisableSynchronization(),
         builder.getStringAttr(from.name().getValue()),
         holdsInitialContents ? from.getInitValuesAttr() : ArrayAttr(),
-        /*contiguous=*/false, /*zeroObjects=*/nullptr,
-        /*out_of_order_tags=*/DenseI32ArrayAttr());
+        /*contiguous=*/false, /*zeroObjects=*/nullptr, /*resident=*/nullptr);
     createSegments(pool, loc, extents);
+    if (FlatSymbolRefAttr resident = from.getResidentAttr();
+        resident && holdsInitialContents) {
+      auto held = llvm::find_if(device.getOps<BufferOp>(), [&](BufferOp b) {
+        return b.getResidentAttr() == resident && b.getTile() == tile;
+      });
+      if (held == device.getOps<BufferOp>().end()) {
+        from.emitError("its producer's pool is not on the tile of the buffer "
+                       "resident for ")
+            << resident;
+        signalPassFailure();
+        return pool;
+      }
+      BufferOp buffer = *held;
+      if (!buffer.hasName())
+        buffer.setSymNameAttr(builder.getStringAttr(name + "__resident"));
+      pool.setBuffersAttr(builder.getArrayAttr(
+          {FlatSymbolRefAttr::get(buffer.getSymNameAttr())}));
+      pool.setResidentAttr(resident);
+    }
     return pool;
   }
 
   ObjectFifoCoreEndpointOp createCoreEndpoint(Location loc, StringRef name,
                                               Value tile, PoolRef ref,
-                                              ObjectFifoRole role) {
+                                              ObjectFifoRole role,
+                                              int64_t parts = 1) {
     return ObjectFifoCoreEndpointOp::create(
         builder, loc, name, tile, role, ref.pool.getSymName(),
         selectedSegmentNames(ref),
-        /*core_push=*/ObjectFifoCorePushAttr());
+        /*core_push=*/ObjectFifoCorePushAttr(),
+        parts > 1 ? builder.getI64IntegerAttr(parts) : IntegerAttr());
   }
 
-  ObjectFifoDmaEndpointOp createDmaEndpoint(Location loc, StringRef name,
-                                            Value tile, PoolRef ref,
-                                            ObjectFifoRole role,
-                                            ObjectFifoCreateOp from,
-                                            BDDimLayoutArrayAttr dims,
-                                            std::optional<int> channelIndex) {
+  ObjectFifoDmaEndpointOp
+  createDmaEndpoint(Location loc, StringRef name, Value tile, PoolRef ref,
+                    ObjectFifoRole role, ObjectFifoCreateOp from,
+                    BDDimLayoutArrayAttr dims, std::optional<int> channelIndex,
+                    ObjectFifoCreateOp padFrom = {}) {
+    if (!padFrom)
+      padFrom = from;
     // Both ends of the fifo carry `depth * repeat_count * iter_count` objects.
     // The draining end spends `repeat_count` on descriptors, replaying each
     // object in one pass of its chain; the filling end spends it on passes.
@@ -119,10 +141,11 @@ struct AIEObjectFifoSplitPass
     }
 
     BDPadLayoutArrayArrayAttr padding;
-    std::optional<ArrayRef<BDPadLayoutAttr>> padDims = from.getPadDimensions();
+    std::optional<ArrayRef<BDPadLayoutAttr>> padDims =
+        padFrom.getPadDimensions();
     if (role == ObjectFifoRole::Drain && padDims && !padDims->empty()) {
-      SmallVector<BDPadLayoutArrayAttr> perSegment(ref.segments.size(),
-                                                   from.getPadDimensionsAttr());
+      SmallVector<BDPadLayoutArrayAttr> perSegment(
+          ref.segments.size(), padFrom.getPadDimensionsAttr());
       padding =
           BDPadLayoutArrayArrayAttr::get(builder.getContext(), perSegment);
     }
@@ -134,8 +157,9 @@ struct AIEObjectFifoSplitPass
         segments,
         channelIndex ? builder.getI32IntegerAttr(*channelIndex) : IntegerAttr(),
         dimensions, padding,
-        from.getPadValue() ? builder.getI32IntegerAttr(from.getPadValue())
-                           : IntegerAttr(),
+        padding && padFrom.getPadValue()
+            ? builder.getI32IntegerAttr(padFrom.getPadValue())
+            : IntegerAttr(),
         iterCount ? builder.getI32IntegerAttr(*iterCount) : IntegerAttr(),
         /*packet=*/PacketInfoAttr(),
         builder.getStringAttr(from.name().getValue()), /*dispatch=*/ArrayAttr(),
@@ -196,8 +220,7 @@ struct AIEObjectFifoSplitPass
         fifo.getDisableSynchronization(),
         builder.getStringAttr(fifo.name().getValue()),
         /*initValues=*/ArrayAttr(), /*contiguous=*/false,
-        /*zeroObjects=*/nullptr,
-        /*out_of_order_tags=*/DenseI32ArrayAttr());
+        /*zeroObjects=*/nullptr, /*resident=*/nullptr);
     createSegments(pool, fifo.getLoc(), {{0, elemType.getNumElements()}});
     return PoolRef{pool, {0}};
   }
@@ -319,7 +342,9 @@ struct AIEObjectFifoSplitPass
   LogicalResult verifyAllocateDelegates() {
     for (auto fifo : device.getOps<ObjectFifoCreateOp>()) {
       auto alloc = fifo.getAllocate();
-      if (!alloc || fifo.allocateFallsBackToDMA()) {
+      // A consumer of several that does not reach the pool reads by DMA.
+      if (!alloc || fifo.allocateFallsBackToDMA() ||
+          fifo.getConsumerTiles().size() > 1) {
         continue;
       }
       std::optional<TileID> linkTile;
@@ -393,8 +418,23 @@ struct AIEObjectFifoSplitPass
             linkOp.emitOpError("core on the shared tile cannot access '")
             << fifo.name().getValue() << "': a link moves objects by DMA");
       };
+      // A distribute its input's producer fills in place (linkedInPlace)
+      // leaves the tile's core the end it has there of its own: one at the
+      // tile, by position, that no link claims.
+      auto point = cast<TileLike>(sharedTile->getDefiningOp());
+      auto atPoint = [&](Value tile) {
+        auto like = cast<TileLike>(tile.getDefiningOp());
+        std::optional<int> col = like.tryGetCol(), row = like.tryGetRow();
+        return tile == *sharedTile || (col && row && col == point.tryGetCol() &&
+                                       row == point.tryGetRow());
+      };
       for (ObjectFifoCreateOp in : linkOp.getInputObjectFifos()) {
-        if (hasCoreAccess(device, *sharedTile, in, ObjectFifoPort::Consume)) {
+        bool ownEnd = false;
+        if (in.linkedInPlace())
+          for (auto [index, tile] : llvm::enumerate(in.getConsumerTiles()))
+            ownEnd |= atPoint(tile) && !in.getConsumerLink(index);
+        if (!ownEnd &&
+            hasCoreAccess(device, *sharedTile, in, ObjectFifoPort::Consume)) {
           return reject(in);
         }
       }
@@ -414,6 +454,23 @@ struct AIEObjectFifoSplitPass
       linkedConsumerEnd;
   /// Shim endpoint each fifo is driven through, where it has one.
   DenseMap<Operation *, std::string> shimEndpointName;
+  /// A fifo filling its distribute's pool in place (linkedInPlace): the pool,
+  /// whose leading segments are its other consumers', and each consumer
+  /// draining its own segment there in place.
+  struct LinkedInPlace {
+    ObjectFifoPoolOp pool;
+    SmallVector<bool> inPlace;
+  };
+  DenseMap<Operation *, LinkedInPlace> linkedInPlace;
+
+  /// Each consumer of `fifo` that drains its shared pool in place
+  /// (ObjectFifoCreateOp::drainsInPlace).
+  static SmallVector<bool> drainsInPlace(ObjectFifoCreateOp fifo) {
+    SmallVector<bool> inPlace;
+    for (unsigned i = 0, e = fifo.getConsumerTiles().size(); i < e; ++i)
+      inPlace.push_back(fifo.drainsInPlace(i).value_or(false));
+    return inPlace;
+  }
 
   /// The time link each merging input or dispatched output takes turns in.
   DenseMap<Operation *, ObjectFifoLinkOp> timeLinkOf;
@@ -477,11 +534,44 @@ LogicalResult AIEObjectFifoSplitPass::createLinkPools() {
         timeLinkOf[out] = linkOp;
     }
 
-    auto elemType = cast<MemRefType>(
-        cast<AIEObjectFifoType>(owner.getElemType()).getElementType());
+    auto elemType =
+        cast<MemRefType>(linkOp.getLinkedElemType(owner).getElementType());
     builder.setInsertionPoint(owner);
 
     SmallVector<std::pair<int64_t, int64_t>> extents = linkOp.getPoolSegments();
+    // An out-of-order join source whose slot holds several of its objects
+    // fills them one receiving descriptor each, since a sender's descriptor
+    // fills one whole receiving descriptor: its slot becomes that many
+    // object-sized segments, counting on the first's lock pair.
+    SmallVector<SmallVector<int32_t>> inputSegments;
+    SmallVector<std::pair<int32_t, int32_t>> sharedLocks;
+    if (isJoin) {
+      SmallVector<std::pair<int64_t, int64_t>> split;
+      for (auto [index, in] : llvm::enumerate(ins)) {
+        auto [offset, size] = extents[index];
+        int64_t pieces = linkOp.getJoinPieces(in);
+        SmallVector<int32_t> &mine = inputSegments.emplace_back();
+        for (int64_t piece = 0; piece < pieces; ++piece) {
+          if (piece)
+            sharedLocks.push_back(
+                {static_cast<int32_t>(split.size()), mine.front()});
+          mine.push_back(static_cast<int32_t>(split.size()));
+          split.emplace_back(offset + piece * (size / pieces), size / pieces);
+        }
+      }
+      extents = std::move(split);
+    }
+    // Filled in place, the owner's other consumers' segments lead the
+    // distribute's: the broadcast's, then one per reader in place.
+    std::optional<unsigned> linkedAt = owner.linkedInPlace();
+    SmallVector<bool> inPlace;
+    int32_t readers = 0;
+    if (linkedAt) {
+      inPlace = drainsInPlace(owner);
+      int sharers = llvm::count(inPlace, true);
+      readers = sharers + (sharers + 1 < static_cast<int>(inPlace.size()));
+      extents.insert(extents.begin(), readers, {0, elemType.getNumElements()});
+    }
 
     bool ownerIsOutput = llvm::is_contained(outs, owner);
     std::string name;
@@ -524,9 +614,13 @@ LogicalResult AIEObjectFifoSplitPass::createLinkPools() {
           alloc->getDelegateTileOp().getTileID(),
           cast<TileOp>(sharedTile->getDefiningOp()).getTileID());
 
+    if (linkedAt)
+      holdsInitialContents = true;
     auto pool = createPool(linkLocation(linkOp), name, *sharedTile, depth,
                            elemType, owner, extents, holdsInitialContents,
                            linkOp.getRepeatCount(), disableSynchronization);
+    if (linkedAt)
+      linkedInPlace[owner] = LinkedInPlace{pool, inPlace};
     if (window) {
       pool.setContiguous(true);
       // The padding objects sit in the buffer as zeros, since a MemTile
@@ -540,15 +634,18 @@ LogicalResult AIEObjectFifoSplitPass::createLinkPools() {
     for (int32_t index = 0; index < (int32_t)extents.size(); ++index) {
       allSegments.push_back(index);
     }
+    std::vector<ObjectFifoSegmentOp> segmentOps = pool.getSegmentOps();
+    for (auto [segment, leader] : sharedLocks)
+      segmentOps[segment].setLocksOfAttr(
+          FlatSymbolRefAttr::get(segmentOps[leader].getSymNameAttr()));
     for (auto [index, in] : llvm::enumerate(ins)) {
-      linkedConsumerEnd[{in, *sharedTile}].push_back(PoolRef{
-          pool, isJoin ? SmallVector<int32_t>{static_cast<int32_t>(index)}
-                       : allSegments});
+      linkedConsumerEnd[{in, *sharedTile}].push_back(
+          PoolRef{pool, isJoin ? inputSegments[index] : allSegments});
     }
     for (auto [index, out] : llvm::enumerate(outs)) {
+      int32_t segment = readers + static_cast<int32_t>(index);
       linkedProducerEnd[out] = PoolRef{
-          pool, isDistribute ? SmallVector<int32_t>{static_cast<int32_t>(index)}
-                             : allSegments};
+          pool, isDistribute ? SmallVector<int32_t>{segment} : allSegments};
     }
   }
   return success();
@@ -561,6 +658,10 @@ AIEObjectFifoSplitPass::timeLinkEndpointFor(ObjectFifoLinkOp link, PoolRef ref,
   if (!endpoint) {
     ObjectFifoCreateOp owner = link.isMerge() ? link.getOutputObjectFifos()[0]
                                               : link.getInputObjectFifos()[0];
+    // A merge's inputs and a dispatch's outputs stream in one layout
+    // (ObjectFifoLinkOp::verify), which the shared end walks.
+    ObjectFifoCreateOp layout = link.isMerge() ? link.getInputObjectFifos()[0]
+                                               : link.getOutputObjectFifos()[0];
     endpoint = createDmaEndpoint(
         linkLocation(link),
         (owner.name().getValue() +
@@ -568,7 +669,10 @@ AIEObjectFifoSplitPass::timeLinkEndpointFor(ObjectFifoLinkOp link, PoolRef ref,
             .str(),
         ref.pool.getTile(), ref,
         link.isMerge() ? ObjectFifoRole::Fill : ObjectFifoRole::Drain, owner,
-        BDDimLayoutArrayAttr(), channel);
+        link.isMerge() ? layout.getDimensionsFromStreamPerConsumer()
+                             [link.getInputEnd(layout).value_or(0)]
+                       : layout.getDimensionsToStreamAttr(),
+        channel, layout);
   }
   return endpoint;
 }
@@ -608,6 +712,7 @@ void AIEObjectFifoSplitPass::runOnOperation() {
   linkedProducerEnd.clear();
   linkedConsumerEnd.clear();
   shimEndpointName.clear();
+  linkedInPlace.clear();
   timeLinkOf.clear();
   timeLinkEndpoint.clear();
   mergeSources.clear();
@@ -627,7 +732,11 @@ void AIEObjectFifoSplitPass::runOnOperation() {
   }
 
 #ifndef NDEBUG
+  DenseSet<Operation *> movedByDma;
   for (ObjectFifoCreateOp fifo : fifos) {
+    auto shared = AIETargetModel::SharedMemory::None;
+    if (fifo.placedDmaReason(shared))
+      movedByDma.insert(fifo);
     plannedEnds[{fifo, -1}] = fifo.plannedDmaEnd(std::nullopt);
     for (unsigned consumer = 0, e = fifo.getConsumerTiles().size();
          consumer < e; ++consumer)
@@ -691,10 +800,13 @@ void AIEObjectFifoSplitPass::runOnOperation() {
           tile = alloc->getDelegateTile();
         }
         // Both ends address the one pool, so it needs the deeper end's depth
-        // even when init_values fill only the producer's share of it.
+        // even when init_values fill only the producer's share of it. A
+        // producer filling its consumer's objects in pieces fills objects of
+        // the consumer's type.
+        MemRefType poolType = fifo.fillParts() > 1 ? consElemType : elemType;
         ref = PoolRef{createPool(loc, (fifoName + "__pool").str(), tile,
-                                 fifo.sharedDepth(), elemType, fifo,
-                                 {{0, elemType.getNumElements()}},
+                                 fifo.sharedDepth(), poolType, fifo,
+                                 {{0, poolType.getNumElements()}},
                                  /*holdsInitialContents=*/true,
                                  fifo.getRepeatCount()),
                       {0}};
@@ -704,7 +816,7 @@ void AIEObjectFifoSplitPass::runOnOperation() {
                         ObjectFifoPort::Produce)) {
         auto name = (fifoName + "__prod").str();
         createCoreEndpoint(loc, name, fifo.getProducerTile(), ref,
-                           ObjectFifoRole::Fill);
+                           ObjectFifoRole::Fill, fifo.fillParts());
         retargetCoreAccesses(fifo, ObjectFifoPort::Produce,
                              fifo.getProducerTile(), name);
       }
@@ -712,7 +824,7 @@ void AIEObjectFifoSplitPass::runOnOperation() {
                         ObjectFifoPort::Consume)) {
         auto name = (fifoName + "__cons").str();
         createCoreEndpoint(loc, name, fifo.getConsumerTiles()[0], ref,
-                           ObjectFifoRole::Drain);
+                           ObjectFifoRole::Drain, fifo.drainParts());
         retargetCoreAccesses(fifo, ObjectFifoPort::Consume,
                              fifo.getConsumerTiles()[0], name);
       }
@@ -727,10 +839,37 @@ void AIEObjectFifoSplitPass::runOnOperation() {
         prodPort ? prodPort.channelIndex() : std::nullopt;
 
     bool prodIsShim = cast<TileOp>(prodTile.getDefiningOp()).isShimTile();
+    // A fifo of several consumers allocated on its producer's tile keeps its
+    // pool there: each consumer reaching it drains it in place, under a
+    // whole-object segment of its own; the DMA broadcast drains the first.
+    // Filling its distribute's pool in place, it is one of them, the
+    // distribute reading it there; its segments lead the distribute's.
+    auto inLink = linkedInPlace.find(fifo);
+    std::optional<unsigned> linkedAt =
+        inLink != linkedInPlace.end() ? fifo.linkedInPlace() : std::nullopt;
+    SmallVector<bool> inPlace(fifo.getConsumerTiles().size(), false);
+    if (linkedAt)
+      inPlace = inLink->second.inPlace;
+    else if (fifo.getAllocate() && fifo.getConsumerTiles().size() > 1 &&
+             !fifo.getLink())
+      inPlace = drainsInPlace(fifo);
+    int sharers = llvm::count(inPlace, true);
+    bool broadcast = sharers + static_cast<bool>(linkedAt) <
+                     static_cast<int>(inPlace.size());
+    // See ObjectFifoCreateOp::sharedDepth.
+    int64_t fill = fifo.getAllocate() && fifo.getConsumerTiles().size() > 1
+                       ? fifo.fillParts()
+                       : 1;
     std::optional<PoolRef> prodRef;
-    // Objects entering a repeating link arrive that many at a time.
-    if (auto linked = linkedProducerEnd.find(fifo);
-        linked != linkedProducerEnd.end()) {
+    if (linkedAt) {
+      SmallVector<int32_t> all;
+      for (int32_t i = 0, e = inLink->second.pool.getSegmentOps().size(); i < e;
+           ++i)
+        all.push_back(i);
+      prodRef = PoolRef{inLink->second.pool, all};
+    } else if (auto linked = linkedProducerEnd.find(fifo);
+               linked != linkedProducerEnd.end()) {
+      // Objects entering a repeating link arrive that many at a time.
       prodRef = linked->second;
     } else if (prodIsShim) {
       if (!fifo.getPlio()) {
@@ -738,18 +877,29 @@ void AIEObjectFifoSplitPass::runOnOperation() {
                                  elemType);
       }
     } else if (!fifo.streamsFromProducer()) {
-      int depth = fifo.dmaDepth(std::nullopt);
+      MemRefType poolType = fill > 1 ? consElemType : elemType;
+      int depth = (fifo.dmaDepth(std::nullopt) + fill - 1) / fill;
+      SmallVector<std::pair<int64_t, int64_t>> extents(
+          broadcast + sharers, {0, poolType.getNumElements()});
+      for (auto [i, shared] : llvm::enumerate(inPlace))
+        if (shared)
+          depth = std::max(depth, fifo.dmaDepth(i));
       auto pool =
-          createPool(loc, (fifoName + "__pool").str(), prodTile, depth,
-                     elemType, fifo, {{0, elemType.getNumElements()}},
+          createPool(loc, (fifoName + "__pool").str(),
+                     sharers ? fifo.getAllocate()->getDelegateTile() : prodTile,
+                     depth, poolType, fifo, extents,
                      /*holdsInitialContents=*/true, fifo.getRepeatCount());
-      prodRef = PoolRef{pool, {0}};
+      SmallVector<int32_t> all;
+      for (int32_t i = 0; i < static_cast<int32_t>(extents.size()); ++i)
+        all.push_back(i);
+      prodRef = PoolRef{pool, all};
     }
 
     if (prodRef &&
         hasCoreAccess(device, prodTile, fifo, ObjectFifoPort::Produce)) {
       auto name = (fifoName + "__prod").str();
-      createCoreEndpoint(loc, name, prodTile, *prodRef, ObjectFifoRole::Fill);
+      createCoreEndpoint(loc, name, prodTile, *prodRef, ObjectFifoRole::Fill,
+                         fill);
       retargetCoreAccesses(fifo, ObjectFifoPort::Produce, prodTile, name);
     }
 
@@ -760,10 +910,14 @@ void AIEObjectFifoSplitPass::runOnOperation() {
           timeLinkEndpointFor(timeLink, *prodRef, prodChannel);
       prodDmaName = shared.getSymName();
       dmaEnds.push_back({fifo, std::nullopt, shared});
+    } else if (prodRef && !broadcast) {
+      // Every consumer drains the pool in place: nothing leaves the tile.
     } else if (prodRef) {
       dmaEnds.push_back(
           {fifo, std::nullopt,
-           createDmaEndpoint(loc, prodDmaName, prodTile, *prodRef,
+           createDmaEndpoint(loc, prodDmaName, prodTile,
+                             sharers || linkedAt ? PoolRef{prodRef->pool, {0}}
+                                                 : *prodRef,
                              ObjectFifoRole::Drain, fifo,
                              fifo.getDimensionsToStreamAttr(), prodChannel)});
     } else {
@@ -782,10 +936,26 @@ void AIEObjectFifoSplitPass::runOnOperation() {
         fifo.getDimensionsFromStreamPerConsumer();
     int consumerIndex = 0;
     DenseMap<Value, unsigned> linkedOn;
+    int32_t sharer = broadcast;
     for (Value consumerTile : fifo.getConsumerTiles()) {
       std::string suffix = fifo.getConsumerTiles().size() > 1
                                ? ("__cons" + std::to_string(consumerIndex))
                                : "__cons";
+      // The distribute reads the pool its producer fills: nothing to move.
+      if (linkedAt == static_cast<unsigned>(consumerIndex)) {
+        linkedOn[consumerTile]++;
+        consumerIndex++;
+        continue;
+      }
+      if (inPlace[consumerIndex]) {
+        auto name = (fifoName + suffix).str();
+        createCoreEndpoint(loc, name, consumerTile,
+                           PoolRef{prodRef->pool, {sharer++}},
+                           ObjectFifoRole::Drain);
+        retargetCoreAccesses(fifo, ObjectFifoPort::Consume, consumerTile, name);
+        consumerIndex++;
+        continue;
+      }
       bool consIsShim = cast<TileOp>(consumerTile.getDefiningOp()).isShimTile();
 
       std::optional<PoolRef> consRef;
@@ -809,7 +979,8 @@ void AIEObjectFifoSplitPass::runOnOperation() {
         consRef = PoolRef{pool, {0}};
       }
 
-      if (consRef &&
+      // A link's end is the link's: the tile's core reads its own end.
+      if (consRef && !fifo.getConsumerLink(consumerIndex) &&
           hasCoreAccess(device, consumerTile, fifo, ObjectFifoPort::Consume)) {
         auto name = (fifoName + suffix).str();
         createCoreEndpoint(loc, name, consumerTile, *consRef,
@@ -852,6 +1023,8 @@ void AIEObjectFifoSplitPass::runOnOperation() {
       consumerIndex++;
     }
 
+    if (destinations.empty())
+      continue;
     FlatSymbolRefAttr source =
         FlatSymbolRefAttr::get(builder.getContext(), prodDmaName);
     if (timeLink && timeLink.isMerge()) {
@@ -896,6 +1069,13 @@ void AIEObjectFifoSplitPass::runOnOperation() {
     assert((endpoint.getTileLike().isShimTile() ||
             planned.lookup(endpoint) == 1) &&
            "an endpoint the split made is not planned exactly once");
+  // And each end planned for a fifo it moves by DMA is one it made.
+  DenseSet<std::pair<Operation *, int>> made;
+  for (auto [fifo, consumer, endpoint] : dmaEnds)
+    made.insert({fifo, consumer ? static_cast<int>(*consumer) : -1});
+  for (auto &[end, plan] : plannedEnds)
+    assert((!plan || !movedByDma.contains(end.first) || made.contains(end)) &&
+           "plannedDmaEnd plans an end the split did not make");
 #endif
 
   SmallVector<Operation *> toErase;

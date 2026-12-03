@@ -1987,7 +1987,24 @@ def AIE_BufferOp
 
     `resident` names a module-level `memref.global` whose data this buffer
     stays resident for, across a later configuration that reuses it without a
-    resetting reload; its type must match the buffer's.
+    resetting reload, or through one on a device whose reset keeps data memory
+    (npu2); its type must match the buffer's. `aie-place-tiles`
+    gives every buffer resident for one global the same tile and address (the
+    one a buffer names, else the highest free one on the tile), and gives
+    every other device with that tile a buffer resident for it too, so no
+    buffer of its own lands on those bytes.
+
+    `alias_of` makes the buffer a view of another buffer on its tile, at byte
+    `alias_offset` into it: it takes no memory of its own, and
+    `aie-assign-buffer-addresses` gives it the other's address plus the
+    offset. A core reaching a run of a buffer past its first element through
+    such a buffer sees a plain memref, as a kernel's pointer arguments take.
+
+    ```
+      %pool = aie.buffer(%tile) {sym_name = "pool"} : memref<96xbf16>
+      %mid = aie.buffer(%tile) {sym_name = "pool_at_64", alias_of = @pool,
+                                alias_offset = 64 : i32} : memref<32xbf16>
+    ```
   }];
 
   let arguments = (ins Index:$tile, OptionalAttr<StrAttr>:$sym_name,
@@ -1995,7 +2012,9 @@ def AIE_BufferOp
       OptionalAttr<ElementsAttr>:$initial_value,
       OptionalAttr<AIEI32Attr>:$mem_bank, UnitAttr:$core_data,
       UnitAttr:$bank_reserved, DefaultValuedAttr<BoolAttr, "true">:$aligned,
-      OptionalAttr<FlatSymbolRefAttr>:$resident);
+      OptionalAttr<FlatSymbolRefAttr>:$resident,
+      OptionalAttr<FlatSymbolRefAttr>:$alias_of,
+      OptionalAttr<AIEI32Attr>:$alias_offset);
 
   let results = (outs AnyMemRef:$buffer);
   let assemblyFormat = [{
@@ -2530,7 +2549,12 @@ def AIE_ShimDMAAllocationOp
       OptionalAttr<PacketInfoAttr>:$packet,
       // On an input, the outputs whose progress proves it consumed; see
       // #aie.consumed_by.
-      OptionalAttr<ConsumedByArrayAttr>:$consumed_by);
+      OptionalAttr<ConsumedByArrayAttr>:$consumed_by,
+      // On an input sending out of order, the receiving descriptors its
+      // packets may name: as tags from aie-objectfifo-allocate, and as the
+      // descriptors' hardware ids once aie-assign-bd-ids resolves them.
+      OptionalAttr<DenseI32ArrayAttr>:$out_of_order_tags,
+      OptionalAttr<DenseI32ArrayAttr>:$out_of_order_ids);
 
   let results = (outs);
 
@@ -2622,9 +2646,12 @@ def AIE_ObjectFifoCreateOp
     more specifically, of its object pool.
 
     For the producer and for each consumer, a different size (i.e., element number) can be specified as an
-    array of integer values. This will take effect in the case of consumers placed on tiles non-adjacent to
-    the producer. Otherwise, the producer size will be applied. If a single size is specified, it will be
-    applied to both producer and consumers.
+    array of integer values, each that end's pool exactly, the producer's included. An entry of 0 is spread
+    by the end's acquires as a single size is: a core's end keeps its largest acquire plus one (a shim or
+    mem tile end, which no core reaches, needs a size). Ends sharing a memory module share one pool of the
+    largest. A single size is the conceptual depth, spread over the ends. The one exception to exact: on an
+    out-of-order fifo an entry is floored as a single size of that value is, at one more than its core's
+    largest acquire, which keeps a shared out-of-order channel from stalling on a full pool.
 
     This operation is then converted by the `--aie-objectfifo-allocate` into `aie.buffer`s and their associated
     `aie.locks`. The pass also establishes Flow and DMA operations between the producer and consumer tiles if they are
@@ -2737,6 +2764,10 @@ def AIE_ObjectFifoCreateOp
     packets behind it, including packets for other FIFOs. The program must
     arrange its acquire/release order and buffering to avoid circular waits;
     matching average producer and consumer rates alone is not sufficient.
+    Where several fifos share the channel, `--aie-objectfifo-verify` refuses
+    one whose `iter_count` exceeds 1: its sender can get a whole pool ahead of
+    the others. With `iter_count = 1`, a pool as deep as the rounds, no packet
+    waits on a slot.
 
     `release_strategy` controls how the sending DMA receives work:
 
@@ -2764,6 +2795,19 @@ def AIE_ObjectFifoCreateOp
     their producer ports to the same DMA channel on the same core tile,
     `--aie-objectfifo-split` selects `push_queue` for all of them. Shared shim
     channels continue to use runtime submission.
+
+    `resident` names a module-level `memref.global` whose data an earlier
+    configuration left in the device's buffer resident for it on the
+    producer's tile. That buffer is the producer's one object, which starts
+    full, as an initialized one does, and nothing writes: without a producer,
+    the sending DMA sends it again whenever a receiver has room.
+
+    ```
+      memref.global "private" @weights : memref<256xi32>
+      %w = aie.buffer(%mem) {resident = @weights} : memref<256xi32>
+      aie.objectfifo @wts (%mem, { %core }, 1 : i32) {resident = @weights}
+          : !aie.objectfifo<memref<256xi32>>
+    ```
   }];
 
   let arguments = (ins SymbolNameAttr:$sym_name, Index:$producerTile,
@@ -2771,8 +2815,8 @@ def AIE_ObjectFifoCreateOp
       TypeAttrOf<AIE_ObjectFifoType>:$elemType,
       // Optional consumer element type for asymmetric transfer granularity.
       // Producer sends elemType-sized transfers, consumer receives
-      // consumerElemType-sized transfers. Producer element size must be
-      // an integer multiple of consumer element size.
+      // consumerElemType-sized transfers. Either element size must be an
+      // integer multiple of the other.
       OptionalAttr<TypeAttrOf<AIE_ObjectFifoType>>:$consumerElemType,
       BDDimLayoutArrayAttr:$dimensionsToStream,
       BDDimLayoutArrayArrayAttr:$dimensionsFromStreamPerConsumer,
@@ -2796,7 +2840,8 @@ def AIE_ObjectFifoCreateOp
       // Lowered onto the memtile MM2S channel; see aie.dma_start's pad_value.
       DefaultValuedOptionalAttr<AIEI32Attr, "0">:$padValue,
       OptionalAttr<AIEI32Attr>:$iter_count,
-      OptionalAttr<ObjectFifoReleaseAttr>:$release_strategy);
+      OptionalAttr<ObjectFifoReleaseAttr>:$release_strategy,
+      OptionalAttr<FlatSymbolRefAttr>:$resident);
 
   let assemblyFormat = [{
     $sym_name
@@ -2815,6 +2860,10 @@ def AIE_ObjectFifoCreateOp
   let hasVerifier = 1;
 
   let extraClassDeclaration = [{
+    /// Objects the producer's pool holds before anything fills it: its
+    /// initial values, or its resident one.
+    int initialObjects();
+
     int size(int index = 0) {
       if (llvm::isa<mlir::ArrayAttr>(getElemNumber()))
         return llvm::dyn_cast<mlir::IntegerAttr>(
@@ -2905,6 +2954,23 @@ def AIE_ObjectFifoCreateOp
     /// aie.objectfifo.allocate, when allocatedHome finds no home: a link's
     /// participant that does not own the link's pool.
     bool allocateFallsBackToDMA();
+    /// The consumer whose distribute, on the producer's tile, reads the
+    /// fifo's objects in place, where the fifo has other consumers too and
+    /// its aie.objectfifo.allocate names the producer's tile: the producer
+    /// fills the distribute's pool, and each other consumer drains a
+    /// whole-object segment of its own there, in place where it reaches the
+    /// pool, else through one broadcast. Nothing otherwise.
+    std::optional<unsigned> linkedInPlace();
+    /// Whether consumer `consumer` drains in place a pool its readers share,
+    /// where `positions` puts the tiles: a fifo of several consumers whose
+    /// aie.objectfifo.allocate keeps its pool on the delegate, or filling its
+    /// distribute's pool in place (linkedInPlace), serves each consumer whose
+    /// core reaches the pool there, but the distribute; the rest drain it
+    /// through one broadcast. False for any other fifo, nothing while a tile
+    /// it needs is unplaced. By default, where the tiles are placed.
+    std::optional<bool> drainsInPlace(unsigned consumer);
+    std::optional<bool> drainsInPlace(unsigned consumer,
+                                      TilePositions positions);
     /// Why the fifo's objects cannot be its link's pool's, should it share
     /// memory with the link; LinkPoolMisfit documents each reason.
     LinkPoolMisfit linkPoolMisfit();
@@ -2944,10 +3010,28 @@ def AIE_ObjectFifoCreateOp
 
     /// Objects in the pool an end keeps on its own tile when the fifo moves by
     /// DMA: the producer's when `consumer` is empty, else that consumer's. An
-    /// end wired to a core stream port keeps none.
+    /// end wired to a core stream port keeps none. A depth given per end is
+    /// that end's pool; a 0 there, like a single depth, is spread: a core's end
+    /// keeps what its largest acquire needs plus one, and an out-of-order
+    /// fifo's at least its depth, a depth given per end included.
     int dmaDepth(std::optional<unsigned> consumer);
-    /// Objects in the one pool of a fifo whose ends share a memory module.
+    /// Objects in the one pool of a fifo whose ends share a memory module; an
+    /// end taking pieces (`fillParts`, `drainParts`) counts its own in the
+    /// pool's whole objects.
     int sharedDepth();
+    /// The producer's objects in each of the consumer's, where the consumer
+    /// takes a whole number above one of them (`consumerElemType`), both
+    /// plain rank-1 memrefs of one element type, the fifo repeating,
+    /// reshaping and initializing nothing and having one consumer or its
+    /// pool allocated on the producer's tile, and the producer's core taking
+    /// one at a time: such a producer may fill each consumer object in
+    /// place, a run at a time (`aie.objectfifo.core_endpoint`'s `parts`),
+    /// for every consumer to read whole. 1 otherwise.
+    int64_t fillParts();
+    /// The consumer's objects in each of the producer's, the mirror of
+    /// `fillParts`: such a consumer may drain each producer object in place,
+    /// a run at a time. 1 otherwise.
+    int64_t drainParts();
     /// The DMA end the fifo gets on its producer's tile (`consumer` empty) or
     /// consumer `consumer`'s, unless that end takes no BD ids of the tile's:
     /// a shim's, a stream port's, or a merge's or dispatch's but the one end
@@ -3121,6 +3205,9 @@ def AIE_ObjectFifoLinkOp : AIE_Op<"objectfifo.link", [HasParent<"DeviceOp">]> {
   let extraClassDeclaration = [{
     std::vector<ObjectFifoCreateOp> getInputObjectFifos();
     std::vector<ObjectFifoCreateOp> getOutputObjectFifos();
+    /// The consumer end of input `in` this link reads on its tile, if any
+    /// (ObjectFifoCreateOp::getConsumerLink's inverse).
+    std::optional<unsigned> getInputEnd(ObjectFifoCreateOp in);
     bool isTime() { return getMode() == ObjectFifoLinkMode::Time; }
     bool isJoin() { return !isTime() && getFifoIns().size() > 1; }
     bool isDistribute() { return !isTime() && getFifoOuts().size() > 1; }
@@ -3129,12 +3216,21 @@ def AIE_ObjectFifoLinkOp : AIE_Op<"objectfifo.link", [HasParent<"DeviceOp">]> {
     /// One channel taking turns between several outputs.
     bool isDispatch() { return isTime() && getFifoOuts().size() > 1; }
     std::optional<mlir::Value> getOptionalSharedTile();
-    // The fifo whose declared object type sizes the pool on the shared tile.
+    // The fifo whose object type on the shared tile sizes the pool.
     ObjectFifoCreateOp getPoolOwner();
+    // `fifo`'s object type on the shared tile: an input's as its consumer
+    // receives it (`consumerElemType`), an output's as its producer sends it.
+    AIEObjectFifoType getLinkedElemType(ObjectFifoCreateOp fifo);
     // The pool's (offset, size) segments in the owner's elements: one per
     // participant on a join's or distribute's many side, else the whole
     // object.
     llvm::SmallVector<std::pair<int64_t, int64_t>> getPoolSegments();
+    // How many of join input `in`'s objects its pool segment takes a round,
+    // one receiving descriptor each: more than one only for an out-of-order
+    // input of rank-1 objects with no walk or repeat, whose segment holds a
+    // whole number of them, joined into an object drained with no walk,
+    // padding or repeat, on a target with semaphore locks.
+    int64_t getJoinPieces(ObjectFifoCreateOp in);
     std::optional<int> getRepeatCount();
     std::vector<int> getJoinTransferLengths();
     std::vector<int> getDistributeTransferLengths();
@@ -3170,6 +3266,11 @@ def AIE_ObjectFifoSegmentOp
 
     `produceLock` and `consumeLock` are filled in by
     `--aie-objectfifo-allocate`, which leaves alone whatever is already named.
+    A segment naming another in `locksOf` counts on that segment's pair, a
+    counting semaphore: each of them takes one count of it per object, so a
+    reader of all of them acquires as many. `--aie-objectfifo-split` makes
+    such runs for a join source that gives several of its objects a round
+    (one segment each), so the join tile holds one pair per source.
 
     `manualFill` and `manualDrain` hand one end of the segment to a DMA
     program the author writes, such as an `aie.mem` whose buffer descriptors
@@ -3189,7 +3290,7 @@ def AIE_ObjectFifoSegmentOp
   let arguments = (ins SymbolNameAttr:$sym_name, AIEI32Attr:$offset,
       AIEI32Attr:$size, OptionalAttr<FlatSymbolRefAttr>:$produceLock,
       OptionalAttr<FlatSymbolRefAttr>:$consumeLock, UnitAttr:$manualFill,
-      UnitAttr:$manualDrain);
+      UnitAttr:$manualDrain, OptionalAttr<FlatSymbolRefAttr>:$locksOf);
 
   let assemblyFormat = [{
     $sym_name attr-dict
@@ -3210,7 +3311,9 @@ def AIE_ObjectFifoPoolOp
     The body holds one `aie.objectfifo.segment` per way the object is divided,
     in increasing offset order, together covering it exactly. An ordinary pool
     has one segment spanning the whole object; a pool that several endpoints
-    fill or drain independently has one per participant.
+    fill or drain independently has one per participant. A pool several
+    readers drain whole, each at its own pace, instead has one whole-object
+    segment per reader, all of which its filler fills.
 
     On AIE1 a buffer is guarded by a single binary lock that rotates with it,
     with no way to guard part of a buffer; such a pool carries `locks`, one
@@ -3230,11 +3333,6 @@ def AIE_ObjectFifoPoolOp
       }
     ```
 
-    `out_of_order_tags` is a compiler-generated array of receiving BD tags,
-    indexed by buffer slot. DMA lowering attaches each tag as `bd_tag` to a
-    receiving descriptor. Broadcast destinations share these tags; a relay's
-    incoming and outgoing transfers have separate mappings. BD ID assignment
-    later resolves the tags to hardware IDs.
   }];
 
   let arguments = (ins SymbolNameAttr:$sym_name, Index:$tile, AIEI32Attr:$depth,
@@ -3256,8 +3354,9 @@ def AIE_ObjectFifoPoolOp
       // On a contiguous pool, `[before, after]` objects of zeros around the
       // `depth` objects in its buffer, which no endpoint fills.
       OptionalAttr<DenseI32ArrayAttr>:$zeroObjects,
-      // Receiving BD tags indexed by buffer slot.
-      OptionalAttr<DenseI32ArrayAttr>:$out_of_order_tags);
+      // The memref.global whose resident data `buffers` already hold, so the
+      // pool starts full without initial values.
+      OptionalAttr<FlatSymbolRefAttr>:$resident);
 
   let regions = (region SizedRegion<1>:$segments);
 
@@ -3273,6 +3372,10 @@ def AIE_ObjectFifoPoolOp
 
     /// Byte-agnostic element count of one object, taken from the element type.
     int64_t getObjectSize();
+    /// Whether it leads with whole-object segments, a reader each: several
+    /// alone, or before pieces tiling the object (a distribute its input's
+    /// producer fills in place, ObjectFifoCreateOp::linkedInPlace).
+    bool hasReaderSegments();
 
     /// Size of one object in bytes, under the closest data layout.
     int64_t getObjectSizeInBytes();
@@ -3280,6 +3383,10 @@ def AIE_ObjectFifoPoolOp
     /// Objects each buffer holds: one, or on a contiguous pool `depth` and
     /// its zero objects.
     int64_t getObjectsPerBuffer();
+
+    /// Objects the pool holds before any endpoint fills it: its initial
+    /// values, or all of them when its buffers hold resident data.
+    int initialObjects();
 
     /// One entry per way the object is divided, in increasing offset order.
     std::vector<ObjectFifoSegmentOp> getSegmentOps();
@@ -3321,6 +3428,21 @@ def AIE_ObjectFifoCoreEndpointOp
     `memref.subview` of the run its segments span, so a core can take one side
     of a join or distribute.
 
+    A filling endpoint with `parts` fills each object of its run in that many
+    equal pieces, one of its own objects at a time and in order: the producer
+    of an asymmetric fifo whose consumer takes `parts` of its objects at once
+    (`consumerElemType`), its two ends sharing the pool in place. Its acquire
+    of an object's first piece takes the object's produce lock (a piece it
+    holds already takes nothing), and its release of the last piece releases
+    its consume lock, so the locks count whole objects however many pieces
+    fill one; the core reaches each piece through a `memref.view` at its byte
+    offset. With `core_push`, the release of an object's last piece pushes its
+    descriptors, as a whole object's release does. A draining endpoint with
+    `parts` is the mirror: the consumer of an
+    asymmetric fifo taking a `parts`th of the producer's objects at once reads
+    each object in pieces, its first piece's acquire taking the consume lock
+    and its last piece's release releasing the produce lock.
+
     Example:
     ```
       aie.objectfifo.core_endpoint @reader(%tile) drains @pool
@@ -3330,7 +3452,8 @@ def AIE_ObjectFifoCoreEndpointOp
   let arguments = (ins SymbolNameAttr:$sym_name, Index:$tile,
       ObjectFifoRole:$role, FlatSymbolRefAttr:$pool,
       OptionalAttr<FlatSymbolRefArrayAttr>:$segments,
-      OptionalAttr<ObjectFifoCorePushAttr>:$core_push);
+      OptionalAttr<ObjectFifoCorePushAttr>:$core_push,
+      OptionalAttr<I64Attr>:$parts);
 
   let assemblyFormat = [{
     $sym_name `(` $tile `)` $role $pool attr-dict
@@ -3352,8 +3475,12 @@ def AIE_ObjectFifoCoreEndpointOp
     std::pair<int64_t, int64_t> getExtent();
 
     /// The memref a core acquires through this endpoint: the pool's own type
-    /// where it covers the whole object, and a view into it otherwise.
+    /// where it covers the whole object, and a view into it otherwise; with
+    /// `parts`, one piece of the run.
     mlir::MemRefType getAccessType();
+
+    /// The pieces each object of its run is filled in (`parts`), 1 by default.
+    int64_t getNumParts() { return getParts().value_or(1); }
   }];
 }
 
@@ -3409,10 +3536,16 @@ def AIE_ObjectFifoDmaEndpointOp
     `out_of_order` has direction-specific behavior. A filling endpoint
     receives over S2MM and enables packet-directed BD selection. A draining
     endpoint sends over MM2S and places the matching receiving BD ID in each
-    packet header. The draining endpoint's `out_of_order_tags` references the
-    destination pools' receiving tags, indexed by destination buffer slot.
-    This mapping is separate from its own pool's receiving tags, so relaying
-    an object can select a different BD ID on the next hop.
+    packet header. `out_of_order_tags` is a compiler-generated array of BD
+    tags, indexed by buffer slot: on a filling endpoint, the tag each
+    receiving descriptor takes as its `bd_tag`, which BD ID assignment later
+    resolves to a hardware ID; on a draining endpoint, its destination's,
+    which each packet header names. A filling endpoint's tags are its own, so
+    endpoints filling disjoint segments of one pool (a join) share a channel,
+    each packet naming the segment of the buffer it lands in. Broadcast
+    destinations share their tags; a relay's incoming and outgoing transfers
+    have separate mappings, so relaying an object can select a different BD ID
+    on the next hop.
 
     On a draining (MM2S) endpoint, `release_strategy` selects cyclic DMA
     execution or core-issued tasks, as described for `aie.objectfifo`.
@@ -3463,12 +3596,22 @@ def AIE_ObjectFifoDmaEndpointOp
     /// Segments this endpoint is responsible for.
     std::vector<ObjectFifoSegmentOp> getSelectedSegments();
 
-    /// Descriptors in one pass over the pool: one per object and selected
-    /// segment; on a contiguous pool, one per output of a draining walk over
-    /// the stream, and otherwise one stepping through the objects, or one
-    /// per turn of the unrolled chain of turns, each stepping over the
-    /// others' objects.
+    /// Descriptors in one pass over the pool: per object, each selected
+    /// segment's chain (`getSegmentChain`); on a contiguous pool, one per
+    /// output of a draining walk over the stream, and otherwise one stepping
+    /// through the objects, or one per turn of the unrolled chain of turns,
+    /// each stepping over the others' objects.
     int64_t getNumDescriptors();
+    /// The descriptors that move selected segment `position`, a chain where
+    /// one descriptor on this tile cannot and `getUnchainedReason` gives no
+    /// reason it must: a walk deeper than the tile's descriptor, one per
+    /// index of its outer dimensions; a linear segment past one descriptor's
+    /// length, in equal pieces. The first takes the object's lock and the
+    /// last gives it back.
+    llvm::SmallVector<SegmentPiece> getSegmentChain(size_t position);
+    /// Why this end moves selected segment `position` in one descriptor
+    /// whatever its length or walk, if it does.
+    std::optional<llvm::StringRef> getUnchainedReason(size_t position);
     /// Whether this end drains a contiguous pool by a walk over its stream.
     bool walksStream();
     /// The window a stream walk reads, in the pool's objects.
@@ -3494,12 +3637,8 @@ def AIE_ObjectFifoDmaEndpointOp
     static bool canTakeTurns(bool pushQueue, bool pinned, bool dispatch,
                              bool packet, bool iterates, int64_t repeat,
                              bool walksStream);
-    bool canTakeTurns() {
-      return canTakeTurns(getReleaseStrategy() == ObjectFifoRelease::PushQueue,
-                          getChannelIndex().has_value(), !!getDispatch(),
-                          !!getPacketAttr(), getIterCount().has_value(),
-                          getRepeat(), walksStream());
-    }
+    /// The same, and not one moving an object as a chain of descriptors.
+    bool canTakeTurns();
   }];
 }
 

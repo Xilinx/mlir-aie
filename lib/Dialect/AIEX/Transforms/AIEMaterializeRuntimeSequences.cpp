@@ -272,7 +272,8 @@ static LogicalResult copyReferencedSSAValues(
              << "Referenced value is not defined by an operation";
     }
     if (llvm::find(referencedOpsToClone, definingOp) !=
-        referencedOpsToClone.end()) {
+            referencedOpsToClone.end() ||
+        definingOp->getParentOfType<AIE::DeviceOp>() == callerDevice) {
       continue;
     }
 
@@ -357,12 +358,24 @@ static LogicalResult copyReferencedSSAValues(
           if (tile == &*point)
             clonedSSAInsertPoint = OpBuilder::InsertPoint(block, ++point);
           else if (!tile->isBeforeInBlock(&*point))
-            tile->moveBefore(&*point);
+            rewriter.moveOpBefore(tile, &*point);
         }
         clonedDefs[definingOp] = tile;
       }
     }
 
+    // A lock is its tile and id, so the caller keeps one for every callee
+    // that names it; each callee's PDI sets its initial value.
+    if (auto lockOp = dyn_cast<AIE::LockOp>(definingOp);
+        lockOp && lockOp.getLockID() && !clonedDefs.contains(definingOp)) {
+      Value tile = argMap.lookupOrDefault(lockOp.getTile());
+      callerDevice.walk([&](AIE::LockOp held) {
+        if (held.getTile() != tile || held.getLockID() != lockOp.getLockID())
+          return WalkResult::advance();
+        clonedDefs[definingOp] = held;
+        return WalkResult::interrupt();
+      });
+    }
     Operation *clonedOp = getOrClone(rewriter, definingOp, argMap, clonedDefs,
                                      clonedSSAInsertPoint, allSymbolNames);
     rewriter.replaceOpUsesWithIf(
@@ -456,6 +469,22 @@ static LogicalResult inlineReferencedSymbolDefinitions(
           FlatSymbolRefAttr::get(clonedSymbolDefOp->getAttrOfType<StringAttr>(
               SymbolTable::getSymbolAttrName()));
       previouslyInlinedSymbolMap[oldSymbolRef] = newSymbolRef;
+      // A proof scoped to one of the callee's sequences counts from that
+      // sequence's dispatch, which inlined is no dispatch of its own, and the
+      // sequence it names is no definition to copy.
+      auto allocation = dyn_cast<AIE::ShimDMAAllocationOp>(clonedSymbolDefOp);
+      if (ArrayAttr proofs = cloned && allocation
+                                 ? allocation.getConsumedByAttr()
+                                 : ArrayAttr()) {
+        SmallVector<Attribute> unscoped;
+        for (auto proof : proofs.getAsRange<AIE::ConsumedByAttr>())
+          if (!proof.getSequence())
+            unscoped.push_back(proof);
+        if (unscoped.empty())
+          allocation.removeConsumedByAttr();
+        else
+          allocation.setConsumedByAttr(rewriter.getArrayAttr(unscoped));
+      }
       // A definition may itself name others, as a shim allocation's
       // consumed_by names its outputs, and the clone must name their clones.
       if (cloned &&
@@ -465,7 +494,6 @@ static LogicalResult inlineReferencedSymbolDefinitions(
               clonedDefOpsInsertionPoint, allSymbolNames)))
         return std::make_pair(oldSymbolRef, WalkResult::interrupt());
       // A copied consumption proof describes the device it came from.
-      auto allocation = dyn_cast<AIE::ShimDMAAllocationOp>(clonedSymbolDefOp);
       ArrayAttr proofs = allocation ? allocation.getConsumedByAttr() : nullptr;
       auto callee = symbolDefOp->getParentOfType<AIE::DeviceOp>();
       if (cloned && proofs && callee && callee.getSymNameAttr()) {
@@ -476,7 +504,8 @@ static LogicalResult inlineReferencedSymbolDefinitions(
               proof.getOutputBytes(), proof.getGranuleBytes(),
               proof.getDevice()
                   ? proof.getDevice()
-                  : FlatSymbolRefAttr::get(callee.getSymNameAttr())));
+                  : FlatSymbolRefAttr::get(callee.getSymNameAttr()),
+              FlatSymbolRefAttr()));
         allocation.setConsumedByAttr(rewriter.getArrayAttr(stamped));
       }
       return std::make_pair(newSymbolRef, WalkResult::advance());
@@ -591,10 +620,23 @@ struct InlineRuntimeCallsPattern : RewritePattern {
     // runtime sequence instead of being placed at the call site, so a single
     // scratchpad is created per sequence regardless of how many callees were
     // inlined.
+    //
+    // The callee's own BD id reservations hold for its whole body, so they
+    // open its span and an aiex.release_bd_ids closes each at the span's end.
     rewriter.setInsertionPoint(runOp);
+    llvm::SmallPtrSet<Operation *, 4> spanReservations;
+    SmallVector<ReserveBdIdsOp> opened;
+    for (ReserveBdIdsOp reserve : calleeBody.getOps<ReserveBdIdsOp>())
+      if (!reserve.getRelease()) {
+        spanReservations.insert(reserve);
+        opened.push_back(
+            cast<ReserveBdIdsOp>(rewriter.clone(*reserve, argMap)));
+      }
     mlir::OpBuilder::InsertPoint clonedOpInsertionPoint =
         rewriter.saveInsertionPoint();
     for (Operation &op : calleeBody.getOps()) {
+      if (spanReservations.contains(&op))
+        continue;
       bool shouldHoist = llvm::isa<NpuCreateScratchpadOp>(&op);
       if (shouldHoist) {
         rewriter.setInsertionPoint(&callerBodyBlock, hoistPos);
@@ -620,6 +662,11 @@ struct InlineRuntimeCallsPattern : RewritePattern {
         return failure();
       }
     }
+
+    rewriter.restoreInsertionPoint(clonedOpInsertionPoint);
+    for (ReserveBdIdsOp reserve : llvm::reverse(opened))
+      ReleaseBdIdsOp::create(rewriter, reserve.getLoc(), reserve.getTile(),
+                             reserve.getIdsAttr());
 
     // The aiex.run op has been inlined; erase it.
     rewriter.eraseOp(runOp);
@@ -675,6 +722,45 @@ verifyRunOpsInConfigureOp(ConfigureOp configureOp, AIE::DeviceOp referencedDev,
                << "argument " << i << " type mismatch: expected " << expected
                << " but got " << actual;
     }
+
+    // A lock the run clones onto a tile where the caller locks the same id
+    // would be two locks, two initial values, in the caller's array.
+    auto caller = configureOp->getParentOfType<AIE::DeviceOp>();
+    auto name = [](AIE::LockOp lock) {
+      StringAttr symbol = lock.getSymNameAttr();
+      return symbol ? ("@" + symbol.getValue()).str()
+                    : std::string("(unnamed)");
+    };
+    WalkResult clash = runtimeSeq.walk([&](Operation *op) {
+      for (Value operand : op->getOperands()) {
+        auto lock = operand.getDefiningOp<AIE::LockOp>();
+        auto tile =
+            lock ? lock.getTile().getDefiningOp<AIE::TileOp>() : AIE::TileOp();
+        if (!tile || !lock.getLockID())
+          continue;
+        WalkResult owned = caller.walk([&](AIE::LockOp own) {
+          auto ownTile = own.getTile().getDefiningOp<AIE::TileOp>();
+          if (own == lock || !ownTile ||
+              ownTile.getTileID() != tile.getTileID() ||
+              own.getLockID() != lock.getLockID())
+            return WalkResult::advance();
+          InFlightDiagnostic diag = runOp.emitOpError("clones lock ")
+                                    << name(lock) << " (id "
+                                    << *lock.getLockID() << ") onto tile ("
+                                    << tile.getCol() << ", " << tile.getRow()
+                                    << "), where the caller holds its own lock "
+                                    << name(own) << " with that id";
+          diag.attachNote(own.getLoc()) << "the caller's lock";
+          diag.attachNote(lock.getLoc()) << "the lock it clones";
+          return WalkResult::interrupt();
+        });
+        if (owned.wasInterrupted())
+          return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    if (clash.wasInterrupted())
+      return failure();
   }
   return success();
 }

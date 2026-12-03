@@ -79,10 +79,16 @@ struct AIERTControl {
   mlir::LogicalResult disableCores(DeviceOp &targetOp);
   mlir::LogicalResult resetDmaChannels(DeviceOp &targetOp);
   mlir::LogicalResult addCoreEnable(DeviceOp &targetOp);
+  /// Load the ELF at `elfPath` into the core at (`col`, `row`); with
+  /// `keepProgram`, only its data sections, its program memory left as is.
   mlir::LogicalResult addAieElf(uint8_t col, uint8_t row,
-                                const mlir::StringRef elfPath, bool aieSim);
+                                const mlir::StringRef elfPath, bool aieSim,
+                                bool keepProgram = false);
+  /// Load `targetOp`'s core ELFs. A core whose ELF has the same contents as
+  /// `after`'s core on its tile keeps the program memory `after` left.
   mlir::LogicalResult addAieElfs(DeviceOp &targetOp,
-                                 const mlir::StringRef elfPath, bool aieSim);
+                                 const mlir::StringRef elfPath, bool aieSim,
+                                 DeviceOp after = {});
   void startTransaction();
   void clearTransaction();
   void dmaUpdateBdAddr(int col, int row, size_t addr, size_t bdId);

@@ -663,9 +663,10 @@ struct AIELowerDynamicBDPoolPass
                             warnUnsafeBdReuse, effectOf);
   }
 
-  // A static DMA program or an aiex.npu.dma_memcpy_nd programs its BD id on
-  // its tile outside the pool, so every pool of that tile holding the id gives
-  // it up for the sequence.
+  // A static DMA program, an aiex.npu.dma_memcpy_nd or a sequence writing BDs
+  // itself (aiex.reserve_bd_ids) programs its BD id on its tile outside the
+  // pool, so every pool of that tile holding the id gives it up for the
+  // sequence.
   void reserveTakenIds(AIE::RuntimeSequenceOp seq, SymbolTable &symbols) {
     std::set<std::tuple<int, int, uint32_t, uint32_t>> pools;
     std::set<std::tuple<int, int, uint32_t>> reserved;
@@ -687,6 +688,13 @@ struct AIELowerDynamicBDPoolPass
       if (AIE::TileOp tile = allocation ? allocation.getTileOp() : nullptr)
         taken.insert({tile.getCol(), tile.getRow(),
                       static_cast<uint32_t>(copy.getId())});
+    });
+    seq.walk([&](ReserveBdIdsOp reserve) {
+      if (auto tile =
+              dyn_cast_or_null<AIE::TileOp>(reserve.getTile().getDefiningOp()))
+        for (int32_t id : reserve.getIds())
+          taken.insert(
+              {tile.getCol(), tile.getRow(), static_cast<uint32_t>(id)});
     });
     OpBuilder b = OpBuilder::atBlockBegin(&seq.getBody().front());
     for (auto [col, row, begin, end] : pools)

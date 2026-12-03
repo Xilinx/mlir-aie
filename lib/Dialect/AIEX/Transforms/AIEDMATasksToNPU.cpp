@@ -68,13 +68,33 @@ static LogicalResult emitUnplacedTileError(Operation *op,
   return err;
 }
 
+// Replaces `op` with the op `build` makes, inside an scf.if on `moves` where
+// the task may move nothing.
+template <typename Build>
+static void replaceIfMoves(PatternRewriter &rewriter, Operation *op,
+                           Value moves, Build build) {
+  if (!moves) {
+    rewriter.replaceOp(op, build(rewriter));
+    return;
+  }
+  auto guard = scf::IfOp::create(rewriter, op->getLoc(), moves);
+  OpBuilder::InsertionGuard insertion(rewriter);
+  rewriter.setInsertionPoint(guard.thenBlock()->getTerminator());
+  build(rewriter);
+  rewriter.eraseOp(op);
+}
+
 struct DMAStartTaskOpPattern : OpRewritePattern<DMAStartTaskOp> {
   DMAStartTaskOpPattern(MLIRContext *context,
-                        llvm::DenseMap<Operation *, bool> &onlyPushedOnce)
-      : OpRewritePattern(context), onlyPushedOnce(onlyPushedOnce) {}
+                        llvm::DenseMap<Operation *, bool> &onlyPushedOnce,
+                        const llvm::DenseMap<Operation *, Value> &moves)
+      : OpRewritePattern(context), onlyPushedOnce(onlyPushedOnce),
+        moves(moves) {}
 
   // Whether every start of a configure pushes a constant repeat count of 0.
   llvm::DenseMap<Operation *, bool> &onlyPushedOnce;
+  // Per configure that may move nothing, whether it moves anything.
+  const llvm::DenseMap<Operation *, Value> &moves;
 
   LogicalResult matchAndRewrite(DMAStartTaskOp op,
                                 PatternRewriter &rewriter) const override {
@@ -127,10 +147,14 @@ struct DMAStartTaskOpPattern : OpRewritePattern<DMAStartTaskOp> {
     Value repeatCount = dyn_cast<Value>(repeatOfr);
     if (!repeatCount)
       repeatCount = getAsValue(rewriter, loc, repeatOfr, rewriter.getI32Type());
-    rewriter.replaceOpWithNewOp<NpuPushQueueOp>(
-        op, tile.getCol(), tile.getRow(), task_op.getDirection(),
-        task_op.getChannel(), op.getPushIssueToken(task_op), repeatCount,
-        bdIdVal, repeatIdx);
+    bool issueToken = op.getPushIssueToken(task_op);
+    replaceIfMoves(
+        rewriter, op, moves.lookup(task_op), [&](PatternRewriter &b) {
+          return NpuPushQueueOp::create(b, loc, tile.getCol(), tile.getRow(),
+                                        task_op.getDirection(),
+                                        task_op.getChannel(), issueToken,
+                                        repeatCount, bdIdVal, repeatIdx);
+        });
     return success();
   }
 };
@@ -156,7 +180,11 @@ static DMAConfigureTaskOp resolveConfigureThroughCF(Value task) {
 }
 
 struct DMAAwaitTaskOpPattern : OpRewritePattern<DMAAwaitTaskOp> {
-  using OpRewritePattern::OpRewritePattern;
+  DMAAwaitTaskOpPattern(MLIRContext *context,
+                        const llvm::DenseMap<Operation *, Value> &moves)
+      : OpRewritePattern(context), moves(moves) {}
+
+  const llvm::DenseMap<Operation *, Value> &moves;
 
   LogicalResult matchAndRewrite(DMAAwaitTaskOp op,
                                 PatternRewriter &rewriter) const override {
@@ -180,15 +208,18 @@ struct DMAAwaitTaskOpPattern : OpRewritePattern<DMAAwaitTaskOp> {
     if (!tile)
       return emitUnplacedTileError(op, task_op);
     Location loc = op.getLoc();
-    Value colVal = createConstantI32(rewriter, loc, tile.getCol());
-    Value rowVal = createConstantI32(rewriter, loc, tile.getRow());
-    Value dirVal =
-        createConstantI32(rewriter, loc, (uint32_t)task_op.getDirection());
-    Value chanVal = createConstantI32(rewriter, loc, task_op.getChannel());
-    Value colNumVal = createConstantI32(rewriter, loc, 1);
-    Value rowNumVal = createConstantI32(rewriter, loc, 1);
-    rewriter.replaceOpWithNewOp<NpuSyncOp>(op, colVal, rowVal, dirVal, chanVal,
-                                           colNumVal, rowNumVal);
+    replaceIfMoves(
+        rewriter, op, moves.lookup(task_op), [&](PatternRewriter &b) {
+          Value colVal = createConstantI32(b, loc, tile.getCol());
+          Value rowVal = createConstantI32(b, loc, tile.getRow());
+          Value dirVal =
+              createConstantI32(b, loc, (uint32_t)task_op.getDirection());
+          Value chanVal = createConstantI32(b, loc, task_op.getChannel());
+          Value colNumVal = createConstantI32(b, loc, 1);
+          Value rowNumVal = createConstantI32(b, loc, 1);
+          return NpuSyncOp::create(b, loc, colVal, rowVal, dirVal, chanVal,
+                                   colNumVal, rowNumVal);
+        });
     return success();
   }
 };
@@ -769,6 +800,14 @@ struct AIEDMATasksToNPUPass
     if (linear) {
       sizes4[3] = lenOfr;
       strides4[3] = one;
+    }
+
+    // A transfer that may be empty is written, and its guards checked, only
+    // when it moves anything (noteMaybeEmpty).
+    OpBuilder::InsertionGuard insertion(builder);
+    if (Value movesAny = moves.lookup(block.getParentOp())) {
+      auto guard = scf::IfOp::create(builder, loc, movesAny);
+      builder.setInsertionPoint(guard.thenBlock()->getTerminator());
     }
 
     // The BD-level repeat_count (encoder output) is unused here: the dma_task
@@ -1437,8 +1476,54 @@ struct AIEDMATasksToNPUPass
     return runPipeline(pm, device);
   }
 
+  // Per configure whose BD a runtime size or length can make empty, whether
+  // it moves anything: the condition its BD write, push and await go under.
+  llvm::DenseMap<Operation *, Value> moves;
+
+  // A task whose one BD a runtime size or length makes 0 moves nothing, and
+  // a 0-length BD must not reach the hardware, so it is not written, pushed
+  // or awaited then. Only where its starts and awaits share its block, so one
+  // condition before it covers them all.
+  void noteMaybeEmpty(AIE::DeviceOp device) {
+    moves.clear();
+    device.walk([&](DMAConfigureTaskOp op) {
+      Region &body = op.getBody();
+      if (op.getOutOfOrder() || !body.hasOneBlock() ||
+          !llvm::hasSingleElement(body.front().getOps<AIE::DMABDOp>()) ||
+          llvm::any_of(op->getUsers(), [&](Operation *user) {
+            return user->getBlock() != op->getBlock() ||
+                   !isa<DMAStartTaskOp, DMAAwaitTaskOp>(user);
+          }))
+        return;
+      hoistScalarOpsOutOfBdBlocks(op);
+      AIE::DMABDOp bd = *body.front().getOps<AIE::DMABDOp>().begin();
+      SmallVector<Value> counts;
+      for (OpFoldResult size : bd.getMixedSizes())
+        if (auto value = dyn_cast<Value>(size))
+          counts.push_back(value);
+      if (bd.getLen() && !bd.getConstantLen())
+        counts.push_back(bd.getLen());
+      if (counts.empty() || llvm::any_of(counts, [&](Value count) {
+            return body.isAncestor(count.getParentRegion());
+          }))
+        return;
+      OpBuilder builder(op);
+      Location loc = op.getLoc();
+      Value all;
+      for (Value count : counts) {
+        Value zero = arith::ConstantOp::create(
+            builder, loc, builder.getZeroAttr(count.getType()));
+        Value nonzero = arith::CmpIOp::create(
+            builder, loc, arith::CmpIPredicate::ne, count, zero);
+        all = all ? arith::AndIOp::create(builder, loc, all, nonzero) : nonzero;
+      }
+      moves[op] = all;
+    });
+  }
+
   void runOnOperation() override {
     AIE::DeviceOp device = getOperation();
+    noteMaybeEmpty(device);
 
     // Where the packet type is a channel setting, it is written just before
     // each start's push.
@@ -1450,8 +1535,9 @@ struct AIEDMATasksToNPUPass
     // further lowering, so one walk does it.
     RewritePatternSet patterns(&getContext());
     llvm::DenseMap<Operation *, bool> onlyPushedOnce;
-    patterns.insert<DMAStartTaskOpPattern>(&getContext(), onlyPushedOnce);
-    patterns.insert<DMAAwaitTaskOpPattern>(&getContext());
+    patterns.insert<DMAStartTaskOpPattern>(&getContext(), onlyPushedOnce,
+                                           moves);
+    patterns.insert<DMAAwaitTaskOpPattern>(&getContext(), moves);
     walkAndApplyPatterns(device, std::move(patterns));
     // A start or await left unlowered still uses its configure, so lowering
     // the configures would only add errors.

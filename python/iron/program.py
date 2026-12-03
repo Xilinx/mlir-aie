@@ -46,6 +46,7 @@ class Program:
         expand_load_pdis: bool | None = None,
         reconfig_teardown: bool | None = None,
         reconfig_init_entry: bool | None = None,
+        load_pdi_to_ctrl_pkt: bool | None = None,
     ):
         """Construct a Program with all design information needed to run the design on a device.
 
@@ -71,10 +72,17 @@ class Program:
                 ``--reconfig-teardown`` option. ``None`` omits the option.
             reconfig_init_entry: The value passed to aiecc's
                 ``--reconfig-init-entry`` option. ``None`` omits the option.
+            load_pdi_to_ctrl_pkt: The value passed to aiecc's
+                ``--load-pdi-to-ctrl-pkt`` option: each configuration loaded
+                as control packets a DMA streams, which can overlap compute.
+                ``True`` builds the Program as a full ELF, where aiecc tears
+                each configuration down unless ``reconfig_teardown`` is
+                ``False``. ``None`` omits the option.
 
         Raises:
             ValueError: If ``device`` is None (no NPU device was selected/detected),
-                or the entries take different argument types.
+                the entries take different argument types, or both
+                ``expand_load_pdis`` and ``load_pdi_to_ctrl_pkt`` are ``True``.
         """
         if device is None:
             raise ValueError(
@@ -90,11 +98,12 @@ class Program:
         self._entries = entries
         self._entry = entries[0]
         self._implicit_configuration = True
-        self._reconfiguration_options = {
-            "expand_load_pdis": expand_load_pdis,
-            "reconfig_teardown": reconfig_teardown,
-            "reconfig_init_entry": reconfig_init_entry,
-        }
+        self._reconfiguration_options = Program._reconfiguration(
+            expand_load_pdis,
+            reconfig_teardown,
+            reconfig_init_entry,
+            load_pdi_to_ctrl_pkt,
+        )
         self._site = SourceSite.capture()
         self._assign_names()
 
@@ -107,6 +116,7 @@ class Program:
         expand_load_pdis: bool | None = None,
         reconfig_teardown: bool | None = None,
         reconfig_init_entry: bool | None = None,
+        load_pdi_to_ctrl_pkt: bool | None = None,
     ) -> "Program":
         """Compose configurations into one Program run from ``entry``.
 
@@ -121,21 +131,51 @@ class Program:
                 ``--reconfig-teardown`` option. ``None`` omits the option.
             reconfig_init_entry: The value passed to aiecc's
                 ``--reconfig-init-entry`` option. ``None`` omits the option.
+            load_pdi_to_ctrl_pkt: The value passed to aiecc's
+                ``--load-pdi-to-ctrl-pkt`` option: each configuration loaded
+                as control packets a DMA streams, which can overlap compute.
+                ``True`` builds the Program as a full ELF, where aiecc tears
+                each configuration down unless ``reconfig_teardown`` is
+                ``False``. ``None`` omits the option.
+
+        Raises:
+            ValueError: If both ``expand_load_pdis`` and
+                ``load_pdi_to_ctrl_pkt`` are ``True``.
         """
         program = cls.__new__(cls)
         program._configurations = list(configurations)
         program._entries = list(entry) if isinstance(entry, list) else [entry]
         program._entry = program._entries[0]
         program._implicit_configuration = False
-        program._reconfiguration_options = {
-            "expand_load_pdis": expand_load_pdis,
-            "reconfig_teardown": reconfig_teardown,
-            "reconfig_init_entry": reconfig_init_entry,
-        }
+        program._reconfiguration_options = cls._reconfiguration(
+            expand_load_pdis,
+            reconfig_teardown,
+            reconfig_init_entry,
+            load_pdi_to_ctrl_pkt,
+        )
         program._site = SourceSite.capture()
         program._assign_names()
         program._validate_composition()
         return program
+
+    @staticmethod
+    def _reconfiguration(
+        expand_load_pdis: bool | None,
+        reconfig_teardown: bool | None,
+        reconfig_init_entry: bool | None,
+        load_pdi_to_ctrl_pkt: bool | None,
+    ) -> dict[str, bool | None]:
+        if expand_load_pdis and load_pdi_to_ctrl_pkt:
+            raise ValueError(
+                "A Program loads its configurations one way: expand_load_pdis "
+                "and load_pdi_to_ctrl_pkt cannot both be True."
+            )
+        return {
+            "expand_load_pdis": expand_load_pdis,
+            "reconfig_teardown": reconfig_teardown,
+            "reconfig_init_entry": reconfig_init_entry,
+            "load_pdi_to_ctrl_pkt": load_pdi_to_ctrl_pkt,
+        }
 
     def _assign_names(self) -> None:
         def assign(items, base: str) -> None:
@@ -318,6 +358,7 @@ class Program:
                     loc=loc,
                     entries=self._entries,
                     owners=owners,
+                    program=self,
                 )
 
             for configuration in self._configurations:

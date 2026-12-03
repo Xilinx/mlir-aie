@@ -178,6 +178,9 @@ public:
     // A BD may acquire a lock without releasing one, or vice versa: acquire
     // has its own enable bit and a release value of 0 releases nothing.
     SupportsOneSidedBdLocks = 1U << 7,
+    // A PDI load's array reset leaves tiles' data memory as it was; it resets
+    // locks.
+    ResetKeepsDataMemory = 1U << 8,
   };
 
 private:
@@ -422,6 +425,10 @@ public:
 
   /// Return the size (in bytes) of a core's program memory.
   virtual uint32_t getProgramMemorySize() const = 0;
+
+  /// Return the address of a core's program memory in its tile's address
+  /// space, where the host writes a program.
+  virtual uint32_t getProgramMemoryAddress() const = 0;
 
   /// Return the size (in bytes) of the address space a core can issue data
   /// accesses into. The neighbour memory windows sit at the bottom of it; the
@@ -983,6 +990,7 @@ public:
   uint32_t getMemEastBaseAddress() const override { return 0x00038000; }
   uint32_t getLocalMemorySize() const override { return 0x00008000; }
   uint32_t getProgramMemorySize() const override { return 0x00004000; }
+  uint32_t getProgramMemoryAddress() const override { return 0x00020000; }
   uint32_t getCoreDataAddressSpaceSize() const override { return 0x00100000; }
   uint32_t getAccumulatorCascadeSize() const override { return 384; }
   uint32_t getComputeTileLoadStoreBusWidth() const override { return 128; }
@@ -1124,6 +1132,7 @@ public:
   uint32_t getMemEastBaseAddress() const override { return 0x00070000; }
   uint32_t getLocalMemorySize() const override { return 0x00010000; }
   uint32_t getProgramMemorySize() const override { return 0x00004000; }
+  uint32_t getProgramMemoryAddress() const override { return 0x00020000; }
   uint32_t getCoreDataAddressSpaceSize() const override { return 0x00100000; }
   uint32_t getAccumulatorCascadeSize() const override { return 512; }
   uint32_t getComputeTileLoadStoreBusWidth() const override { return 256; }
@@ -1458,6 +1467,7 @@ class BaseNPU2TargetModel : public AIE2TargetModel {
 public:
   BaseNPU2TargetModel(TargetModelKind k) : AIE2TargetModel(k) {
     addModelProperty(AIETargetModel::IsNPU);
+    addModelProperty(AIETargetModel::ResetKeepsDataMemory);
   }
 
   AIEArch getTargetArch() const override;
@@ -1599,6 +1609,8 @@ public:
   uint32_t getMemEastBaseAddress() const override { return 0x000E0000; }
   uint32_t getLocalMemorySize() const override { return 0x00020000; }
   uint32_t getProgramMemorySize() const override { return 0x00008000; }
+  /// Not modelled yet.
+  uint32_t getProgramMemoryAddress() const override { return 0; }
   uint32_t getCoreDataAddressSpaceSize() const override { return 0x00100000; }
   uint32_t getComputeTileLoadStoreBusWidth() const override { return 1024; }
   uint32_t getAccumulatorCascadeSize() const override { return 512; }

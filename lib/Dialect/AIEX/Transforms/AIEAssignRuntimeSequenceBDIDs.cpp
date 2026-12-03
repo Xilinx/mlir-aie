@@ -181,7 +181,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
   // manager merges adjacent device nests; a parallel build needs these
   // summaries computed at module scope before the nest.
   void reserveStaticBds(AIE::TileID tile, BdIdGenerator &gen) {
-    SmallVector<AIE::DeviceOp, 3> devices{getOperation()};
+    SmallVector<AIE::DeviceOp, 3> devices{current};
     for (AIE::DeviceOp device : {loadedDevice, configuredDevice})
       if (device)
         devices.push_back(device);
@@ -193,6 +193,20 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       else
         gen.reserveBdId(bd.id);
     }
+  }
+
+  // The sequence's aiex.reserve_bd_ids by tile: the ids it programs itself.
+  // One without an aiex.release_bd_ids holds for the whole sequence wherever
+  // in it the reservation stands; reservedOn holds those and the scoped ones
+  // open at the walk's position.
+  llvm::DenseMap<AIE::TileID, SmallVector<ReserveBdIdsOp>> wholeSequence;
+  llvm::DenseMap<AIE::TileID, SmallVector<ReserveBdIdsOp>> reservedOn;
+
+  ReserveBdIdsOp reservationOf(AIE::TileID tile, int32_t id) {
+    for (ReserveBdIdsOp reserve : reservedOn.lookup(tile))
+      if (llvm::is_contained(reserve.getIds(), id))
+        return reserve;
+    return {};
   }
 
   // Keyed by (col, row), not the aie.tile op's own identity: two tile ops
@@ -207,11 +221,15 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                                           device.getTargetModel())})
                .first;
       reserveStaticBds(id, it->second);
+      for (ReserveBdIdsOp reserve : reservedOn.lookup(id))
+        for (int32_t reservedId : reserve.getIds())
+          if (!it->second.bdIdAlreadyAssigned(reservedId))
+            it->second.assignBdId(reservedId);
     }
     return it->second;
   }
 
-  void noteConfigured(SetDeviceOp context) {
+  LogicalResult noteConfigured(SetDeviceOp context) {
     llvm::SmallPtrSet<Operation *, 16> pending;
     for (const auto &entry : liveByTile)
       for (DMAConfigureTaskOp task : entry.second)
@@ -233,35 +251,62 @@ struct AIEAssignRuntimeSequenceBDIDsPass
           << "unfinished transfer (" << transfers.size() << " pending)";
     }
     FlatSymbolRefAttr ref = context.getDeviceRefAttr();
-    auto device = SymbolTable::lookupNearestSymbolFrom<AIE::DeviceOp>(
-        getOperation()->getParentOp(), ref);
+    AIE::DeviceOp device = loadedBy(context);
+    resetChannels.clear();
     if (!device || device == configuredDevice)
-      return;
+      return success();
     configuredDevice = device;
+    // The control packets after the marker program the configured device's
+    // static BDs; a transfer still holding one of their ids would run on what
+    // they write, also one a free released with nothing proving it finished.
     for (auto &[tile, tileGen] : gens) {
       BdIdGenerator &gen = tileGen;
       reserveStaticBds(tile, gen);
-      for (DMAConfigureTaskOp task : liveByTile.lookup(tile)) {
-        if (releasedTasks.contains(task) || knownComplete.contains(task) ||
-            provenFinished.contains(task))
+      for (auto [pool, id] : gen.reserved) {
+        DMAConfigureTaskOp task;
+        for (DMAConfigureTaskOp live : liveByTile.lookup(tile))
+          if (!releasedTasks.contains(live) && !knownComplete.contains(live) &&
+              !provenFinished.contains(live) &&
+              gen.targetModel.getBdPoolId(tile.col, tile.row, live.getChannel(),
+                                          live.getDirection()) == pool)
+            live.walk([&, id = id](AIE::DMABDOp bd) {
+              if (bd.getBdId() == id)
+                task = live;
+            });
+        const HeldBy *copy = copyHolding(tile, pool, static_cast<int32_t>(id));
+        ReleasedTask *freed = nullptr;
+        if (auto ids = freedInFlight.find({tile.col, tile.row});
+            ids != freedInFlight.end())
+          if (auto it = ids->second.find({pool, id});
+              it != ids->second.end() &&
+              !knownComplete.contains(it->second.configure) &&
+              !provenFinished.contains(it->second.configure))
+            freed = &it->second;
+        if (!task && !copy && !freed)
           continue;
-        std::optional<uint32_t> held;
-        task.walk([&](AIE::DMABDOp bd) {
-          if (!held && bd.getBdId() &&
-              gen.isReserved(task.getChannel(), task.getDirection(),
-                             *bd.getBdId()))
-            held = *bd.getBdId();
-        });
-        if (!held)
-          continue;
-        auto diag = mlir::emitWarning(context.getLoc())
-                    << "configures " << ref
-                    << ", whose static DMAs take buffer descriptor ID " << *held
-                    << " on tile (" << tile.col << "," << tile.row
-                    << "), which a transfer not known to be finished holds";
-        diag.attachNote(task.getLoc()) << "the transfer is configured here";
+        InFlightDiagnostic diag =
+            context.emitOpError("configures ")
+            << ref
+            << " with control packets, whose static DMAs take buffer "
+               "descriptor id "
+            << id << " on tile (" << tile.col << "," << tile.row
+            << ") while an earlier transfer may still hold it; await that "
+               "transfer before the configuration.";
+        if (task)
+          diag.attachNote(task.getLoc()) << "the task holding it is here";
+        if (copy)
+          diag.attachNote(copy->copy->getLoc())
+              << "the copy holding it is here";
+        if (freed) {
+          diag.attachNote(freed->configure.getLoc())
+              << "the task holding it is here";
+          diag.attachNote(freed->freeOp->getLoc())
+              << "freed here, with nothing proving it finished";
+        }
+        return diag;
       }
     }
+    return success();
   }
 
   // Each device's static aie.dma_starts whose BD chain never ends, by channel.
@@ -306,8 +351,9 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     DmaQueueModel::ChannelKey key = DmaQueueModel::keyOf(cfg);
     if (resetChannels.count(key))
       return success();
-    auto &starts =
-        loopingStartsOf(loadedDevice ? loadedDevice : getOperation());
+    auto &starts = loopingStartsOf(configuredDevice ? configuredDevice
+                                   : loadedDevice   ? loadedDevice
+                                                    : current);
     auto it = starts.find(key);
     if (it == starts.end())
       return success();
@@ -511,6 +557,18 @@ struct AIEAssignRuntimeSequenceBDIDsPass
           diag.attachNote(held->copy->getLoc()) << "the copy is here";
           return WalkResult::interrupt();
         }
+        if (ReserveBdIdsOp reserve =
+                reservationOf(tile.getTileID(), bd_op.getBdId().value())) {
+          InFlightDiagnostic diag =
+              op.emitOpError("Specified buffer descriptor ID ")
+              << bd_op.getBdId().value()
+              << " is one this runtime sequence reserves on tile ("
+              << tile.getCol() << "," << tile.getRow()
+              << ") for the buffer descriptors it programs itself while "
+                 "the reservation holds; give the task another ID.";
+          diag.attachNote(reserve.getLoc()) << "the reservation is here";
+          return WalkResult::interrupt();
+        }
         if (gen.bdIdAlreadyAssigned(op.getChannel(), op.getDirection(),
                                     bd_op.getBdId().value()) ||
             gen.isReserved(op.getChannel(), op.getDirection(),
@@ -604,6 +662,21 @@ struct AIEAssignRuntimeSequenceBDIDsPass
           llvm::interleaveComma(
               copied, diag, [&](auto &entry) { diag << std::get<0>(entry); });
           diag << " while this task may run (see the notes).";
+        }
+        SmallVector<int32_t> reservedHere;
+        for (ReserveBdIdsOp reserve : reservedOn.lookup(tile.getTileID()))
+          for (int32_t id : reserve.getIds())
+            if (targetModel.isBdChannelAccessible(tile.getCol(), tile.getRow(),
+                                                  id, op.getChannel(),
+                                                  op.getDirection()))
+              reservedHere.push_back(id);
+        if (!reservedHere.empty()) {
+          llvm::sort(reservedHere);
+          diag << " Of those, this sequence reserves "
+               << (reservedHere.size() > 1 ? "ids " : "id ");
+          llvm::interleaveComma(reservedHere, diag);
+          diag << " for the buffer descriptors it programs itself "
+                  "(aiex.reserve_bd_ids).";
         }
         // reclaimFor only ever considers a liveByTile task, never a copy, so
         // its advice -- and the task-shaped reasons it failed -- apply only
@@ -745,7 +818,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     std::map<DmaQueueModel::ChannelKey, size_t> next;
     std::map<DmaQueueModel::ChannelKey, std::deque<size_t>> pending;
     std::map<DmaQueueModel::ChannelKey, size_t> windows;
-    uint32_t depth = getOperation().getTargetModel().getDmaTaskQueueDepth();
+    uint32_t depth = current.getTargetModel().getDmaTaskQueueDepth();
     for (const auto &[key, list] : channels) {
       const ChannelPushes &channel = startedOnChannel[key];
       windows[key] =
@@ -935,11 +1008,82 @@ struct AIEAssignRuntimeSequenceBDIDsPass
   llvm::DenseMap<Operation *, SmallVector<std::pair<int32_t, Operation *>>>
       forbidden;
 
+  // A scoped reservation takes its ids where it stands; one an earlier
+  // transfer still holds would be reprogrammed under it.
+  LogicalResult openReservation(ReserveBdIdsOp reserve) {
+    auto tile =
+        dyn_cast_or_null<AIE::TileOp>(reserve.getTile().getDefiningOp());
+    if (!tile || !reserve.getRelease())
+      return success();
+    AIE::TileID tileId = tile.getTileID();
+    auto gen = gens.find(tileId);
+    if (gen != gens.end())
+      for (int32_t id : reserve.getIds()) {
+        if (!gen->second.bdIdAlreadyAssigned(id) &&
+            !gen->second.isReserved(id)) {
+          gen->second.assignBdId(id);
+          continue;
+        }
+        if (reservationOf(tileId, id))
+          continue;
+        InFlightDiagnostic diag =
+            reserve.emitOpError("reserves buffer descriptor id ")
+            << id << " on tile (" << tile.getCol() << "," << tile.getRow()
+            << ") while an earlier transfer may still hold it; await or free "
+               "that transfer before the reservation.";
+        for (DMAConfigureTaskOp task : liveByTile.lookup(tileId))
+          if (!releasedTasks.contains(task) &&
+              task.walk([&](AIE::DMABDOp bd) {
+                    return bd.getBdId() == id ? WalkResult::interrupt()
+                                              : WalkResult::advance();
+                  })
+                  .wasInterrupted())
+            diag.attachNote(task.getLoc()) << "the task holding it is here";
+        for (const TileBdId &owned : loadState.copyOwned)
+          if (std::get<0>(owned) == tileId && std::get<2>(owned) == id) {
+            diag.attachNote(
+                copyHolding(tileId, std::get<1>(owned), id)->copy->getLoc())
+                << "the copy holding it is here";
+            break;
+          }
+        return diag;
+      }
+    reservedOn[tileId].push_back(reserve);
+    return success();
+  }
+
+  void closeReservation(ReleaseBdIdsOp release) {
+    auto tile =
+        dyn_cast_or_null<AIE::TileOp>(release.getTile().getDefiningOp());
+    if (!tile)
+      return;
+    AIE::TileID tileId = tile.getTileID();
+    llvm::erase(reservedOn[tileId], release.getReservation());
+    auto gen = gens.find(tileId);
+    if (gen == gens.end())
+      return;
+    for (int32_t id : release.getIds())
+      if (!reservationOf(tileId, id))
+        releaseReservedBdId(tileId, gen->second, id);
+  }
+
   // The oldest copy still holding (`tile`, `pool`, `id`), if any.
   const HeldBy *copyHolding(AIE::TileID tile, uint32_t pool, int32_t id) const {
     if (!loadState.copyOwned.contains({tile, pool, id}))
       return nullptr;
     return &loadState.holdsOn.find({tile, pool, id})->second.begin()->second;
+  }
+
+  // Return a reservation's id to every pool holding it; a copy waiting for it
+  // in one takes it there at once.
+  void releaseReservedBdId(AIE::TileID tile, BdIdGenerator &gen, int32_t id) {
+    gen.freeBdId(id);
+    for (auto &[held, holds] : loadState.holdsOn)
+      if (std::get<0>(held) == tile && std::get<2>(held) == id &&
+          !holds.empty()) {
+        gen.assignBdId(id);
+        loadState.copyOwned.insert(held);
+      }
   }
 
   // Return `task`'s id to its pool; a copy waiting for it takes it at once.
@@ -979,7 +1123,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
           copy.emitOpError("programs buffer descriptor ID ")
           << id << ", which a static DMA program on tile (" << tile.getCol()
           << "," << tile.getRow() << ") already uses; give the copy another ID";
-      SmallVector<AIE::DeviceOp, 3> devices{getOperation()};
+      SmallVector<AIE::DeviceOp, 3> devices{current};
       for (AIE::DeviceOp device : {loadedDevice, configuredDevice})
         if (device && !llvm::is_contained(devices, device))
           devices.push_back(device);
@@ -1073,7 +1217,17 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       return success();
     }
     // The id was already taken in the generator, owned by neither a copy
-    // nor a live task: only a static DMA program claims an id that way.
+    // nor a live task: a reservation or a static DMA program claims it.
+    if (ReserveBdIdsOp reserve = reservationOf(tileId, id)) {
+      InFlightDiagnostic diag =
+          copy.emitOpError("programs buffer descriptor ID ")
+          << id << ", which this runtime sequence reserves on tile ("
+          << tile.getCol() << "," << tile.getRow()
+          << ") for the buffer descriptors it programs itself; give the copy "
+             "another ID";
+      diag.attachNote(reserve.getLoc()) << "the reservation is here";
+      return diag;
+    }
     return staticConflict();
   }
 
@@ -1184,7 +1338,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         {seq.getOperation(), index}, false);
     if (!inserted)
       return it->second;
-    auto module = getOperation()->getParentOfType<ModuleOp>();
+    auto module = getOperation();
     if (!module)
       return false;
     ArrayAttr reads = seq.getScratchpadParametersAttr();
@@ -1261,8 +1415,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
   // write can count toward or void a proof. It passes over every other op.
   struct StretchOp {
     Operation *op = nullptr;
-    // An aiex.npu.load_pdi, and the device it loads (none where it names none
-    // in the module).
+    // An aiex.npu.load_pdi or aiex.set_device, and the device it leaves the
+    // array holding (none where it names none in the module).
     bool isLoad = false;
     AIE::DeviceOp loads;
     DMAStartTaskOp start;
@@ -1310,9 +1464,9 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     seq.walk([&](Operation *op) {
       StretchOp entry;
       entry.op = op;
-      if (auto load = dyn_cast<NpuLoadPdiOp>(op)) {
+      if (isa<NpuLoadPdiOp, SetDeviceOp>(op)) {
         entry.isLoad = true;
-        entry.loads = loadedBy(load);
+        entry.loads = loadedBy(op);
         ops.push_back(entry);
         return;
       }
@@ -1394,7 +1548,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     auto entry = deviceState.balancedPairs.try_emplace({input, output}, true);
     if (entry.second)
       entry.first->second = llvm::all_of(
-          getOperation().getOps<AIE::RuntimeSequenceOp>(),
+          current.getOps<AIE::RuntimeSequenceOp>(),
           [&](AIE::RuntimeSequenceOp seq) {
             return stretchesUnbalanced(seq, nullptr, proofDevice(proof), input,
                                        output, {input}, {output},
@@ -1407,18 +1561,24 @@ struct AIEAssignRuntimeSequenceBDIDsPass
   // it from, else this one; none where that device is not in the module.
   AIE::DeviceOp proofDevice(AIE::ConsumedByAttr proof) {
     FlatSymbolRefAttr device = proof.getDevice();
-    Operation *module = getOperation()->getParentOp();
+    Operation *module = getOperation();
     if (!device)
-      return getOperation();
+      return current;
     return module ? SymbolTable::lookupNearestSymbolFrom<AIE::DeviceOp>(module,
                                                                         device)
                   : AIE::DeviceOp();
   }
 
-  // The device `load` configures; none where it names none in the module.
-  AIE::DeviceOp loadedBy(NpuLoadPdiOp load) {
-    FlatSymbolRefAttr ref = load.getDeviceRefAttr();
-    Operation *module = getOperation()->getParentOp();
+  // The device a load_pdi, or a set_device marking where control packets
+  // configure one, leaves the array holding; none where it names none in the
+  // module.
+  AIE::DeviceOp loadedBy(Operation *op) {
+    FlatSymbolRefAttr ref;
+    if (auto load = dyn_cast<NpuLoadPdiOp>(op))
+      ref = load.getDeviceRefAttr();
+    else if (auto context = dyn_cast<SetDeviceOp>(op))
+      ref = context.getDeviceRefAttr();
+    Operation *module = getOperation();
     return ref && module ? SymbolTable::lookupNearestSymbolFrom<AIE::DeviceOp>(
                                module, ref)
                          : AIE::DeviceOp();
@@ -1445,12 +1605,13 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       bool byChannel = false, Verdict *at = nullptr) {
     DmaQueueModel::ChannelKey inKey = DmaQueueModel::keyOf(input);
     DmaQueueModel::ChannelKey outKey = DmaQueueModel::keyOf(output);
-    auto fromLoad = dyn_cast_or_null<NpuLoadPdiOp>(from);
-    AIE::DeviceOp loaded = fromLoad ? loadedBy(fromLoad) : getOperation();
+    AIE::DeviceOp loaded = isa_and_nonnull<NpuLoadPdiOp, SetDeviceOp>(from)
+                               ? loadedBy(from)
+                               : current;
     bool counting = !from;
     Volume in, out;
     Unbalanced why = Unbalanced::No;
-    const AIETargetModel &tm = getOperation().getTargetModel();
+    const AIETargetModel &tm = current.getTargetModel();
     DmaQueueModel::ChannelKey keys[] = {inKey, outKey};
     for (const StretchOp &entry : stretchOpsOf(seq)) {
       Operation *op = entry.op;
@@ -1518,15 +1679,16 @@ struct AIEAssignRuntimeSequenceBDIDsPass
 
   // Ending on another device's PDI hands that array on as leavesNothing
   // describes, so the last stretch is held to the loaded device's own proofs,
-  // read off it as seedFromStaticBds reads its BDs: pushes on a proof's
+  // read off it as reserveStaticBds reads its BDs: pushes on a proof's
   // channels count through the copies materialization stamped with it, and
   // any other there is traffic the proof does not describe.
   LogicalResult checkForeignTail(AIE::RuntimeSequenceOp seq) {
-    NpuLoadPdiOp last;
-    for (auto load : seq.getOps<NpuLoadPdiOp>())
-      last = load;
+    Operation *last = nullptr;
+    for (Operation &op : seq.getBody().front())
+      if (isa<NpuLoadPdiOp, SetDeviceOp>(op))
+        last = &op;
     AIE::DeviceOp loaded = last ? loadedBy(last) : AIE::DeviceOp();
-    if (!loaded || loaded == getOperation())
+    if (!loaded || loaded == current)
       return success();
     SmallVector<std::tuple<AIE::ShimDMAAllocationOp, AIE::ShimDMAAllocationOp,
                            Unbalanced>>
@@ -1538,10 +1700,13 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       for (auto proof : proofs.getAsRange<AIE::ConsumedByAttr>()) {
         auto output = AIE::ShimDMAAllocationOp::getForSymbol(
             loaded, proof.getOutput().getValue());
-        if (!output || proof.getDevice())
+        // A proof the loaded device's own stretches do not balance credits
+        // nothing there, so its next dispatch counts on no clean start.
+        if (!output || proof.getDevice() ||
+            !relied.contains({input.getOperation(), proof}))
           continue;
         SmallVector<AIE::ShimDMAAllocationOp> inputs, outputs;
-        for (auto copy : getOperation().getOps<AIE::ShimDMAAllocationOp>()) {
+        for (auto copy : current.getOps<AIE::ShimDMAAllocationOp>()) {
           ArrayAttr copied = copy.getConsumedByAttr();
           if (!copied ||
               DmaQueueModel::keyOf(copy) != DmaQueueModel::keyOf(input))
@@ -1574,13 +1739,13 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                        DmaQueueModel::keyOf(std::get<1>(b)));
     });
     for (auto [input, output, why] : unbalanced) {
-      auto diag = last.emitOpError()
-                  << "leaves " << last.getDeviceRefAttr()
-                  << " loaded, and its next dispatch, whose proof that @"
-                  << input.getSymName() << " is consumed by @"
-                  << output.getSymName()
-                  << " counts on a clean start, finds what this "
-                     "sequence's last stretch left: it ";
+      auto diag =
+          last->emitOpError()
+          << "leaves " << FlatSymbolRefAttr::get(loaded.getSymNameAttr())
+          << " loaded, and its next dispatch, whose proof that @"
+          << input.getSymName() << " is consumed by @" << output.getSymName()
+          << " counts on a clean start, finds what this "
+             "sequence's last stretch left: it ";
       if (why == Unbalanced::Excess)
         diag << "moves more through that input than the output proves "
                 "taken";
@@ -1616,9 +1781,10 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     loadState.awaitedThrough[output] = {done->through, pushCount};
     if (!done->through)
       return;
-    AIE::DeviceOp configured = opaqueLoad     ? AIE::DeviceOp()
-                               : loadedDevice ? loadedDevice
-                                              : getOperation();
+    AIE::DeviceOp configured = configuredDevice ? configuredDevice
+                               : opaqueLoad     ? AIE::DeviceOp()
+                               : loadedDevice   ? loadedDevice
+                                                : current;
     for (auto [input, proof] : proofs->second) {
       if (!configured || proofDevice(proof) != configured)
         continue;
@@ -1723,7 +1889,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
 
   void printParameter(llvm::raw_ostream &os, int64_t index,
                       AIE::RuntimeSequenceOp seq) {
-    auto module = getOperation()->getParentOfType<ModuleOp>();
+    auto module = getOperation();
     ArrayAttr reads = seq.getScratchpadParametersAttr();
     if (module)
       for (auto parameter : module.getOps<ScratchpadParameterOp>())
@@ -1761,9 +1927,10 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       return;
     }
     auto seq = task->getParentOfType<AIE::RuntimeSequenceOp>();
-    AIE::DeviceOp configured = opaqueLoad     ? AIE::DeviceOp()
-                               : loadedDevice ? loadedDevice
-                                              : getOperation();
+    AIE::DeviceOp configured = configuredDevice ? configuredDevice
+                               : opaqueLoad     ? AIE::DeviceOp()
+                               : loadedDevice   ? loadedDevice
+                                                : current;
     size_t excess = 0;
     SmallVector<std::pair<int64_t, AIE::RuntimeSequenceOp>> exceeding;
     auto explainProof = [&](AIE::ConsumedByAttr proof, llvm::raw_ostream &os) {
@@ -1778,12 +1945,12 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         os << "the proof describes the array of "
            << (proof.getDevice()
                    ? proof.getDevice()
-                   : FlatSymbolRefAttr::get(getOperation().getSymNameAttr()))
+                   : FlatSymbolRefAttr::get(current.getSymNameAttr()))
            << ", which is not the one loaded";
         return;
       }
       if (!leavesNothing(input, output, proof)) {
-        for (auto other : getOperation().getOps<AIE::RuntimeSequenceOp>()) {
+        for (auto other : current.getOps<AIE::RuntimeSequenceOp>()) {
           Verdict verdict;
           Unbalanced why = stretchesUnbalanced(
               other, nullptr, proofDevice(proof), input, output, {input},
@@ -2125,6 +2292,32 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     return recycleCompletedTasks(op);
   }
 
+  // A free's dependencies, each finished at the free, show its task finished:
+  // the producer vouches that their completion implies it. The verifier saw an
+  // await of each before the free; an await takes its channel's oldest token,
+  // which may be an earlier push's, so the tokens decide.
+  LogicalResult creditDependencies(DMAFreeTaskOp freeOp) {
+    DMAConfigureTaskOp cfg = freeOp.getTaskOp();
+    if (!cfg || freeOp.getDependencies().empty())
+      return success();
+    for (Value dependency : freeOp.getDependencies()) {
+      auto task =
+          dyn_cast_or_null<DMAConfigureTaskOp>(dependency.getDefiningOp());
+      if (task &&
+          (knownComplete.contains(task) || provenFinished.contains(task)))
+        continue;
+      InFlightDiagnostic diag = freeOp.emitOpError(
+          "lists a task after `after` whose transfers its channel's tokens "
+          "do not show finished at the free; an await before the free took "
+          "an earlier push's token");
+      if (Operation *def = dependency.getDefiningOp())
+        diag.attachNote(def->getLoc()) << "the task is configured here";
+      return diag;
+    }
+    provenFinished.insert(cfg);
+    return success();
+  }
+
   LogicalResult recycleCompletedTasks(Operation *op) {
     SmallVector<Operation *, 8> pending(pendingAwaitReleases.begin(),
                                         pendingAwaitReleases.end());
@@ -2351,19 +2544,56 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     }
   }
 
+  // The proofs each device's own stretches balance, (input, proof): the ones
+  // its BD id assignment credits by, so the only ones a caller's last stretch
+  // must leave a clean start for. Every device's, before any is rewritten.
+  llvm::DenseSet<std::pair<Operation *, Attribute>> relied;
+  // The device being worked on.
+  AIE::DeviceOp current;
+
   void runOnOperation() override {
-    AIE::DeviceOp device = getOperation();
+    SmallVector<AIE::DeviceOp> devices(getOperation().getOps<AIE::DeviceOp>());
+    relied.clear();
+    for (AIE::DeviceOp device : devices) {
+      current = device;
+      deviceState = {};
+      deviceState.symbols.emplace(device);
+      for (auto input : device.getOps<AIE::ShimDMAAllocationOp>())
+        if (ArrayAttr proofs = input.getConsumedByAttr())
+          for (auto proof : proofs.getAsRange<AIE::ConsumedByAttr>())
+            if (auto output =
+                    deviceState.symbols->lookup<AIE::ShimDMAAllocationOp>(
+                        proof.getOutput().getAttr());
+                output && !proof.getSequence() &&
+                leavesNothing(input, output, proof))
+              relied.insert({input.getOperation(), proof});
+    }
+    for (AIE::DeviceOp device : devices)
+      if (failed(runOnDevice(device)))
+        return signalPassFailure();
+  }
+
+  LogicalResult runOnDevice(AIE::DeviceOp device) {
+    current = device;
     loopingStarts.clear();
     deviceState = {};
     deviceState.symbols.emplace(device);
+    // A proof scoped to a sequence counts from its dispatch, which BD id
+    // assignment does not track: it credits nothing from one.
     for (auto input : device.getOps<AIE::ShimDMAAllocationOp>())
       if (ArrayAttr proofs = input.getConsumedByAttr())
         for (auto proof : proofs.getAsRange<AIE::ConsumedByAttr>())
           if (auto output =
                   deviceState.symbols->lookup<AIE::ShimDMAAllocationOp>(
-                      proof.getOutput().getAttr()))
+                      proof.getOutput().getAttr());
+              output && !proof.getSequence())
             deviceState.proofsByOutput[output].push_back({input, proof});
 
+    // Each tile's generator seeds from its sequence's as it is made, after a
+    // PDI load too, and aie-lower-dynamic-bd-pool withholds them from its
+    // pools; they emit nothing, so they go once every id is handed out, as do
+    // the set_device ops that mark a configuration control packets write.
+    SmallVector<Operation *> reserved;
     WalkResult wr = device.walk([&](AIE::RuntimeSequenceOp seq) -> WalkResult {
       if (seq.getBody().empty())
         return WalkResult::advance();
@@ -2376,15 +2606,43 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       bool dynamicPool = false;
       bool hasTasks = false;
       bool hasControlFlow = false;
+      wholeSequence.clear();
       seq.walk([&](Operation *op) {
         dynamicPool |= isa<DMABdPoolPopOp>(op);
         hasControlFlow |= isa<scf::ForOp, scf::IfOp, scf::WhileOp>(op);
         hasTasks |=
             isa<DMAConfigureTaskOp, DMAConfigureTaskForOp, DMAStartBdChainOp,
                 DMAStartTaskOp, DMAAwaitTaskOp, DMAFreeTaskOp>(op);
+        if (isa<ReserveBdIdsOp, ReleaseBdIdsOp, SetDeviceOp>(op))
+          reserved.push_back(op);
+        if (auto reserve = dyn_cast<ReserveBdIdsOp>(op))
+          if (auto tile = dyn_cast_or_null<AIE::TileOp>(
+                  reserve.getTile().getDefiningOp());
+              tile && !reserve.getRelease())
+            wholeSequence[tile.getTileID()].push_back(reserve);
       });
       if (dynamicPool || (!hasTasks && hasControlFlow))
         return WalkResult::advance();
+
+      // A reservation promises its owner programs those BDs itself, so two
+      // held for the whole sequence on one tile would both program an id
+      // they share. One nests only inside a span another releases.
+      for (auto &[tileId, reserves] : wholeSequence)
+        for (auto [i, reserve] : llvm::enumerate(reserves))
+          for (ReserveBdIdsOp earlier : ArrayRef(reserves).take_front(i))
+            for (int32_t id : reserve.getIds())
+              if (llvm::is_contained(earlier.getIds(), id)) {
+                InFlightDiagnostic diag =
+                    reserve.emitOpError("reserves buffer descriptor id ")
+                    << id << " on tile (" << tileId.col << "," << tileId.row
+                    << ") for the whole sequence, which an earlier "
+                       "aiex.reserve_bd_ids holds for all of it too; two "
+                       "reservations would both program it. Release one to "
+                       "nest it inside the other.";
+                diag.attachNote(earlier.getLoc())
+                    << "the earlier reservation is here";
+                return WalkResult::interrupt();
+              }
 
       if (hasTasks && failed(validate(seq)))
         return WalkResult::interrupt();
@@ -2429,10 +2687,16 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                      start.getPushIssueToken(cfg), start, allocationOf(cfg),
                      pushVolume(start, cfg));
           }
+        } else if (auto reserve = dyn_cast<ReserveBdIdsOp>(op)) {
+          if (failed(openReservation(reserve)))
+            return WalkResult::interrupt();
+        } else if (auto release = dyn_cast<ReleaseBdIdsOp>(op)) {
+          closeReservation(release);
         } else if (auto load = dyn_cast<NpuLoadPdiOp>(op)) {
           noteLoadPdi(load);
         } else if (auto context = dyn_cast<SetDeviceOp>(op)) {
-          noteConfigured(context);
+          if (failed(noteConfigured(context)))
+            return WalkResult::interrupt();
         } else if (auto reset = dyn_cast<DmaChannelResetOp>(op)) {
           resetChannels.insert(DmaQueueModel::keyOf(
               reset.getTileOp(), reset.getDirection(), reset.getChannel()));
@@ -2445,6 +2709,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
           if (failed(recycleTask(await.getTask(), await, /*isAwait=*/true)))
             return WalkResult::interrupt();
         } else if (auto freeOp = dyn_cast<DMAFreeTaskOp>(op)) {
+          if (failed(creditDependencies(freeOp)))
+            return WalkResult::interrupt();
           if (failed(recycleTask(freeOp.getTask(), freeOp, /*isAwait=*/false)))
             return WalkResult::interrupt();
           frees.push_back(freeOp);
@@ -2478,6 +2744,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       std::vector<Diagnostic> held;
       for (;;) {
         resetPerSequenceState();
+        reservedOn = wholeSequence;
         // roundState.positionOf/roundState.lastReleaseOf only ever feed
         // reclaimFor.
         if (reclaimBds)
@@ -2511,9 +2778,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                       startedOnChannel[DmaQueueModel::keyOf(task.configure)];
                   return fitsNow(task.configure) &&
                          channel.tasks.size() - channel.finished <
-                             getOperation()
-                                 .getTargetModel()
-                                 .getDmaTaskQueueDepth() &&
+                             current.getTargetModel().getDmaTaskQueueDepth() &&
                          llvm::none_of(
                              channel.tasks,
                              [](const StartedTask &push) {
@@ -2552,15 +2817,14 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         await.removeDeferCompletionAttr();
       for (DMAFreeTaskOp freeOp : frees)
         freeOp.erase();
-      for (auto context : llvm::make_early_inc_range(seq.getOps<SetDeviceOp>()))
-        context.erase();
       // The chains and erasures above change what a stretch walks.
       deviceState.stretchOps.clear();
       return WalkResult::advance();
     });
     emitUnsafeReuses();
-    if (wr.wasInterrupted())
-      return signalPassFailure();
+    for (Operation *reservation : reserved)
+      reservation->erase();
+    return failure(wr.wasInterrupted());
   }
 };
 
@@ -2571,12 +2835,12 @@ AIEX::createAIENormalizeDMATaskGroupsPass() {
   return std::make_unique<AIENormalizeDMATaskGroupsPass>();
 }
 
-std::unique_ptr<OperationPass<AIE::DeviceOp>>
+std::unique_ptr<OperationPass<ModuleOp>>
 AIEX::createAIEAssignRuntimeSequenceBDIDsPass() {
   return std::make_unique<AIEAssignRuntimeSequenceBDIDsPass>();
 }
 
-std::unique_ptr<OperationPass<AIE::DeviceOp>>
+std::unique_ptr<OperationPass<ModuleOp>>
 AIEX::createAIEAssignRuntimeSequenceBDIDsPass(
     const AIEAssignRuntimeSequenceBDIDsOptions &options) {
   return std::make_unique<AIEAssignRuntimeSequenceBDIDsPass>(options);

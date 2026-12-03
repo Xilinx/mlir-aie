@@ -123,6 +123,35 @@ aie.device(npu2) {
   %core = aie.tile(0, 2)
   aie.objectfifo @rows(%shim, {%mem}, 2 : i32) : !aie.objectfifo<memref<32xi32>>
   aie.objectfifo @heads(%mem dimensionsToStream [<size = 2, stride = 16>, <size = 4, stride = 1>], {%core}, 2 : i32) : !aie.objectfifo<memref<8xi32>>
-  // expected-error@+1 {{@heads's walk covers 8 elements, but each transfer sends a whole 32-element object; to send part of each input object, walk the stream}}
+  // expected-error@+1 {{@heads's walk covers 8 elements, but each transfer moves a whole 32-element object; to send part of each input object, walk the stream}}
   aie.objectfifo.link [@rows] -> [@heads] ([] [])
+}
+
+// -----
+
+// The link's input arrives whole too: a walk at its tile covering part of
+// the object would write on past itself.
+aie.device(npu2) {
+  %shim = aie.tile(0, 0)
+  %mem = aie.tile(0, 1)
+  %core = aie.tile(0, 2)
+  aie.objectfifo @rows(%shim, {%mem dimensionsFromStream [<size = 2, stride = 16>, <size = 4, stride = 1>]}, 2 : i32) : !aie.objectfifo<memref<32xi32>>
+  aie.objectfifo @whole(%mem, {%core}, 2 : i32) : !aie.objectfifo<memref<32xi32>>
+  // expected-error@+1 {{@rows's walk covers 8 elements, but each transfer moves a whole 32-element object}}
+  aie.objectfifo.link [@rows] -> [@whole] ([] [])
+}
+
+// -----
+
+// The same walk over the stream with the output object left as the whole
+// input object: each output moves 256 elements, which the output object must
+// declare.
+aie.device(npu2) {
+  %core = aie.tile(0, 2)
+  %mem = aie.tile(0, 1)
+  %shim = aie.tile(0, 0)
+  aie.objectfifo @tile(%core, {%mem}, 2 : i32) : !aie.objectfifo<memref<512xbf16>>
+  aie.objectfifo @unique(%mem dimensionsToStream [<size = 2, stride = 512>, <size = 2, stride = 32>, <size = 2, stride = 8>, <size = 8, stride = 64>, <size = 8, stride = 1>], {%shim}, 2 : i32) : !aie.objectfifo<memref<512xbf16>>
+  // expected-error@+1 {{walks the stream, each output moving its inner dimensions' 256 elements, but @unique's object holds 512; declare it as 256 elements}}
+  aie.objectfifo.link [@tile] -> [@unique] ([] [])
 }

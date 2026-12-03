@@ -5,7 +5,7 @@
 # RUN: %run_on_npu1_xrt% %pytest %s
 # RUN: %run_on_npu2_xrt% %pytest %s
 # REQUIRES: xrt_python_bindings
-"""Resize images into patches with resize's six entry points, and match resize_ref exactly.
+"""Resize images into patches with resize's five entry points, and match resize_ref exactly.
 
 Every core receives every image chunk and both tables down one stream, and
 writes its own patch columns. The sizes are chosen for the places a core
@@ -54,7 +54,6 @@ def resize_patches(
 ):
     """Each of ``sizes``' images in turn: its chunks and its width then height table in, each core's patches out."""
     fn = vision.resize(words, chunk=chunk, patch_columns=patch_columns, cores=cores)
-    counts_ty = np.ndarray[(5,), np.dtype[np.int32]]
     image_ty = np.ndarray[(chunk,), np.dtype[np.uint8]]
     taps_ty = np.ndarray[(words,), np.dtype[np.int32]]
     patch_ty = np.ndarray[(PATCH,), np.dtype[bfloat16]]
@@ -64,29 +63,44 @@ def resize_patches(
         ObjectFifo(patch_ty, name=f"patches_{k}", depth=2) for k in range(cores)
     ]
 
-    def core_body(
-        core, image, taps, patches, counts, consume, setup, take, band, emit, finish
-    ):
-        for rows, columns, out_rows, out_columns in sizes:
-            setup(counts, rows, columns, out_rows, out_columns, core)
-            for k in range_(counts[0]):
+    # Each image's counts, worked out from its sizes as a design does, each
+    # band's image chunks a word a core reads by the band.
+    counts = [
+        vision.resize_counts(*size, words=words, chunk=chunk, cores=cores)
+        for size in sizes
+    ]
+
+    def core_body(core, image, taps, patches, needs, consume, setup, take, band, emit):
+        for (rows, columns, out_rows, out_columns), n, need in zip(
+            sizes, counts, needs
+        ):
+            setup(
+                rows,
+                columns,
+                out_rows,
+                out_columns,
+                core,
+                n.width_chunks,
+                n.bands,
+                n.patches,
+            )
+            for k in range_(n.width_chunks):
                 width = taps.acquire(1)
                 take(width, k)
                 taps.release(1)
-            for _ in range_(counts[1]):
+            for b in range_(n.bands):
                 height = taps.acquire(1)
-                band(height, counts)
-                for _ in range_(counts[2]):
+                band(height, need[b])
+                for _ in range_(need[b]):
                     pixels = image.acquire(1)
                     consume(pixels, height)
                     image.release(1)
-                for i in range_(counts[3]):
+                for i in range_(n.patches):
                     patch = patches.acquire(1)
                     emit(patch, i)
                     patches.release(1)
                 taps.release(1)
-            finish(counts)
-            for _ in range_(counts[4]):
+            for _ in range_(n.tail):
                 image.acquire(1)
                 image.release(1)
 
@@ -98,13 +112,19 @@ def resize_patches(
                 of_image.cons(),
                 of_taps.cons(),
                 of_patches[k].prod(),
-                Buffer(counts_ty, name=f"counts_{k}"),
+                [
+                    Buffer(
+                        np.ndarray[(max(n.bands, 1),), np.dtype[np.int32]],
+                        initial_value=np.array(n.needs or (0,), np.int32),
+                        name=f"needs_{k}_{i}",
+                    )
+                    for i, n in enumerate(counts)
+                ],
                 fn,
                 fn.resize_setup,
                 fn.resize_take,
                 fn.resize_band,
                 fn.resize_emit,
-                fn.resize_finish,
             ],
         )
         for k in range(cores)
@@ -224,8 +244,11 @@ def _image(rows, columns, out_rows, out_columns, tables, expect, **build):
         # A width table for 56 columns: patch column 8 reads past 53, and
         # its core (0 of 4) writes zeros.
         ([(37, 53, 96, 144, (56, None), "some cores")], 4, 4096, 8),
-        # A height table for 60 rows: the bands past the 37th row.
-        ([(37, 53, 96, 144, (None, 60), "some bands")], 2, 4096, 8),
+        # A height table for 38 rows: its third band reaches rows past the
+        # count the image's 37 give, and every band from it is zeros.
+        ([(37, 53, 96, 144, (None, 38), "some bands")], 2, 4096, 8),
+        # A height table for 60 rows: its first band already does.
+        ([(37, 53, 96, 144, (None, 60), "none")], 2, 4096, 8),
         # One build, three images in turn, as a per-call size runs it: fewer
         # patch columns than the first, then an empty image, each leaving
         # nothing of the one before.

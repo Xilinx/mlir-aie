@@ -25,12 +25,14 @@ from aie.iron import (
     CompilableDesign,
     CompileTime,
     DeviceConfiguration,
+    DispatchTime,
     In,
     InOut,
     ObjectFifo,
     Out,
     Program,
     Runtime,
+    TaskGroup,
     Worker,
 )
 from aie.iron.controlflow import range_
@@ -79,6 +81,47 @@ def _entries_design(N, trace_config=None):
 @iron.jit
 def entries_xclbin(input_buf: In, output_buf: Out, *, N: CompileTime[int]):
     return _entries_design(N)
+
+
+@iron.jit
+def entries_dispatched(
+    input_buf: In, output_buf: Out, *, n_tiles: DispatchTime[np.int32] = 1
+):
+    """Entry ``head`` adds 1 to the first ``n_tiles`` tiles, ``tail`` to the last: one argument list, a dispatch library each."""
+    tile_ty = np.ndarray[(_TILE,), np.dtype[np.int32]]
+    tensor_ty = np.ndarray[(_N,), np.dtype[np.int32]]
+    of_in = ObjectFifo(tile_ty, name="in")
+    of_out = ObjectFifo(tile_ty, name="out")
+
+    def core_body(of_in, of_out):
+        elem_in = of_in.acquire(1)
+        elem_out = of_out.acquire(1)
+        for i in range_(_TILE):
+            elem_out[i] = elem_in[i] + 1
+        of_in.release(1)
+        of_out.release(1)
+
+    worker = Worker(core_body, fn_args=[of_in.cons(), of_out.prod()])
+    tiles = _N // _TILE
+    chunks = TensorAccessPattern.full((_N,)).partition(tiles)
+
+    def run(a, b, in_h, out_h, first, n):
+        for tile in range_(n):
+            group = TaskGroup()
+            out_h.drain(b, tap=chunks[first + tile], wait=True, group=group)
+            in_h.fill(a, tap=chunks[first + tile], group=group)
+            group.finish()
+
+    def head(a, b, n, in_h, out_h):
+        run(a, b, in_h, out_h, 0, n)
+
+    def tail(a, b, n, in_h, out_h):
+        run(a, b, in_h, out_h, tiles - n, n)
+
+    types = [tensor_ty, tensor_ty, n_tiles, of_in.prod(), of_out.cons()]
+    entries = [Runtime(head, types, name="head"), Runtime(tail, types, name="tail")]
+    program = Program(iron.get_current_device(), entries, workers=[worker])
+    return program.resolve_program()
 
 
 @iron.jit(full_elf=True)
@@ -256,6 +299,19 @@ def test_a_missing_entry_stream_is_rebuilt():
     output.to("cpu")
     np.testing.assert_array_equal(output.numpy(), _expected(data.numpy(), "half"))
     assert built.entry_insts_path("half").is_file()
+
+
+def test_each_entry_of_a_dispatch_design_runs_with_its_own_stream():
+    """Each entry generates its own stream from the call's DispatchTime[T] scalars, through its own dispatch library."""
+    data = iron.arange(_N, dtype=np.int32)
+    for entry, n in (("head", 2), ("tail", 3), ("head", 5), ("tail", 1)):
+        output = iron.tensor(np.full(_N, _SENTINEL, np.int32), device="npu")
+        entries_dispatched(data, output, n_tiles=n, entry=entry)
+        output.to("cpu")
+        expected = np.full(_N, _SENTINEL, np.int32)
+        covered = slice(0, n * _TILE) if entry == "head" else slice(_N - n * _TILE, _N)
+        expected[covered] = data.numpy()[covered] + 1
+        np.testing.assert_array_equal(output.numpy(), expected)
 
 
 def test_an_insts_only_build_of_several_entries_is_refused():

@@ -298,7 +298,8 @@ class In(_Operand):
             over, one ObjectFifo each.
         depth: The ObjectFifo depth.
         replicate: Every ``per=`` lane gets the whole tensor, not a share.
-        when: A bool ``param()``; the tensor exists only where it is true.
+        when: A bool ``param()``, the tensor existing only where it is true,
+            or a ``Match``, only where its parameter has that value.
         like: An input whose dims these are; a caller gives this tensor the
             shape that input has on the call, so ``Out(like=x)`` of a flat
             ``x`` is ``(rows, cols)`` where ``x`` is.
@@ -378,13 +379,16 @@ def scaled_copy(a: In, b: Out, *, scale: DispatchTime[np.int32]):
 class _DispatchParameter(PerCall):
     """A ``PerCall`` with no value until Runtime binds it to a sequence block argument."""
 
-    __slots__ = ("position", "owner", "_binding")
+    __slots__ = ("position", "owner", "_binding", "_bound", "_program")
 
     def __init__(self, name: str, scalar_type: type, position: int, owner: object):
         super().__init__(name, "aie.dispatch_time", scalar_type)
         self.position = position
         self.owner = owner
         self._binding = None
+        # Each sequence it was bound in, in turn: a Program's entries each bind it.
+        self._bound: list[object] = []
+        self._program: object | None = None
 
     def __repr__(self) -> str:
         return f"DispatchTime({self.name!r}, {self.scalar_type.__name__})"
@@ -403,14 +407,27 @@ class _DispatchParameter(PerCall):
             f"dtypes, or worker configuration, use CompileTime or specialize({self.name}=...)."
         )
 
-    def _bind(self, binding: object, ssa) -> None:
+    def _bind(self, binding: object, ssa, program: object | None = None) -> None:
         if self._binding is not None:
             raise TypeError(
                 f"DispatchTime parameter {self.name!r} must be bound exactly once "
                 "in one Runtime sequence."
             )
+        if self._program is not None and program is not self._program:
+            raise TypeError(
+                f"DispatchTime parameter {self.name!r} is bound in two Programs; "
+                "a design's Program binds it, in each of its entries in turn."
+            )
         self._binding = binding
+        self._bound.append(binding)
+        self._program = program
         self.ssa = ssa
+
+    def _release(self, binding: object) -> None:
+        """Unbind this parameter from the sequence ``binding`` names, once it is emitted: another entry binds it in its own."""
+        if self._binding is binding:
+            self._binding = None
+            self.ssa = None
 
     # Python and NumPy must not silently interpret a symbolic parameter as a
     # truthy object, a dtype, an object-array element, or a generation-time

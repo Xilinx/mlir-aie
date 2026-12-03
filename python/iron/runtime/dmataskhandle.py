@@ -20,6 +20,7 @@ these verbs -- exactly what a hand-rolled ping-pong needs.
 from __future__ import annotations
 
 import copy
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from ...dialects.aiex import (  # pyright: ignore[reportMissingImports]
@@ -117,15 +118,23 @@ class Task:
         )
         return self
 
-    def free(self) -> None:
+    def free(self, after: Sequence[Task] = ()) -> None:
         """Return this transfer's buffer descriptor to the pool (``dma_free_task``).
+
+        Args:
+            after: Tasks awaited before this free whose completion implies
+                this one's, as an output whose data its cores compute from
+                what this transfer moved. The compiler then counts it finished
+                at the free, so a later transfer reuses its buffer descriptors
+                without a warning; it checks each was awaited, not the
+                implication.
 
         Raises:
             RuntimeError: If this task was already freed.
         """
         if self._lifetime.freed:
             raise RuntimeError("Task.free() called twice on the same task.")
-        dma_free_task(self._handle)
+        dma_free_task(self._handle, after=[task.handle for task in after])
         self._lifetime.freed = True
 
     def await_(self) -> None:

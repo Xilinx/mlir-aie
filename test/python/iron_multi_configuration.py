@@ -86,6 +86,7 @@ for option in (
     "expand_load_pdis",
     "reconfig_teardown",
     "reconfig_init_entry",
+    "load_pdi_to_ctrl_pkt",
 ):
     for value in (None, False, True):
         option_runtime = Runtime(lambda: None, [])

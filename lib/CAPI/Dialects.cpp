@@ -10,11 +10,15 @@
 #include "aie-c/Dialects.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIE/Transforms/AIEChannelTurns.h"
+#include "aie/Dialect/AIE/Transforms/AIEPlacer.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecDialect.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 #include "aie/Dialect/XLLVM/XLLVMDialect.h"
 
+#include "mlir/CAPI/IR.h"
 #include "mlir/CAPI/Registration.h"
+#include "mlir/CAPI/Support.h"
 
 MLIR_DEFINE_CAPI_DIALECT_REGISTRATION(AIE, aie, xilinx::AIE::AIEDialect)
 MLIR_DEFINE_CAPI_DIALECT_REGISTRATION(AIEX, aiex, xilinx::AIEX::AIEXDialect)
@@ -92,6 +96,55 @@ bool aieTileLikeIsShimPLTile(MlirOperation op) {
 bool aieTileLikeIsShimNOCorPLTile(MlirOperation op) {
   auto tileLike = llvm::dyn_cast<xilinx::AIE::TileLike>(unwrap(op));
   return tileLike && tileLike.isShimNOCorPLTile();
+}
+
+//===---------------------------------------------------------------------===//
+// Channel turns
+//===---------------------------------------------------------------------===//
+
+MlirLogicalResult aieObjectFifoCanTakeTurns(MlirOperation op,
+                                            bool *canTakeTurns) {
+  auto fifo = llvm::dyn_cast<xilinx::AIE::ObjectFifoCreateOp>(unwrap(op));
+  if (!fifo)
+    return mlirLogicalResultFailure();
+  *canTakeTurns = fifo.canTakeTurns();
+  return mlirLogicalResultSuccess();
+}
+
+MlirLogicalResult aieCoreTurnSavings(MlirOperation core, bool coreDrains,
+                                     int64_t need, bool colocate,
+                                     int64_t *spared,
+                                     MlirStringCallback callback,
+                                     void *userData) {
+  auto coreOp = llvm::dyn_cast<xilinx::AIE::CoreOp>(unwrap(core));
+  if (!coreOp)
+    return mlirLogicalResultFailure();
+  mlir::Operation *tile = coreOp.getTile().getDefiningOp();
+  xilinx::AIE::TileID at =
+      llvm::isa<xilinx::AIE::LogicalTileOp>(tile)
+          ? llvm::cast<xilinx::AIE::LogicalTileOp>(tile).getCanonicalTileID()
+          : llvm::cast<xilinx::AIE::TileOp>(tile).getTileID();
+  auto [inBudget, outBudget] =
+      xilinx::AIE::getDMACapacity(xilinx::AIE::getTargetModel(coreOp), at);
+  xilinx::AIE::CoreTurnPlan plan = xilinx::AIE::planCoreTurns(
+      coreOp, coreDrains, need, coreDrains ? inBudget : outBudget, colocate);
+  *spared = plan.spared;
+  if (!plan.reason.empty())
+    callback(mlirStringRefCreate(plan.reason.data(), plan.reason.size()),
+             userData);
+  return mlirLogicalResultSuccess();
+}
+
+//===---------------------------------------------------------------------===//
+// ObjectFifo pools
+//===---------------------------------------------------------------------===//
+
+MlirType aieObjectFifoCoreEndpointGetAccessType(MlirOperation op) {
+  auto endpoint =
+      llvm::dyn_cast<xilinx::AIE::ObjectFifoCoreEndpointOp>(unwrap(op));
+  if (!endpoint || !endpoint.getPoolOp())
+    return {nullptr};
+  return wrap(mlir::Type(endpoint.getAccessType()));
 }
 
 //===---------------------------------------------------------------------===//

@@ -16,7 +16,6 @@
 #include "aie/Dialect/AIEX/Utils/DmaDecomposition.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
-#include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
@@ -39,15 +38,28 @@ using namespace xilinx::AIE;
 static std::optional<TileID> resolvePeerPosition(TileLike peer,
                                                  const PlacementResult &placed);
 
-void Placer::Adjacency::addEdge(TileLike first, TileLike second) {
+void Placer::Adjacency::addEdge(TileLike first, TileLike second,
+                                Operation *pool,
+                                std::pair<int64_t, int64_t> apart,
+                                int64_t shared) {
   if (!first || !second)
     return;
   unsigned idx = edges.size();
   edges.push_back({first, second});
+  pools.push_back(pool);
+  locksApart.push_back(apart);
+  locksShared.push_back(shared);
   if (mlir::isa<LogicalTileOp>(first.getOperation()))
     tileToEdges[first.getOperation()].push_back(idx);
   if (mlir::isa<LogicalTileOp>(second.getOperation()))
     tileToEdges[second.getOperation()].push_back(idx);
+}
+
+bool Placer::Adjacency::shares(const AIETargetModel &target, unsigned edge,
+                               TileID first, TileID second) const {
+  return pools[edge]
+             ? ObjectFifoCreateOp::delegateReaches(target, first, first, second)
+             : isSharedComputeMemory(target, first, second);
 }
 
 void Placer::Adjacency::addEdgeFromValues(Value a, Value b) {
@@ -251,8 +263,9 @@ LogicalResult SequentialPlacer::place(DeviceOp device) {
     channelRequirements[tile].first += inOut.first;
     channelRequirements[tile].second += inOut.second;
   }
-  countTurns(device, objectFifos, channelRequirements);
+  countTurns(device, channelRequirements);
   buildStreamDemand(objectFifos);
+  buildTileFootprints(device, objectFifos, computePeerAdjacency);
   columnStreamsUsed.clear();
   columnIncomingFifos.clear();
   broadcastFanoutUsed.clear();
@@ -511,6 +524,31 @@ LogicalResult SequentialPlacer::place(DeviceOp device) {
         return failure();
       if (failed(enforceAdjacency(logicalTile, tile, sharedMemKind)))
         return failure();
+      // A pin outranks the greedy lock count, not its true lower bound.
+      if (logicalTile.getTileType() == AIETileType::CoreTile &&
+          !locksPlacing(logicalTile, tile,
+                        tileLocks.lookup(logicalTile.getOperation()),
+                        computePeerAdjacency)
+               .mayFit) {
+        InFlightDiagnostic diag =
+            logicalTile.emitError()
+            << "tile (" << tile.col << ", " << tile.row
+            << ") and the tiles its cores reach have too few locks left "
+               "for it (lock capacity unsatisfiable)";
+        noteLockBound(diag, logicalTile, tile);
+        return diag;
+      }
+      // Ids a sequence reserves hold for pinned shims too.
+      if (takesReservedBdIds(shimsHoldingBdIds(tile).getArrayRef(), logicalTile,
+                             tile)) {
+        std::string why;
+        llvm::raw_string_ostream(why)
+            << "the buffer descriptor ids its runtime tasks need are not free "
+               "on ("
+            << tile.col << ", " << tile.row << ")";
+        return emitReservedBdIds(logicalTile, tile,
+                                 shimsHoldingBdIds(tile).getArrayRef(), why);
+      }
       if (failed(validateAndUpdateChannelUsage(
               logicalTile, tile, channelRequirements, PlacementOrigin::Pinned)))
         return failure();
@@ -546,6 +584,7 @@ LogicalResult SequentialPlacer::place(DeviceOp device) {
       bool allConstraintMatchesFailedAdjacency =
           search.allConstraintMatchesFailedAdjacency;
       bool computePeerWasCause = search.computePeerWasCause;
+      bool locksWereCause = search.locksWereCause;
 
       if (!placement) {
         bool adjacencyWasCause =
@@ -562,7 +601,8 @@ LogicalResult SequentialPlacer::place(DeviceOp device) {
                << (adjacencyWasCause ? " and shared-L1 buffer adjacency" : "")
                << (hasCascade ? " and cascade adjacency" : "")
                << (hasSharedMem ? " and shared-memory transport" : "")
-               << (computePeerWasCause ? " and compute-peer DMA budget" : "");
+               << (computePeerWasCause ? " and compute-peer DMA budget" : "")
+               << (locksWereCause ? " and lock capacity" : "");
         } else {
           diag << "no available compute tiles for placement"
                << (adjacencyWasCause
@@ -573,7 +613,8 @@ LogicalResult SequentialPlacer::place(DeviceOp device) {
                                 : "")
                << (computePeerWasCause
                        ? " (compute-peer DMA budget unsatisfiable)"
-                       : "");
+                       : "")
+               << (locksWereCause ? " (lock capacity unsatisfiable)" : "");
         }
         // A cores-per-col budget leaves no trace in the message above: the
         // tiles it removed are simply absent from `availability.compTiles`.
@@ -589,6 +630,8 @@ LogicalResult SequentialPlacer::place(DeviceOp device) {
         }
         if (search.pinClash)
           notePinClash(diag, logicalTile, *search.pinClash);
+        if (locksWereCause)
+          noteLockBound(diag, logicalTile, std::nullopt);
         if (adjacencyWasCause)
           attachPeerNotes(diag, logicalTile, bufferAdjacency, bufferLabel);
         if (hasCascade)
@@ -756,6 +799,9 @@ LogicalResult SequentialPlacer::placeNonCoreLogicalTiles(
   });
 
   for (auto logicalTile : nonCoreOrdered) {
+    // Placed with its colocated set.
+    if (result.count(logicalTile.getOperation()))
+      continue;
     if (failed(placeNonCoreTileByCentroid(logicalTile, flowIndex,
                                           channelRequirements)))
       return failure();
@@ -942,6 +988,13 @@ SequentialPlacer::findUnconstrainedCoreCandidate(
         result.computePeerWasCause = true;
         continue;
       }
+      if (!locksPlacing(logicalTile.getOperation(), candidate,
+                        tileLocks.lookup(logicalTile.getOperation()),
+                        inputs.computePeerAdjacency)
+               .fits) {
+        result.locksWereCause = true;
+        continue;
+      }
       if (!pinsAt.heldAt(candidate,
                          pinnedEnds.lookup(logicalTile.getOperation()))) {
         if (!result.pinClash)
@@ -953,6 +1006,26 @@ SequentialPlacer::findUnconstrainedCoreCandidate(
     }
   }
   return result;
+}
+
+void SequentialPlacer::noteLockBound(InFlightDiagnostic &diag,
+                                     LogicalTileOp logicalTile,
+                                     std::optional<TileID> pinned) const {
+  int64_t fixed = pinned ? tileLocksUsed.lookup(*pinned)
+                         : tileLocks.lookup(logicalTile.getOperation());
+  if (!fixed)
+    return;
+  int64_t declared = declaredLocks.lookup(logicalTile.getOperation());
+  std::optional<int64_t> capacity;
+  for (int col = 0; col < targetModel->columns() && !capacity; ++col)
+    for (int row = 0; row < targetModel->rows() && !capacity; ++row)
+      if (targetModel->getTileType(col, row) == AIETileType::CoreTile)
+        capacity = targetModel->getNumLocks(col, row);
+  diag.attachNote() << kLockBoundNote << fixed << " of its "
+                    << capacity.value_or(0) << " (" << declared << " pinned, "
+                    << fixed - declared
+                    << " in pools only it can hold, such as its own DMA "
+                       "channels')";
 }
 
 void SequentialPlacer::notePinClash(InFlightDiagnostic &diag,
@@ -1050,6 +1123,10 @@ LogicalResult SequentialPlacer::validateAndUpdateChannelUsage(
       diag.attachNote() << "placer selected this tile; to fix, pin this LTO "
                            "to a tile with more spare DMA capacity, or reduce "
                            "the LTO's DMA fanin (e.g. via memtile staging)";
+    if (auto refused = turnRefusalOf.find(logicalTile);
+        refused != turnRefusalOf.end())
+      diag.attachNote() << "its objectFIFOs take no turns on one DMA channel: "
+                        << refused->second;
     return failure();
   }
 
@@ -1108,6 +1185,7 @@ SequentialPlacer::buildChannelRequirements(
   pinnedRule = PinnedChannels(*targetModel, packetSwitched);
   pinsAt = PinnedChannelUse(pinnedRule);
   pinnedEnds.clear();
+  broadcastsCounted.clear();
   llvm::DenseSet<unsigned> counted;
   auto drawsChannel = [&](ObjectFifoCreateOp fifo,
                           std::optional<unsigned> consumer, Operation *tile) {
@@ -1127,6 +1205,16 @@ SequentialPlacer::buildChannelRequirements(
                                      : fifo.plannedDmaEnd(consumer).has_value();
   };
 
+  // Where a tile op sits, once it names its coordinates.
+  auto positionOf = [](Operation *op) -> std::optional<TileID> {
+    auto like = dyn_cast_or_null<TileLike>(op);
+    std::optional<int> col = like ? like.tryGetCol() : std::nullopt;
+    std::optional<int> row = like ? like.tryGetRow() : std::nullopt;
+    if (!col || !row)
+      return std::nullopt;
+    return TileID{*col, *row};
+  };
+
   // Count channels for every ObjectFifo, omitting only the link-tile side of
   // linked fifos. The off-link-tile endpoint still needs DMA: a shim that
   // produces a linked source fifo consumes an MM2S channel; a core that
@@ -1142,23 +1230,30 @@ SequentialPlacer::buildChannelRequirements(
 
     // Check if ANY consumer is a different tile type (needs DMA channel)
     bool producerNeedsDMA = false;
+    std::optional<unsigned> linkedAt = ofOp.linkedInPlace();
 
     for (auto [consumerIndex, consumerTile] :
          llvm::enumerate(ofOp.getConsumerTiles())) {
       auto *consumerOp = consumerTile.getDefiningOp();
       auto consumerLogicalTile = dyn_cast_or_null<LogicalTileOp>(consumerOp);
 
+      // An in-place reader out of reach counts as DMA here; see
+      // buildComputePeerAdjacency for one still unplaced.
+      if (linkedAt && (consumerIndex == *linkedAt ||
+                       ofOp.drainsInPlace(consumerIndex).value_or(true)))
+        continue;
+
       // Skip a core-to-core fifo neighbor memory may carry instead of DMA: a
       // compute peer (buildComputePeerAdjacency), one end placed or both
-      // not. One that moves by DMA wherever it sits (dmaReason) is counted
-      // here.
+      // not. One that moves by DMA wherever it sits (dmaReason), or a reader
+      // out of a pool's reach (above), is counted here.
       auto producerLike = dyn_cast_or_null<TileLike>(producerOp);
       auto consumerLike = dyn_cast_or_null<TileLike>(consumerOp);
       if (producerLike && consumerLike &&
           (producerLogicalTile || consumerLogicalTile) &&
           producerLike.getTileType() == AIETileType::CoreTile &&
           consumerLike.getTileType() == AIETileType::CoreTile &&
-          !ofOp.dmaReason())
+          !ofOp.dmaReason() && !linkedAt)
         continue;
 
       // Linked consumers and shared channels are counted separately.
@@ -1174,9 +1269,12 @@ SequentialPlacer::buildChannelRequirements(
     // producer IS the link tile of an outgoing linked dest fifo, or it shares
     // an already-counted shared channel).
     if (producerNeedsDMA && producerOp && !skipProducerSide &&
-        dmaEnd(ofOp, std::nullopt, producerOp) &&
-        drawsChannel(ofOp, std::nullopt, producerOp))
-      channelRequirements[producerOp].second++; // output++
+        dmaEnd(ofOp, std::nullopt, producerOp)) {
+      if (linkedAt)
+        broadcastsCounted.insert(ofOp);
+      if (drawsChannel(ofOp, std::nullopt, producerOp))
+        channelRequirements[producerOp].second++; // output++
+    }
   }
 
   // For linked ObjectFifos, count channels based on the link structure
@@ -1189,7 +1287,17 @@ SequentialPlacer::buildChannelRequirements(
 
     // Link tile needs one input channel per source ObjectFifo and one output
     // channel per dest ObjectFifo, except that a time link's turns share one,
-    // and so do ends pinning one channel; their pins hold it there.
+    // and so do ends pinning one channel; their pins hold it there. A fifo
+    // between the link and a core on the link's own tile, its objects kept
+    // where the link's tile reaches, meets it in the link's pool and takes
+    // none; kept beyond, it also takes the core's channel the other way,
+    // which the per-fifo loop leaves to a core peer. The core's tile op may be
+    // another at the link's position (IRON gives each worker and link one).
+    std::optional<TileID> linkAt = positionOf(linkTileOp);
+    auto atLink = [&](Value tile) {
+      return tile.getDefiningOp() == linkTileOp ||
+             (linkAt && positionOf(tile.getDefiningOp()) == linkAt);
+    };
     int numInputChannels = 0, numOutputChannels = 0;
     for (auto [sources, input] : {std::make_pair(linkOp.getFifoIns(), true),
                                   std::make_pair(linkOp.getFifoOuts(), false)})
@@ -1201,13 +1309,33 @@ SequentialPlacer::buildChannelRequirements(
           ++(input ? numInputChannels : numOutputChannels);
           continue;
         }
+        std::optional<ObjectFifoAllocateOp> alloc = fifo.getAllocate();
+        bool besideCore = !fifo.dmaReason() &&
+                          fifo.getConsumerTiles().size() == 1 &&
+                          atLink(fifo.getProducerTile()) &&
+                          atLink(fifo.getConsumerTiles()[0]);
+        // As the split shares it: where the delegate reaches the link's tile
+        // (ObjectFifoCreateOp::allocatedHome), the pool is the link's there.
+        std::optional<TileID> delegate =
+            alloc ? positionOf(alloc->getDelegateTile().getDefiningOp())
+                  : std::nullopt;
+        if (besideCore && alloc &&
+            (atLink(alloc->getDelegateTile()) ||
+             (delegate && linkAt &&
+              ObjectFifoCreateOp::allocatedHome(*targetModel, *linkAt, *linkAt,
+                                                *delegate, linkAt))))
+          continue;
+        if (besideCore)
+          ++(input ? numOutputChannels : numInputChannels);
         if (!input) {
           numOutputChannels += drawsChannel(fifo, std::nullopt, linkTileOp);
           continue;
         }
+        // A distribute its input's producer fills in place takes no channel.
         for (unsigned index = 0, e = fifo.getConsumerTiles().size(); index < e;
              ++index)
-          if (fifo.getConsumerLink(index) == linkOp)
+          if (fifo.getConsumerLink(index) == linkOp &&
+              fifo.linkedInPlace() != index)
             numInputChannels += drawsChannel(fifo, index, linkTileOp);
       }
     if (linkOp.isMerge())
@@ -1223,54 +1351,47 @@ SequentialPlacer::buildChannelRequirements(
 }
 
 void SequentialPlacer::countTurns(
-    DeviceOp device, ArrayRef<ObjectFifoCreateOp> objectFifos,
+    DeviceOp device,
     llvm::DenseMap<Operation *, std::pair<int, int>> &requirements) {
+  colocatedSets.clear();
+  colocatedSetOf.clear();
+  turnRefusalOf.clear();
   for (CoreOp core : device.getOps<CoreOp>()) {
     auto tile = dyn_cast_or_null<LogicalTileOp>(core.getTile().getDefiningOp());
     if (!tile || !requirements.count(tile))
       continue;
     auto &[in, out] = requirements[tile];
+    auto [inBudget, outBudget] =
+        getDMACapacity(*targetModel, tile.getCanonicalTileID());
     for (bool coreDrains : {true, false}) {
       int &need = coreDrains ? in : out;
-      auto [inBudget, outBudget] =
-          getDMACapacity(*targetModel, tile.getCanonicalTileID());
       int budget = coreDrains ? inBudget : outBudget;
       if (need <= budget)
         continue;
-      // Peers with coordinates are one mem tile however many ops name it.
-      llvm::MapVector<std::pair<Operation *, std::optional<TileID>>,
-                      SmallVector<ObjectFifoCreateOp>>
-          byTile;
-      for (ObjectFifoCreateOp fifo : objectFifos) {
-        if (!fifo.canTakeTurns())
-          continue;
-        auto consumers = fifo.getConsumerTiles();
-        Value mine = coreDrains ? consumers[0] : fifo.getProducerTile();
-        Value other = coreDrains ? fifo.getProducerTile() : consumers[0];
-        auto peer = dyn_cast_or_null<TileLike>(other.getDefiningOp());
-        if (mine != tile.getResult() || !peer || !peer.isMemTile())
-          continue;
-        std::optional<int> col = peer.tryGetCol(), row = peer.tryGetRow();
-        if (col && row)
-          byTile[{nullptr, TileID{*col, *row}}].push_back(fifo);
-        else
-          byTile[{peer, std::nullopt}].push_back(fifo);
-      }
-      for (auto &[peer, fifos] : byTile) {
-        if (fifos.size() < 2 || need <= budget)
-          continue;
-        SmallVector<StringAttr> names;
-        SmallVector<int64_t> depths;
-        for (ObjectFifoCreateOp fifo : fifos) {
-          names.push_back(fifo.getSymNameAttr());
-          depths.push_back(fifo.dmaDepth(coreDrains ? std::optional<unsigned>(0)
-                                                    : std::nullopt));
+      CoreTurnPlan plan =
+          planCoreTurns(core, coreDrains, need, budget, mergeLogicalTiles);
+      need -= static_cast<int>(plan.spared);
+      if (need > budget && !plan.reason.empty())
+        turnRefusalOf[tile] = plan.reason;
+      // A mem tile in two cores' sets places them all as one.
+      for (const ColocatedPeers &colocated : plan.colocated) {
+        std::optional<unsigned> into;
+        for (Operation *peer : colocated.peers)
+          if (auto it = colocatedSetOf.find(peer); it != colocatedSetOf.end())
+            into = it->second;
+        if (!into) {
+          into = colocatedSets.size();
+          colocatedSets.emplace_back();
         }
-        CoreTurns turns;
-        std::string reason;
-        if (succeeded(turns.read(core, names, coreDrains, reason)) &&
-            turns.keepsUp(depths))
-          need -= static_cast<int>(fifos.size()) - 1;
+        ColocatedSet &set = colocatedSets[*into];
+        for (Operation *peer : colocated.peers)
+          if (colocatedSetOf.try_emplace(peer, *into).second)
+            set.peers.push_back(peer);
+        set.cores.push_back(core);
+        // The core's S2MM in turns is one MM2S of the mem tile, and its
+        // MM2S one S2MM.
+        (coreDrains ? set.sparedOut : set.sparedIn) +=
+            static_cast<int>(colocated.turned) - 1;
       }
     }
   }
@@ -1324,8 +1445,12 @@ Placer::Adjacency SequentialPlacer::buildBufferAdjacency(
     ObjectFifoCreateOp fifo = alloc.getObjectFifo();
     if (!delegate || !fifo || delegate.getTileType() != AIETileType::CoreTile)
       continue;
+    // See buildChannelRequirements for the other in-place readers.
     SmallVector<Value> ends{fifo.getProducerTile()};
-    llvm::append_range(ends, fifo.getConsumerTiles());
+    if (std::optional<unsigned> linkedAt = fifo.linkedInPlace())
+      ends.push_back(fifo.getConsumerTiles()[*linkedAt]);
+    else
+      llvm::append_range(ends, fifo.getConsumerTiles());
     for (Value end : ends) {
       auto tile = dyn_cast_or_null<TileLike>(end.getDefiningOp());
       if (tile && tile.getTileType() == AIETileType::CoreTile &&
@@ -1383,7 +1508,9 @@ Placer::buildComputePeerAdjacency(ArrayRef<ObjectFifoCreateOp> objectFifos) {
     // Only a fifo neighbor memory may carry is a compute peer.
     if (ofOp.dmaReason())
       continue;
-    for (Value consumerVal : ofOp.getConsumerTiles()) {
+    // See buildChannelRequirements for an in-place reader known out of reach.
+    std::optional<unsigned> linkedAt = ofOp.linkedInPlace();
+    for (auto [index, consumerVal] : llvm::enumerate(ofOp.getConsumerTiles())) {
       auto consumer = dyn_cast_or_null<TileLike>(consumerVal.getDefiningOp());
       if (!consumer || consumer.getTileType() != AIETileType::CoreTile)
         continue;
@@ -1394,7 +1521,36 @@ Placer::buildComputePeerAdjacency(ArrayRef<ObjectFifoCreateOp> objectFifos) {
           (!isa<LogicalTileOp>(producer.getOperation()) &&
            !isa<LogicalTileOp>(consumer.getOperation())))
         continue;
-      adjacency.addEdge(producer, consumer);
+      bool reader = linkedAt && index != *linkedAt;
+      if (reader && !ofOp.drainsInPlace(index).value_or(true))
+        continue;
+      // A link's end, and a pool's broadcast, is a segment of the link's
+      // pool, counted with it.
+      auto linkEnd = [&](std::optional<unsigned> end) {
+        return end ? static_cast<bool>(ofOp.getConsumerLink(*end))
+                   : linkedAt || ofOp.getProducerLink();
+      };
+      const AIETargetModel &target = getTargetModel(ofOp);
+      auto locks = [&](std::optional<unsigned> end) -> int64_t {
+        if (ofOp.getDisableSynchronization() || linkEnd(end))
+          return 0;
+        return LockPlan::groupCounts(target, ofOp.dmaDepth(end), 1).front();
+      };
+      // In reach, a reader in place takes a segment of the pool, whose pair
+      // its core and the producer's use alone; other ends share a pool.
+      bool synchronized = !ofOp.getDisableSynchronization();
+      int64_t shared = 0;
+      if (synchronized && reader)
+        shared = target.hasProperty(AIETargetModel::UsesSemaphoreLocks) ? 2 : 0;
+      else if (synchronized && !linkEnd(std::nullopt) && !linkEnd(index))
+        shared = LockPlan::groupCounts(target, ofOp.sharedDepth(), 1).front();
+      adjacency.addEdge(producer, consumer, reader ? ofOp : nullptr,
+                        {locks(std::nullopt), locks(index)}, shared);
+      for (std::optional<unsigned> end :
+           {std::optional<unsigned>(), std::optional<unsigned>(index)})
+        if (!linkEnd(end))
+          adjacency.carriedEnds.insert(
+              {ofOp, end ? static_cast<int>(*end) : -1});
     }
   }
   return adjacency;
@@ -1454,30 +1610,45 @@ void SequentialPlacer::recordPlacement(LogicalTileOp logicalTile, TileID tile,
     recordColumnStreamUsage(logicalTile, tile.col);
     availability.removeTile(tile, AIETileType::CoreTile);
     ctx.reserveNeighborSlots(logicalTile.getOperation(), tile);
+    // Its pinned locks are charged already (recordStreamAndBdUsage); those of
+    // its fifos with placed compute peers and in its own memory are here.
+    const Adjacency &peers = ctx.computePeerAdjacency;
+    tileLocksUsed = locksPlacing(logicalTile, tile, 0, peers).used;
     // A placed compute peer this core is not beside moves the fifo by DMA,
-    // on a channel of its own tile.
-    forEachPeer(
-        logicalTile.getOperation(), ctx.computePeerAdjacency,
-        [&](TileLike peer, bool thisIsFirst) {
-          auto placed = dyn_cast<TileOp>(peer.getOperation());
-          if (placed &&
-              !isSharedComputeMemory(*targetModel, placed.getTileID(), tile))
-            updateChannelUsage(placed.getTileID(),
-                               thisIsFirst ? DmaDir::In : DmaDir::Out, 1);
-        });
+    // on a channel of a physical peer's tile; a pool's first reader out of
+    // its reach takes its broadcast.
+    forEachPeer(logicalTile.getOperation(), peers,
+                [&](TileLike peer, bool thisIsFirst, unsigned edge) {
+                  auto placed = dyn_cast<TileOp>(peer.getOperation());
+                  if (!placed)
+                    return;
+                  TileID at = placed.getTileID();
+                  if (thisIsFirst ? peers.shares(*targetModel, edge, tile, at)
+                                  : peers.shares(*targetModel, edge, at, tile))
+                    return;
+                  if (!thisIsFirst && peers.pools[edge] &&
+                      !broadcastsCounted.insert(peers.pools[edge]).second)
+                    return;
+                  updateChannelUsage(at, thisIsFirst ? DmaDir::In : DmaDir::Out,
+                                     1);
+                });
   }
 }
 
 std::pair<int, int>
-SequentialPlacer::totalComputePeers(Operation *op, const Adjacency &adjacency) {
+SequentialPlacer::totalComputePeers(Operation *op,
+                                    const Adjacency &adjacency) const {
   int in = 0, out = 0;
+  llvm::SmallPtrSet<Operation *, 2> pools;
   // Compute-peer convention: edge.first is the producer (OUT for `op`),
   // edge.second is the consumer (IN for `op`).
-  forEachPeer(op, adjacency, [&](TileLike /*peer*/, bool thisIsFirst) {
-    if (thisIsFirst)
-      ++out;
-    else
+  forEachPeer(op, adjacency, [&](TileLike, bool thisIsFirst, unsigned edge) {
+    Operation *pool = adjacency.pools[edge];
+    if (!thisIsFirst)
       ++in;
+    else if (!pool ||
+             (!broadcastsCounted.contains(pool) && pools.insert(pool).second))
+      ++out;
   });
   return {in, out};
 }
@@ -1494,19 +1665,29 @@ bool SequentialPlacer::satisfiesComputePeer(
   // channel validator emits the right error later.)
   if (!computePeerAdjacency.hasEdges(logicalTile.getOperation()))
     return true;
+  const Adjacency &peers = computePeerAdjacency;
 
   // Self side: count placed peers that would land non-neighbor of
-  // candidate, and reject if the count exceeds the slack budget.
+  // candidate, and reject if the count exceeds the slack budget. A pool's
+  // readers are one sending peer, apart if any reader is.
   int selfNonNeighborIn = 0, selfNonNeighborOut = 0;
   int selfNeighborIn = 0, selfNeighborOut = 0;
-  forEachPeer(logicalTile.getOperation(), computePeerAdjacency,
-              [&](TileLike peer, bool thisIsFirst) {
+  llvm::SmallDenseMap<Operation *, bool, 2> poolApart;
+  forEachPeer(logicalTile.getOperation(), peers,
+              [&](TileLike peer, bool thisIsFirst, unsigned edge) {
                 auto peerPos = resolvePeerPosition(peer, result);
                 if (!peerPos)
                   return;
                 bool isNeighbor =
-                    isSharedComputeMemory(*targetModel, candidate, *peerPos);
+                    thisIsFirst
+                        ? peers.shares(*targetModel, edge, candidate, *peerPos)
+                        : peers.shares(*targetModel, edge, *peerPos, candidate);
                 bool thisIsConsumer = !thisIsFirst;
+                if (Operation *pool = peers.pools[edge]; pool && thisIsFirst) {
+                  if (!broadcastsCounted.contains(pool))
+                    poolApart[pool] |= !isNeighbor;
+                  return;
+                }
                 if (isNeighbor) {
                   if (thisIsConsumer)
                     ++selfNeighborIn;
@@ -1519,8 +1700,10 @@ bool SequentialPlacer::satisfiesComputePeer(
                     ++selfNonNeighborOut;
                 }
               });
+  for (auto [pool, apart] : poolApart)
+    ++(apart ? selfNonNeighborOut : selfNeighborOut);
   auto [selfTotalIn, selfTotalOut] =
-      totalComputePeers(logicalTile.getOperation(), computePeerAdjacency);
+      totalComputePeers(logicalTile.getOperation(), peers);
   int selfNeedIn = needNeighborIn.lookup(logicalTile.getOperation());
   int selfNeedOut = needNeighborOut.lookup(logicalTile.getOperation());
   int selfSlackIn = selfTotalIn - selfNeedIn;
@@ -1555,8 +1738,8 @@ bool SequentialPlacer::satisfiesComputePeer(
   // `result` plus this candidate, then check p's slack.
   bool symmetricOk = true;
   forEachPeer(
-      logicalTile.getOperation(), computePeerAdjacency,
-      [&](TileLike peer, bool thisIsFirst) {
+      logicalTile.getOperation(), peers,
+      [&](TileLike peer, bool thisIsFirst, unsigned edge) {
         if (!symmetricOk)
           return;
         auto peerLTO = dyn_cast_or_null<LogicalTileOp>(peer.getOperation());
@@ -1564,10 +1747,16 @@ bool SequentialPlacer::satisfiesComputePeer(
         if (!peerPos)
           return;
         // A placed core keeps no neighbor budget: apart from it, the fifo
-        // takes one more DMA channel of its tile, which must be free.
+        // takes one more DMA channel of its tile, which must be free, but a
+        // pool's broadcast counted already.
         if (!peerLTO) {
           auto [maxIn, maxOut] = getDMACapacity(*targetModel, *peerPos);
-          if (!isSharedComputeMemory(*targetModel, *peerPos, candidate) &&
+          bool apart =
+              thisIsFirst
+                  ? !peers.shares(*targetModel, edge, candidate, *peerPos)
+                  : !peers.shares(*targetModel, edge, *peerPos, candidate) &&
+                        !broadcastsCounted.contains(peers.pools[edge]);
+          if (apart &&
               (thisIsFirst
                    ? availability.inputChannelsUsed.lookup(*peerPos) >= maxIn
                    : availability.outputChannelsUsed.lookup(*peerPos) >=
@@ -1583,15 +1772,17 @@ bool SequentialPlacer::satisfiesComputePeer(
                               ? needNeighborOut.lookup(peerLTO.getOperation())
                               : needNeighborIn.lookup(peerLTO.getOperation());
         auto [peerTotalIn, peerTotalOut] =
-            totalComputePeers(peerLTO.getOperation(), computePeerAdjacency);
+            totalComputePeers(peerLTO.getOperation(), peers);
         int peerTotalDir = logicalIsPeerOut ? peerTotalOut : peerTotalIn;
         int peerSlackDir = peerTotalDir - peerNeedDir;
 
-        // Count peer's currently placed non-neighbor peers in this direction.
+        // Count peer's currently placed non-neighbor peers in this direction,
+        // the edge being decided scored at candidate.
         int peerNonNeighborDir = 0;
+        llvm::SmallDenseMap<Operation *, bool, 2> peerPoolApart;
         forEachPeer(
-            peerLTO.getOperation(), computePeerAdjacency,
-            [&](TileLike peerPeer, bool peerLTOIsFirst) {
+            peerLTO.getOperation(), peers,
+            [&](TileLike peerPeer, bool peerLTOIsFirst, unsigned peerEdge) {
               // peerLTO is the consumer of this edge when it sits on
               // edge.second (compute-peer convention is producer=first,
               // consumer=second). logicalIsPeerOut selects peer's OUT
@@ -1599,19 +1790,26 @@ bool SequentialPlacer::satisfiesComputePeer(
               bool peerIsConsumerHere = !peerLTOIsFirst;
               if (logicalIsPeerOut == peerIsConsumerHere)
                 return;
-              if (peerPeer.getOperation() == logicalTile.getOperation()) {
-                // For the edge currently being decided, score candidate
-                // against peerPos.
-                if (!isSharedComputeMemory(*targetModel, *peerPos, candidate))
-                  ++peerNonNeighborDir;
-                return;
-              }
-              auto pp = resolvePeerPosition(peerPeer, result);
+              std::optional<TileID> pp =
+                  peerPeer.getOperation() == logicalTile.getOperation()
+                      ? std::optional<TileID>(candidate)
+                      : resolvePeerPosition(peerPeer, result);
               if (!pp)
                 return;
-              if (!isSharedComputeMemory(*targetModel, *peerPos, *pp))
-                ++peerNonNeighborDir;
+              bool apart =
+                  peerLTOIsFirst
+                      ? !peers.shares(*targetModel, peerEdge, *peerPos, *pp)
+                      : !peers.shares(*targetModel, peerEdge, *pp, *peerPos);
+              if (Operation *pool = peers.pools[peerEdge];
+                  pool && peerLTOIsFirst) {
+                if (!broadcastsCounted.contains(pool))
+                  peerPoolApart[pool] |= apart;
+                return;
+              }
+              peerNonNeighborDir += apart;
             });
+        peerNonNeighborDir += llvm::count_if(
+            peerPoolApart, [](const auto &entry) { return entry.second; });
         if (peerNonNeighborDir > peerSlackDir)
           symmetricOk = false;
       });
@@ -1763,12 +1961,14 @@ void Placer::buildShimModel(
   });
   // Without gates the spans keep no per-sequence bytes, which ddrGroups
   // reads; empty ones let no receiving end share either.
+  shimGatesUnproven.clear();
   shimSpans.emplace(
       device,
       [&](StringAttr symbol) {
         return ShimTransferSpans::endOf(device, symbol);
       },
-      receiving ? provenShimGates(device) : ShimTransferSpans::Gates(),
+      receiving ? provenShimGates(device, &shimGatesUnproven)
+                : ShimTransferSpans::Gates(),
       controlOverlay);
 
   ddrGroups.clear();
@@ -2121,6 +2321,108 @@ LogicalResult Placer::emitNamedClash(
   return diag;
 }
 
+bool Placer::takesReservedBdIds(ArrayRef<Operation *> onTile,
+                                Operation *logicalTile, TileID tile) const {
+  if (!runtimeBdIds.uses(logicalTile))
+    return false;
+  SmallVector<Operation *> with(onTile);
+  if (Operation *placed = runtimeBdIds.placedAt(tile))
+    with.push_back(placed);
+  with.push_back(logicalTile);
+  if (llvm::none_of(with, [&](Operation *shim) {
+        return !runtimeBdIds.reservations(shim).empty();
+      }))
+    return false;
+  // Copies: a later replay may grow the cache the first answer is in.
+  RuntimeBdIds::Shortfall after = runtimeBdIds.replay(with, tile);
+  SmallVector<Operation *> without(with.begin(), std::prev(with.end()));
+  RuntimeBdIds::Shortfall alone = runtimeBdIds.replay(without, tile);
+  if (after.missing <= alone.missing)
+    return false;
+  // Reserved where a reservation can take fewer of its ids, whoever holds
+  // them, or the joiner's own tasks, reservations or static BDs meet one
+  // still open, whether or not that one met another shim's already.
+  if (after.reserved > alone.reserved)
+    return true;
+  return !runtimeBdIds.meeting(with, logicalTile).empty();
+}
+
+LogicalResult Placer::emitReservedBdIds(Operation *logicalTile, TileID tile,
+                                        ArrayRef<Operation *> onTile,
+                                        StringRef why) const {
+  SmallVector<Operation *> with(onTile);
+  if (Operation *placed = runtimeBdIds.placedAt(tile))
+    with.push_back(placed);
+  with.push_back(logicalTile);
+  // A shim whose reservations clash with its own transfers or reservations,
+  // whatever shares its tile, is told so, not that the tile is short; the
+  // refused shim first, then the others on its tile, so either placer names
+  // the same shim whichever it was placing.
+  SmallVector<Operation *> reserves;
+  Operation *refused = logicalTile;
+  for (Operation *shim : llvm::reverse(with)) {
+    reserves = llvm::to_vector(
+        runtimeBdIds.replay({shim}, tile, /*withPlaced=*/false).reserves);
+    if (!reserves.empty()) {
+      refused = shim;
+      break;
+    }
+  }
+  InFlightDiagnostic diag = refused->emitError();
+  if (!reserves.empty()) {
+    diag << "its runtime sequence reserves buffer descriptor ids that its "
+            "own transfers or reservations still hold on ("
+         << tile.col << ", " << tile.row << ")";
+  } else {
+    reserves = runtimeBdIds.meeting(with);
+    for (Operation *reserve : runtimeBdIds.replay(with, tile).reserves)
+      if (!llvm::is_contained(reserves, reserve))
+        reserves.push_back(reserve);
+    diag << why;
+  }
+  if (!reserves.empty())
+    diag << ", where ";
+  llvm::interleave(
+      reserves, diag,
+      [&](Operation *reserve) {
+        SmallVector<int32_t> ids(cast<AIEX::ReserveBdIdsOp>(reserve).getIds());
+        llvm::sort(ids);
+        diag << "ids ";
+        for (size_t first = 0, last; first < ids.size(); first = last + 1) {
+          last = first;
+          while (last + 1 < ids.size() && ids[last + 1] == ids[last] + 1)
+            ++last;
+          diag << (first ? ", " : "") << ids[first];
+          if (last != first)
+            diag << ".." << ids[last];
+        }
+        auto seq = reserve->getParentOfType<RuntimeSequenceOp>();
+        diag << " are reserved by @" << seq.getSymName();
+        // Two owners' reservations of one sequence read apart by the
+        // objectFIFOs and shim DMA allocations each owner ends.
+        SmallVector<StringRef> ends;
+        for (Operation *user :
+             cast<AIEX::ReserveBdIdsOp>(reserve).getTile().getUsers()) {
+          if (auto fifo = dyn_cast<ObjectFifoCreateOp>(user))
+            ends.push_back(fifo.getSymName());
+          else if (auto alloc = dyn_cast<ShimDMAAllocationOp>(user))
+            ends.push_back(alloc.getSymName());
+        }
+        llvm::sort(ends);
+        ends.erase(llvm::unique(ends), ends.end());
+        if (!ends.empty())
+          diag << " for the shim of ";
+        llvm::interleave(
+            ends, diag, [&](StringRef end) { diag << "@" << end; }, ", ");
+      },
+      "; ");
+  for (Operation *reserve : reserves)
+    diag.attachNote(reserve->getLoc())
+        << "its sequence holds these ids there for the buffer descriptors it "
+           "programs itself";
+  return diag;
+}
+
 void Placer::collectOverlayUses(DeviceOp device) {
   overlayUses = shimMM2SUses(device, packetSwitched);
   auto module = device->getParentOfType<ModuleOp>();
@@ -2241,26 +2543,42 @@ Placer::PinnedChannelUse::heldAt(TileID at,
 }
 
 DenseMap<StringAttr, SmallVector<ShimTransferSpans::Gate>>
-Placer::provenShimGates(DeviceOp device) {
-  // A context of its own: the passes below cannot run nested in this one's.
-  // Printing just this device, not its whole module, keeps the roundtrip's
-  // cost to this device's size on a module with several; the parse skips
-  // reverifying IR this context already verified once.
-  std::string text;
-  llvm::raw_string_ostream os(text);
-  device->print(os, OpPrintingFlags().printGenericOpForm());
-  MLIRContext context(device.getContext()->getDialectRegistry(),
-                      MLIRContext::Threading::DISABLED);
-  ScopedDiagnosticHandler quiet(&context,
-                                [](Diagnostic &) { return success(); });
-  OwningOpRef<ModuleOp> copy = parseSourceString<ModuleOp>(
-      text, ParserConfig(&context, /*verifyAfterParse=*/false));
-  if (!copy)
+Placer::provenShimGates(DeviceOp device, std::string *unproven) {
+  if (AIEX::configuredFromOutside(device)) {
+    if (unproven)
+      *unproven = "another device's sequence configures it and writes its "
+                  "memory there";
     return {};
+  }
+  // A clone of the whole module, as the device's ops may name anything at
+  // module scope (a scratchpad parameter, another device, a resident's
+  // global) and the passes verify the copy.
+  ModuleOp module = device->getParentOfType<ModuleOp>();
+  MLIRContext *context = device.getContext();
+  OwningOpRef<ModuleOp> copy =
+      module ? module.clone() : ModuleOp::create(device.getLoc());
+  if (!module)
+    copy->push_back(device->clone());
+  std::string first;
+  ScopedDiagnosticHandler quiet(context, [&](Diagnostic &diagnostic) {
+    if (first.empty() && diagnostic.getSeverity() == DiagnosticSeverity::Error)
+      first = diagnostic.str();
+    return success();
+  });
+  auto none = [&](StringRef why) {
+    if (unproven)
+      *unproven = (why + (first.empty() ? "" : ": " + first)).str();
+    return DenseMap<StringAttr, SmallVector<ShimTransferSpans::Gate>>();
+  };
+  // The copy's devices are the module's, in order.
+  SmallVector<DeviceOp> originals =
+      module ? llvm::to_vector(module.getOps<DeviceOp>())
+             : SmallVector<DeviceOp>{device};
+  size_t index = llvm::find(originals, device) - originals.begin();
   auto devices = llvm::to_vector(copy->getOps<DeviceOp>());
-  if (devices.empty())
-    return {};
-  DeviceOp clone = devices.front();
+  if (index >= devices.size())
+    return none("the copy proving them lost the device");
+  DeviceOp clone = devices[index];
 
   // Split needs placed tiles. With every fifo between two tiles on DMA,
   // which tiles they are does not change what verify proves.
@@ -2288,7 +2606,7 @@ Placer::provenShimGates(DeviceOp device) {
              !usedCores.contains({col, row})))
           fits.push_back({col, row});
     if (fits.empty())
-      return {};
+      return none("the copy proving them finds no tile for a logical tile");
     TileID at = lt.getTileType() == AIETileType::CoreTile
                     ? fits.front()
                     : fits[turn[lt.getTileType()]++ % fits.size()];
@@ -2306,35 +2624,55 @@ Placer::provenShimGates(DeviceOp device) {
       continue;
     ObjectFifoTransportAttr transport = fifo.getTransportAttr();
     fifo.setTransportAttr(ObjectFifoTransportAttr::get(
-        &context, ObjectFifoTransportMode::DMA,
+        context, ObjectFifoTransportMode::DMA,
         transport ? transport.getPacket() : PacketInfoAttr(),
         transport && transport.getOutOfOrder()));
   }
-  for (auto allocate : llvm::to_vector(clone.getOps<ObjectFifoAllocateOp>()))
+  // An allocate onto the one tile every end of its fifo is on names no tile
+  // the copy's placement can part from them, and stays. Any other goes: the
+  // copy may part its tiles, and moves its fifo by DMA, which an allocate
+  // refuses. A link's pool such an allocate deepened then takes the depth of
+  // the one end the link keeps there, so that end gets the pool's depth, and
+  // the descriptors verify counts against the pool stay the module's.
+  SmallVector<ObjectFifoAllocateOp> parted;
+  for (auto allocate : clone.getOps<ObjectFifoAllocateOp>()) {
+    ObjectFifoCreateOp fifo = allocate.getObjectFifo();
+    Value at = allocate.getDelegateTile();
+    if (!fifo || fifo.getProducerTile() != at ||
+        llvm::any_of(fifo.getConsumerTiles(),
+                     [&](Value consumer) { return consumer != at; }))
+      parted.push_back(allocate);
+  }
+  SmallVector<std::pair<ObjectFifoLinkOp, int64_t>> deepened;
+  for (auto link : clone.getOps<ObjectFifoLinkOp>())
+    if (std::optional<ObjectFifoAllocateOp> allocate =
+            link.getPoolOwner().getAllocate();
+        allocate && llvm::is_contained(parted, *allocate))
+      deepened.push_back({link, link.getPoolPlan().depth});
+  for (ObjectFifoAllocateOp allocate : parted)
     allocate.erase();
+  for (auto [link, depth] : deepened) {
+    ObjectFifoCreateOp owner = link.getPoolOwner();
+    std::optional<unsigned> index = link.getOwnerConsumerIndex();
+    if (owner.dmaDepth(index) >= depth)
+      continue;
+    bool perEnd = isa<ArrayAttr>(owner.getElemNumber());
+    SmallVector<Attribute> depths;
+    for (unsigned end = 0, ends = owner.getConsumerTiles().size(); end <= ends;
+         ++end)
+      depths.push_back(builder.getI32IntegerAttr(owner.size(perEnd ? end : 0)));
+    depths[index ? *index + 1 : 0] = builder.getI32IntegerAttr(depth);
+    owner.setElemNumberAttr(builder.getArrayAttr(depths));
+  }
 
-  PassManager pm(&context, DeviceOp::getOperationName());
+  PassManager pm(context, DeviceOp::getOperationName());
   pm.addPass(createAIEObjectFifoSplitPass());
   pm.addPass(createAIEObjectFifoVerifyPass());
   if (failed(pm.run(clone)))
-    return {};
-  DenseMap<StringAttr, SmallVector<ShimTransferSpans::Gate>> gates;
-  MLIRContext *ctx = device.getContext();
-  for (auto &[fifo, proven] :
-       ShimTransferSpans::provenGates(clone, ShimTransferSpans::keyOf))
-    for (const ShimTransferSpans::Gate &gate : proven) {
-      ConsumedByAttr proof = gate.proof;
-      FlatSymbolRefAttr device = proof.getDevice();
-      gates[StringAttr::get(ctx, fifo.getValue())].push_back(
-          {StringAttr::get(ctx, gate.input.getValue()),
-           ConsumedByAttr::get(
-               ctx, FlatSymbolRefAttr::get(ctx, proof.getOutput().getValue()),
-               proof.getInputBytes(), proof.getOutputBytes(),
-               proof.getGranuleBytes(),
-               device ? FlatSymbolRefAttr::get(ctx, device.getValue())
-                      : FlatSymbolRefAttr())});
-    }
-  return gates;
+    return none("the copy proving them does not verify");
+  // The copy shares this context, so its gates' keys and proofs are this
+  // module's.
+  return ShimTransferSpans::provenGates(clone, ShimTransferSpans::keyOf);
 }
 
 Placer::Adjacency Placer::buildFlowAdjacency(ArrayRef<FlowOp> flows,
@@ -2633,10 +2971,16 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
   auto [numInputChannels, numOutputChannels] =
       channelRequirements.lookup(logicalTile.getOperation());
 
-  auto maybeTile = findTileWithCapacity(targetCol, availability.nonCompTiles,
-                                        numInputChannels, numOutputChannels,
-                                        logicalTile.getTileType(), logicalTile,
-                                        /*withinBudgets=*/true);
+  // A mem tile whose fifos take turns with another's on a core's channel
+  // is placed with all of its set (countTurns).
+  if (auto set = colocatedSetOf.find(logicalTile); set != colocatedSetOf.end())
+    return placeColocated(colocatedSets[set->second], logicalTile, targetCol,
+                          channelRequirements);
+
+  std::optional<TileID> maybeTile = findTileWithCapacity(
+      targetCol, availability.nonCompTiles, numInputChannels, numOutputChannels,
+      logicalTile.getTileType(), logicalTile,
+      /*withinBudgets=*/true);
   if (!maybeTile)
     maybeTile = findTileWithCapacity(targetCol, availability.nonCompTiles,
                                      numInputChannels, numOutputChannels,
@@ -2652,6 +2996,8 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
           pinsAt.heldAt(tile, pinnedEnds.lookup(logicalTile));
       if ((colConstraint && col != *colConstraint) || !held ||
           namedClash(logicalTile, overlayTilesAt.lookup(tile)) ||
+          takesReservedBdIds(shimsHoldingBdIds(tile).getArrayRef(), logicalTile,
+                             tile) ||
           !fitsSharingShim(tile, logicalTile,
                            {numInputChannels - held->first,
                             numOutputChannels - held->second}))
@@ -2664,6 +3010,22 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
     }
   }
   if (!maybeTile) {
+    // Channels to spare, but not the BD ids its runtime tasks take beside
+    // those a sequence reserves there.
+    if (std::optional<TileID> short_ = findTileWithCapacity(
+            targetCol, availability.nonCompTiles, numInputChannels,
+            numOutputChannels, logicalTile.getTileType(), logicalTile,
+            /*withinBudgets=*/false, /*apartByName=*/true,
+            /*needsRuntimeBdIds=*/false)) {
+      std::string why;
+      llvm::raw_string_ostream(why)
+          << "no " << stringifyAIETileType(logicalTile.getTileType())
+          << " with DMA channels to spare has the buffer descriptor ids its "
+             "runtime tasks need beside those reserved there; the nearest is ("
+          << short_->col << ", " << short_->row << ")";
+      return emitReservedBdIds(logicalTile, *short_,
+                               shimsHoldingBdIds(*short_).getArrayRef(), why);
+    }
     if (std::optional<TileID> named = findTileWithCapacity(
             targetCol, availability.nonCompTiles, numInputChannels,
             numOutputChannels, logicalTile.getTileType(), logicalTile,
@@ -2702,6 +3064,10 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
       diag.attachNote() << "this is the device's total " << tileTypeName
                         << " DMA budget, not a placement choice -- no column "
                            "has spare capacity to pin to";
+      if (requestedType == AIETileType::ShimNOCTile && numInputChannels > 0 &&
+          !shimGatesUnproven.empty())
+        diag.attachNote() << "receiving ends share by no proven gate: "
+                          << shimGatesUnproven;
       if (diagnosis.overlayOut)
         diag.attachNote()
             << diagnosis.overlayOut
@@ -2752,8 +3118,6 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
     return failure();
   }
 
-  result[logicalTile] = *maybeTile;
-  addPlacedStreams(logicalTile);
   LLVM_DEBUG({
     auto showCol = [](std::optional<int> c) {
       return c ? std::to_string(*c) : std::string("none");
@@ -2763,21 +3127,106 @@ LogicalResult SequentialPlacer::placeNonCoreTileByCentroid(
                  << maybeTile->row << ") (centroid col=" << showCol(centroidCol)
                  << ", target col=" << showCol(targetCol) << ")\n";
   });
+  return recordNonCorePlacement(logicalTile, *maybeTile, numInputChannels,
+                                numOutputChannels);
+}
+
+LogicalResult
+SequentialPlacer::recordNonCorePlacement(LogicalTileOp logicalTile, TileID tile,
+                                         int inputChannels,
+                                         int outputChannels) {
+  result[logicalTile] = tile;
+  addPlacedStreams(logicalTile);
   if (!mergeLogicalTiles)
-    assignedNonCoreTiles.insert(*maybeTile);
+    assignedNonCoreTiles.insert(tile);
   std::optional<std::pair<int, int>> held =
-      pinsAt.heldAt(*maybeTile, pinnedEnds.lookup(logicalTile));
+      pinsAt.heldAt(tile, pinnedEnds.lookup(logicalTile));
   if (!held)
     return logicalTile.emitError()
-           << "pins a channel that (" << maybeTile->col << ", "
-           << maybeTile->row << ") cannot hold beside its other pinned ends";
+           << "pins a channel that (" << tile.col << ", " << tile.row
+           << ") cannot hold beside its other pinned ends";
   auto [heldIn, heldOut] = *held;
-  recordStreamAndBdUsage(logicalTile, *maybeTile);
-  if (numInputChannels > heldIn)
-    updateChannelUsage(*maybeTile, DmaDir::In, numInputChannels - heldIn);
-  if (numOutputChannels > heldOut)
-    updateChannelUsage(*maybeTile, DmaDir::Out, numOutputChannels - heldOut);
-  recordShimEnds(*maybeTile, logicalTile);
+  recordStreamAndBdUsage(logicalTile, tile);
+  if (inputChannels > heldIn)
+    updateChannelUsage(tile, DmaDir::In, inputChannels - heldIn);
+  if (outputChannels > heldOut)
+    updateChannelUsage(tile, DmaDir::Out, outputChannels - heldOut);
+  recordShimEnds(tile, logicalTile);
+  return success();
+}
+
+LogicalResult SequentialPlacer::placeColocated(
+    const ColocatedSet &set, LogicalTileOp first, std::optional<int> targetCol,
+    const llvm::DenseMap<Operation *, std::pair<int, int>>
+        &channelRequirements) {
+  // Each peer still to place takes its channels, less those the set's turns
+  // spare; one placed already decides the tile.
+  SmallVector<std::pair<LogicalTileOp, std::pair<int, int>>> toPlace;
+  std::optional<TileID> tile;
+  Operation *pinnedBy = nullptr;
+  int sparedIn = set.sparedIn, sparedOut = set.sparedOut;
+  int unionIn = 0, unionOut = 0;
+  for (Operation *peer : set.peers) {
+    if (auto at = result.find(peer); at != result.end()) {
+      if (tile && *tile != at->second) {
+        InFlightDiagnostic diag =
+            first.emitError()
+            << "takes turns with mem tiles on a core's DMA channel, so they "
+               "are placed as one, but two of them are placed already, on ("
+            << tile->col << ", " << tile->row << ") and (" << at->second.col
+            << ", " << at->second.row << ")";
+        diag.attachNote(pinnedBy->getLoc()) << "one placed mem tile";
+        diag.attachNote(peer->getLoc()) << "the other";
+        return diag;
+      }
+      tile = at->second;
+      pinnedBy = peer;
+      continue;
+    }
+    auto [in, out] = channelRequirements.lookup(peer);
+    int lessIn = std::min(in, sparedIn), lessOut = std::min(out, sparedOut);
+    sparedIn -= lessIn;
+    sparedOut -= lessOut;
+    toPlace.push_back(
+        {cast<LogicalTileOp>(peer), {in - lessIn, out - lessOut}});
+    unionIn += in - lessIn;
+    unionOut += out - lessOut;
+  }
+  if (tile && !hasAvailableChannels(*tile, unionIn, unionOut, first))
+    tile.reset();
+  else if (!tile)
+    for (bool withinBudgets : {true, false})
+      if (!tile)
+        tile = findTileWithCapacity(targetCol, availability.nonCompTiles,
+                                    unionIn, unionOut, AIETileType::MemTile,
+                                    first, withinBudgets);
+  if (!tile) {
+    InFlightDiagnostic diag = first.emitError()
+                              << "takes turns with " << set.peers.size() - 1
+                              << " other mem tile(s) on a core's DMA channel, "
+                                 "so they are placed as one, which needs "
+                              << unionIn << " input/" << unionOut
+                              << " output DMA channels; ";
+    if (pinnedBy) {
+      TileID at = result.lookup(pinnedBy);
+      diag << "the mem tile (" << at.col << ", " << at.row
+           << ") one of them is placed on already lacks them";
+    } else {
+      diag << "no mem tile has them free";
+    }
+    for (Operation *peer : set.peers)
+      if (peer != first)
+        diag.attachNote(peer->getLoc())
+            << (peer == pinnedBy ? "a mem tile placed with it, which pins it"
+                                 : "a mem tile placed with it");
+    for (CoreOp core : set.cores)
+      diag.attachNote(core.getLoc())
+          << "the core whose channel they take turns on";
+    return diag;
+  }
+  for (auto &[peer, need] : toPlace)
+    if (failed(recordNonCorePlacement(peer, *tile, need.first, need.second)))
+      return failure();
   return success();
 }
 
@@ -2829,7 +3278,7 @@ std::optional<TileID> SequentialPlacer::findTileWithCapacity(
     std::optional<int> targetCol, llvm::ArrayRef<TileID> tiles,
     int requiredInputChannels, int requiredOutputChannels,
     AIETileType requestedType, Operation *logicalTile, bool withinBudgets,
-    bool apartByName) {
+    bool apartByName, bool needsRuntimeBdIds) {
   // Choose a physical tile by lexicographic minimum of
   //   (|col - targetCol| + broadcast pressure, current load, col, row).
   // A memtile's extra broadcast destinations penalize sharing its bandwidth,
@@ -2859,8 +3308,15 @@ std::optional<TileID> SequentialPlacer::findTileWithCapacity(
     // capacity.
     if (!mergeLogicalTiles && assignedNonCoreTiles.contains(tile))
       continue;
-    if (withinBudgets && (!fitsStreamAndBdBudgets(logicalTile, tile) ||
-                          raisesStreamCuts(logicalTile, tile)))
+    if (withinBudgets && (!fitsStreamBudgets(logicalTile, tile) ||
+                          !keepsRuntimeBdIds(logicalTile, tile) ||
+                          raisesStreamCuts(logicalTile, tile) ||
+                          !fitsMemTileBytes(logicalTile, tile) ||
+                          !fitsTileLocks(logicalTile, tile)))
+      continue;
+    if (needsRuntimeBdIds &&
+        takesReservedBdIds(shimsHoldingBdIds(tile).getArrayRef(), logicalTile,
+                           tile))
       continue;
     if (apartByName &&
         namedClash(logicalTile, overlayTilesAt.lookup(tile)).has_value())
@@ -3235,7 +3691,34 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
   device.walk([&](RuntimeSequenceOp seq) {
     auto &events = sequences.emplace_back();
     DenseMap<Value, unsigned> taskOf;
-    auto configure = [&](Operation *shim, Value result, Region &body) {
+    // As BD assignment models a channel's queue: an await retires the oldest
+    // push issuing a token on its task's channel and every push ahead of it,
+    // and an awaited task's ids return once it is retired and not started
+    // again. A channel is a task's objectFIFO, or its explicit channel.
+    using Channel = std::tuple<Operation *, const void *, int, int>;
+    std::map<Channel, std::deque<std::pair<unsigned, bool>>> queued;
+    DenseMap<unsigned, Channel> channelOf;
+    DenseMap<unsigned, bool> tokenOf;
+    DenseMap<unsigned, Value> resultOf;
+    DenseMap<unsigned, int> running;
+    llvm::SmallSetVector<unsigned, 4> retired, awaited;
+    auto release = [&](unsigned index) {
+      events.push_back({index, false});
+      taskOf.erase(resultOf.lookup(index));
+      awaited.remove(index);
+    };
+    auto configure = [&](Operation *shim, Operation *op, Region &body) {
+      Value result = op->getResult(0);
+      Channel channel{shim, nullptr, -1, -1};
+      if (auto task = dyn_cast<AIEX::DMAConfigureTaskForOp>(op))
+        std::get<1>(channel) = task.getAlloc().getAsOpaquePointer();
+      else if (auto task = dyn_cast<AIEX::DMAConfigureTaskOp>(op))
+        channel = {shim, nullptr, static_cast<int>(task.getDirection()),
+                   static_cast<int>(task.getChannel())};
+      channelOf[tasks.size()] = channel;
+      tokenOf[tasks.size()] =
+          cast<AIEX::DMAConfigureTaskLike>(op).getIssueToken();
+      resultOf[tasks.size()] = result;
       Task task{shim, {}, AIEX::DMAStartTaskOp::headBdIdAlignment(result)};
       body.walk([&](DMABDOp bd) {
         std::optional<uint32_t> pinned;
@@ -3252,12 +3735,51 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
       events.push_back({tasks.size(), true});
       tasks.push_back(std::move(task));
     };
+    // Ids the sequence programs itself are held, pinned, for all of it, or
+    // from the reservation to its aiex.release_bd_ids.
+    DenseMap<Operation *, unsigned> reservationOf;
+    auto reserveIds = [&](AIEX::ReserveBdIdsOp reserve) {
+      Operation *shim = shimOf(AIEX::getRuntimeDmaTile(reserve, symbols));
+      if (!shimCol || !shim)
+        return;
+      Task task{shim, {}, 1};
+      task.reserve = reserve;
+      for (int32_t id : reserve.getIds())
+        task.bdIds.push_back(static_cast<uint32_t>(id));
+      reservationsOf[shim].push_back(reserve);
+      if (AIEX::ReleaseBdIdsOp release = reserve.getRelease())
+        reservationOf[release] = tasks.size();
+      events.push_back({tasks.size(), true});
+      tasks.push_back(std::move(task));
+    };
+    seq.walk([&](AIEX::ReserveBdIdsOp reserve) {
+      if (!reserve.getRelease())
+        reserveIds(reserve);
+    });
     seq.walk([&](Operation *op) {
       if (!shimCol)
         return;
+      if (auto reserve = dyn_cast<AIEX::ReserveBdIdsOp>(op)) {
+        if (reserve.getRelease())
+          reserveIds(reserve);
+        return;
+      }
+      if (auto it = reservationOf.find(op); it != reservationOf.end()) {
+        events.push_back({it->second, false});
+        return;
+      }
       if (auto cfg = dyn_cast<AIEX::DMAConfigureTaskLike>(op)) {
         if (Operation *shim = shimOf(AIEX::getRuntimeDmaTile(op, symbols)))
-          configure(shim, op->getResult(0), cfg.getBody());
+          configure(shim, op, cfg.getBody());
+        return;
+      }
+      if (auto start = dyn_cast<AIEX::DMAStartTaskOp>(op)) {
+        if (auto it = taskOf.find(start.getTask()); it != taskOf.end()) {
+          queued[channelOf[it->second]].emplace_back(it->second,
+                                                     tokenOf[it->second]);
+          ++running[it->second];
+          retired.remove(it->second);
+        }
         return;
       }
       if (auto copy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op)) {
@@ -3268,15 +3790,37 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
         }
         return;
       }
-      Value released;
-      if (auto await = dyn_cast<AIEX::DMAAwaitTaskOp>(op))
-        released = await.getTask();
-      else if (auto free = dyn_cast<AIEX::DMAFreeTaskOp>(op))
-        released = free.getTask();
-      if (auto it = taskOf.find(released); it != taskOf.end()) {
-        events.push_back({it->second, false});
-        taskOf.erase(it);
+      if (auto free = dyn_cast<AIEX::DMAFreeTaskOp>(op)) {
+        if (auto it = taskOf.find(free.getTask()); it != taskOf.end())
+          release(it->second);
+        return;
       }
+      auto await = dyn_cast<AIEX::DMAAwaitTaskOp>(op);
+      if (!await)
+        return;
+      auto it = taskOf.find(await.getTask());
+      if (it == taskOf.end())
+        return;
+      unsigned index = it->second;
+      if (tokenOf[index]) {
+        std::deque<std::pair<unsigned, bool>> &queue = queued[channelOf[index]];
+        auto token =
+            llvm::find_if(queue, [](auto push) { return push.second; });
+        if (token != queue.end()) {
+          for (auto push = queue.begin(); push != std::next(token); ++push)
+            if (--running[push->first] == 0)
+              retired.insert(push->first);
+          queue.erase(queue.begin(), std::next(token));
+        }
+      }
+      awaited.insert(index);
+      for (unsigned task : SmallVector<unsigned>(awaited.getArrayRef()))
+        if (retired.contains(task) &&
+            llvm::none_of(resultOf.lookup(task).getUsers(), [&](Operation *u) {
+              return isa<AIEX::DMAStartTaskOp>(u) &&
+                     u->getBlock() == op->getBlock() && op->isBeforeInBlock(u);
+            }))
+          release(task);
     });
   });
 
@@ -3324,8 +3868,49 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
       shimAt(tasks[event.first].owner).events[sequence].push_back(at);
 }
 
-int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
-                                    TileID tile) const {
+SmallVector<Operation *>
+Placer::RuntimeBdIds::meeting(ArrayRef<Operation *> onTile,
+                              Operation *joiner) const {
+  llvm::SmallSetVector<Operation *, 4> met;
+  for (const auto &events : sequences) {
+    // Each task's events, from its configure to its first release or the
+    // sequence's end.
+    llvm::MapVector<unsigned, std::pair<size_t, size_t>> spans;
+    for (auto [at, event] : llvm::enumerate(events)) {
+      auto [index, configured] = event;
+      if (configured)
+        spans.try_emplace(index, at, events.size());
+      else if (auto *span = spans.find(index); span != spans.end())
+        span->second.second = std::min(span->second.second, at);
+    }
+    for (auto &[r, held] : spans) {
+      const Task &reservation = tasks[r];
+      if (!reservation.reserve ||
+          !llvm::is_contained(onTile, reservation.owner))
+        continue;
+      bool joins = !joiner || reservation.owner == joiner;
+      bool meets = llvm::any_of(onTile, [&](Operation *other) {
+        return other != reservation.owner && statics.contains(other) &&
+               (joins || other == joiner);
+      });
+      for (auto &[t, span] : spans) {
+        const Task &task = tasks[t];
+        meets |= task.owner != reservation.owner &&
+                 llvm::is_contained(onTile, task.owner) &&
+                 (joins || task.owner == joiner) && span.first < held.second &&
+                 held.first < span.second;
+      }
+      if (meets)
+        met.insert(reservation.reserve);
+    }
+  }
+  return met.takeVector();
+}
+
+const Placer::RuntimeBdIds::Shortfall &
+Placer::RuntimeBdIds::replay(ArrayRef<Operation *> onTile, TileID tile,
+                             bool withPlaced) const {
+  static const Shortfall none;
   llvm::SmallBitVector key(shims.size());
   int live = 0;
   bool constrained = false;
@@ -3342,17 +3927,18 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
   };
   for (Operation *shim : onTile)
     add(shim);
-  if (Operation *shim = placed.lookup(tile))
+  if (Operation *shim = placed.lookup(tile); shim && withPlaced)
     add(shim);
   // Lowest-free ids never fragment, so peaks that fit together always do.
   // Count one channel's pool: an AIE4 shim banks its BDs by channel.
   if (!constrained && live <= static_cast<int>(targetModel->getNumBDsForChannel(
                                   tile.col, tile.row, 0, DMAChannelDir::MM2S)))
-    return 0;
-  auto [cached, added] = shortfallOf.try_emplace(key, 0);
+    return none;
+  auto [cached, added] = shortfallOf.try_emplace(key);
   if (!added)
     return cached->second;
-  int &missing = cached->second;
+  Shortfall &result = cached->second;
+  int &missing = result.missing;
 
   // aie-assign-bd-ids: runtime-pinned ids are reserved, then static BDs take
   // theirs. Unpinned ids count against MM2S channel 0's pool, so on an AIE4
@@ -3392,8 +3978,15 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
   };
   DenseMap<unsigned, Held> held;
   DenseSet<uint32_t> copied;
+  // The open reservations holding each id. A reservation nested in its own
+  // shim's takes those ids again, and they are free once none holds them;
+  // another shim's holding them is a clash, as both would program those BDs,
+  // and so are two held for the whole sequence, whoever owns them, as BD
+  // assignment refuses those.
+  DenseMap<uint32_t, SmallVector<unsigned, 2>> reservedBy;
   for (auto [sequence, events] : llvm::enumerate(sequences)) {
     BdIdGenerator ids(tile.col, tile.row, *targetModel);
+    reservedBy.clear();
     for (uint32_t id : staticIds)
       ids.assignBdId(id);
     // Each shim's events are in sequence order already.
@@ -3423,8 +4016,15 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
       }
       if (!configured) {
         Held released = held.lookup(index);
-        for (uint32_t id : released.pinned)
+        for (uint32_t id : released.pinned) {
+          if (task.reserve) {
+            SmallVector<unsigned, 2> &holders = reservedBy[id];
+            llvm::erase(holders, index);
+            if (!holders.empty())
+              continue;
+          }
           ids.freeBdId(id);
+        }
         for (uint32_t id : released.allocated)
           ids.freeBdId(0, DMAChannelDir::MM2S, id);
         held.erase(index);
@@ -3434,12 +4034,32 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
       for (std::optional<uint32_t> pinned : task.bdIds) {
         if (!pinned)
           continue;
+        if (task.reserve) {
+          SmallVector<unsigned, 2> &holders = reservedBy[*pinned];
+          if (!holders.empty() && llvm::all_of(holders, [&](unsigned holder) {
+                return tasks[holder].owner == task.owner &&
+                       (cast<AIEX::ReserveBdIdsOp>(tasks[holder].reserve)
+                            .getRelease() ||
+                        cast<AIEX::ReserveBdIdsOp>(task.reserve).getRelease());
+              })) {
+            holders.push_back(index);
+            taken.pinned.push_back(*pinned);
+            continue;
+          }
+        }
         if (ids.bdIdAlreadyAssigned(*pinned)) {
           ++missing;
+          if (task.reserve) {
+            ++result.reserved;
+            if (!llvm::is_contained(result.reserves, task.reserve))
+              result.reserves.push_back(task.reserve);
+          }
           continue;
         }
         ids.assignBdId(*pinned);
         taken.pinned.push_back(*pinned);
+        if (task.reserve)
+          reservedBy[*pinned] = {index};
       }
       for (auto [i, pinned] : llvm::enumerate(task.bdIds)) {
         if (pinned)
@@ -3452,31 +4072,47 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
       }
     }
   }
-  return missing;
+  return result;
 }
 
-bool SequentialPlacer::fitsStreamAndBdBudgets(Operation *logicalTile,
-                                              TileID tile) const {
+bool SequentialPlacer::fitsStreamBudgets(Operation *logicalTile,
+                                         TileID tile) const {
   // Only the ports this LTO adds to: a tile a fallback already overfilled
   // stays open to LTOs that use none of its streams.
   StreamDemand demand = streamDemand.lookup(logicalTile);
   StreamDemand streams = availability.streamsUsed.lookup(tile);
   streams += demand;
   const AIETargetModel &tm = *targetModel;
-  if ((demand.northIn &&
-       streams.northIn > static_cast<int>(tm.getNumSourceSwitchboxConnections(
-                             tile.col, tile.row, WireBundle::North))) ||
-      (demand.southIn &&
-       streams.southIn > static_cast<int>(tm.getNumSourceSwitchboxConnections(
-                             tile.col, tile.row, WireBundle::South))) ||
-      (demand.northOut &&
-       streams.northOut > static_cast<int>(tm.getNumDestSwitchboxConnections(
-                              tile.col, tile.row, WireBundle::North))) ||
-      (demand.southOut &&
-       streams.southOut > static_cast<int>(tm.getNumDestSwitchboxConnections(
-                              tile.col, tile.row, WireBundle::South))))
-    return false;
+  return (!demand.northIn ||
+          streams.northIn <=
+              static_cast<int>(tm.getNumSourceSwitchboxConnections(
+                  tile.col, tile.row, WireBundle::North))) &&
+         (!demand.southIn ||
+          streams.southIn <=
+              static_cast<int>(tm.getNumSourceSwitchboxConnections(
+                  tile.col, tile.row, WireBundle::South))) &&
+         (!demand.northOut ||
+          streams.northOut <=
+              static_cast<int>(tm.getNumDestSwitchboxConnections(
+                  tile.col, tile.row, WireBundle::North))) &&
+         (!demand.southOut ||
+          streams.southOut <=
+              static_cast<int>(tm.getNumDestSwitchboxConnections(
+                  tile.col, tile.row, WireBundle::South)));
+}
 
+llvm::SetVector<Operation *>
+SequentialPlacer::shimsHoldingBdIds(TileID tile) const {
+  llvm::SetVector<Operation *> shims;
+  for (Operation *shim : availability.runtimeBdTiles.lookup(tile))
+    shims.insert(shim);
+  for (Operation *shim : overlayTilesAt.lookup(tile))
+    shims.insert(shim);
+  return shims;
+}
+
+bool SequentialPlacer::keepsRuntimeBdIds(Operation *logicalTile,
+                                         TileID tile) const {
   if (!runtimeBdIds.uses(logicalTile))
     return true;
   // Only the ids this LTO adds to: a tile a fallback already overfilled stays
@@ -3521,8 +4157,339 @@ void SequentialPlacer::addPlacedStreams(Operation *logicalTile) {
     }
 }
 
+void SequentialPlacer::buildTileFootprints(
+    DeviceOp device, ArrayRef<ObjectFifoCreateOp> objectFifos,
+    const Adjacency &computePeers) {
+  memTileBytes.clear();
+  memTileBytesUsed.clear();
+  tileLocks.clear();
+  tileLocksUsed.clear();
+  declaredLocks.clear();
+  selfPairLocks.clear();
+  coreOnlyLocks.clear();
+  declaredTiles.clear();
+  for (TileOp tile : device.getOps<TileOp>())
+    declaredTiles.insert(tile.getTileID());
+  // A tile op whose position is known already holds what is on it.
+  auto charge = [&](Operation *op, int64_t bytes, int64_t locks) {
+    auto tile = dyn_cast_or_null<TileLike>(op);
+    if (!tile)
+      return;
+    std::optional<int> col = tile.tryGetCol(), row = tile.tryGetRow();
+    bool memTile = tile.getTileType() == AIETileType::MemTile;
+    if (col && row) {
+      if (memTile)
+        chargeSpilling(memTileBytesUsed, {*col, *row}, bytes,
+                       targetModel->getMemTileSize());
+      tileLocksUsed[{*col, *row}] += locks;
+    } else {
+      if (memTile)
+        memTileBytes[op] += bytes;
+      tileLocks[op] += locks;
+    }
+  };
+  for (BufferOp buffer : device.getOps<BufferOp>())
+    charge(buffer.getTile().getDefiningOp(), buffer.getAllocationSize(), 0);
+  for (auto [at, bytes] : residentBytes)
+    if (targetModel->isMemTile(at.col, at.row))
+      memTileBytesUsed[at] += bytes;
+  // A fifo kept in shared memory wherever it is placed (in its core's own),
+  // or between two cores placed in reach, takes a pair only its cores use:
+  // a core LTO's own, homed where it lands (locksPlacing); placed cores',
+  // here, once every pinned lock is counted. A barrier only its core and the
+  // runtime sequence use (LockPlan::coreOnly), as the lock each core waiting
+  // for the host's scratchpad parameters gets, is homed so as a pair of one.
+  SmallVector<std::pair<SmallVector<TileID, 2>, int64_t>> placedPairs;
+  SmallVector<TileID> placedCoreOnly;
+  auto pairOfOne = [&](Operation *op) {
+    auto tile = cast<TileLike>(op);
+    if (isa<LogicalTileOp>(op))
+      ++coreOnlyLocks[op];
+    else
+      placedCoreOnly.push_back({*tile.tryGetCol(), *tile.tryGetRow()});
+  };
+  for (LockOp lock : device.getOps<LockOp>()) {
+    Operation *tile = lock.getTile().getDefiningOp();
+    if (LockPlan::coreOnly(lock)) {
+      pairOfOne(tile);
+      continue;
+    }
+    charge(tile, 0, 1);
+    if (isa<LogicalTileOp>(tile))
+      ++declaredLocks[tile];
+  }
+  for (CoreOp core : device.getOps<CoreOp>())
+    if (AIEX::emitsParameterSyncPreamble(core))
+      pairOfOne(core.getTile().getDefiningOp());
+  llvm::DenseSet<Operation *> sharedFifos;
+  for (ObjectFifoCreateOp fifo : objectFifos) {
+    if (fifo.dmaReason() || fifo.getConsumerTiles().size() != 1)
+      continue;
+    auto producer =
+        dyn_cast_or_null<TileLike>(fifo.getProducerTile().getDefiningOp());
+    auto consumer =
+        dyn_cast_or_null<TileLike>(fifo.getConsumerTiles()[0].getDefiningOp());
+    if (!producer || !consumer ||
+        producer.getTileType() != AIETileType::CoreTile ||
+        consumer.getTileType() != AIETileType::CoreTile)
+      continue;
+    bool own = producer.getOperation() == consumer.getOperation();
+    auto sharedModule = AIETargetModel::SharedMemory::None;
+    if (!own && (!isa<TileOp>(producer.getOperation()) ||
+                 !isa<TileOp>(consumer.getOperation()) ||
+                 fifo.placedDmaReason(sharedModule)))
+      continue;
+    sharedFifos.insert(fifo);
+    int64_t locks =
+        fifo.getDisableSynchronization()
+            ? 0
+            : LockPlan::groupCounts(*targetModel, fifo.sharedDepth(), 1)
+                  .front();
+    if (isa<LogicalTileOp>(producer.getOperation()))
+      selfPairLocks[producer.getOperation()].push_back(locks);
+    else
+      placedPairs.push_back(
+          {{TileID{*producer.tryGetCol(), *producer.tryGetRow()},
+            TileID{*consumer.tryGetCol(), *consumer.tryGetRow()}},
+           locks});
+  }
+  // A pool counts once where it sits, a link's on the link's tile, however
+  // many ends walk it: its objects, and the locks of the segments its DMA
+  // ends walk.
+  struct Pool {
+    int64_t bytes = 0;
+    int64_t depth = 0;
+    int64_t segments = 1;
+    int64_t walked = 0;
+    bool synchronized = true;
+  };
+  llvm::MapVector<std::pair<Operation *, Operation *>, Pool> pools;
+  for (ObjectFifoCreateOp fifo : objectFifos) {
+    SmallVector<std::pair<std::optional<unsigned>, Value>> ends{
+        {std::nullopt, fifo.getProducerTile()}};
+    for (auto [index, consumer] : llvm::enumerate(fifo.getConsumerTiles()))
+      ends.push_back({static_cast<unsigned>(index), consumer});
+    for (auto [index, tile] : ends) {
+      // A resident fifo's producer pool is its resident buffer, charged
+      // above, and takes no locks.
+      if ((!index && fifo.getResidentAttr()) || sharedFifos.contains(fifo))
+        continue;
+      if (computePeers.carriedEnds.contains(
+              {fifo, index ? static_cast<int>(*index) : -1}))
+        continue;
+      std::optional<PlannedDmaEnd> end = fifo.plannedDmaEnd(index);
+      if (!end || !end->pool)
+        continue;
+      Operation *site = tile.getDefiningOp();
+      int64_t segments = 1;
+      if (auto link = dyn_cast<ObjectFifoLinkOp>(end->pool)) {
+        if (std::optional<Value> shared = link.getOptionalSharedTile())
+          site = shared->getDefiningOp();
+        ObjectFifoCreateOp owner = link.getPoolOwner();
+        segments =
+            link.getPoolSegments().size() +
+            (owner.linkedInPlace()
+                 ? static_cast<int64_t>(owner.getConsumerTiles().size()) - 1
+                 : 0);
+      }
+      Pool &pool = pools[{site, end->pool}];
+      if (!pool.walked++) {
+        pool.bytes = end->depth * end->objectBytes;
+        pool.depth = end->depth;
+        pool.segments = segments;
+      }
+      pool.synchronized &= !fifo.getDisableSynchronization();
+    }
+  }
+  for (auto &[at, pool] : pools) {
+    int64_t locks = 0;
+    if (pool.synchronized)
+      for (int count : LockPlan::groupCounts(
+               *targetModel, pool.depth, std::min(pool.walked, pool.segments)))
+        locks += count;
+    charge(at.first, pool.bytes, locks);
+  }
+  // Core-only locks before the pairs, as allocation takes them home first.
+  for (TileID core : placedCoreOnly)
+    if (std::optional<TileID> home = coreOnlyLockHome(core, tileLocksUsed))
+      tileLocksUsed[*home] += 1;
+  for (auto &[users, locks] : placedPairs)
+    if (std::optional<TileID> home = lockPairHome(users, locks, tileLocksUsed))
+      tileLocksUsed[*home] += locks;
+}
+
+bool SequentialPlacer::fitsTileLocks(Operation *logicalTile,
+                                     TileID tile) const {
+  int64_t need = tileLocks.lookup(logicalTile);
+  return !need ||
+         tileLocksUsed.lookup(tile) + need <=
+             static_cast<int64_t>(targetModel->getNumLocks(tile.col, tile.row));
+}
+
+bool SequentialPlacer::fitsMemTileBytes(Operation *logicalTile,
+                                        TileID tile) const {
+  int64_t need = memTileBytes.lookup(logicalTile);
+  if (!need)
+    return true;
+  int64_t capacity = targetModel->getMemTileSize();
+  SmallVector<TileID, 3> reach = memTileSpillNeighbours(*targetModel, tile);
+  reach.push_back(tile);
+  int64_t room = 0;
+  for (TileID at : reach)
+    room += std::max<int64_t>(0, capacity - memTileBytesUsed.lookup(at));
+  return need <= room;
+}
+
+SmallVector<TileID>
+SequentialPlacer::lockPairReach(ArrayRef<TileID> users) const {
+  auto reachedByAll = [&](TileID at) {
+    return llvm::all_of(users, [&](TileID user) {
+      return user == at || LockPlan::reaches(*targetModel, user, at,
+                                             /*localOnly=*/false);
+    });
+  };
+  SmallVector<TileID> reach;
+  if (reachedByAll(users.front()))
+    reach.push_back(users.front());
+  forEachMemAffinityNeighbor(*targetModel, users.front(), [&](TileID at) {
+    if (reachedByAll(at))
+      reach.push_back(at);
+  });
+  return reach;
+}
+
+std::optional<TileID> SequentialPlacer::coreOnlyLockHome(
+    TileID core, const DenseMap<TileID, int64_t> &used) const {
+  for (int row : {core.row, core.row + 1}) {
+    TileID at{core.col, row};
+    if (row < 0 || row >= targetModel->rows() ||
+        targetModel->getTileType(at.col, at.row) != AIETileType::CoreTile ||
+        (at != core &&
+         !LockPlan::reaches(*targetModel, core, at, /*localOnly=*/false)))
+      continue;
+    if (static_cast<int64_t>(targetModel->getNumLocks(at.col, at.row)) -
+            used.lookup(at) >=
+        1)
+      return at;
+  }
+  return std::nullopt;
+}
+
+std::optional<TileID>
+SequentialPlacer::lockPairHome(ArrayRef<TileID> users, int64_t locks,
+                               const DenseMap<TileID, int64_t> &used) const {
+  auto room = [&](TileID at) {
+    return static_cast<int64_t>(targetModel->getNumLocks(at.col, at.row)) -
+           used.lookup(at);
+  };
+  SmallVector<TileID> reach = lockPairReach(users);
+  if (!reach.empty() && reach.front() == users.front() &&
+      room(users.front()) >= locks)
+    return users.front();
+  // A free tile in another column widens the columns the device takes.
+  std::optional<TileID> best;
+  auto rank = [&](TileID at) {
+    return std::make_tuple(declaredTiles.contains(at),
+                           at.col == users.front().col, room(at));
+  };
+  for (TileID at : reach)
+    if (room(at) >= locks && (!best || rank(at) > rank(*best)))
+      best = at;
+  return best;
+}
+
+SequentialPlacer::LockCount
+SequentialPlacer::locksPlacing(Operation *logicalTile, TileID tile, int64_t own,
+                               const Adjacency &computePeers) const {
+  LockCount count;
+  DenseMap<TileID, int64_t> &used = count.used;
+  used = tileLocksUsed;
+  used[tile] += own;
+  SmallVector<std::pair<SmallVector<TileID, 2>, int64_t>> pairs;
+  for (int64_t locks : selfPairLocks.lookup(logicalTile))
+    pairs.push_back({{tile}, locks});
+  SmallVector<TileID, 4> charged{tile};
+  forEachPeer(logicalTile, computePeers,
+              [&](TileLike peer, bool thisIsFirst, unsigned edge) {
+                std::optional<TileID> at = resolvePeerPosition(peer, result);
+                if (!at || (!isa<TileOp>(peer.getOperation()) &&
+                            !result.count(peer.getOperation())))
+                  return;
+                TileID first = thisIsFirst ? tile : *at;
+                TileID second = thisIsFirst ? *at : tile;
+                if (computePeers.shares(*targetModel, edge, first, second)) {
+                  pairs.push_back(
+                      {{first, second}, computePeers.locksShared[edge]});
+                  return;
+                }
+                used[first] += computePeers.locksApart[edge].first;
+                used[second] += computePeers.locksApart[edge].second;
+                charged.push_back(*at);
+              });
+  auto room = [&](TileID at) {
+    return static_cast<int64_t>(targetModel->getNumLocks(at.col, at.row)) -
+           used.lookup(at);
+  };
+  count.fits = count.mayFit =
+      llvm::all_of(charged, [&](TileID at) { return room(at) >= 0; });
+  llvm::SetVector<TileID> reached;
+  int64_t paired = 0;
+  for (auto &[users, locks] : pairs) {
+    SmallVector<TileID> reach = lockPairReach(users);
+    int64_t roomInReach = 0;
+    for (TileID at : reach)
+      roomInReach += std::max<int64_t>(0, room(at));
+    count.mayFit &= roomInReach >= locks;
+    reached.insert(reach.begin(), reach.end());
+    paired += locks;
+  }
+  int64_t roomReached = 0;
+  for (TileID at : reached)
+    roomReached += std::max<int64_t>(0, room(at));
+  count.mayFit &= roomReached >= paired;
+  for (int64_t i = 0; i < coreOnlyLocks.lookup(logicalTile); ++i) {
+    std::optional<TileID> home = coreOnlyLockHome(tile, used);
+    count.fits &= home.has_value();
+    used[home.value_or(tile)] += 1;
+  }
+  for (auto &[users, locks] : pairs) {
+    if (!locks)
+      continue;
+    std::optional<TileID> home = lockPairHome(users, locks, used);
+    count.fits &= home.has_value();
+    used[home.value_or(users.front())] += locks;
+  }
+  count.fits &= count.mayFit;
+  return count;
+}
+
+void SequentialPlacer::chargeSpilling(DenseMap<TileID, int64_t> &used,
+                                      TileID tile, int64_t need,
+                                      int64_t capacity) const {
+  SmallVector<TileID, 2> neighbours =
+      memTileSpillNeighbours(*targetModel, tile);
+  llvm::stable_sort(neighbours, [&](TileID a, TileID b) {
+    return used.lookup(a) < used.lookup(b);
+  });
+  SmallVector<TileID, 3> order{tile};
+  llvm::append_range(order, neighbours);
+  for (TileID at : order) {
+    int64_t take =
+        at == order.back()
+            ? need
+            : std::min(need, std::max<int64_t>(0, capacity - used.lookup(at)));
+    used[at] += take;
+    need -= take;
+  }
+}
+
 void SequentialPlacer::recordStreamAndBdUsage(Operation *logicalTile,
                                               TileID tile) {
+  declaredTiles.insert(tile);
+  if (targetModel->getTileType(tile.col, tile.row) == AIETileType::MemTile)
+    chargeSpilling(memTileBytesUsed, tile, memTileBytes.lookup(logicalTile),
+                   targetModel->getMemTileSize());
+  tileLocksUsed[tile] += tileLocks.lookup(logicalTile);
   broadcastFanoutUsed[tile] += broadcastFanout.lookup(logicalTile);
   overlayTilesAt[tile].push_back(logicalTile);
   for (const PinnedChannels::End &end : pinnedEnds.lookup(logicalTile))

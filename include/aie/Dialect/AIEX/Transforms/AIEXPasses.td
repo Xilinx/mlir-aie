@@ -457,7 +457,7 @@ def AIENormalizeDMATaskGroups
 }
 
 def AIEAssignRuntimeSequenceBDIDs
-    : Pass<"aie-assign-runtime-sequence-bd-ids", "AIE::DeviceOp"> {
+    : Pass<"aie-assign-runtime-sequence-bd-ids", "mlir::ModuleOp"> {
   let summary =
       "Assign IDs to Buffer Descriptors Configured in the Runtime Sequence";
   let description = [{
@@ -476,16 +476,24 @@ def AIEAssignRuntimeSequenceBDIDs
     `aiex.npu.dma_memcpy_nd` that reprograms an id an earlier copy on the tile
     may still have in flight.
 
+    A free's `after` dependencies, each finished at the free by its channel's
+    tokens, show its task finished too; one not finished there is an error.
+
     An await on an output also finishes the input pushes its
     `#aie.consumed_by` proofs cover; a task carries its allocation's proofs
     through `alloc`.
 
     A sequence that ends with another device's PDI loaded leaves that array to
     the next dispatch, whose proofs count on a clean start, so the stretch
-    since the latest load must balance under that device's proofs: no more
-    through an input than its output proves taken, the output not partway
-    through a granule, no other traffic on their channels, and transfer sizes
-    the pass can count. Otherwise the `aiex.npu.load_pdi` is an error.
+    since the latest load must balance under each proof that device's own
+    stretches balance (the proofs it credits by): no more through an input
+    than its output proves taken, the output not partway through a granule,
+    no other traffic on their channels, and transfer sizes the pass can count.
+    Otherwise the `aiex.npu.load_pdi` is an error. A proof a device's own
+    stretches leave unbalanced (a lower bound its core takes beyond, as a head
+    object read ahead of its rows) credits nothing there, so no stretch must
+    balance under it. The pass takes the whole module, reading every device's
+    proofs before rewriting any.
 
     Before allocating, the pass checks each channel's completion tokens (an
     await with no token to take would deadlock the host) and task queue
@@ -674,11 +682,19 @@ def AIELowerDynamicBDPool : Pass<"aie-lower-dynamic-bd-pool", "AIE::DeviceOp"> {
 
 def AIEDMATasksToNPU : Pass<"aie-dma-tasks-to-npu", "AIE::DeviceOp"> {
   let summary = "Lower configured DMA tasks to NPU instructions";
+  let description = [{
+    A task whose one buffer descriptor has a runtime size or length moves
+    nothing when that value is 0, and a 0-length descriptor must not reach
+    the hardware. Where the task's starts and awaits share its block, its
+    descriptor write, queue pushes and syncs go under one `scf.if` on every
+    such value being nonzero, so the dispatch skips them together.
+  }];
 
   let constructor = "xilinx::AIEX::createAIEDMATasksToNPUPass()";
   let dependentDialects = ["mlir::arith::ArithDialect",
                            "mlir::cf::ControlFlowDialect",
-                           "mlir::ub::UBDialect", "xilinx::AIE::AIEDialect",
+                           "mlir::scf::SCFDialect", "mlir::ub::UBDialect",
+                           "xilinx::AIE::AIEDialect",
                            "xilinx::AIEX::AIEXDialect",
   ];
 }
@@ -766,7 +782,8 @@ def AIELowerSetLock : Pass<"aie-lower-set-lock", "AIE::DeviceOp"> {
 def AIELowerDmaChannelReset
     : Pass<"aie-lower-dma-channel-reset", "AIE::DeviceOp"> {
   let summary =
-      "Lowers aiex.dma_channel_reset(_for) to npu.maskwrite32 + re-arm";
+      "Lowers aiex.dma_channel_reset(_for) to npu.maskwrite32 + re-arm, and "
+      "aiex.dma_channel_rearm_for to start-queue pushes";
   let description = [{
     Two concerns, one pass (kept together like the other reset lowerings):
 
@@ -776,6 +793,9 @@ def AIELowerDmaChannelReset
       producer/consumer lock, and an `aiex.npu.push_queue` START_QUEUE re-push
       per channel (head BD id + repeat read straight off the binding, populated
       by `--aie-assign-bd-ids`).
+    - Each `aiex.dma_channel_rearm_for [@fifo, ...]` becomes one
+      `aiex.npu.push_queue` per distinct non-shim channel its fifos' bindings
+      name: no reset and no lock writes.
     - Every `aiex.dma_channel_reset` -- standalone or just emitted above -- is
       then lowered to the `aiex.npu.maskwrite32` reset pulse.
 
@@ -983,9 +1003,22 @@ def AIEExpandLoadPdi : Pass<"aie-expand-load-pdi", "mlir::ModuleOp"> {
     incompatible values, or multiple possible core waiters on one lock.
     These cases require explicit PDI resets.
 
+    A teardown cannot drain a DMA that sends without end: a tile or memtile
+    MM2S channel whose BD chain loops, where every lock count the loop takes is
+    given back by such loops or by cores looping without end (a branch back to
+    its own blocks, or an scf.while whose condition is true) on counts such
+    loops give (a lockless loop, as a buffer kept on chip streams, takes
+    none). When a run ends, the stream switches and DMAs still
+    hold words it sent that nothing took, and they reach whatever the next
+    configuration routes through them. So under teardown a configuration
+    holding such a DMA is not torn down, and the configuration after it keeps
+    its reset or overlay load, of the copy the firmware did not load last; a
+    sequence whose last configuration holds one ends with one, and a device
+    with a sequence loading one gets no `reconfig_init`.
+
     A sequence whose first and last reset (or overlay load) name the same PDI
     gets one more of the other, so the next dispatch's first load is not skipped
-    as cached. Under teardown no sequence needs this.
+    as cached. Under teardown no other sequence needs this.
 
     A reset between two configurations that each hold a buffer `resident` on
     the same `memref.global` is an error, as it clears the array underneath

@@ -1931,6 +1931,87 @@ LogicalResult AIEX::DMAConfigureTaskOp::verify() {
   return result;
 }
 
+LogicalResult AIEX::ReserveBdIdsOp::verify() {
+  if (!isa_and_nonnull<AIE::TileLike>(getTile().getDefiningOp()))
+    return emitOpError("reserves buffer descriptor ids of a value that is no "
+                       "tile");
+  llvm::SmallDenseSet<int32_t> seen;
+  for (int32_t id : getIds()) {
+    if (id < 0)
+      return emitOpError("reserves the negative buffer descriptor id ") << id;
+    if (!seen.insert(id).second)
+      return emitOpError("reserves buffer descriptor id ") << id << " twice";
+  }
+  // A placed tile's ids are checked against its table; a logical one's once
+  // placed, by the placers' charge.
+  if (auto tile = dyn_cast_or_null<AIE::TileOp>(getTile().getDefiningOp())) {
+    int32_t bds =
+        AIE::getTargetModel(*this).getNumBDs(tile.getCol(), tile.getRow());
+    for (int32_t id : getIds())
+      if (id >= bds)
+        return emitOpError("reserves buffer descriptor id ")
+               << id << ", past the " << bds << " of tile (" << tile.getCol()
+               << ", " << tile.getRow() << ")";
+  }
+  return success();
+}
+
+// Reservations and releases of one tile and ids nest, as brackets do. A tile
+// is its coordinates where it has them and its ids a set, as BD assignment
+// holds them.
+static int bracketOf(Operation *op, Value tile, ArrayRef<int32_t> ids) {
+  auto same = [&](Value other, ArrayRef<int32_t> otherIds) {
+    auto a = dyn_cast_or_null<AIE::TileLike>(tile.getDefiningOp());
+    auto b = dyn_cast_or_null<AIE::TileLike>(other.getDefiningOp());
+    bool sameTile = tile == other;
+    if (a && b) {
+      std::optional<int> ac = a.tryGetCol(), ar = a.tryGetRow();
+      std::optional<int> bc = b.tryGetCol(), br = b.tryGetRow();
+      sameTile |= ac && ar && ac == bc && ar == br;
+    }
+    SmallVector<int32_t> mine(ids), theirs(otherIds);
+    llvm::sort(mine);
+    llvm::sort(theirs);
+    return sameTile && mine == theirs;
+  };
+  if (auto reserve = dyn_cast<AIEX::ReserveBdIdsOp>(op);
+      reserve && same(reserve.getTile(), reserve.getIds()))
+    return 1;
+  if (auto release = dyn_cast<AIEX::ReleaseBdIdsOp>(op);
+      release && same(release.getTile(), release.getIds()))
+    return -1;
+  return 0;
+}
+
+AIEX::ReleaseBdIdsOp AIEX::ReserveBdIdsOp::getRelease() {
+  int open = 1;
+  for (Operation *op = getOperation()->getNextNode(); op;
+       op = op->getNextNode())
+    if ((open += bracketOf(op, getTile(), getIds())) == 0)
+      return cast<ReleaseBdIdsOp>(op);
+  return {};
+}
+
+AIEX::ReserveBdIdsOp AIEX::ReleaseBdIdsOp::getReservation() {
+  int closed = 1;
+  for (Operation *op = getOperation()->getPrevNode(); op;
+       op = op->getPrevNode())
+    if ((closed -= bracketOf(op, getTile(), getIds())) == 0)
+      return cast<ReserveBdIdsOp>(op);
+  return {};
+}
+
+LogicalResult AIEX::ReleaseBdIdsOp::verify() {
+  if (!isa_and_nonnull<AIE::TileLike>(getTile().getDefiningOp()))
+    return emitOpError("releases buffer descriptor ids of a value that is no "
+                       "tile");
+  if (getReservation())
+    return success();
+  return emitOpError("releases buffer descriptor ids no open "
+                     "aiex.reserve_bd_ids of this tile before it in its "
+                     "block reserves");
+}
+
 LogicalResult AIEX::DMAStartTaskOp::verify() {
   if (getRepeatCountAttr() && getRepeatCountVal())
     return emitOpError(
@@ -1943,6 +2024,32 @@ LogicalResult AIEX::DMAStartTaskOp::verify() {
   if (getRepeatParameterAttr() && getRepeatStateTableIdxAttr())
     return emitOpError("takes repeat_parameter or repeat_state_table_idx, "
                        "not both");
+  return success();
+}
+
+LogicalResult AIEX::DMAFreeTaskOp::verify() {
+  auto sequence = (*this)->getParentOfType<AIE::RuntimeSequenceOp>();
+  for (Value dependency : getDependencies()) {
+    if (dependency == getTask())
+      return emitOpError("lists its own task after `after`; an await of the "
+                         "task itself releases its ids");
+    Operation *owner = dependency.getParentRegion()->getParentOp();
+    if (owner != sequence.getOperation() &&
+        owner->getParentOfType<AIE::RuntimeSequenceOp>() != sequence)
+      return emitOpError("lists after `after` a value from outside its "
+                         "runtime sequence");
+    // Awaited on every path: in this free's block or an enclosing one, before
+    // the op holding the free there.
+    if (llvm::none_of(dependency.getUsers(), [&](Operation *user) {
+          auto await = dyn_cast<DMAAwaitTaskOp>(user);
+          if (!await)
+            return false;
+          Operation *held = await->getBlock()->findAncestorOpInBlock(**this);
+          return held && await->isBeforeInBlock(held);
+        }))
+      return emitOpError("lists a task after `after` that no "
+                         "aiex.dma_await_task before it awaits on every path");
+  }
   return success();
 }
 
@@ -2008,6 +2115,9 @@ struct BdChain {
   SmallVector<int64_t> segmentBytes;
   int64_t copies;
   int64_t objectBytes;
+  // A stream walk's drain: one BD per forwarded object, sized in the pool's
+  // elements, not by the fifo's own object.
+  bool walksStream = false;
 
   // Nullopt when the object's bytes overflow or a segment is empty.
   static std::optional<BdChain> get(ArrayRef<int64_t> segmentBytes,
@@ -2041,7 +2151,8 @@ struct BdChain {
   }
 
   bool operator==(const BdChain &other) const {
-    return segmentBytes == other.segmentBytes && copies == other.copies;
+    return segmentBytes == other.segmentBytes && copies == other.copies &&
+           walksStream == other.walksStream;
   }
 };
 } // namespace
@@ -2124,19 +2235,31 @@ static LogicalResult verifyTransferCoversWholeObjects(
         std::vector<AIE::ObjectFifoCreateOp> &many = link.isJoin() ? ins : outs;
         segments = {segments[llvm::find(many, fifo) - many.begin()]};
       }
-      SmallVector<int64_t> segmentBytes;
-      for (auto [offset, size] : segments) {
-        std::optional<int64_t> bytes = llvm::checkedMul(size, width);
-        if (!bytes)
-          break;
-        segmentBytes.push_back(*bytes);
-      }
       int64_t copies = llvm::is_contained(outs, fifo)
                            ? link.getRepeatCount().value_or(1)
                            : 1;
       std::optional<BdChain> chain;
-      if (segmentBytes.size() == segments.size())
-        chain = BdChain::get(segmentBytes, copies);
+      if (link.walksStream() && llvm::is_contained(outs, fifo)) {
+        // A stream walk's draining BDs each move its inner volume, an output
+        // object's element count, in elements of the pool's type.
+        int64_t inner = cast<AIE::AIEObjectFifoType>(fifo.getElemType())
+                            .getElementType()
+                            .getNumElements();
+        if (std::optional<int64_t> bytes = llvm::checkedMul(inner, width))
+          chain = BdChain::get({*bytes}, copies);
+        if (chain)
+          chain->walksStream = true;
+      } else {
+        SmallVector<int64_t> segmentBytes;
+        for (auto [offset, size] : segments) {
+          std::optional<int64_t> bytes = llvm::checkedMul(size, width);
+          if (!bytes)
+            break;
+          segmentBytes.push_back(*bytes);
+        }
+        if (segmentBytes.size() == segments.size())
+          chain = BdChain::get(segmentBytes, copies);
+      }
       if (chain && !llvm::is_contained(chains, *chain))
         chains.push_back(*chain);
     }
@@ -2230,7 +2353,11 @@ static LogicalResult verifyTransferCoversWholeObjects(
     error << ", with this runtime sequence's other transfers through it ("
           << *total << " bytes in all),";
   error << " is not a whole number of its " << partial->objectBytes
-        << "-byte objects";
+        << (partial->walksStream ? "-byte buffer descriptors"
+                                 : "-byte objects");
+  if (partial->walksStream)
+    return error << "; the far end's walk over the stream moves each "
+                    "forwarded object as one, so a partial one never completes";
   if (partial->segmentBytes.size() == 1)
     return error << "; the far end's buffer descriptor is sized by the "
                     "object, so a partial one never completes";
@@ -2603,6 +2730,35 @@ LogicalResult AIEX::DmaChannelResetForOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// DmaChannelRearmForOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult AIEX::DmaChannelRearmForOp::verify() {
+  if (getObjfifos().empty())
+    return emitOpError("names no objectFIFO to re-arm");
+  // A start-queue push restarts an aie2p channel, which has no enable bit;
+  // an AIE1 channel is armed differently.
+  if (AIE::getTargetModel(*this).getTargetArch() == AIE::AIEArch::AIE1)
+    return emitOpError("is not supported on AIE1 devices (the re-arm relies "
+                       "on the aie2p start-queue push)");
+  AIE::DeviceOp dev = getOperation()->getParentOfType<AIE::DeviceOp>();
+  if (!dev)
+    return success();
+  // As for dma_channel_reset_for, each name resolves only once the
+  // objectFIFO lowering has run: a fifo, then possibly its shim endpoint,
+  // then its re-arm binding.
+  for (auto name : getObjfifos().getAsRange<FlatSymbolRefAttr>()) {
+    Operation *target = dev.lookupSymbol(name);
+    if (target && !isa<AIE::ObjectFifoCreateOp, AIE::RouteEndpoint,
+                       AIE::ObjectFifoRearmBindingOp>(target))
+      return emitOpError() << name
+                           << " must reference an aie.objectfifo (or its "
+                              "aie.objectfifo_rearm_binding)";
+  }
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // CoreResetOp
 //===----------------------------------------------------------------------===//
 
@@ -2876,6 +3032,18 @@ LogicalResult AIEX::NpuWriteConfigOp::verify() {
     return emitOpError(inAie4Device(*this)
                            ? "must follow the write_reset that resets the array"
                            : "must follow the load_pdi that resets the array");
+  if (FlatSymbolRefAttr after = getAfterAttr()) {
+    // Any configuration write between them rewrites what @after left; the
+    // teardown's own verifier finds its device.
+    Operation *prev = getOperation()->getPrevNode();
+    while (prev && !writesConfig(prev))
+      prev = prev->getPrevNode();
+    auto teardown = dyn_cast_or_null<AIEX::NpuWriteTeardownOp>(prev);
+    if (!teardown || teardown.getDeviceRefAttr() != after)
+      return emitOpError("follows ")
+             << after << ", but the write_teardown of " << after
+             << " does not come just before it";
+  }
   auto reset = dyn_cast<AIEX::NpuLoadPdiOp>(found);
   if (!reset)
     return success();

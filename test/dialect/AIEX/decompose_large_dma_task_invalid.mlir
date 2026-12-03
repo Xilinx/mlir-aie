@@ -200,8 +200,8 @@ module {
 
 // -----
 
-// Pieces of one descriptor in a chain would need the rest of the chain split
-// with them.
+// A descriptor of a chain that iterates four times a pass splits into pieces
+// iterating twice, but a chain runs all of its descriptors as often.
 
 module {
   aie.device(npu2_1col) {
@@ -209,7 +209,7 @@ module {
     aie.shim_dma_allocation @a (%t, MM2S, 0)
     aie.runtime_sequence @nd_in_chain(%in: memref<65536xi32>) {
       %tk = aiex.dma_configure_task_for @a {
-        // expected-error@+1 {{has 5 dimensions, and a buffer descriptor holds 4; the extra ones can only be split off a task's only descriptor}}
+        // expected-error@+1 {{its slices need per-descriptor repeat counts, which a chain shares}}
         aie.dma_bd(%in : memref<65536xi32> offset = 0 len = 256 sizes = [2, 2, 2, 8, 16] strides = [9000, 3500, 256, 32, 1])
         aie.next_bd ^bd1
       ^bd1:
@@ -354,6 +354,30 @@ module {
       %tk = aiex.dma_configure_task_for @a {
         // expected-error@+1 {{has 6 dimensions, and no split into at most 1024 descriptors of 4 fits this tile}}
         aie.dma_bd(%in : memref<4194304xi32> offset = 0 len = 256 sizes = [1000, 1000, 2, 1, 8, 16] strides = [7, 3000, 256, 0, 32, 1])
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%tk)
+      aiex.dma_await_task(%tk)
+    }
+  }
+}
+
+// -----
+
+// A descriptor of a chain sliced in its place still has to fit the channel's
+// descriptors beside the rest of the chain: a prime run at stride 3 takes 18.
+
+module {
+  aie.device(npu2_1col) {
+    %t = aie.tile(0, 0)
+    aie.shim_dma_allocation @a (%t, MM2S, 0)
+    aie.runtime_sequence @chain_too_many_slices(%in: memref<65536xi32>) {
+      %tk = aiex.dma_configure_task_for @a {
+        // expected-error@+1 {{its 18 slices and the chain's 1 other descriptors outnumber the 16 buffer descriptors its channel reaches}}
+        aie.dma_bd(%in : memref<65536xi32> offset = 0 len = 17393 sizes = [1, 1, 1, 17393] strides = [0, 0, 0, 3])
+        aie.next_bd ^bd1
+      ^bd1:
+        aie.dma_bd(%in : memref<65536xi32> offset = 1 len = 64)
         aie.end
       } {issue_token = true}
       aiex.dma_start_task(%tk)

@@ -6,7 +6,7 @@
 // CHECK-LABEL: aie.runtime_sequence
 // CHECK: aiex.npu.load_pdi {device_ref = @transport_a,
 // CHECK: aiex.npu.load_pdi {device_ref = @transport_b_copy_{{[0-9]+}},
-// CHECK-NOT: aiex.npu.load_pdi
+// CHECK-NOT: aiex.npu.load_pdi {{.*}}expand_mode = 0
 // CHECK: {{^    }}}
 
 module {

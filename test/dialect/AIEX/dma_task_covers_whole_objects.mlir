@@ -1312,3 +1312,134 @@ module {
     }
   }
 }
+
+// -----
+
+// A link whose output walks the stream drains one output object per memtile
+// BD: @kept takes rows {0, 1, 4, 5} of each 8-row @made object as a 4-row
+// object, so a drain of three (384 bytes) ends on a BD, though it is not a
+// whole number of @made's 256-byte objects.
+module {
+  aie.device(npu2_1col) {
+    %t00 = aie.tile(0, 0)
+    %t01 = aie.tile(0, 1)
+    %t02 = aie.tile(0, 2)
+    aie.objectfifo @kept(%t01 dimensionsToStream [<size = 2, stride = 64>, <size = 2, stride = 32>, <size = 2, stride = 8>, <size = 8, stride = 1>], {%t00}, 2 : i32) : !aie.objectfifo<memref<4x8xi32>>
+    aie.objectfifo @made(%t02, {%t01}, 1 : i32) : !aie.objectfifo<memref<8x8xi32>>
+    aie.objectfifo.link [@made] -> [@kept]([] [0])
+    aie.core(%t02) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c3 = arith.constant 3 : index
+      scf.for %i = %c0 to %c3 step %c1 {
+        %0 = aie.objectfifo.acquire @made(Produce, 1) : memref<8x8xi32>
+        aie.objectfifo.release @made(Produce, 1)
+      }
+      aie.end
+    }
+    aie.runtime_sequence(%arg0: memref<96xi32>) {
+      %t = aiex.dma_configure_task_for @kept {
+        aie.dma_bd(%arg0 : memref<96xi32> offset = 0 len = 96 sizes = [1, 1, 1, 96] strides = [0, 0, 0, 1])
+        aie.end
+      }
+      aiex.dma_start_task(%t)
+    }
+  }
+}
+
+// -----
+
+// A drain ending inside a forwarded object never completes its BD.
+module {
+  aie.device(npu2_1col) {
+    %t00 = aie.tile(0, 0)
+    %t01 = aie.tile(0, 1)
+    %t02 = aie.tile(0, 2)
+    aie.objectfifo @kept(%t01 dimensionsToStream [<size = 2, stride = 64>, <size = 2, stride = 32>, <size = 2, stride = 8>, <size = 8, stride = 1>], {%t00}, 2 : i32) : !aie.objectfifo<memref<4x8xi32>>
+    aie.objectfifo @made(%t02, {%t01}, 1 : i32) : !aie.objectfifo<memref<8x8xi32>>
+    aie.objectfifo.link [@made] -> [@kept]([] [0])
+    aie.core(%t02) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c2 = arith.constant 2 : index
+      scf.for %i = %c0 to %c2 step %c1 {
+        %0 = aie.objectfifo.acquire @made(Produce, 1) : memref<8x8xi32>
+        aie.objectfifo.release @made(Produce, 1)
+      }
+      aie.end
+    }
+    aie.runtime_sequence(%arg0: memref<48xi32>) {
+      // expected-error@+1 {{moves 192 bytes through objectFIFO @kept, which is not a whole number of its 128-byte buffer descriptors}}
+      %t = aiex.dma_configure_task_for @kept {
+        aie.dma_bd(%arg0 : memref<48xi32> offset = 0 len = 48 sizes = [1, 1, 1, 48] strides = [0, 0, 0, 1])
+        aie.end
+      }
+      aiex.dma_start_task(%t)
+    }
+  }
+}
+
+// -----
+
+// Each forwarded object's BD moves the walk's 32 elements of the pool's i32,
+// 128 bytes, though @kept declares 32 i16 (64 bytes): a drain of 96 i16 (192
+// bytes) ends inside the second BD, which the refusal names by the BD.
+module {
+  aie.device(npu2_1col) {
+    %t00 = aie.tile(0, 0)
+    %t01 = aie.tile(0, 1)
+    %t02 = aie.tile(0, 2)
+    aie.objectfifo @kept(%t01 dimensionsToStream [<size = 2, stride = 64>, <size = 2, stride = 32>, <size = 2, stride = 8>, <size = 8, stride = 1>], {%t00}, 2 : i32) : !aie.objectfifo<memref<32xi16>>
+    aie.objectfifo @made(%t02, {%t01}, 1 : i32) : !aie.objectfifo<memref<8x8xi32>>
+    aie.objectfifo.link [@made] -> [@kept]([] [0])
+    aie.core(%t02) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c3 = arith.constant 3 : index
+      scf.for %i = %c0 to %c3 step %c1 {
+        %0 = aie.objectfifo.acquire @made(Produce, 1) : memref<8x8xi32>
+        aie.objectfifo.release @made(Produce, 1)
+      }
+      aie.end
+    }
+    aie.runtime_sequence(%arg0: memref<96xi16>) {
+      // expected-error@+1 {{moves 192 bytes through objectFIFO @kept, which is not a whole number of its 128-byte buffer descriptors}}
+      %t = aiex.dma_configure_task_for @kept {
+        aie.dma_bd(%arg0 : memref<96xi16> offset = 0 len = 96 sizes = [1, 1, 1, 96] strides = [0, 0, 0, 1])
+        aie.end
+      }
+      aiex.dma_start_task(%t)
+    }
+  }
+}
+
+// -----
+
+// 128 i16 (256 bytes) end on the second BD.
+module {
+  aie.device(npu2_1col) {
+    %t00 = aie.tile(0, 0)
+    %t01 = aie.tile(0, 1)
+    %t02 = aie.tile(0, 2)
+    aie.objectfifo @kept(%t01 dimensionsToStream [<size = 2, stride = 64>, <size = 2, stride = 32>, <size = 2, stride = 8>, <size = 8, stride = 1>], {%t00}, 2 : i32) : !aie.objectfifo<memref<32xi16>>
+    aie.objectfifo @made(%t02, {%t01}, 1 : i32) : !aie.objectfifo<memref<8x8xi32>>
+    aie.objectfifo.link [@made] -> [@kept]([] [0])
+    aie.core(%t02) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c2 = arith.constant 2 : index
+      scf.for %i = %c0 to %c2 step %c1 {
+        %0 = aie.objectfifo.acquire @made(Produce, 1) : memref<8x8xi32>
+        aie.objectfifo.release @made(Produce, 1)
+      }
+      aie.end
+    }
+    aie.runtime_sequence(%arg0: memref<128xi16>) {
+      %t = aiex.dma_configure_task_for @kept {
+        aie.dma_bd(%arg0 : memref<128xi16> offset = 0 len = 128 sizes = [1, 1, 1, 128] strides = [0, 0, 0, 1])
+        aie.end
+      }
+      aiex.dma_start_task(%t)
+    }
+  }
+}

@@ -15,6 +15,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 
 #include <optional>
 #include <vector>
@@ -25,7 +26,12 @@ class Operation;
 
 namespace xilinx::AIE {
 
+class LockOp;
 class ObjectFifoPoolOp;
+
+/// The device attribute aie-place-tiles keeps the free core tiles it counted
+/// core-only locks on in, as (col, row) pairs, for aie-objectfifo-allocate.
+inline constexpr llvm::StringLiteral kLockHomesAttrName = "aie.lock_homes";
 
 /// Lock placement shared by aie-objectfifo-allocate and the SA placer, on
 /// plain records.
@@ -85,6 +91,11 @@ public:
     return {static_cast<int>(depth)};
   }
 
+  /// Whether `lock` may take any tile its core tile's core reaches, as a pair
+  /// only cores use does: neither an ID nor a name pins it, and only that
+  /// core and runtime sequences' set_locks, which write any tile, use it.
+  static bool coreOnly(LockOp lock);
+
   /// Whether a DMA on a tile of `type` uses only its own tile's locks: every
   /// DMA does but a mem tile's.
   static bool dmaLocalOnly(AIETileType type) {
@@ -113,6 +124,15 @@ public:
       return false;
     taken += count;
     return true;
+  }
+
+  /// The locks `tile` has left, or none where it is not placed yet.
+  std::optional<int> room(unsigned tile) const {
+    if (!tiles[tile].at)
+      return std::nullopt;
+    TileID at = *tiles[tile].at;
+    return static_cast<int>(target.getNumLocks(at.col, at.row)) -
+           used.lookup(at);
   }
 
   /// Whether a tile at one of `user` reaches memory at one of `memory`; with

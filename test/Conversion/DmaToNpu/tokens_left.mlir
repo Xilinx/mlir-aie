@@ -210,3 +210,164 @@ aie.device(npu2) {
     aiex.npu.sync(%c0, %c0, %c1, %c0, %c2, %c1) : i32, i32, i32, i32, i32, i32
   }
 }
+
+// -----
+
+// A transfer a runtime size may empty pushes and awaits under its own
+// condition (aie-dma-tasks-to-npu). Seven guarded pushes that issue no token
+// leave the count alone, so their conditions are not followed, and the last
+// transfer's token is consumed under its own: accepted.
+aie.device(npu2) {
+  aie.runtime_sequence @token_free_guards(%p0: i1, %p1: i1, %p2: i1, %p3: i1, %p4: i1, %p5: i1, %p6: i1, %p7: i1) {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    scf.if %p0 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = false} : i32, i32
+    }
+    scf.if %p1 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = false} : i32, i32
+    }
+    scf.if %p2 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = false} : i32, i32
+    }
+    scf.if %p3 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = false} : i32, i32
+    }
+    scf.if %p4 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = false} : i32, i32
+    }
+    scf.if %p5 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = false} : i32, i32
+    }
+    scf.if %p6 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = false} : i32, i32
+    }
+    scf.if %p7 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c1 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p7 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+  }
+}
+
+// -----
+
+// Eight transfers on one channel, each pushing and awaiting under its own
+// condition, more than are followed assignment by assignment. Each condition
+// consumes the token it adds, so every assignment ends as all false do:
+// accepted.
+aie.device(npu2) {
+  aie.runtime_sequence @balanced_guards(%p0: i1, %p1: i1, %p2: i1, %p3: i1, %p4: i1, %p5: i1, %p6: i1, %p7: i1) {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    scf.if %p0 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p1 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p2 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p3 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p4 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p5 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p6 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p7 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p0 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %p1 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %p2 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %p3 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %p4 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %p5 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %p6 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %p7 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+  }
+}
+
+// -----
+
+// The same, but the last transfer's await is under another condition, so
+// its token may be left.
+aie.device(npu2) {
+  // expected-error@+1 {{no await consumes on tile (0,0) S2MM channel 0}}
+  aie.runtime_sequence @unbalanced_guards(%p0: i1, %p1: i1, %p2: i1, %p3: i1, %p4: i1, %p5: i1, %p6: i1, %p7: i1, %other: i1) {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    scf.if %p0 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p1 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p2 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p3 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p4 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p5 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p6 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p7 {
+      aiex.npu.push_queue (0, 0, S2MM:0) bd_id %c0 repeat %c0 {issue_token = true} : i32, i32
+    }
+    scf.if %p0 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %p1 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %p2 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %p3 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %p4 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %p5 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %p6 {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+    scf.if %other {
+      aiex.npu.sync(%c0, %c0, %c0, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
+    }
+  }
+}

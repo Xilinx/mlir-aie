@@ -44,6 +44,13 @@ struct Descriptor {
   /// How the address steps on each run of a descriptor that walks a
   /// contiguous pool's objects in turn.
   BDIterationAttr iteration = nullptr;
+  /// In a chain moving one object, only the first takes its lock and only
+  /// the last gives it back.
+  bool acquires = true;
+  bool releases = true;
+  /// Its place among the endpoint's descriptors, where an out-of-order
+  /// receiver names each one apart (several segments an object).
+  int64_t ordinal = -1;
 };
 
 Block *findEndOpBlock(Region &region) {
@@ -157,10 +164,6 @@ struct AIEObjectFifoLowerDMAsPass
     if (endpoint.getPoolOp().getContiguous())
       return contiguousDescriptors(endpoint, buffers.front(), drains);
     std::vector<ObjectFifoSegmentOp> segments = endpoint.getSelectedSegments();
-    SmallVector<BDDimLayoutArrayAttr> dimensions;
-    if (auto allDimensions = endpoint.getDimensions()) {
-      llvm::append_range(dimensions, *allDimensions);
-    }
     SmallVector<BDPadLayoutArrayAttr> padding;
     if (auto allPadding = endpoint.getPadDimensions()) {
       llvm::append_range(padding, *allPadding);
@@ -169,17 +172,25 @@ struct AIEObjectFifoLowerDMAsPass
     SmallVector<Descriptor> descriptors;
     for (auto [index, buffer] : llvm::enumerate(buffers)) {
       for (auto [position, segment] : llvm::enumerate(segments)) {
-        descriptors.push_back(
-            {buffer, segment.getOffset(), segment.getSize(),
-             position < dimensions.size() ? dimensions[position]
-                                          : BDDimLayoutArrayAttr(),
-             position < padding.size() ? padding[position]
-                                       : BDPadLayoutArrayAttr(),
-             drains ? segment.getConsumeLockAttr()
-                    : segment.getProduceLockAttr(),
-             drains ? segment.getProduceLockAttr()
-                    : segment.getConsumeLockAttr(),
-             static_cast<int64_t>(index)});
+        SmallVector<SegmentPiece> pieces = endpoint.getSegmentChain(position);
+        for (auto [k, piece] : llvm::enumerate(pieces)) {
+          Descriptor descriptor{buffer,
+                                segment.getOffset() + piece.offset,
+                                piece.size,
+                                piece.dimensions,
+                                position < padding.size()
+                                    ? padding[position]
+                                    : BDPadLayoutArrayAttr(),
+                                drains ? segment.getConsumeLockAttr()
+                                       : segment.getProduceLockAttr(),
+                                drains ? segment.getProduceLockAttr()
+                                       : segment.getConsumeLockAttr(),
+                                static_cast<int64_t>(index)};
+          descriptor.acquires = k == 0;
+          descriptor.releases = k + 1 == pieces.size();
+          descriptor.ordinal = static_cast<int64_t>(descriptors.size());
+          descriptors.push_back(descriptor);
+        }
       }
     }
     return descriptors;
@@ -212,12 +223,22 @@ struct AIEObjectFifoLowerDMAsPass
           lookupNamedOp<LockOp>(device, descriptor.releaseLock.getAttr());
     }
 
+    // A BD has one acquire and one release field: a chain's first piece
+    // releases by zero, its last acquires disabled, and the ones between
+    // take no lock.
+    if (!descriptor.acquires && !descriptor.releases)
+      acquireLock = releaseLock = nullptr;
     if (descriptor.acquireValue)
       acquireValue = *descriptor.acquireValue;
     if (descriptor.releaseValue)
       releaseValue = *descriptor.releaseValue;
+    if (!descriptor.releases)
+      releaseValue = 0;
     if (acquireLock) {
-      UseLockOp::create(builder, loc, acquireLock, action, acquireValue);
+      auto acquire =
+          UseLockOp::create(builder, loc, acquireLock, action, acquireValue);
+      if (!descriptor.acquires)
+        acquire.setAcqEn(false);
     }
     if (packet) {
       DMABDPACKETOp::create(builder, loc, packet.getPktType(),
@@ -246,14 +267,13 @@ struct AIEObjectFifoLowerDMAsPass
                            descriptor.size);
     }
     if (endpoint.getOutOfOrder()) {
-      auto tags =
-          drains ? endpoint.getOutOfOrderTags() : pool.getOutOfOrderTags();
-      if (tags) {
+      if (auto tags = endpoint.getOutOfOrderTags()) {
         assert(descriptor.object < static_cast<int64_t>(tags->size()) &&
                "the allocator names every descriptor of an out-of-order pool");
         int64_t slot = transmittedObject >= 0 && drains
                            ? transmittedObject % tags->size()
-                           : descriptor.object;
+                       : !drains && descriptor.ordinal >= 0 ? descriptor.ordinal
+                                                            : descriptor.object;
         int32_t tag = (*tags)[slot];
         if (endpoint.getRouteDirection() == DMAChannelDir::MM2S)
           bd.setOutOfOrderTag(tag);
@@ -429,8 +449,38 @@ struct AIEObjectFifoLowerDMAsPass
           ++nextSendTag;
         sendTags.push_back(nextSendTag++);
       }
+      // A core-tile link's segments, each a sending endpoint, are pushed by
+      // the one core filling the pool: each release pushes one descriptor of
+      // each, so the tags are grouped by buffer.
+      SmallVector<int32_t> pushed;
+      if (ObjectFifoCorePushAttr earlier = producer.getCorePushAttr()) {
+        if (earlier.getChannel() != static_cast<uint32_t>(channel)) {
+          auto diag = endpoint.emitOpError(
+              "push_queue sends a pool's segments on different channels; "
+              "its core pushes onto one");
+          for (auto other : device.getOps<ObjectFifoDmaEndpointOp>())
+            if (other != endpoint && other.drains() &&
+                other.getPoolOp() == pool &&
+                other.getReleaseStrategy() == ObjectFifoRelease::PushQueue &&
+                other.getChannelIndex() ==
+                    static_cast<int>(earlier.getChannel())) {
+              diag.attachNote(other.getLoc())
+                  << "first core-pushed drainer is here";
+              break;
+            }
+          return diag;
+        }
+        ArrayRef<int32_t> before = earlier.getBdTags();
+        size_t each = before.size() / descriptors.size();
+        for (size_t slot = 0; slot < descriptors.size(); ++slot) {
+          llvm::append_range(pushed, before.slice(slot * each, each));
+          pushed.push_back(sendTags[slot]);
+        }
+      } else {
+        pushed = sendTags;
+      }
       producer.setCorePushAttr(
-          ObjectFifoCorePushAttr::get(pool.getContext(), channel, sendTags));
+          ObjectFifoCorePushAttr::get(pool.getContext(), channel, pushed));
     }
 
     SmallVector<PacketInfoAttr> turns;
@@ -455,27 +505,35 @@ struct AIEObjectFifoLowerDMAsPass
     size_t emitted = 0;
     Block *current = bdBlock;
     for (int64_t pass = 0; pass < passes; pass++) {
-      for (Descriptor &descriptor : descriptors) {
+      // A copy replays one object's whole chain, from the descriptor taking
+      // its lock to the one giving it back.
+      for (size_t first = 0, last = 0; first < descriptors.size();
+           first = ++last) {
+        while (!descriptors[last].releases)
+          ++last;
         PacketInfoAttr packet = endpoint.getPacketAttr();
         if (!turns.empty())
-          packet = turns[(pass * depth + descriptor.object) % turns.size()];
+          packet =
+              turns[(pass * depth + descriptors[first].object) % turns.size()];
         for (int64_t copy = 0; copy < copies; copy++) {
-          Block *successor;
-          if (emitted + 1 < total) {
-            successor = builder.createBlock(endBlock);
-          } else if (iterCount) {
-            // A bounded chain exits after its final iteration.
-            successor = builder.createBlock(endBlock);
-            builder.setInsertionPointToStart(successor);
-            EndOp::create(builder, loc);
-          } else {
-            successor = bdBlock;
+          for (size_t piece = first; piece <= last; ++piece) {
+            Block *successor;
+            if (emitted + 1 < total) {
+              successor = builder.createBlock(endBlock);
+            } else if (iterCount) {
+              // A bounded chain exits after its final iteration.
+              successor = builder.createBlock(endBlock);
+              builder.setInsertionPointToStart(successor);
+              EndOp::create(builder, loc);
+            } else {
+              successor = bdBlock;
+            }
+            builder.setInsertionPointToStart(current);
+            emitDescriptor(endpoint, pool, descriptors[piece], packet,
+                           successor, binaryLocks, drains, emitted, sendTags);
+            current = successor;
+            emitted++;
           }
-          builder.setInsertionPointToStart(current);
-          emitDescriptor(endpoint, pool, descriptor, packet, successor,
-                         binaryLocks, drains, emitted, sendTags);
-          current = successor;
-          emitted++;
         }
       }
     }
@@ -550,8 +608,8 @@ struct AIEObjectFifoLowerDMAsPass
     // Reserve tags from both pool allocation and hand-written descriptors.
     nextSendTag = 0;
     usedSendTags.clear();
-    for (auto pool : device.getOps<ObjectFifoPoolOp>())
-      if (auto tags = pool.getOutOfOrderTags())
+    for (auto endpoint : device.getOps<ObjectFifoDmaEndpointOp>())
+      if (auto tags = endpoint.getOutOfOrderTags())
         usedSendTags.insert(tags->begin(), tags->end());
     for (auto endpoint : device.getOps<ObjectFifoCoreEndpointOp>())
       if (auto push = endpoint.getCorePushAttr())
@@ -563,19 +621,23 @@ struct AIEObjectFifoLowerDMAsPass
 
     SmallVector<ObjectFifoDmaEndpointOp> endpoints(
         device.getOps<ObjectFifoDmaEndpointOp>());
+    // Several core-pushed drainers of one pool each take a segment of their
+    // own, a core-tile link's outputs; two never drain one segment.
     DenseMap<Operation *, ObjectFifoDmaEndpointOp> pushedDrainers;
     for (ObjectFifoDmaEndpointOp endpoint : endpoints) {
       if (!endpoint.drains() ||
           endpoint.getReleaseStrategy() != ObjectFifoRelease::PushQueue)
         continue;
-      auto [it, inserted] =
-          pushedDrainers.try_emplace(endpoint.getPoolOp(), endpoint);
-      if (!inserted) {
-        auto diag = endpoint.emitOpError(
-            "a pool supports only one core-pushed DMA drainer");
-        diag.attachNote(it->second.getLoc())
-            << "first core-pushed drainer is here";
-        return signalPassFailure();
+      for (ObjectFifoSegmentOp segment : endpoint.getSelectedSegments()) {
+        auto [it, inserted] =
+            pushedDrainers.try_emplace(segment.getOperation(), endpoint);
+        if (!inserted) {
+          auto diag = endpoint.emitOpError(
+              "a pool segment supports only one core-pushed DMA drainer");
+          diag.attachNote(it->second.getLoc())
+              << "first core-pushed drainer is here";
+          return signalPassFailure();
+        }
       }
     }
     // A tile's chains, and so the BD ids they get, follow its channels rather

@@ -19,6 +19,8 @@
 
 #include "llvm/Support/MathExtras.h"
 
+#include <tuple>
+
 using namespace mlir;
 
 static inline AieTargetModel wrap(const xilinx::AIE::AIETargetModel &tm) {
@@ -143,6 +145,19 @@ uint32_t aieTargetModelGetLocalMemorySize(AieTargetModel targetModel) {
   return unwrap(targetModel).getLocalMemorySize();
 }
 
+uint32_t aieTargetModelGetProgramMemorySize(AieTargetModel targetModel) {
+  return unwrap(targetModel).getProgramMemorySize();
+}
+
+uint32_t aieTargetModelGetProgramMemoryAddress(AieTargetModel targetModel) {
+  return unwrap(targetModel).getProgramMemoryAddress();
+}
+
+uint32_t
+aieTargetModelGetComputeTileMaxVectorAlignBits(AieTargetModel targetModel) {
+  return unwrap(targetModel).getComputeTileMaxVectorAlignBits();
+}
+
 uint32_t aieTargetModelGetDefaultCoreStackSize(AieTargetModel targetModel) {
   return unwrap(targetModel).getDefaultCoreStackSize();
 }
@@ -156,6 +171,35 @@ uint32_t aieTargetModelGetNumBDs(AieTargetModel targetModel, int col, int row) {
   return unwrap(targetModel).getNumBDs(col, row);
 }
 
+bool aieTargetModelGetBdIdRangeForChannel(AieTargetModel targetModel, int col,
+                                          int row, int channel, uint32_t *first,
+                                          uint32_t *last) {
+  const xilinx::AIE::AIETargetModel &tm = unwrap(targetModel);
+  using xilinx::AIE::DMAChannelDir;
+  // A PL shim tile has no DMA, though its shim mux counts as channels.
+  if (!tm.isValidTile({col, row}) || tm.isShimPLTile(col, row) || channel < 0 ||
+      static_cast<uint32_t>(channel) >=
+          std::max(tm.getNumDMAChannels(col, row, DMAChannelDir::MM2S),
+                   tm.getNumDMAChannels(col, row, DMAChannelDir::S2MM)))
+    return false;
+  // The ids the channel submits in every direction it has, as the
+  // direction-free isBdChannelAccessible counts them.
+  std::optional<std::pair<uint32_t, uint32_t>> range;
+  for (DMAChannelDir dir : {DMAChannelDir::MM2S, DMAChannelDir::S2MM}) {
+    if (!tm.isDmaChannelSupported({col, row}, dir, channel))
+      continue;
+    auto [lo, hi] = tm.getBdIdRangeForChannel(col, row, channel, dir);
+    range = range ? std::pair(std::max(range->first, lo),
+                              std::min(range->second, hi))
+                  : std::pair(lo, hi);
+  }
+  if (!range)
+    return false;
+  *first = range->first;
+  *last = std::max(range->first, range->second);
+  return true;
+}
+
 uint32_t aieTargetModelGetMaxLockValue(AieTargetModel targetModel) {
   return unwrap(targetModel).getMaxLockValue();
 }
@@ -166,6 +210,15 @@ uint32_t aieTargetModelGetMaxRepeatCount(AieTargetModel targetModel) {
 
 uint32_t aieTargetModelGetDmaTaskQueueDepth(AieTargetModel targetModel) {
   return unwrap(targetModel).getDmaTaskQueueDepth();
+}
+
+uint32_t aieTargetModelGetNumShimBurstLengths(AieTargetModel targetModel) {
+  return unwrap(targetModel).getShimBurstEncodingsAndLengths().size();
+}
+
+uint32_t aieTargetModelGetShimBurstLength(AieTargetModel targetModel,
+                                          uint32_t index) {
+  return unwrap(targetModel).getShimBurstEncodingsAndLengths().at(index).second;
 }
 
 uint32_t aieTargetModelGetDmaBdWrapBits(AieTargetModel targetModel, int col,
@@ -198,7 +251,7 @@ uint32_t aieTargetModelGetNumBanks(AieTargetModel targetModel, int col,
 
 bool aieDmaBdFits(uint32_t device, int col, int row, MlirType elementType,
                   int64_t offset, const int64_t *sizes, const int64_t *strides,
-                  int64_t len) {
+                  int64_t len, bool iteration) {
   Type elemType = unwrap(elementType);
   MLIRContext *ctx = elemType.getContext();
   ctx->getOrLoadDialect<xilinx::AIE::AIEDialect>();
@@ -235,6 +288,17 @@ bool aieDmaBdFits(uint32_t device, int col, int row, MlirType elementType,
     }
     dims = *normalized;
   }
+  // An objectfifo's walk drops its leading unit dimensions and takes the rest
+  // in the tile's descriptor dimensions; only a runtime-sequence task hoists
+  // the outermost into the iteration.
+  if (!iteration) {
+    ArrayRef<xilinx::AIE::BDDimLayoutAttr> held = dims;
+    size_t most = tm.getBDMaxDims(col, row);
+    while (held.size() > most && held.front().getSize() == 1)
+      held = held.drop_front();
+    if (held.size() > most)
+      return false;
+  }
   // Innermost first, the dimensions the descriptor lacks filled with units.
   xilinx::AIEX::NdDmaPattern pattern;
   for (unsigned d = 0; d < xilinx::AIEX::kNdDmaDims; d++) {
@@ -243,21 +307,103 @@ bool aieDmaBdFits(uint32_t device, int col, int row, MlirType elementType,
     pattern.sizes.push_back(held ? dims[dims.size() - 1 - d].getSize() : 1);
     pattern.strides.push_back(held ? dims[dims.size() - 1 - d].getStride() : 0);
   }
-  bool linear = xilinx::AIEX::isLinearModeTransfer(tm, col, row, pattern.sizes,
-                                                   pattern.strides);
+  // Without the iteration, a descriptor walking all four of a mem tile's
+  // dimensions holds the outermost in D3, which has a step but no wrap: the
+  // length bounds it, not the iteration's.
+  xilinx::AIEX::NdDmaPattern checked = pattern;
+  if (!iteration && tm.getBDMaxDims(col, row) == xilinx::AIEX::kNdDmaDims &&
+      pattern.sizes[3] > 1) {
+    int64_t step = pattern.strides[3] * elemBits;
+    if (step % tm.getAddressGenGranularity() ||
+        step / tm.getAddressGenGranularity() >
+            (int64_t(1) << tm.getDmaBdStepBits(col, row)))
+      return false;
+    checked.sizes[3] = 1;
+    checked.strides[3] = 0;
+  }
+  bool linear = xilinx::AIEX::isLinearModeTransfer(tm, col, row, checked.sizes,
+                                                   checked.strides);
   if (!xilinx::AIEX::patternPassesVerification(
           dev, MemRefType::get({ShapedType::kDynamic}, elemType), tm, col, row,
-          pattern, linear))
+          checked, linear))
     return false;
 
-  // The wrap checks leave the length field, d0 * d1 * d2 in address granules,
-  // to NpuWriteBdOp's verifier.
+  // The wrap checks leave the length field to NpuWriteBdOp's verifier:
+  // d0 * d1 * d2 in address granules, the iteration outside it; without the
+  // iteration, every dimension the descriptor holds.
   int64_t lenBits = elemBits;
-  for (int d = 0; d < 3; d++)
+  for (unsigned d = 0; d < (iteration ? 3u : xilinx::AIEX::kNdDmaDims); d++)
     if (llvm::MulOverflow(lenBits, pattern.sizes[d], lenBits))
       return false;
   return static_cast<uint64_t>(lenBits / tm.getAddressGenGranularity()) <=
          tm.getDmaBdMaxLen(col, row);
+}
+
+int64_t aieObjectFifoWalkBDs(uint32_t device, int col, int row,
+                             MlirType elementType, const int64_t *sizes,
+                             const int64_t *strides, size_t rank,
+                             int64_t length) {
+  Type elemType = unwrap(elementType);
+  MLIRContext *ctx = elemType.getContext();
+  ctx->getOrLoadDialect<xilinx::AIE::AIEDialect>();
+  OpBuilder builder(ctx);
+  Location loc = builder.getUnknownLoc();
+  OwningOpRef<ModuleOp> module = ModuleOp::create(loc);
+  builder.setInsertionPointToStart(module->getBody());
+  auto dev = xilinx::AIE::DeviceOp::create(
+      builder, loc, static_cast<xilinx::AIE::AIEDevice>(device),
+      xilinx::AIE::DeviceOp::getDefaultDeviceName(), nullptr);
+  const xilinx::AIE::AIETargetModel &tm = dev.getTargetModel();
+  xilinx::AIE::AIETileType type = tm.getTileType(col, row);
+  // A chain's pieces release the object's lock but on its last, which a
+  // binary lock cannot hold to.
+  bool chains = tm.hasProperty(xilinx::AIE::AIETargetModel::UsesSemaphoreLocks);
+
+  if (rank == 0) {
+    int64_t pieces =
+        xilinx::AIE::descriptorChain(tm, type, length, elemType).second;
+    return pieces > 1 && !chains ? -1 : pieces;
+  }
+  SmallVector<xilinx::AIE::BDDimLayoutAttr> dims;
+  for (size_t d = 0; d < rank; d++) {
+    if (sizes[d] < 0 || sizes[d] > UINT32_MAX || strides[d] < 0 ||
+        strides[d] > UINT32_MAX)
+      return 0;
+    dims.push_back(
+        xilinx::AIE::BDDimLayoutAttr::get(ctx, sizes[d], strides[d]));
+  }
+  std::optional<xilinx::AIE::WalkChain> chain =
+      xilinx::AIE::walkChain(tm, type, dims, elemType, length);
+  if (chain && chain->offsets.empty())
+    return -2;
+  SmallVector<int64_t> offsets =
+      chain ? chain->offsets : SmallVector<int64_t>{0};
+  ArrayRef<xilinx::AIE::BDDimLayoutAttr> inner = chain ? chain->inner : dims;
+  if (offsets.size() > 1 && !chains)
+    return -1;
+  // In order, each descriptor within its length (walkChain checked it).
+  if (chain && inner.empty())
+    return static_cast<int64_t>(offsets.size());
+  if (inner.size() > xilinx::AIEX::kNdDmaDims)
+    return 0;
+  // Each descriptor's walk padded in front with unit dimensions: a piece's
+  // length all of its walk, a lone descriptor's the object's, as
+  // getSegmentChain takes them.
+  SmallVector<int64_t> padSizes(xilinx::AIEX::kNdDmaDims, 1);
+  SmallVector<int64_t> padStrides(xilinx::AIEX::kNdDmaDims, 0);
+  int64_t walked = 1;
+  for (size_t d = 0; d < inner.size(); d++) {
+    size_t at = xilinx::AIEX::kNdDmaDims - inner.size() + d;
+    padSizes[at] = inner[d].getSize();
+    padStrides[at] = inner[d].getStride();
+    walked *= inner[d].getSize();
+  }
+  for (int64_t offset : offsets)
+    if (!aieDmaBdFits(device, col, row, elementType, offset, padSizes.data(),
+                      padStrides.data(), offsets.size() > 1 ? walked : length,
+                      /*iteration=*/false))
+      return 0;
+  return static_cast<int64_t>(offsets.size());
 }
 
 uint32_t aieTargetModelGetNumDestSwitchboxConnections(
@@ -301,6 +447,11 @@ uint32_t aieTargetModelGetNumDMAChannels(AieTargetModel targetModel, int col,
 
 bool aieTargetModelIsNPU(AieTargetModel targetModel) {
   return unwrap(targetModel).hasProperty(xilinx::AIE::AIETargetModel::IsNPU);
+}
+
+bool aieTargetModelResetKeepsDataMemory(AieTargetModel targetModel) {
+  return unwrap(targetModel)
+      .hasProperty(xilinx::AIE::AIETargetModel::ResetKeepsDataMemory);
 }
 
 uint32_t aieTargetModelGetTargetArch(AieTargetModel targetModel) {

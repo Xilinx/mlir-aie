@@ -22,9 +22,12 @@ def validate_and_clean_sizes_strides(
     Returns:
         tuple[list[IntLike], list[IntLike]]: The sizes and the cleaned strides.
 
+    A staged size may be 0: a transfer it empties is skipped at dispatch, not
+    written to the hardware.
+
     Raises:
-        ValueError: If the lists are empty or differ in length, a size is
-            below 1 or a stride below 0.
+        ValueError: If the lists are empty or differ in length, a concrete
+            size is below 1, a staged size below 0 or a stride below 0.
     """
     sizes, strides = list(sizes), list(strides)
     if not sizes:
@@ -32,7 +35,10 @@ def validate_and_clean_sizes_strides(
     if len(strides) != len(sizes):
         raise ValueError(f"len(sizes) ({len(sizes)}) != len(strides) ({len(strides)})")
     for s in sizes:
-        require(s >= 1, f"All sizes must be >= 1, but got {show(sizes)}")
+        if is_sym(s):
+            require(s >= 0, f"All runtime sizes must be >= 0, but got {show(sizes)}")
+        else:
+            require(s >= 1, f"All sizes must be >= 1, but got {show(sizes)}")
     for s in strides:
         require(s >= 0, f"All strides must be >= 0, but got {show(strides)}")
     return sizes, zero_leading_unit_strides(sizes, strides)

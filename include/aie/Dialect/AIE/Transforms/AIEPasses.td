@@ -670,7 +670,18 @@ def AIEObjectFifoVerify : Pass<"aie-objectfifo-verify", "DeviceOp"> {
     it, that every DMA endpoint is connected by exactly one flow, that no
     loop body releases more objects than it acquires, and that no core must
     release more objects through a pool than the pool's DMA endpoint, bounded
-    by an iteration count, will ever move.
+    by an iteration count, will ever move. A fifo that every runtime sequence
+    re-arms (`aiex.dma_channel_rearm_for`) is bounded per call instead, so the
+    last rule skips it; a sequence re-arms a fifo once, after every wait and
+    free it makes, and after a wait on the fifo's own transfers or those of
+    a fifo its objects reach. A wait under a run-time branch counts as if it
+    ran; one in a loop of no passes does not count.
+
+    It also refuses an out-of-order receiving channel that several senders
+    share where a sender's iteration count makes its receiving descriptors
+    take more than one object each: that sender can get a round ahead, and
+    the channel then stalls on its packet, waiting for the reader to free a
+    slot, while the packet the reader waits on queues behind it.
 
     These are completeness rules, so a design that is deliberately partial --
     one whose other half is supplied elsewhere -- may decline to run this pass.
@@ -678,7 +689,11 @@ def AIEObjectFifoVerify : Pass<"aie-objectfifo-verify", "DeviceOp"> {
     On a design that passes, it also records on each shim input the outputs
     whose progress proves it consumed (`#aie.consumed_by`), replacing any
     earlier proof; a design that declines this pass keeps its inputs' buffer
-    descriptor IDs apart.
+    descriptor IDs apart. A proof assumes no other device's `aiex.configure`
+    region writes this device's memory, which this pass, seeing one device,
+    cannot check; module-level passes enforce it (`aie-annotate-shim-sharing`
+    in aiecc's resource stages drops the device's proofs, `aie-place-tiles`
+    proves it no shim gate).
   }];
 
   let constructor = "xilinx::AIE::createAIEObjectFifoVerifyPass()";

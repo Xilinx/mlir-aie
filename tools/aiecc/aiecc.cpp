@@ -2363,13 +2363,41 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
                     inPartObj ? inPartObj->getArray("PDIs") : nullptr;
                 const auto *newPDIs =
                     newPartObj ? newPartObj->getArray("PDIs") : nullptr;
-                if (!inPDIs || !newPDIs || newPDIs->empty()) {
+                const auto *inColumns =
+                    inPartObj ? inPartObj->getObject("partition") : nullptr;
+                const auto *newColumns =
+                    newPartObj ? newPartObj->getObject("partition") : nullptr;
+                // xclbinutil dumps the input xclbin's numbers as strings.
+                auto widthOf = [](const llvm::json::Object *columns)
+                    -> std::optional<int64_t> {
+                  if (!columns)
+                    return std::nullopt;
+                  if (std::optional<int64_t> width =
+                          columns->getInteger("column_width"))
+                    return width;
+                  std::optional<llvm::StringRef> text =
+                      columns->getString("column_width");
+                  int64_t width;
+                  if (!text || text->getAsInteger(10, width))
+                    return std::nullopt;
+                  return width;
+                };
+                std::optional<int64_t> inCols = widthOf(inColumns);
+                std::optional<int64_t> newCols = widthOf(newColumns);
+                if (!inPDIs || !newPDIs || newPDIs->empty() || !inCols ||
+                    !newCols) {
                   llvm::errs() << "aiecc: malformed AIE_PARTITION when "
                                   "merging --xclbin-input\n";
                   return mlir::failure();
                 }
                 // Append only this design's first PDI.
                 inPDIs->push_back((*newPDIs)[0]);
+                // Every PDI runs in the one partition, so it takes the widest
+                // design's columns: a narrower PDI loads into a wider
+                // partition, but a wider one's columns fall outside a
+                // narrower one's context.
+                if (*newCols > *inCols)
+                  (*inPartObj)["partition"] = llvm::json::Object(*newColumns);
                 out.value = std::move(merged);
                 return mlir::success();
               });

@@ -303,12 +303,22 @@ def ConsumedByAttr : AttrDef<AIE_Dialect, "ConsumedBy", []> {
     output through a later segment of a join, whose drainer takes it only
     after the segments ahead of it in each object.
     `--aie-assign-runtime-sequence-bd-ids` credits that completion when an
-    await retires a transfer on `output`.
+    await retires a transfer on `output`. It assumes no other device's
+    `aiex.configure` region writes this device's memory;
+    `--aie-annotate-shim-sharing` drops the device's proofs where one does.
 
     The proof describes the array of the device holding it, or of `device`:
     `--aie-materialize-runtime-sequences` sets that on the copies it makes in
     another device, and BD id assignment credits it only while that device's
     PDI is loaded.
+
+    With `sequence`, the proof holds within each dispatch of that runtime
+    sequence, counting `R` and the input's bytes from the dispatch's start:
+    the core between them makes one pass a dispatch, behind a lock the
+    sequence sets once after writing the run-time parameters that pass reads.
+    Shim sharing reads it for that sequence's transfers only; BD id
+    assignment credits nothing from it, and
+    `--aie-materialize-runtime-sequences` copies none.
 
     ```
       aie.shim_dma_allocation @in(%shim, MM2S, 0) {consumed_by = [
@@ -320,7 +330,8 @@ def ConsumedByAttr : AttrDef<AIE_Dialect, "ConsumedBy", []> {
   let parameters = (ins "::mlir::FlatSymbolRefAttr":$output,
       "int64_t":$input_bytes, "int64_t":$output_bytes,
       DefaultValuedParameter<"int64_t", "0">:$granule_bytes,
-      OptionalParameter<"::mlir::FlatSymbolRefAttr">:$device);
+      OptionalParameter<"::mlir::FlatSymbolRefAttr">:$device,
+      OptionalParameter<"::mlir::FlatSymbolRefAttr">:$sequence);
 
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;

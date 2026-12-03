@@ -88,15 +88,18 @@ public:
   enum Kind { Configuration, Teardown, Reset };
 
   // `device`'s configuration, teardown or partition reset (`kind`), encoded
-  // by `encode` the first time it is asked for; nullptr if that failed.
+  // by `encode` the first time it is asked for; nullptr if that failed. A
+  // configuration written `after` another device's teardown is its own entry.
   const Config *
-  getOrEncode(mlir::Operation *device, Kind kind,
+  getOrEncode(mlir::Operation *device, mlir::Operation *after, Kind kind,
               llvm::function_ref<mlir::LogicalResult(Config &)> encode);
 
 private:
   std::mutex mutex;
-  // Indexed by Kind.
-  std::array<llvm::DenseMap<mlir::Operation *, std::unique_ptr<Config>>, 3>
+  // Indexed by Kind, each keyed by the device and the one it follows.
+  std::array<llvm::DenseMap<std::pair<mlir::Operation *, mlir::Operation *>,
+                            std::unique_ptr<Config>>,
+             3>
       configs;
 };
 

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Sequence
 import numpy as np
 
 from .. import ir  # pyright: ignore[reportMissingImports, reportAttributeAccessIssue]
+from ..dialects import memref  # pyright: ignore[reportAttributeAccessIssue]
 from ..dialects.aie import buffer
 from ..helpers.npdtypes import (
     NpuDType,
@@ -18,12 +19,82 @@ from ..helpers.npdtypes import (
     np_ndarray_type_of,
 )
 from ..helpers.sourceloc import Declared, SourceSite
+from ..helpers.util import np_ndarray_type_to_memref_type
 from .device import Tile
 from .resolvable import NotResolvedError, PerDeviceConfigurationResolvable
 
 if TYPE_CHECKING:
     from ..utils.compile.jit.markers import In, InOut, Out
     from .worker import Worker
+
+
+class Resident:
+    """Data one configuration leaves in a tile's memory for a later one to read.
+
+    Every [`Buffer`][aie.iron.Buffer] and
+    [`ObjectFifo`][aie.iron.ObjectFifo] given the same Resident keeps it at
+    one tile and address in each configuration of a full ELF, and the other
+    configurations keep their buffers off those bytes. The data survives the
+    switch between configurations; locks do not, so a reader's configuration
+    starts its own (an ObjectFifo given a Resident starts full).
+    """
+
+    def __init__(self, type: "type[np.ndarray]", name: str):
+        """Name the data and its type.
+
+        Args:
+            type (type[np.ndarray]): The data's type, which every buffer
+                resident for it has.
+            name (str): The module-level symbol it lowers to, a
+                ``memref.global``.
+        """
+        self._arr_type = np_ndarray_type_of(type)
+        self._name = name
+
+    @property
+    def name(self) -> str:
+        """The ``memref.global`` the buffers name as ``resident``."""
+        return self._name
+
+    @property
+    def type(self) -> "type[np.ndarray]":
+        """The data's type."""
+        return self._arr_type
+
+    def declare(self, ip: ir.InsertionPoint | None = None) -> ir.FlatSymbolRefAttr:
+        """Declare the ``memref.global`` in the module ``ip`` is in, once, and name it.
+
+        Args:
+            ip: Where a buffer resident for it is being resolved; the current
+                insertion point when None.
+
+        Returns:
+            The symbol a ``resident`` attribute names.
+
+        Raises:
+            ValueError: ``ip`` is in no module, or the module's symbol is
+                already something else.
+        """
+        op = (ip or ir.InsertionPoint.current).block.owner.operation
+        while op is not None and op.name != "builtin.module":
+            op = op.parent
+        if op is None:
+            raise ValueError(f"Resident {self._name!r} is used outside a module.")
+        table = ir.SymbolTable(op)
+        if self._name in table:
+            if not isinstance(table[self._name].opview, memref.GlobalOp):
+                raise ValueError(
+                    f"Resident {self._name!r} names a module symbol that is "
+                    "not a memref.global."
+                )
+        else:
+            memref.GlobalOp(
+                self._name,
+                ir.TypeAttr.get(np_ndarray_type_to_memref_type(self._arr_type)),
+                sym_visibility="private",
+                ip=ir.InsertionPoint.at_block_begin(op.regions[0].blocks[0]),
+            )
+        return ir.FlatSymbolRefAttr.get(self._name)
 
 
 class Buffer(Declared, PerDeviceConfigurationResolvable):
@@ -41,6 +112,7 @@ class Buffer(Declared, PerDeviceConfigurationResolvable):
         use_write_rtp: bool = False,
         address: int | None = None,
         mem_bank: int | None = None,
+        resident: Resident | None = None,
     ):
         """Declare a memory region at the top-level of the design.
 
@@ -67,6 +139,10 @@ class Buffer(Declared, PerDeviceConfigurationResolvable):
                 The pin is a hard constraint: if the bank cannot hold the buffer, the
                 compiler reports an error rather than placing it elsewhere. Defaults to
                 None (compiler-assigned).
+            resident (Resident | None, optional): Keep the buffer's data for a
+                later configuration: it takes the tile and address every buffer
+                resident for the same data has, and other configurations keep
+                off it. Its type must be the Resident's. Defaults to None.
 
         Raises:
             ValueError: If neither ``type`` nor ``initial_value`` is provided, or if
@@ -101,6 +177,12 @@ class Buffer(Declared, PerDeviceConfigurationResolvable):
         self._use_write_rtp = use_write_rtp
         self._address = address
         self._mem_bank = mem_bank
+        if resident is not None and resident.type != self._arr_type:
+            raise ValueError(
+                f"Buffer of type {self._arr_type} cannot be resident for "
+                f"{resident.name!r}, whose type is {resident.type}."
+            )
+        self._resident = resident
         self._tile = tile
         # Whether the user pinned this Buffer to an explicit tile at
         # construction.  A Worker may auto-pin _tile later as a
@@ -194,6 +276,9 @@ class Buffer(Declared, PerDeviceConfigurationResolvable):
                 mem_bank=self._mem_bank,
                 initial_value=self._initial_value,
                 use_write_rtp=self._use_write_rtp,
+                resident=(
+                    self._resident.declare(ip) if self._resident is not None else None
+                ),
                 loc=loc or self._site.location(self._name),
                 ip=ip,
             )

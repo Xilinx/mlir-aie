@@ -12,6 +12,7 @@ test/python/npu/test_iron_jit_e2e.py (requires a host runtime backend).
 """
 
 import builtins
+import functools
 import importlib
 import json
 import os
@@ -922,6 +923,134 @@ def test_walk_survives_objects_with_refusing_getattr():
     h1 = _compute_recipe_hash(ns["gen"], {}, (), ())
     h2 = _compute_recipe_hash(ns["gen"], {}, (), ())
     assert h1 == h2
+
+
+class _Memoized:
+    """A design input holding a field and a cached_property derived from it."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    @functools.cached_property
+    def doubled(self):
+        return 2 * self.rows
+
+
+class _MemoOnly:
+    """A design input whose only state, once read, is a memo."""
+
+    @functools.cached_property
+    def width(self):
+        return 16
+
+
+def test_reading_a_memo_keeps_a_designs_key():
+    """A cached_property's memo, there only once read, is no part of the key.
+
+    IRON's Operator._derived_under_bound and Copy's template are such memos;
+    keyed, one design got two compile keys depending on whether anything had
+    read them yet. The field the memo derives from still keys the design.
+    """
+    held = _Memoized(4)
+    ns = {"__name__": "memo_mod", "held": held}
+    exec("def gen(a, b, N=None):\n    return held.rows\n", ns)
+    before = _compute_recipe_hash(ns["gen"], {}, (), ())
+    assert held.doubled == 8 and "doubled" in vars(held)
+    assert _compute_recipe_hash(ns["gen"], {}, (), ()) == before
+    held.rows = 5
+    assert _compute_recipe_hash(ns["gen"], {}, (), ()) != before
+    # An instance holding nothing but a memo keys as one holding nothing.
+    alone = _MemoOnly()
+    ns = {"__name__": "memo_only_mod", "alone": alone}
+    exec("def gen(a, b, N=None):\n    return alone.width\n", ns)
+    before = _compute_recipe_hash(ns["gen"], {}, (), ())
+    assert alone.width == 16 and "width" in vars(alone)
+    assert _compute_recipe_hash(ns["gen"], {}, (), ()) == before
+
+
+class _Owned:
+    """A memo that refers back to the instance holding it."""
+
+    def __init__(self, owner):
+        self.owner = owner
+
+
+class _Owner:
+    """A design input whose memo, derived afresh, is a new object each time."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    @functools.cached_property
+    def part(self):
+        return _Owned(self)
+
+
+def _memo_key(held):
+    ns = {"__name__": "memo_read_mod", "held": held}
+    exec("def gen(a, b, N=None):\n    return held.doubled\n", ns)
+    return _compute_recipe_hash(ns["gen"], {}, (), ())
+
+
+def test_an_assigned_or_stale_memo_keys_the_design():
+    """A cached_property value that is not what its property derives is keyed.
+
+    Two designs differing only by a value assigned under a cached_property's
+    name, or by a memo read before its field changed, read different values,
+    so they must not share a compile key. A memo equal to its derivation stays
+    out, as test_reading_a_memo_keeps_a_designs_key requires.
+    """
+    small, large = _Memoized(4), _Memoized(4)
+    small.doubled = 32
+    large.doubled = 64
+    assert _memo_key(small) != _memo_key(large)
+    assert _memo_key(small) != _memo_key(_Memoized(4))
+    stale, fresh = _Memoized(4), _Memoized(5)
+    assert stale.doubled == 8
+    stale.rows = 5
+    assert stale.doubled == 8 and fresh.doubled == 10
+    assert _memo_key(stale) != _memo_key(fresh)
+    # A memo leading back to its owner is derived afresh as a new object
+    # without walking around that cycle for ever.
+    owner = _Owner(3)
+    ns = {"__name__": "memo_owner_mod", "owner": owner}
+    exec("def gen(a, b, N=None):\n    return owner.part.owner.rows\n", ns)
+    before = _compute_recipe_hash(ns["gen"], {}, (), ())
+    assert owner.part.owner is owner and "part" in vars(owner)
+    assert _compute_recipe_hash(ns["gen"], {}, (), ()) == before
+
+
+class _LazyMemo:
+    """A memo whose value is a function from a module nothing else reaches."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    @functools.cached_property
+    def helper(self):
+        return importlib.import_module("lazy_helper").tile
+
+
+def test_a_memo_left_out_adds_nothing_to_the_key(tmp_path):
+    """Comparing a memo with its derivation leaves no trace in the key.
+
+    The comparison describes both values, which can reach a module (here
+    lazy_helper, through the function the memo holds) or code the design
+    never reads otherwise. A memo left out as equal must not add that
+    module's stamp or that code to the key.
+    """
+    (tmp_path / "lazy_helper.py").write_text("def tile():\n    return 1\n")
+    sys.path.insert(0, str(tmp_path))
+    try:
+        lazy = _LazyMemo(2)
+        ns = {"__name__": "memo_lazy_mod", "held": lazy}
+        exec("def gen(a, b, N=None):\n    return held.rows\n", ns)
+        before = _compute_recipe_hash(ns["gen"], {}, (), ())
+        assert lazy.helper() == 1 and "helper" in vars(lazy)
+        assert _compute_recipe_hash(ns["gen"], {}, (), ()) == before
+    finally:
+        sys.path.remove(str(tmp_path))
+        sys.modules.pop("lazy_helper", None)
 
 
 def test_cache_key_covers_state_of_modules_reached_through_containers(tmp_path):
@@ -3129,6 +3258,7 @@ def test_program_reconfiguration_options_reach_aiecc(tmp_path):
             entry=runtime,
             reconfig_teardown=True,
             reconfig_init_entry=False,
+            load_pdi_to_ctrl_pkt=True,
         ).resolve_program()
         mlir_path = tmp_path / "design.mlir"
         mlir_path.write_text(str(module))
@@ -3137,6 +3267,7 @@ def test_program_reconfiguration_options_reach_aiecc(tmp_path):
     assert design._generated_for(full_elf=True).aiecc_options == [
         "--reconfig-teardown=true",
         "--reconfig-init-entry=false",
+        "--load-pdi-to-ctrl-pkt=true",
     ]
 
 
@@ -3153,6 +3284,23 @@ def test_single_configuration_program_reconfiguration_options():
         assert attributes["iron.reconfig_init_entry"].value is True
 
 
+@pytest.mark.parametrize("compose", [False, True])
+def test_program_loads_configurations_one_way(compose):
+    runtime = Runtime(lambda: None, [])
+    with pytest.raises(ValueError, match="cannot both be True"):
+        if compose:
+            Program.compose(
+                [DeviceConfiguration(NPU2Col1(), runtimes=[runtime])],
+                entry=runtime,
+                expand_load_pdis=True,
+                load_pdi_to_ctrl_pkt=True,
+            )
+        else:
+            Program(
+                NPU2Col1(), runtime, expand_load_pdis=True, load_pdi_to_ctrl_pkt=True
+            )
+
+
 @pytest.mark.parametrize(
     "attribute,inferred",
     [
@@ -3161,6 +3309,7 @@ def test_single_configuration_program_reconfiguration_options():
         ("iron.expand_load_pdis = true", False),
         ("iron.reconfig_teardown = true", True),
         ("iron.reconfig_init_entry = true", True),
+        ("iron.load_pdi_to_ctrl_pkt = true", True),
     ],
 )
 def test_reconfiguration_option_implies_full_elf(tmp_path, attribute, inferred):

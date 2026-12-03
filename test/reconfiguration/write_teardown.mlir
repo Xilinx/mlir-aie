@@ -86,8 +86,8 @@ module {
     %memdma = aie.memtile_dma(%mem) {
       %0 = aie.dma_start(MM2S, 1, ^bb1, ^bb2)
     ^bb1:
-      aie.dma_bd(%buf : memref<16xi32> offset = 0 len = 16) {bd_id = 24 : i32, next_bd_id = 24 : i32}
-      aie.next_bd ^bb1
+      aie.dma_bd(%buf : memref<16xi32> offset = 0 len = 16) {bd_id = 24 : i32}
+      aie.next_bd ^bb2
     ^bb2:
       aie.end
     }

@@ -796,7 +796,8 @@ insertRecordedTransaction(AIERTControl &ctl, OpBuilder &builder,
 LogicalResult xilinx::AIE::generateAndInsertConfigOps(
     OpBuilder &builder, xilinx::AIE::DeviceOp device,
     AIEX::BlockwriteData &blockwriteData, llvm::StringRef clElfDir,
-    AIE::AIEToConfigurationOutputType outputType, bool skipCtrlPktOverlay) {
+    AIE::AIEToConfigurationOutputType outputType, bool skipCtrlPktOverlay,
+    xilinx::AIE::DeviceOp after) {
   const AIETargetModel &targetModel =
       (const AIETargetModel &)device.getTargetModel();
 
@@ -828,7 +829,7 @@ LogicalResult xilinx::AIE::generateAndInsertConfigOps(
     boundary.setIndependent(true);
   }
   if ((!device.getOps<CoreOp>().empty() &&
-       failed(ctl.addAieElfs(device, clElfDir, aieSim))) ||
+       failed(ctl.addAieElfs(device, clElfDir, aieSim, after))) ||
       failed(ctl.addInitConfig(device, skipCtrlPktOverlay)))
     return failure();
   if (controlPackets) {
@@ -1165,7 +1166,7 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
   // Indexed by what the site writes: a configuration, a teardown or a reset.
   enum Kind { Config, Teardown, Reset };
   std::array<llvm::DenseMap<DeviceOp, AIEX::BlockwriteData>, 3> blockwriteData;
-  std::array<llvm::DenseMap<std::pair<Operation *, Operation *>,
+  std::array<llvm::DenseMap<std::tuple<Operation *, Operation *, Operation *>,
                             std::unique_ptr<Block>>,
              3>
       configs;
@@ -1181,7 +1182,12 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
     Kind kind = isa<AIEX::NpuWriteTeardownOp>(at) ? Teardown
                 : isa<AIEX::NpuWriteResetOp>(at)  ? Reset
                                                   : Config;
-    std::unique_ptr<Block> &config = configs[kind][{configured, device}];
+    DeviceOp after;
+    if (auto write = dyn_cast<AIEX::NpuWriteConfigOp>(at);
+        write && write.getAfterAttr())
+      after = dyn_cast_or_null<DeviceOp>(SymbolTable::lookupSymbolIn(
+          device->getParentOp(), write.getAfterAttr()));
+    std::unique_ptr<Block> &config = configs[kind][{configured, after, device}];
     if (!config) {
       static constexpr const char *prefixes[] = {"loadpdi_", "teardown_",
                                                  "reset_"};
@@ -1201,7 +1207,8 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
                                                    payloads, outputType)
               : generateAndInsertConfigOps(configBuilder, configured, payloads,
                                            /*clElfDir=*/"", outputType,
-                                           /*skipCtrlPktOverlay=*/ctrlPkt);
+                                           /*skipCtrlPktOverlay=*/ctrlPkt,
+                                           after);
       if (failed(result))
         return at->emitError(kind == Teardown ? "Failed to generate teardown "
                                                 "operations"
@@ -1348,7 +1355,9 @@ convertAIEToConfiguration(AIE::DeviceOp device, StringRef clElfDir,
   AIEX::BlockwriteData blockwriteData(device, "config_blockwrite_data_");
   if (!isPureDispatcher(device) &&
       failed(generateAndInsertConfigOps(builder, device, blockwriteData,
-                                        clElfDir, outputType)))
+                                        clElfDir, outputType,
+                                        /*skipCtrlPktOverlay=*/false,
+                                        /*after=*/DeviceOp())))
     return failure();
 
   // If we chose the first aiex.configure as insertion point, erase it

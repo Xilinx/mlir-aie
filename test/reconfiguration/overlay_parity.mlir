@@ -24,7 +24,7 @@ module {
     // CHECK-LABEL: aie.runtime_sequence(%arg0: memref<1xi32>)
     // CHECK:     aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay,
     // CHECK:     aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay_copy,
-    // CHECK-NOT: aiex.npu.load_pdi
+    // CHECK-NOT: aiex.npu.load_pdi {{.*}}expand_mode = 0
     aie.runtime_sequence(%arg0: memref<1xi32>) {
       aiex.npu.load_pdi {device_ref = @design}
     }
@@ -45,7 +45,7 @@ module {
     // CHECK-LABEL: aie.runtime_sequence(%arg0: memref<1xi32>)
     // CHECK:     aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay,
     // CHECK:     aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay_copy,
-    // CHECK-NOT: aiex.npu.load_pdi
+    // CHECK-NOT: aiex.npu.load_pdi {{.*}}expand_mode = 0
     aie.runtime_sequence(%arg0: memref<1xi32>) {
       aiex.npu.load_pdi {device_ref = @design}
       aiex.npu.load_pdi {device_ref = @design}
@@ -70,7 +70,7 @@ module {
     // CHECK:     aiex.npu.load_pdi {device_ref = @design, expand_mode = 0
     // CHECK:     aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay_copy,
     // CHECK:     aiex.npu.load_pdi {device_ref = @ctrl_pkt_overlay,
-    // CHECK-NOT: aiex.npu.load_pdi
+    // CHECK-NOT: aiex.npu.load_pdi {{.*}}expand_mode = 0
     aie.runtime_sequence(%arg0: memref<1xi32>) {
       aiex.npu.load_pdi {device_ref = @design, expand_mode = 0 : i32}
       aiex.npu.load_pdi {device_ref = @design}

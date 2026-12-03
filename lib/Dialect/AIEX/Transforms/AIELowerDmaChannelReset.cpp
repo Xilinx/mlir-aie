@@ -181,7 +181,77 @@ static LogicalResult expandDmaChannelResetForOps(DeviceOp device) {
   if (res.wasInterrupted())
     return failure();
 
+  // A push-only re-arm pushes, once each, the channels its fifos' bindings
+  // name, with the head BD id and repeat count they were armed with.
+  SmallVector<DmaChannelRearmForOp> rearms;
+  WalkResult pushed = device.walk([&](DmaChannelRearmForOp op) -> WalkResult {
+    OpBuilder builder(op);
+    Location loc = op.getLoc();
+    MLIRContext *ctx = builder.getContext();
+    SmallVector<std::tuple<Value, DMAChannelDir, int32_t>> armed;
+    for (auto name : op.getObjfifos().getAsRange<FlatSymbolRefAttr>()) {
+      auto binding =
+          symbolTable.lookup<ObjectFifoRearmBindingOp>(name.getAttr());
+      if (!binding) {
+        op.emitOpError("could not resolve ")
+            << name
+            << " to an aie.objectfifo_rearm_binding; run "
+               "--aie-objectFifo-stateful-transform first";
+        return WalkResult::interrupt();
+      }
+      std::optional<ArrayRef<int32_t>> headBdIds = binding.getHeadBdIds();
+      std::optional<ArrayRef<int32_t>> repeats = binding.getRepeatCounts();
+      if (!headBdIds || !repeats) {
+        op.emitOpError("objectFIFO re-arm binding ")
+            << name
+            << " has no head_bd_ids/repeat_counts; run --aie-assign-bd-ids "
+               "before this pass, or set them on the binding";
+        return WalkResult::interrupt();
+      }
+      ValueRange tiles = binding.getChannelTiles();
+      for (unsigned i = 0; i < tiles.size(); ++i) {
+        auto tileOp = tiles[i].getDefiningOp<TileOp>();
+        if (!tileOp) {
+          op.emitOpError("re-arm binding channel tile is not an aie.tile");
+          return WalkResult::interrupt();
+        }
+        DMAChannelDir dir = binding.getChannelDirs()[i] == 0
+                                ? DMAChannelDir::S2MM
+                                : DMAChannelDir::MM2S;
+        int32_t channel = binding.getChannelIndices()[i];
+        for (DMAStartOp start : corePushStarts)
+          if (start->getParentOfType<TileElement>().getTile() == tiles[i] &&
+              start.getChannelDir() == dir &&
+              start.getChannelIndex() == channel) {
+            op.emitOpError("does not support core-pushed DMA channels; a "
+                           "re-arm requires coordination with the issuing "
+                           "core and all shared senders");
+            return WalkResult::interrupt();
+          }
+        if (llvm::is_contained(armed, std::make_tuple(tiles[i], dir, channel)))
+          continue;
+        armed.push_back({tiles[i], dir, channel});
+        Value repeatVal = createConstantI32(
+            builder, loc, static_cast<uint32_t>((*repeats)[i]));
+        Value bdVal = createConstantI32(builder, loc, (*headBdIds)[i]);
+        NpuPushQueueOp::create(builder, loc,
+                               builder.getI32IntegerAttr(tileOp.getCol()),
+                               builder.getI32IntegerAttr(tileOp.getRow()),
+                               DMAChannelDirAttr::get(ctx, dir),
+                               builder.getI32IntegerAttr(channel),
+                               builder.getBoolAttr(false), repeatVal, bdVal,
+                               /*repeat_state_table_idx=*/nullptr);
+      }
+    }
+    rearms.push_back(op);
+    return WalkResult::advance();
+  });
+  if (pushed.wasInterrupted())
+    return failure();
+
   for (DmaChannelResetForOp op : toErase)
+    op.erase();
+  for (DmaChannelRearmForOp op : rearms)
     op.erase();
 
   // Drop re-arm bindings that are now unreferenced (their reset_for users were

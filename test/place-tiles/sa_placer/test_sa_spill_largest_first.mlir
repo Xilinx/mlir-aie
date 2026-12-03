@@ -52,6 +52,7 @@ module @does_not_fit {
     aie.objectfifo @big(%s0, {%m0}, [2 : i32, 2 : i32]) : !aie.objectfifo<memref<100032xi8>>
     aie.objectfifo @big_out(%m0, {%s0}, 2 : i32) : !aie.objectfifo<memref<100032xi8>>
     // expected-error @below {{could not place buffers in accessible memory with available capacity}}
+    // expected-note @below {{the pool takes 200064 bytes (1 buffer of 200064), and the memory its users reach holds 1048576}}
     aie.objectfifo.link [@big] -> [@big_out] ([] [])
     aie.objectfifo @small_a(%s1, {%m0}, 9 : i32) : !aie.objectfifo<memref<3072xi8>>
     aie.objectfifo @small_b(%s1, {%m0}, 9 : i32) : !aie.objectfifo<memref<3072xi8>>

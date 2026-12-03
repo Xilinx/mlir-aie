@@ -293,6 +293,13 @@ partial_softmax_row_f32(const float *__restrict A, bfloat16 *__restrict P,
 #ifndef EXP2_BF16_ACCURATE
 #error "SOFTMAX_F32_INPUT takes 2^x from the accurate exp2: EXP2_BF16_ACCURATE"
 #endif
+#ifdef SOFTMAX_F32_PLAIN_ROW
+#error "SOFTMAX_F32_PLAIN_ROW follows from the cap, addend and mask flags"
+#endif
+#if !defined(SOFTMAX_SOFT_CAP) && !defined(SOFTMAX_ADDEND) &&                  \
+    !defined(SOFTMAX_MASKED)
+#define SOFTMAX_F32_PLAIN_ROW
+#endif
 #ifndef SOFTMAX_SOFT_CAP
 #define SOFTMAX_SOFT_CAP 0.0f
 #endif
@@ -383,6 +390,90 @@ static void softmax_f32_row(float *__restrict x, const float *__restrict addend,
 
   ::aie::set_rounding(saved_rounding);
 }
+
+#ifdef SOFTMAX_F32_PLAIN_ROW
+// softmax_f32_row's 2^((x - centre) log2(e)) of a plain row: z as bf16 limbs,
+// clamped as it clamps, then partial_softmax_row_f32's exp2_bf16 at m = 0
+// (the row's largest z is exactly 0) and scale 1.
+static inline aie::vector<bfloat16, SM_VEC_LEN>
+exp_f32_centred(aie::vector<float, SM_VEC_LEN> v,
+                aie::vector<float, SM_VEC_LEN> centre) {
+  using Acc = aie::accum<accfloat, SM_VEC_LEN>;
+  const Limbs<SM_VEC_LEN> log2e_limbs{bf16_splat<SM_VEC_LEN>(0x3fb9),
+                                      bf16_splat<SM_VEC_LEN>(0xbb2c),
+                                      bf16_splat<SM_VEC_LEN>(0x36ec)};
+  const auto neg_big = aie::broadcast<float, SM_VEC_LEN>(-0x1p126f);
+  const auto lowest = aie::broadcast<uint32_t, SM_VEC_LEN>(0xff7f0000u);
+  auto t = aie::sub(Acc(v), centre).to_vector<float>();
+  t = aie::select(t, neg_big,
+                  aie::gt(t.cast_to<uint32_t>(), neg_big.cast_to<uint32_t>()));
+  const Acc z = mac_limbs(aie::zeros<accfloat, SM_VEC_LEN>(),
+                          bf16_limbs(Acc(t)), log2e_limbs);
+  const auto z_bits = z.to_vector<float>().cast_to<uint32_t>();
+  Acc d;
+  d.from_vector(
+      aie::select(z_bits, lowest, aie::gt(z_bits, lowest)).cast_to<float>());
+  const Limbs<SM_VEC_LEN> dl =
+      bf16_limbs(aie::sub(d, aie::zeros<float, SM_VEC_LEN>()));
+  const auto one = aie::broadcast<bfloat16, SM_VEC_LEN>((bfloat16)1.0f);
+  Acc e = aie::mul(dl.hi, one);
+  e = aie::mac(e, dl.mid, one);
+  e = aie::mac(e, dl.lo, one);
+  return exp2_bf16(e.to_vector<float>());
+}
+
+// The passes of softmax_f32_row over a plain row (no addend, mask or cap)
+// split into blocks, one call per block and pass. Between calls
+// state[0, SM_VEC_LEN) holds the per-lane exp sums and state[SM_VEC_LEN] the
+// row maximum, so every lane sums its elements in the row's order and the
+// row rounds exactly as softmax_f32_row would. x is read, not overwritten.
+static void softmax_f32_max_block(const float *__restrict x,
+                                  float *__restrict state, const int32_t first,
+                                  const int32_t n) {
+  aie::vector<float, SM_VEC_LEN> top = aie::broadcast<float, SM_VEC_LEN>(
+      first ? std::numeric_limits<float>::lowest() : state[SM_VEC_LEN]);
+  if (first)
+    aie::store_v(state, aie::zeros<float, SM_VEC_LEN>());
+  AIE_LOOP_MIN_ITERATION_COUNT(1)
+  for (int32_t c = 0; c < n; c += SM_VEC_LEN)
+    top = aie::max(top, aie::load_v<SM_VEC_LEN>(x + c));
+  state[SM_VEC_LEN] = aie::reduce_max(top);
+}
+
+static void softmax_f32_sum_block(const float *__restrict x,
+                                  float *__restrict state, const int32_t n) {
+  ::aie::rounding_mode saved_rounding =
+      ::aie::swap_rounding(aie::rounding_mode::conv_even);
+  const auto centre = aie::broadcast<float, SM_VEC_LEN>(state[SM_VEC_LEN]);
+  aie::accum<accfloat, SM_VEC_LEN> sum;
+  sum.from_vector(aie::load_v<SM_VEC_LEN>(state));
+  AIE_LOOP_MIN_ITERATION_COUNT(1)
+  for (int32_t c = 0; c < n; c += SM_VEC_LEN)
+    sum =
+        aie::add(sum, exp_f32_centred(aie::load_v<SM_VEC_LEN>(x + c), centre));
+  aie::store_v(state, sum.to_vector<float>());
+  ::aie::set_rounding(saved_rounding);
+}
+
+static void softmax_f32_scale_block(const float *__restrict x,
+                                    bfloat16 *__restrict y,
+                                    const float *__restrict state,
+                                    const int32_t n) {
+  ::aie::rounding_mode saved_rounding =
+      ::aie::swap_rounding(aie::rounding_mode::conv_even);
+  const auto centre = aie::broadcast<float, SM_VEC_LEN>(state[SM_VEC_LEN]);
+  const bfloat16 sum_inv =
+      (bfloat16)aie::inv(aie::reduce_add(aie::load_v<SM_VEC_LEN>(state)));
+  auto it_out = aie::begin_restrict_vector<SM_VEC_LEN>(y);
+  AIE_LOOP_MIN_ITERATION_COUNT(1)
+  for (int32_t c = 0; c < n; c += SM_VEC_LEN)
+    *it_out++ =
+        aie::mul(exp_f32_centred(aie::load_v<SM_VEC_LEN>(x + c), centre),
+                 sum_inv)
+            .to_vector<bfloat16>();
+  ::aie::set_rounding(saved_rounding);
+}
+#endif
 #endif
 
 // The three passes of softmax_simple_bf16 over a row split into blocks, one
@@ -589,6 +680,34 @@ void softmax_f32_bf16(float *restrict input,
   softmax_f32_row(input, addend, mask, output, input_size);
   event1();
 }
+
+#ifdef SOFTMAX_F32_PLAIN_ROW
+// softmax_f32_bf16's three passes over a plain row split into blocks: every
+// block's max, then every block's sum, then every block's scale, ``state``
+// (SM_VEC_LEN + 1 floats, vector-aligned) carried between them; ``first`` on
+// the row's first block. A block is a multiple of SM_VEC_LEN elements.
+// Bit-identical to softmax_f32_bf16 on the whole row.
+void softmax_max_f32(float *restrict input, float *restrict state,
+                     const int32_t first, const int32_t input_size) {
+  event0();
+  softmax_f32_max_block(input, state, first, input_size);
+  event1();
+}
+
+void softmax_sum_f32(float *restrict input, float *restrict state,
+                     const int32_t input_size) {
+  event0();
+  softmax_f32_sum_block(input, state, input_size);
+  event1();
+}
+
+void softmax_scale_f32(float *restrict input, bfloat16 *restrict output,
+                       float *restrict state, const int32_t input_size) {
+  event0();
+  softmax_f32_scale_block(input, output, state, input_size);
+  event1();
+}
+#endif
 
 // Query row q's valid columns of a `window`-wide band, gathered the way
 // EG2's audio attention does: `j >= max(q % 2, window - 1 - q + q % 2)`

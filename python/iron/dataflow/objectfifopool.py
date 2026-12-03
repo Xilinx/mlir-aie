@@ -27,9 +27,13 @@ from ...dialects._aie_enum_gen import (  # pyright: ignore[reportMissingImports]
 from ...dialects._aie_ops_gen import (  # pyright: ignore[reportMissingImports]
     objectfifo_acquire,
     objectfifo_core_endpoint,
+    objectfifo_dma_endpoint,
     objectfifo_pool,
     objectfifo_release,
     objectfifo_segment,
+)
+from ...dialects.aie import (
+    object_fifo_core_endpoint_access_type,  # pyright: ignore[reportAttributeAccessIssue]
 )
 from ...helpers.npdtypes import np_ndarray_type_get_shape
 from ...helpers.sourceloc import Declared, SourceSite
@@ -56,7 +60,9 @@ class PoolSegment:
 
     Segments partition the object in increasing offset order and together
     cover it exactly. Each carries a produce and a consume lock, so several
-    actors can hold disjoint slices at once.
+    actors can hold disjoint slices at once. A pool several readers drain
+    whole, each at its own pace, leads instead with one whole-object segment
+    per reader, which its filler fills all of.
 
     ``manual_fill`` and ``manual_drain`` hand one end to a DMA program the
     author writes. That end names no handle, and the author owes it the lock
@@ -165,7 +171,8 @@ class ObjectFifoPool(Declared, PerDeviceConfigurationResolvable):
                 use. The compiler makes them when this is None. Defaults to
                 None.
             segments (Sequence[PoolSegment] | None, optional): How the object
-                divides. Defaults to one segment spanning it.
+                divides: whole-object segments, one per reader, then pieces
+                tiling it. Defaults to one segment spanning it.
             produce_lock (Lock | None, optional): The lone segment's produce
                 lock. Ignored when ``segments`` is given. Defaults to None.
             consume_lock (Lock | None, optional): Its consume lock, under the
@@ -208,10 +215,25 @@ class ObjectFifoPool(Declared, PerDeviceConfigurationResolvable):
         self._handles: list[ObjectFifoPoolHandle] = []
 
     def _check_segments(self) -> None:
-        """Check that the segments cover the object in increasing offset order."""
+        """Check the segments as `aie.objectfifo.pool` does.
+
+        Leading whole-object segments are readers', one each; the segments
+        after them cover the object in increasing offset order.
+
+        Raises:
+            ValueError: If the segments after the readers' leave a gap,
+                overlap or fall short of the object.
+        """
         elems = math.prod(np_ndarray_type_get_shape(self._obj_type))
+        readers = 0
+        while (
+            readers + 1 < len(self._segments)
+            and self._segments[readers].offset == 0
+            and self._segments[readers].size == elems
+        ):
+            readers += 1
         at = 0
-        for segment in self._segments:
+        for segment in self._segments[readers:]:
             if segment.offset != at:
                 raise ValueError(
                     f"ObjectFifoPool segment at offset {segment.offset} leaves a "
@@ -317,6 +339,32 @@ class ObjectFifoPool(Declared, PerDeviceConfigurationResolvable):
         self._handles.append(handle)
         return handle
 
+    def dma(
+        self,
+        role: ObjectFifoRole,
+        name: str,
+        segments: Sequence[PoolSegment] | None = None,
+        *,
+        channel: int | None = None,
+        out_of_order: bool = False,
+    ) -> "ObjectFifoPoolDma":
+        """Return a DMA channel of the pool's tile that fills or drains it.
+
+        Args:
+            role: Whether the channel fills the pool or drains it.
+            name: The endpoint's symbol, which a route names.
+            segments: The segments it moves. Defaults to every one of the
+                pool's.
+            channel: The DMA channel, pinned. Allocation picks one when this
+                is None.
+            out_of_order: Packet headers select the receiving descriptors
+                (filling), or name them (draining).
+
+        Returns:
+            The endpoint, emitted when it is resolved.
+        """
+        return ObjectFifoPoolDma(self, role, name, segments, channel, out_of_order)
+
     def resolve(
         self,
         loc: ir.Location | None = None,
@@ -357,6 +405,61 @@ class ObjectFifoPool(Declared, PerDeviceConfigurationResolvable):
             f"depth={self._depth}, name={self.display_name!r}, "
             f"segments={len(self._segments)})"
         )
+
+
+class ObjectFifoPoolDma:
+    """A DMA channel of an [`ObjectFifoPool`][aie.iron.ObjectFifoPool]'s tile filling or draining it.
+
+    Obtain one from
+    [`ObjectFifoPool.dma()`][aie.iron.dataflow.objectfifopool.ObjectFifoPool.dma]
+    and name it in an `aie.route` to or from another endpoint.
+    """
+
+    def __init__(
+        self,
+        pool: ObjectFifoPool,
+        role: ObjectFifoRole,
+        name: str,
+        segments: Sequence[PoolSegment] | None,
+        channel: int | None,
+        out_of_order: bool,
+    ):
+        self._pool = pool
+        self._role = role
+        self._segments = segments
+        self._channel = channel
+        self._out_of_order = out_of_order
+        self.name = name
+        self._op = None
+
+    @property
+    def op(self):
+        if self._op is None:
+            raise NotResolvedError()
+        return self._op
+
+    def resolve(
+        self,
+        loc: ir.Location | None = None,
+        ip: ir.InsertionPoint | None = None,
+    ) -> None:
+        if self._op is not None:
+            return
+        self._pool.resolve(loc=loc, ip=ip)
+        self._op = objectfifo_dma_endpoint(
+            self.name,
+            self._pool.tile.op,
+            self._role,
+            self._pool.name or "pool",
+            segments=self._pool._segment_names(self._segments),
+            channel_index=self._channel,
+            out_of_order=self._out_of_order or None,
+            loc=loc,
+            ip=ip,
+        )
+
+    def __str__(self) -> str:
+        return f"ObjectFifoPoolDma({self._pool}, role={self._role}, name={self.name!r})"
 
 
 class ObjectFifoPoolHandle(Declared, PerDeviceConfigurationResolvable):
@@ -433,24 +536,6 @@ class ObjectFifoPoolHandle(Declared, PerDeviceConfigurationResolvable):
     def tiles(self) -> list[Tile]:
         return self._pool.tiles()
 
-    def _memref_type(self):
-        """Return the type an acquire hands back.
-
-        Mirrors ``ObjectFifoCoreEndpointOp::getAccessType()``: the object's own
-        type for the whole object, and the rank-reduced subview of the run this
-        handle's segments span for anything less. The offset has to survive,
-        since the core reads the objects in place.
-        """
-        elem = np_ndarray_type_to_memref_type(self._pool.obj_type)
-        chosen = self._pool.segments if self._segments is None else list(self._segments)
-        offset = chosen[0].offset
-        size = chosen[-1].offset + chosen[-1].size - offset
-        if offset == 0 and size == math.prod(elem.shape):
-            return elem
-        return ir.MemRefType.get(
-            [size], elem.element_type, ir.StridedLayoutAttr.get(offset, [1])
-        )
-
     def acquire(self, num_elem: int = 1):
         """Acquire ``num_elem`` objects, as an ObjectFifo handle does.
 
@@ -459,7 +544,7 @@ class ObjectFifoPoolHandle(Declared, PerDeviceConfigurationResolvable):
         """
         if num_elem < 1:
             raise ValueError("Must acquire at least one object")
-        types = [self._memref_type()] * num_elem
+        types = [object_fifo_core_endpoint_access_type(self.op.operation)] * num_elem
         result = objectfifo_acquire(types, self.op.sym_name.value)
         if num_elem == 1:
             return result

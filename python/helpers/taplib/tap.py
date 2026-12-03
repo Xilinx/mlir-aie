@@ -423,8 +423,14 @@ class TensorAccessPattern:
                         start >= 0, "slice start must be >= 0 on a runtime dimension"
                     )
                     require(stop <= n, "slice stop exceeds the dimension")
-                    require(stop > start, "slice selects no elements")
-                    extent = (stop - start - 1) // step + 1
+                    if step == 1:
+                        # An empty runtime slice moves nothing; its transfer is
+                        # skipped at dispatch.
+                        require(stop >= start, "slice stop is before its start")
+                        extent = stop - start
+                    else:
+                        require(stop > start, "slice selects no elements")
+                        extent = (stop - start - 1) // step + 1
                 offset = offset + start * s
                 sizes.append(extent)
                 strides.append(s * step)
@@ -655,21 +661,33 @@ class TensorAccessPattern:
         if self.is_symbolic:
             raise TypeError(f"{what} needs a pattern with concrete values")
 
-    def _walk(self) -> np.ndarray:
-        # Flat tensor index of every stream element, shaped padded_sizes;
-        # padded positions hold -1.
+    def indices(self) -> np.ndarray:
+        """Return the flat tensor index of each element of the stream, in walk order.
+
+        The indices are built from the pattern's offset, sizes and strides
+        alone, so a walk over a few elements of a large tensor costs only
+        those elements.
+
+        Returns:
+            np.ndarray: A 1-D int64 array of `prod(padded_sizes)` elements;
+                padded positions hold -1.
+
+        Raises:
+            TypeError: If the pattern is staged.
+            ValueError: If the walk leaves the tensor.
+        """
         self._require_concrete("simulating a walk")
         idx = np.zeros((), dtype=np.int64) + int(self._offset)
         for size, stride in zip(self._sizes, self._strides):
             idx = idx[..., None] + np.arange(int(size), dtype=np.int64) * int(stride)
         numel = int(sprod(self._tensor_dims))
-        if idx.max() >= numel:
+        if idx.size and idx.max() >= numel:
             raise ValueError(
                 f"{self} reaches element {idx.max()} of a {numel}-element tensor"
             )
         if self._padding is not None:
             idx = np.pad(idx, self._padding, constant_values=-1)
-        return idx
+        return idx.reshape(-1)
 
     def gather(self, tensor: Any, pad_value: Any = 0) -> np.ndarray:
         """Return the stream a DMA walking `tensor` with this pattern emits.
@@ -691,7 +709,7 @@ class TensorAccessPattern:
                 or the walk leaves the tensor.
         """
         arr = np.asarray(tensor)
-        idx = self._walk().reshape(-1)
+        idx = self.indices()
         self._check_numel(arr.size, "tensor")
         out = arr.reshape(-1)[np.maximum(idx, 0)]
         if self._padding is not None:
@@ -720,7 +738,7 @@ class TensorAccessPattern:
         if self._padding is not None:
             raise ValueError("only a to_stream pattern can pad")
         stream = np.asarray(stream).reshape(-1)
-        idx = self._walk().reshape(-1)
+        idx = self.indices()
         if stream.size != idx.size:
             raise ValueError(
                 f"stream has {stream.size} elements for a walk of {idx.size}"
@@ -756,7 +774,7 @@ class TensorAccessPattern:
         Raises:
             TypeError: If the pattern is staged.
         """
-        idx = self._walk().reshape(-1)
+        idx = self.indices()
         idx = idx[idx >= 0]
         numel = int(sprod(self._tensor_dims))
         order = np.full(numel, -1, dtype=self._DTYPE)
@@ -799,7 +817,7 @@ class TensorAccessPattern:
             raise TypeError(
                 "Can only compare access order against another TensorAccessPattern"
             )
-        return np.array_equal(self._walk().reshape(-1), other._walk().reshape(-1))
+        return np.array_equal(self.indices(), other.indices())
 
     def visualize(
         self,

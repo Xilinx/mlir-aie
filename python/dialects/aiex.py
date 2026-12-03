@@ -1,5 +1,6 @@
 # Copyright (C) 2022 Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+from collections.abc import Sequence
 from contextlib import contextmanager
 import itertools
 from operator import index as _index, itemgetter
@@ -25,6 +26,7 @@ from .aie import (
     TileOp,
     bds,
     dma_bd,
+    next_bd,
     _as_i32,
 )
 from .transform.structured import MixedValues, _dispatch_mixed_values
@@ -507,6 +509,78 @@ def shim_dma_single_bd_task(
     return task
 
 
+def shim_dma_chained_bd_task(
+    alloc,
+    mem,
+    taps: list[TensorAccessPattern],
+    issue_token: bool = False,
+    burst_length: int = 0,
+    axcache: int | None = None,
+    packet: tuple[int] | None = None,
+):
+    """Return one task moving each of `taps` over `mem` in turn, a buffer descriptor each, chained.
+
+    One push and, with `issue_token`, one token for the whole chain. The task
+    is the dialect's own form of a chain: a `dma_configure_task_for` body of
+    several BDs, each but the last ending in `aie.next_bd`. The chain runs
+    once, so each tap moves within one descriptor's three dimensions: a
+    repeat would run every descriptor of the chain again, interleaving the
+    taps rather than iterating one.
+
+    Args:
+        alloc: The shim DMA allocation (or an ObjectFIFO with a shim end)
+            the task serves, as `shim_dma_single_bd_task` takes it.
+        mem: The host buffer, an argument of the sequence.
+        taps: The walks over `mem`, in the order they move.
+        issue_token: Whether the task issues a token `dma_await_task` waits on.
+        burst_length: The shim DMA burst length in bytes; 0 for the longest.
+        axcache: The raw 4-bit AxCACHE value; None for the target's default.
+        packet: The packet header `(packet_type, packet_id)` each BD stamps.
+
+    Returns:
+        The task, to start with `dma_start_task`.
+
+    Raises:
+        ValueError: `taps` is empty, or a tap needs an outer (iteration)
+            dimension or a runtime extent.
+    """
+    if not taps:
+        raise ValueError("shim_dma_chained_bd_task: a chain needs at least one tap")
+    walks = []
+    for k, tap in enumerate(taps):
+        offset, sizes, strides = shim_dims(tap)
+        if len(sizes) > 4 or any(is_sym(v) for v in (offset, *sizes, *strides)):
+            raise ValueError(
+                f"shim_dma_chained_bd_task: tap {k} ({tap}) is not one "
+                f"descriptor's constant walk"
+            )
+        if sizes[0] != 1:
+            raise ValueError(
+                f"shim_dma_chained_bd_task: tap {k} ({tap}) iterates {sizes[0]} "
+                f"times; a chained descriptor moves its three inner dimensions "
+                f"once"
+            )
+        walks.append((offset, sizes, strides))
+    task = dma_configure_task_for(alloc, issue_token=issue_token)
+    with bds(task) as bd:
+        for k, (offset, sizes, strides) in enumerate(walks):
+            with bd[k]:
+                shim_dma_bd(
+                    mem,
+                    offset=offset,
+                    sizes=sizes,
+                    strides=strides,
+                    burst_length=burst_length,
+                    axcache=axcache,
+                    packet=packet,
+                )
+                if k + 1 < len(walks):
+                    next_bd(bd[k + 1])
+                else:
+                    EndOp()
+    return task
+
+
 _orig_dma_await_task = dma_await_task
 
 
@@ -522,13 +596,28 @@ def dma_await_task(*args: DMAConfigureTaskForOp):
 _orig_dma_free_task = dma_free_task
 
 
-def dma_free_task(*args: DMAConfigureTaskForOp):
+def dma_free_task(
+    *args: DMAConfigureTaskForOp,
+    after: Sequence[DMAConfigureTaskForOp] = (),
+):
+    """Free each task's buffer descriptor ids.
+
+    Args:
+        *args: The tasks to free.
+        after: The frees' dependencies: tasks awaited before them whose
+            completion implies each freed task's, as an output whose data its
+            cores compute from what the freed tasks moved; see
+            `aiex.dma_free_task`.
+
+    Raises:
+        ValueError: No task is given.
+    """
     if len(args) == 0:
         raise ValueError(
             "dma_free_task must receive at least one DMAConfigureTaskForOp to free"
         )
     for dma_task in args:
-        _orig_dma_free_task(dma_task)
+        _orig_dma_free_task(dma_task, list(after))
 
 
 _orig_dma_start_task = dma_start_task

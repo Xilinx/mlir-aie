@@ -27,6 +27,7 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/FormatVariadic.h"
 
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -61,6 +62,8 @@ struct AIEObjectFifoAllocatePass
   /// The flows each route endpoint is the source of, by its symbol name,
   /// gathered before any flow is lowered.
   DenseMap<StringAttr, SmallVector<RouteOp>> sourcedFlows;
+  /// A runtime sender's receiving tags, out of order, for its shim allocation.
+  DenseMap<Operation *, DenseI32ArrayAttr> runtimeSendTags;
   llvm::MapVector<ObjectFifoDmaEndpointOp, llvm::StringMap<PacketInfoAttr>>
       dispatchHeaders;
   /// Ends that take another end's channel, by the end they take it from:
@@ -107,6 +110,28 @@ struct AIEObjectFifoAllocatePass
   llvm::SetVector<Operation *> bdPlanned;
   /// Pools planTurnSharing walked whole (some walks are undone later).
   llvm::SetVector<Operation *> turnWalked;
+  /// Per tile and direction, the pairs planTurnSharing's turns have led with,
+  /// each once, and how many joins followed: where the turns after one leave
+  /// the tile short, they are undone and the next pair leads, as
+  /// planCoreTurns searches, until the pair that joined most is settled on.
+  struct TurnSearch {
+    SmallVector<std::pair<Operation *, Operation *>> led;
+    SmallVector<int> joins;
+    std::optional<std::pair<Operation *, Operation *>> settled;
+  };
+  std::map<std::pair<Operation *, DMAChannelDir>, TurnSearch> turnSearches;
+  /// Why planTurnSharing gave ends of a tile and direction no turns, a pair
+  /// that met each reason first, for the channel shortage it then reports.
+  std::map<std::pair<Operation *, DMAChannelDir>,
+           SmallVector<std::tuple<std::string, Operation *, Operation *>>>
+      turnRefusals;
+  void noteTurnRefusal(TileLike tile, DMAChannelDir dir, StringRef reason,
+                       Operation *a, Operation *b) {
+    auto &refusals = turnRefusals[{tile.getOperation(), dir}];
+    if (llvm::none_of(refusals,
+                      [&](auto &seen) { return std::get<0>(seen) == reason; }))
+      refusals.push_back({reason.str(), a, b});
+  }
   /// hostMovesFirst's answer, by fifo: the runtime sequences it walks never
   /// change once this pass starts.
   DenseMap<StringAttr, bool> hostMovesFirstCache;
@@ -117,9 +142,15 @@ struct AIEObjectFifoAllocatePass
   /// up on are erased once allocation is done.
   SmallVector<TileOp> spillTiles;
   Value lockFailure;
+  /// On `lockFailure`'s tile: the locks it declares itself, those in pools
+  /// every user reaches there only, and its capacity.
+  int lockFailureDeclared = 0;
+  int lockFailureImmovable = 0;
+  int lockFailureCapacity = 0;
   Operation *lockAccessFailure = nullptr;
-  /// The pool whose lock group the packing search was stopped on.
-  ObjectFifoPoolOp lockSearchStoppedOn;
+  /// The pool, or core-only lock, whose lock group the packing search was
+  /// stopped on.
+  Operation *lockSearchStoppedOn = nullptr;
   /// See LockPlan::groupCounts for what this changes.
   bool semaphoreLocks = false;
   bool walkSearchStopped = false;
@@ -478,11 +509,20 @@ struct AIEObjectFifoAllocatePass
       }
       return at->second;
     };
-    for (auto lock : device.getOps<LockOp>())
-      if (!plan.reserve(indexOf(lock.getTile()), 1)) {
+    SmallVector<LockOp> coreOnlyLocks;
+    DenseMap<unsigned, int> declared;
+    for (auto lock : device.getOps<LockOp>()) {
+      if (LockPlan::coreOnly(lock)) {
+        coreOnlyLocks.push_back(lock);
+        continue;
+      }
+      unsigned tile = indexOf(lock.getTile());
+      ++declared[tile];
+      if (!plan.reserve(tile, 1)) {
         lockFailure = lock.getTile();
         return failure();
       }
+    }
     // Neighbours created to weigh a spill take no locks: the placers count
     // locks only on the tiles that exist before allocation.
     SmallVector<TileLike> tiles(device.getOps<TileLike>());
@@ -529,13 +569,81 @@ struct AIEObjectFifoAllocatePass
                                              pool.getDepth(), owners.size())))
         add(pool, owner, count);
     }
+    // A lock only its core and the runtime sequence use stays on its tile
+    // whenever the groups that cannot move, those every user reaches on one
+    // tile only, leave it room. Only else, or when no assignment fits with it
+    // kept, is it homed, and then only on the core tile north of it: the
+    // runtime's set_lock then rides the control path of the parameters it
+    // guards, behind them, which a write south of them would not be.
+    DenseMap<unsigned, int> immovable;
+    for (const LockPlan::Group &group : groups) {
+      llvm::SmallSetVector<unsigned, 2> reached;
+      for (unsigned tile : group.candidates)
+        if (llvm::all_of(group.users, [&](const LockPlan::User &user) {
+              return plan.reaches(user, tile);
+            }))
+          reached.insert(tile);
+      if (reached.size() == 1)
+        immovable[reached.front()] += group.count;
+    }
+    DenseMap<TileID, unsigned> declaredAt;
+    for (unsigned tile : ranked) {
+      auto like = cast<TileLike>(tileValues[tile].getDefiningOp());
+      if (like.getTileType() == AIETileType::CoreTile && like.tryGetCol() &&
+          like.tryGetRow())
+        declaredAt.try_emplace({*like.tryGetCol(), *like.tryGetRow()}, tile);
+    }
+    LockPlan unkept = plan;
+    SmallVector<LockPlan::Group> homedGroups(groups);
+    SmallVector<Operation *> homedOps(groupOps);
+    bool kept = false;
+    for (LockOp lock : coreOnlyLocks) {
+      unsigned tile = indexOf(lock.getTile());
+      SmallVector<unsigned> column{tile};
+      if (auto like = cast<TileLike>(lock.getTile().getDefiningOp());
+          like.tryGetCol() && like.tryGetRow())
+        if (auto north =
+                declaredAt.find({*like.tryGetCol(), *like.tryGetRow() + 1});
+            north != declaredAt.end())
+          column.push_back(north->second);
+      LockPlan::Group homing{1, column, {{tile, /*localOnly=*/false}}};
+      homedGroups.push_back(homing);
+      homedOps.push_back(lock);
+      if (std::optional<int> room = plan.room(tile);
+          room && *room >= immovable.lookup(tile) + 1) {
+        (void)plan.reserve(tile, 1);
+        kept = true;
+        continue;
+      }
+      groups.push_back(std::move(homing));
+      groupOps.push_back(lock);
+      groupPools.push_back(nullptr);
+    }
     LockPlan::Assignment assignment = plan.assign(groups);
+    if (assignment.failed && kept) {
+      LockPlan::Assignment homed = unkept.assign(homedGroups);
+      if (!homed.failed) {
+        assignment = std::move(homed);
+        groupOps = std::move(homedOps);
+      }
+    }
     if (assignment.failed) {
       Operation *group = groupOps[*assignment.failed];
       const LockPlan::Placed &missed = assignment.failure;
       lockSearchStopped = assignment.stopped;
-      lockSearchStoppedOn = groupPools[*assignment.failed];
+      ObjectFifoPoolOp pool = groupPools[*assignment.failed];
+      lockSearchStoppedOn = pool ? pool.getOperation() : group;
       lockFailure = missed.full ? tileValues[*missed.full] : Value();
+      if (missed.full) {
+        lockFailureDeclared = declared.lookup(*missed.full);
+        lockFailureImmovable = immovable.lookup(*missed.full);
+        // The tile's whole count: the plans' rooms are what an assignment
+        // left, which a failed one may have filled.
+        auto full = cast<TileLike>(lockFailure.getDefiningOp());
+        std::optional<int> col = full.tryGetCol(), row = full.tryGetRow();
+        lockFailureCapacity =
+            col && row ? device.getTargetModel().getNumLocks(*col, *row) : 0;
+      }
       if (!missed.reachable && !lockUsers[group].empty())
         lockAccessFailure = lockUsers[group].front();
       return failure();
@@ -566,8 +674,7 @@ struct AIEObjectFifoAllocatePass
       return;
     StringRef base = pool.getBaseName();
     int depth = pool.getDepth();
-    auto initValues = pool.getInitValues();
-    int filled = initValues ? initValues->size() : 0;
+    int filled = pool.initialObjects();
     int repeat = pool.getRepeatCount().value_or(1);
 
     if (!semaphoreLocks) {
@@ -584,20 +691,33 @@ struct AIEObjectFifoAllocatePass
       return;
     }
 
+    // A segment counting on another's pair adds its objects to that pair.
+    DenseMap<StringAttr, int> sharing;
+    for (auto segment : pool.getSegmentOps())
+      if (FlatSymbolRefAttr leader = segment.getLocksOfAttr())
+        ++sharing[leader.getAttr()];
     for (auto [index, segment] : llvm::enumerate(pool.getSegmentOps())) {
-      if (segment.getProduceLock() && segment.getConsumeLock()) {
+      if ((segment.getProduceLock() && segment.getConsumeLock()) ||
+          segment.getLocksOf()) {
         continue;
       }
+      int share = 1 + sharing.lookup(segment.getSymNameAttr());
       std::string produce = (base + "__prodlock" + std::to_string(index)).str();
       std::string consume = (base + "__conslock" + std::to_string(index)).str();
       Value tile = lockPlacement(pool, segment);
-      createLock(pool, tile, produce, (depth - filled) * repeat);
-      createLock(pool, tile, consume, filled * repeat);
+      createLock(pool, tile, produce, (depth - filled) * repeat * share);
+      createLock(pool, tile, consume, filled * repeat * share);
       segment.setProduceLockAttr(
           FlatSymbolRefAttr::get(builder.getContext(), produce));
       segment.setConsumeLockAttr(
           FlatSymbolRefAttr::get(builder.getContext(), consume));
     }
+    for (auto segment : pool.getSegmentOps())
+      if (FlatSymbolRefAttr leader = segment.getLocksOfAttr()) {
+        auto led = pool.lookupSymbol<ObjectFifoSegmentOp>(leader.getAttr());
+        segment.setProduceLockAttr(led.getProduceLockAttr());
+        segment.setConsumeLockAttr(led.getConsumeLockAttr());
+      }
   }
 
   bool canAccessLocks(Operation *endpoint, Value tile) {
@@ -637,6 +757,9 @@ struct AIEObjectFifoAllocatePass
       return tiles;
     }
     for (auto segment : endpoint.getSelectedSegments()) {
+      if (FlatSymbolRefAttr leader = segment.getLocksOfAttr())
+        segment = cast<ObjectFifoSegmentOp>(
+            SymbolTable::lookupSymbolIn(pool, leader.getAttr()));
       if (poolLocks->needsLocks(pool) &&
           !(segment.getProduceLock() && segment.getConsumeLock())) {
         tiles.push_back(lockPlacement(pool, segment));
@@ -1267,7 +1390,7 @@ struct AIEObjectFifoAllocatePass
                         ? chooseChannel(channels, endpoint, demand, adjacent)
                         : channels.getDMAChannelIndex(tile, dir, adjacent,
                                                       endpoint.getOperation());
-      if (channel >= 0 && dma && col && row && tile.isMemTile() &&
+      if (channel >= 0 && dma && col && row && !tile.isShimTile() &&
           bdRoom(tile, *col, *row, dir, channel, demand) < dma.getNumBDs()) {
         channelFailure = endpoint;
         bdShortfall = true;
@@ -1299,6 +1422,13 @@ struct AIEObjectFifoAllocatePass
           if (Operation *owner = channels.getDMAChannelOwner(tile, dir, i))
             noteChannelOwner(diag, owner, i);
         noteChannelOwner(diag, endpoint.getOperation());
+        if (auto refused = turnRefusals.find({tile.getOperation(), dir});
+            refused != turnRefusals.end())
+          for (auto &[why, a, b] : refused->second)
+            diag.attachNote(a->getLoc())
+                << "@" << cast<ObjectFifoDmaEndpointOp>(a).getSymName()
+                << " and @" << cast<ObjectFifoDmaEndpointOp>(b).getSymName()
+                << " take no turns on one channel: " << why;
         return failure();
       }
       channelAssignments[endpoint.getOperation()] = channel;
@@ -1611,53 +1741,10 @@ struct AIEObjectFifoAllocatePass
     if (auto it = hostMovesFirstCache.find(fifo);
         it != hostMovesFirstCache.end())
       return it->second;
-    bool result = hostMovesFirstUncached(fifo);
+    bool result = AIE::hostMovesFirst(device, fifo);
     hostMovesFirstCache[fifo] = result;
     return result;
   }
-  bool hostMovesFirstUncached(StringAttr fifo) {
-    SymbolTableCollection symbols;
-    for (auto seq : device.getOps<RuntimeSequenceOp>()) {
-      auto names = [&](Operation *op) {
-        return fifo && AIEX::namesFifo(op, fifo.getValue(), symbols);
-      };
-      auto waits = [](Operation *op) {
-        return isa<AIEX::NpuDmaWaitOp, AIEX::DMAAwaitTaskOp, AIEX::NpuSyncOp,
-                   AIEX::NpuMaskPollOp>(op);
-      };
-      bool waited = false;
-      WalkResult walk = seq.walk<WalkOrder::PreOrder>([&](Operation *op) {
-        if (waits(op)) {
-          waited = true;
-          return WalkResult::advance();
-        }
-        Operation *transfer = op;
-        if (auto start = dyn_cast<AIEX::DMAStartTaskOp>(op))
-          transfer = start.getTask().getDefiningOp();
-        if (!transfer ||
-            !isa<AIEX::NpuDmaMemcpyNdOp, AIEX::DMAConfigureTaskForOp,
-                 AIEX::DMAStartBdChainForOp>(transfer) ||
-            isa<AIEX::DMAConfigureTaskForOp>(op) || !names(transfer))
-          return WalkResult::advance();
-        if (waited)
-          return WalkResult::interrupt();
-        for (Operation *parent = op->getParentOp(); parent != seq;
-             parent = parent->getParentOp())
-          if (parent
-                  ->walk([&](Operation *inner) {
-                    return waits(inner) ? WalkResult::interrupt()
-                                        : WalkResult::advance();
-                  })
-                  .wasInterrupted())
-            return WalkResult::interrupt();
-        return WalkResult::advance();
-      });
-      if (walk.wasInterrupted())
-        return false;
-    }
-    return true;
-  }
-
   /// The other end of the one route naming `endpoint`, when that route is a
   /// circuit between two objectFIFO DMA endpoints.
   ObjectFifoDmaEndpointOp circuitPeer(ObjectFifoDmaEndpointOp endpoint) {
@@ -1748,6 +1835,8 @@ struct AIEObjectFifoAllocatePass
   /// many ends share as the tile needs. A circuit carries one stream, so the
   /// ends at the routes' other ends take the same turns.
   bool planTurnSharing(TileLike exhausted, DMAChannelDir dir) {
+    // The refusals a shortage reports are this decision's.
+    turnRefusals.erase({exhausted.getOperation(), dir});
     // `coreEndOf`/`circuitPeer` each rescan the whole device; neither's
     // domain (core endpoints, routes) changes within this function (only
     // pool `contiguous` flags and endpoints' `turns` attrs do), so caching
@@ -1828,10 +1917,25 @@ struct AIEObjectFifoAllocatePass
       SmallVector<ObjectFifoDmaEndpointOp> group = turnEndpoints(end);
       return group.empty() ? SmallVector<ObjectFifoDmaEndpointOp>{end} : group;
     };
+    constexpr size_t firstPairBound = 32;
+    TurnSearch &search = turnSearches[{exhausted.getOperation(), dir}];
+    bool fresh = llvm::none_of(candidates, [](ObjectFifoDmaEndpointOp end) {
+      return end.getTurns().has_value();
+    });
+    // The first pair, while no candidate takes turns: one not led with yet,
+    // or the one settled on.
+    auto leads = [&](Operation *a, Operation *b) {
+      std::pair<Operation *, Operation *> pair{a, b};
+      return !fresh || (search.settled ? *search.settled == pair
+                                       : !llvm::is_contained(search.led, pair));
+    };
+    auto best = [&] {
+      return search.led[llvm::max_element(search.joins) - search.joins.begin()];
+    };
     for (auto [i, a] : llvm::enumerate(candidates)) {
       for (ObjectFifoDmaEndpointOp b : llvm::drop_begin(candidates, i + 1)) {
         SmallVector<ObjectFifoDmaEndpointOp> group = groupOf(a);
-        if (llvm::is_contained(group, b))
+        if (llvm::is_contained(group, b) || !leads(a, b))
           continue;
         llvm::append_range(group, groupOf(b));
         SmallVector<ObjectFifoCoreEndpointOp> cores;
@@ -1851,6 +1955,8 @@ struct AIEObjectFifoAllocatePass
           LLVM_DEBUG(llvm::dbgs()
                      << "  " << a.getSymName() << " + " << b.getSymName()
                      << ": senders on different tiles\n");
+          noteTurnRefusal(exhausted, dir, "their peers are on different tiles",
+                          a, b);
           continue;
         }
         CoreTurns turns;
@@ -1859,18 +1965,8 @@ struct AIEObjectFifoAllocatePass
           reason = "would stall";
         // The peers' chain moves the same turns, so a core working through
         // their pools, or through the pools that feed them circuit by circuit,
-        // must keep up with that order too, through all those pools' depths.
-        // A peer reached from the shim waits on the host, so the host must
-        // move it before it waits on anything; one whose feeding core the walk
-        // cannot find refuses the turns. Peers that split one pool between
-        // them, draining it or filling it, each carry a part of what the core
-        // at the pool's other end moves in one piece, so they count as one peer
-        // of that core's when every segment on their side takes these turns.
-        SmallVector<ObjectFifoCoreEndpointOp> peerCores;
-        SmallVector<int64_t> peerDepths;
-        SmallVector<unsigned> fed(peers.size(), ~0u);
-        DenseMap<Operation *, unsigned> fedByPool;
-        bool lost = false, hostWaits = false;
+        // must keep up with that order too, through all those pools' depths
+        // (turnFeedRefusal).
         auto wholePool = [&](ObjectFifoDmaEndpointOp peer) {
           bool drains = peer.drains();
           return peer.getSegments() &&
@@ -1879,172 +1975,204 @@ struct AIEObjectFifoAllocatePass
                           llvm::is_contained(peers, end);
                  });
         };
-        for (auto [i, peer] : llvm::enumerate(peers)) {
-          if (wholePool(peer)) {
-            auto segment = fedByPool.find(peer.getPoolOp());
-            if (segment != fedByPool.end()) {
-              fed[i] = segment->second;
-              continue;
-            }
-          }
-          int64_t depth = peer.getPoolOp().getDepth();
+        SmallVector<TurnFeed> feeds;
+        for (ObjectFifoDmaEndpointOp peer : peers) {
+          TurnFeed &feed = feeds.emplace_back();
+          feed.pool = peer.getPoolOp().getOperation();
+          feed.poolDepth = peer.getPoolOp().getDepth();
+          feed.segment = wholePool(peer);
+          int64_t depth = feed.poolDepth;
           ObjectFifoCoreEndpointOp core = cachedCoreEnd(peer);
           SmallPtrSet<Operation *, 8> seen;
+          bool shim = false;
           for (ObjectFifoDmaEndpointOp at = peer; !core;) {
             SmallVector<ObjectFifoDmaEndpointOp> across;
             for (ObjectFifoDmaEndpointOp end : endsOf(at.getPoolOp()))
               if (end.drains() != at.drains())
                 across.push_back(end);
-            if (!seen.insert(at).second || across.size() != 1) {
-              lost = true;
+            if (!seen.insert(at).second || across.size() != 1)
               break;
-            }
             if (byShim.contains(across.front())) {
-              hostWaits |= !hostMovesFirst(across.front().getFifoNameAttr());
+              shim = true;
+              feed.hostMovesFirst =
+                  hostMovesFirst(across.front().getFifoNameAttr());
               break;
             }
             at = across.front().drains() ? cachedCircuitPeer(across.front())
                                          : senderOf.lookup(across.front());
-            if (!at) {
-              lost = true;
+            if (!at)
               break;
-            }
             depth += at.getPoolOp().getDepth();
             core = cachedCoreEnd(at);
           }
-          if (!core)
-            continue;
-          if (llvm::is_contained(peerCores, core)) {
-            lost = true;
-            continue;
+          if (shim)
+            feed.kind = TurnFeed::Kind::Shim;
+          else if (core) {
+            feed.kind = TurnFeed::Kind::Core;
+            feed.farEnd = core;
+            feed.farTile = core.getTile();
+            feed.depth = depth;
           }
-          fed[i] = peerCores.size();
-          if (wholePool(peer))
-            fedByPool[peer.getPoolOp()] = fed[i];
-          peerCores.push_back(core);
-          peerDepths.push_back(depth);
         }
-        if (reason.empty() && lost)
-          reason = "a peer's feeding core is not known, or feeds two peers";
-        if (reason.empty() && hostWaits)
-          reason = "the host waits before it moves a peer fed by the shim";
-        // A turn on a segment past every object its pool's segments have
-        // reached asks the core for the next one; the objects the segments
-        // hold open at once must fit the pool, and every segment takes one
-        // part of each object.
-        SmallVector<unsigned> peerOrder;
-        DenseMap<unsigned, int64_t> asked;
-        SmallVector<int64_t> taken(peers.size(), 0);
-        for (unsigned turn : turns.turns()) {
-          if (fed[turn] == ~0u)
-            continue;
-          int64_t part = ++taken[turn];
-          if (part > asked[fed[turn]]) {
-            asked[fed[turn]] = part;
-            peerOrder.push_back(fed[turn]);
-          }
-          ObjectFifoPoolOp pool = peers[turn].getPoolOp();
-          int64_t fewest = part;
-          for (auto [j, other] : llvm::enumerate(peers))
-            if (other.getPoolOp() == pool)
-              fewest = std::min(fewest, taken[j]);
-          if (reason.empty() && asked[fed[turn]] - fewest > pool.getDepth())
-            reason = "a pool's segments hold more objects open than it has";
-        }
-        for (auto [i, peer] : llvm::enumerate(peers))
-          for (auto [j, other] : llvm::enumerate(peers))
-            if (reason.empty() && other.getPoolOp() == peer.getPoolOp() &&
-                taken[i] != taken[j])
-              reason = "a pool's segments take different counts of turns";
-        if (reason.empty() && !peerCores.empty()) {
-          CoreTurns peerTurns;
-          if (llvm::any_of(peerCores, [&](ObjectFifoCoreEndpointOp c) {
-                return !sameTile(c.getTile(), peerCores.front().getTile());
-              }))
-            reason = "several cores feed the peers";
-          else if (succeeded(peerTurns.read(peerCores, reason)) &&
-                   !peerTurns.keepsUp(peerOrder, peerDepths))
-            reason = "the core at the peers' far end would stall";
-        }
+        if (reason.empty())
+          reason = turnFeedRefusal(feeds, turns.turns(),
+                                   [&](ArrayRef<Operation *> farEnds,
+                                       CoreTurns &farTurns, std::string &why) {
+                                     SmallVector<ObjectFifoCoreEndpointOp> ends;
+                                     for (Operation *end : farEnds)
+                                       ends.push_back(
+                                           cast<ObjectFifoCoreEndpointOp>(end));
+                                     return farTurns.read(ends, why);
+                                   });
         // Over plain pools the chain unrolls to whole passes over each; past
-        // the peers' channel BDs, walking them whole takes one a turn.
-        bool overflows = false;
-        if (reason.empty()) {
-          SmallVector<std::pair<int64_t, int64_t>> counts =
-              turnCounts(peers, turns.turns());
-          TileLike tile = peers.front().getTileLike();
-          std::optional<int> col = tile.tryGetCol(), row = tile.tryGetRow();
-          overflows =
-              col && row &&
-              turnPasses(counts) * static_cast<int64_t>(turns.turns().size()) >
-                  device.getTargetModel().getNumBDsForChannel(*col, *row, 0);
+        // the peers' channel BDs, or where a pool walked whole does not
+        // divide among its turns, walking them whole takes one a turn
+        // (turnChainRefusal). A pool whose other end already takes turns may
+        // be walked whole too, where those turns still line up.
+        TileLike peerTile = peers.front().getTileLike();
+        std::optional<int> col = peerTile.tryGetCol(),
+                           row = peerTile.tryGetRow();
+        int64_t bdIds =
+            col && row
+                ? device.getTargetModel().getNumBDsForChannel(*col, *row, 0)
+                : std::numeric_limits<int64_t>::max();
+        auto othersOf = [&](ObjectFifoPoolOp pool) {
+          SmallVector<ObjectFifoDmaEndpointOp> others;
+          for (auto end : device.getOps<ObjectFifoDmaEndpointOp>())
+            if (end.getPoolOp() == pool && end.getTurns() &&
+                !llvm::is_contained(peers, end))
+              others.push_back(end);
+          return others;
+        };
+        SmallVector<TurnPool> pools;
+        for (ObjectFifoDmaEndpointOp peer : peers) {
+          ObjectFifoPoolOp pool = peer.getPoolOp();
+          SmallVector<ObjectFifoDmaEndpointOp> ignored(peers);
+          llvm::append_range(ignored, othersOf(pool));
+          pools.push_back({pool.getContiguous() ? 0 : peer.getNumDescriptors(),
+                           pool.getDepth(), pool.getContiguous(),
+                           canWalkWhole(pool, ignored)});
         }
-        // Beside a pool walked whole, the others' descriptors must come round
-        // each pass, which walking them whole as well lines up.
-        // A pool whose other end already takes turns may be walked whole too,
-        // where those turns still line up.
+        SmallVector<bool> walk;
+        if (reason.empty())
+          reason = turnChainRefusal(pools, turns.turns(), bdIds, walk);
         SmallVector<ObjectFifoPoolOp> walked;
-        if (reason.empty() &&
-            (overflows || !contiguousWalkersFit(peers, turns.turns())))
-          for (ObjectFifoDmaEndpointOp peer : peers) {
-            ObjectFifoPoolOp pool = peer.getPoolOp();
-            SmallVector<ObjectFifoDmaEndpointOp> others;
-            for (auto end : device.getOps<ObjectFifoDmaEndpointOp>())
-              if (end.getPoolOp() == pool && end.getTurns() &&
-                  !llvm::is_contained(peers, end))
-                others.push_back(end);
-            SmallVector<ObjectFifoDmaEndpointOp> ignored(peers);
-            llvm::append_range(ignored, others);
-            if (!canWalkWhole(pool, ignored)) {
-              LLVM_DEBUG(llvm::dbgs() << "  " << pool.getSymName()
-                                      << " cannot be walked whole\n");
-              continue;
-            }
-            pool.setContiguous(true);
-            bool linedUp =
-                llvm::all_of(others, [&](ObjectFifoDmaEndpointOp end) {
-                  SmallVector<ObjectFifoDmaEndpointOp> ends =
-                      turnEndpoints(end);
-                  SmallVector<unsigned> order;
-                  for (auto name :
-                       end.getTurnsAttr().getAsRange<FlatSymbolRefAttr>())
-                    order.push_back(
-                        llvm::find_if(ends,
-                                      [&](ObjectFifoDmaEndpointOp e) {
-                                        return e.getSymNameAttr() ==
-                                               name.getAttr();
-                                      }) -
-                        ends.begin());
-                  return contiguousWalkersFit(ends, order);
-                });
-            LLVM_DEBUG(
-                llvm::dbgs()
-                << "  " << pool.getSymName() << " walked whole"
-                << (linedUp ? "" : ", but its other turns would not line up")
-                << "\n");
-            if (linedUp) {
-              walked.push_back(pool);
-              turnWalked.insert(pool);
-            } else
-              pool.setContiguous(false);
-          }
-        if (reason.empty() && (!contiguousWalkersFit(group, turns.turns()) ||
-                               !contiguousWalkersFit(peers, turns.turns()))) {
-          reason = "a contiguous pool's objects do not divide among its turns";
-          for (ObjectFifoPoolOp pool : walked)
+        for (auto [peer, whole] : llvm::zip(peers, walk)) {
+          if (!reason.empty() || !whole ||
+              llvm::is_contained(walked, peer.getPoolOp()))
+            continue;
+          ObjectFifoPoolOp pool = peer.getPoolOp();
+          SmallVector<ObjectFifoDmaEndpointOp> others = othersOf(pool);
+          pool.setContiguous(true);
+          bool linedUp = llvm::all_of(others, [&](ObjectFifoDmaEndpointOp end) {
+            SmallVector<ObjectFifoDmaEndpointOp> ends = turnEndpoints(end);
+            SmallVector<unsigned> order;
+            for (auto name : end.getTurnsAttr().getAsRange<FlatSymbolRefAttr>())
+              order.push_back(llvm::find_if(ends,
+                                            [&](ObjectFifoDmaEndpointOp e) {
+                                              return e.getSymNameAttr() ==
+                                                     name.getAttr();
+                                            }) -
+                              ends.begin());
+            return contiguousWalkersFit(ends, order);
+          });
+          LLVM_DEBUG(llvm::dbgs()
+                     << "  " << pool.getSymName() << " walked whole"
+                     << (linedUp ? ""
+                                 : ", but its other turns would not "
+                                   "line up")
+                     << "\n");
+          if (linedUp) {
+            walked.push_back(pool);
+            turnWalked.insert(pool);
+          } else
             pool.setContiguous(false);
         }
+        // What was walked whole, its other turns lined up.
+        if (reason.empty() && (!contiguousWalkersFit(group, turns.turns()) ||
+                               !contiguousWalkersFit(peers, turns.turns())))
+          reason = "a contiguous pool's objects do not divide among its turns";
+        if (reason.empty() &&
+            turnPasses(turnCounts(peers, turns.turns())) *
+                    static_cast<int64_t>(turns.turns().size()) >
+                bdIds)
+          reason = "unrolled to whole passes over their pools, the turns take "
+                   "more buffer descriptors than the channel has";
+        // The core's own ends chain the same turns over their pools, on the
+        // BD ids its channels share less those its other ends take.
+        std::optional<int> coreCol = exhausted.tryGetCol(),
+                           coreRow = exhausted.tryGetRow();
+        if (reason.empty() && coreCol && coreRow) {
+          int64_t coreIds = device.getTargetModel().getNumBDsForChannel(
+              *coreCol, *coreRow, 0);
+          for (auto end : device.getOps<ObjectFifoDmaEndpointOp>())
+            if (sameTile(end.getTile(), exhausted->getResult(0)) &&
+                !llvm::is_contained(group, end))
+              coreIds -= end.getNumBDs();
+          SmallVector<TurnPool> own;
+          for (ObjectFifoDmaEndpointOp end : group) {
+            ObjectFifoPoolOp pool = end.getPoolOp();
+            own.push_back({pool.getContiguous() ? 0 : end.getNumDescriptors(),
+                           pool.getDepth(), pool.getContiguous(), false});
+          }
+          SmallVector<bool> ownWalk;
+          reason = turnChainRefusal(own, turns.turns(), coreIds, ownWalk);
+          if (!reason.empty())
+            reason = "on the core: " + reason;
+        }
+        if (!reason.empty())
+          for (ObjectFifoPoolOp pool : walked)
+            pool.setContiguous(false);
         if (!reason.empty()) {
           LLVM_DEBUG(llvm::dbgs() << "  " << a.getSymName() << " + "
                                   << b.getSymName() << ": " << reason << "\n");
+          noteTurnRefusal(exhausted, dir, reason, a, b);
           continue;
         }
         takeTurns(group, turns.turns());
         takeTurns(peers, turns.turns());
+        if (fresh && !search.settled) {
+          search.led.push_back({a.getOperation(), b.getOperation()});
+          search.joins.push_back(1);
+        } else if (!search.settled) {
+          ++search.joins.back();
+        }
+        turnRefusals.erase({exhausted.getOperation(), dir});
         return true;
       }
     }
-    return false;
+    // No pair left to lead with: the one that joined most leads again, once
+    // allocation is planned anew.
+    if (fresh && !search.settled && !search.led.empty()) {
+      search.settled = best();
+      return true;
+    }
+    if (fresh || search.settled)
+      return false;
+    // Stuck after turns another first pair might not have led to: undo them,
+    // their peers' and the pools they walked whole, for the next to lead, or,
+    // every first pair tried, for the one that joined most.
+    size_t pairs = candidates.size() * (candidates.size() - 1) / 2;
+    if (search.led.size() >= std::min(pairs, firstPairBound)) {
+      search.settled = best();
+      if (*search.settled == search.led.back())
+        return false;
+    }
+    LLVM_DEBUG(llvm::dbgs() << "  stuck: undoing the turns that followed "
+                            << search.led.size() << " first pair(s)\n");
+    for (ObjectFifoDmaEndpointOp end : candidates) {
+      SmallVector<ObjectFifoDmaEndpointOp> ends = turnEndpoints(end);
+      for (ObjectFifoDmaEndpointOp turned : turnEndpoints(end))
+        if (ObjectFifoDmaEndpointOp peer = cachedCircuitPeer(turned))
+          ends.push_back(peer);
+      for (ObjectFifoDmaEndpointOp turned : ends) {
+        turned.removeTurnsAttr();
+        channelSharers.erase(turned);
+        if (turnWalked.remove(turned.getPoolOp()))
+          turned.getPoolOp().setContiguous(false);
+      }
+    }
+    return true;
   }
 
   /// A route reaching or leaving a shared shim channel carries a packet
@@ -2343,16 +2471,63 @@ struct AIEObjectFifoAllocatePass
     return success();
   }
 
-  /// An `aiex.dma_channel_reset_for` outlives the fifo it names, so record the
-  /// channels and locks it has to re-arm and point it at that record. Shim
-  /// endpoints are left out: the host re-pushes those itself.
+  /// An `aiex.dma_channel_reset_for` or `aiex.dma_channel_rearm_for`
+  /// outlives the fifos it names, so record the channels and locks it has to
+  /// re-arm and point it at that record. Shim endpoints are left out: the host
+  /// re-pushes those itself.
   LogicalResult bindRearmTargets() {
-    if (poolLocks->rearms().empty()) {
+    // Split may already have pointed a name at the fifo's shim endpoint.
+    auto fifoOf = [&](FlatSymbolRefAttr name) -> StringRef {
+      if (auto endpoint = dyn_cast_or_null<RouteEndpoint>(
+              SymbolTable::lookupNearestSymbolFrom(device, name)))
+        if (std::optional<StringRef> fifo = endpoint.getFifoName())
+          return *fifo;
+      return name.getValue();
+    };
+    llvm::MapVector<StringRef, SmallVector<Operation *>> usersOfFifo;
+    for (auto &[fifoName, resets] : poolLocks->rearms())
+      for (AIEX::DmaChannelResetForOp reset : resets)
+        usersOfFifo[fifoName].push_back(reset);
+    SmallVector<AIEX::DmaChannelRearmForOp> rearms;
+    device.walk([&](AIEX::DmaChannelRearmForOp rearm) {
+      rearms.push_back(rearm);
+      for (auto name : rearm.getObjfifos().getAsRange<FlatSymbolRefAttr>())
+        usersOfFifo[fifoOf(name)].push_back(rearm);
+    });
+    if (usersOfFifo.empty()) {
       return success();
     }
 
+    // A push-only re-arm pushes a channel its fifos share once, so it has to
+    // name every fifo on that channel: another's own channels would stay idle.
+    for (AIEX::DmaChannelRearmForOp rearm : rearms) {
+      DenseSet<StringRef> named;
+      for (auto name : rearm.getObjfifos().getAsRange<FlatSymbolRefAttr>())
+        named.insert(fifoOf(name));
+      for (auto endpoint : device.getOps<RouteEndpoint>()) {
+        std::optional<StringRef> fifo = endpoint.getFifoName();
+        std::optional<int> channel = endpoint.getRouteChannel();
+        if (!fifo || !named.contains(*fifo) || !channel ||
+            tileOf(endpoint).isShimTile())
+          continue;
+        for (auto other : device.getOps<RouteEndpoint>()) {
+          std::optional<StringRef> otherFifo = other.getFifoName();
+          if (!otherFifo || named.contains(*otherFifo) ||
+              !sameTile(other.getTile(), endpoint.getTile()) ||
+              other.getRouteDirection() != endpoint.getRouteDirection() ||
+              other.getRouteChannel() != channel)
+            continue;
+          return rearm.emitOpError("re-arms ")
+                 << stringifyDMAChannelDir(endpoint.getRouteDirection())
+                 << " channel " << *channel << " of @" << *fifo << ", which @"
+                 << *otherFifo << " also uses; name @" << *otherFifo
+                 << " too, or its own channels stay idle after the call";
+        }
+      }
+    }
+
     builder.setInsertionPoint(device.getBody()->getTerminator());
-    for (auto &[fifoName, users] : poolLocks->rearms()) {
+    for (auto &[fifoName, users] : usersOfFifo) {
       SmallVector<Value> channelTiles, lockValues;
       SmallVector<int32_t> channelDirs, channelIndices, lockInits;
       // The record stands for these endpoints and pools: located at each.
@@ -2367,10 +2542,12 @@ struct AIEObjectFifoAllocatePass
         if (auto dma =
                 dyn_cast<ObjectFifoDmaEndpointOp>(endpoint.getOperation());
             dma && dma.getReleaseStrategy() == ObjectFifoRelease::PushQueue) {
-          for (AIEX::DmaChannelResetForOp user : users)
-            user.emitOpError(
-                "does not support core-pushed DMA channels; reset requires "
-                "coordination with the issuing core and all shared senders");
+          for (Operation *user : users)
+            user->emitOpError("does not support core-pushed DMA channels; ")
+                << (isa<AIEX::DmaChannelResetForOp>(user) ? "reset"
+                                                          : "a re-arm")
+                << " requires coordination with the issuing core and all "
+                   "shared senders";
           return failure();
         }
         channelTiles.push_back(endpoint.getTile());
@@ -2391,10 +2568,10 @@ struct AIEObjectFifoAllocatePass
       }
 
       if (channelTiles.empty() && lockValues.empty()) {
-        for (AIEX::DmaChannelResetForOp user : users) {
-          user.emitOpError() << "objectFIFO '" << fifoName
-                             << "' has no resident core/mem DMA channels or "
-                                "locks to re-arm";
+        for (Operation *user : users) {
+          user->emitOpError() << "objectFIFO '" << fifoName
+                              << "' has no resident core/mem DMA channels or "
+                                 "locks to re-arm";
         }
         return failure();
       }
@@ -2415,8 +2592,16 @@ struct AIEObjectFifoAllocatePass
           /*head_bd_ids=*/DenseI32ArrayAttr(),
           /*repeat_counts=*/DenseI32ArrayAttr());
       auto target = FlatSymbolRefAttr::get(builder.getContext(), name);
-      for (AIEX::DmaChannelResetForOp user : users) {
-        user.setObjfifoAttr(target);
+      for (Operation *user : users) {
+        if (auto reset = dyn_cast<AIEX::DmaChannelResetForOp>(user)) {
+          reset.setObjfifoAttr(target);
+          continue;
+        }
+        auto rearm = cast<AIEX::DmaChannelRearmForOp>(user);
+        SmallVector<Attribute> names;
+        for (auto named : rearm.getObjfifos().getAsRange<FlatSymbolRefAttr>())
+          names.push_back(fifoOf(named) == fifoName ? target : named);
+        rearm.setObjfifosAttr(builder.getArrayAttr(names));
       }
     }
     return success();
@@ -2605,7 +2790,10 @@ struct AIEObjectFifoAllocatePass
             builder.getI64IntegerAttr(*channel),
             builder.getBoolAttr(endpoint.getRouteBundle() == WireBundle::PLIO),
             endpoint->getAttrOfType<PacketInfoAttr>("packet"),
-            routeEndpoint ? routeEndpoint.getConsumedByAttr() : ArrayAttr());
+            routeEndpoint ? routeEndpoint.getConsumedByAttr() : ArrayAttr(),
+            routeEndpoint ? runtimeSendTags.lookup(routeEndpoint)
+                          : DenseI32ArrayAttr(),
+            DenseI32ArrayAttr());
       }
       // The runtime sequence reaches the fifo through this record.
       (void)SymbolTable::replaceAllSymbolUses(
@@ -2683,6 +2871,15 @@ struct AIEObjectFifoAllocatePass
   void runOnOperation() override {
     device = getOperation();
     builder = OpBuilder(device.getContext());
+    // The free tiles placement counted core-only locks on, which a pass since
+    // may have dropped unused.
+    if (auto homes =
+            device->getAttrOfType<DenseI32ArrayAttr>(kLockHomesAttrName)) {
+      for (int64_t i = 0; i + 1 < homes.size(); i += 2)
+        TileOp::getOrCreate(builder, device, homes[i], homes[i + 1],
+                            device.getLoc());
+      device->removeAttr(kLockHomesAttrName);
+    }
     semaphoreLocks =
         device.getTargetModel().hasProperty(AIETargetModel::UsesSemaphoreLocks);
     // One pass instance serves every device in the module, and none of this
@@ -2692,6 +2889,7 @@ struct AIEObjectFifoAllocatePass
     lastPlaced.clear();
     loweredFlows.clear();
     sourcedFlows.clear();
+    runtimeSendTags.clear();
     localPools.clear();
     poolUsers.clear();
     lockUsers.clear();
@@ -2701,6 +2899,8 @@ struct AIEObjectFifoAllocatePass
     channelSharers.clear();
     bdPlanned.clear();
     turnWalked.clear();
+    turnSearches.clear();
+    turnRefusals.clear();
     hostMovesFirstCache.clear();
     bufferPlacements.clear();
     channelAssignments.clear();
@@ -2804,6 +3004,37 @@ struct AIEObjectFifoAllocatePass
                 << SymbolRefAttr::get(
                        device.getSymNameAttr(),
                        {FlatSymbolRefAttr::get(device.getContext(), *fifo)});
+        if (!walkSearchStopped && !bufferFailure.getBuffers()) {
+          const AIETargetModel &target = device.getTargetModel();
+          bool local = localPools.contains(bufferFailure);
+          Value home = local ? localPools.lookup(bufferFailure)
+                             : bufferFailure.getTile();
+          bool memTile = memTileIndex(home).has_value();
+          int64_t each =
+              memTile ? target.getMemTileSize() : target.getLocalMemorySize();
+          int64_t memories =
+              llvm::all_of(poolUsers[bufferFailure],
+                           [&](Value user) { return canAccess(user, home); })
+                  ? 1
+                  : 0;
+          auto homeOp = dyn_cast<TileOp>(home.getDefiningOp());
+          if (memTile && homeOp && !local)
+            for (TileID at : memTileSpillNeighbours(
+                     target, {homeOp.getCol(), homeOp.getRow()}))
+              if (llvm::all_of(poolUsers[bufferFailure], [&](Value user) {
+                    return canAccess(user, ArrayRef<TileID>{at});
+                  }))
+                ++memories;
+          int64_t bytes = bufferBytes(bufferFailure);
+          int count = bufferCount(bufferFailure);
+          error.attachNote()
+              << kPoolBytesNote << bytes * count << " bytes (" << count
+              << (count == 1 ? " buffer of " : " buffers of ") << bytes
+              << "), and the memory its users reach holds " << memories * each
+              << " (" << memories
+              << (memories == 1 ? " memory of " : " memories of ") << each
+              << ")";
+        }
         SmallVector<Attribute> walked;
         for (Operation *op : turnWalked) {
           auto pool = cast<ObjectFifoPoolOp>(op);
@@ -2822,20 +3053,31 @@ struct AIEObjectFifoAllocatePass
       } else if (failed(planLocks(pools))) {
         if (lockSearchStopped) {
           InFlightDiagnostic error =
-              lockSearchStoppedOn.emitOpError(
+              lockSearchStoppedOn->emitOpError(
                   "could not decide whether the locks fit: the lock packing "
                   "search stopped after ")
               << LockPlan::kPackBudget << " steps";
-          if (std::optional<StringRef> fifo = lockSearchStoppedOn.getFifoName())
+          auto pool = dyn_cast<ObjectFifoPoolOp>(lockSearchStoppedOn);
+          if (std::optional<StringRef> fifo =
+                  pool ? pool.getFifoName() : std::nullopt)
             error << " for objectFIFO "
                   << SymbolRefAttr::get(
                          device.getSymNameAttr(),
                          {FlatSymbolRefAttr::get(device.getContext(), *fifo)});
         } else if (lockAccessFailure)
           lockAccessFailure->emitOpError("cannot access pool locks");
-        else
-          lockFailure.getDefiningOp()->emitOpError(
+        else {
+          InFlightDiagnostic error = lockFailure.getDefiningOp()->emitOpError(
               "could not place locks within tile lock capacity");
+          // What no assignment can move off the tile bounds every one.
+          if (int fixed = lockFailureDeclared + lockFailureImmovable; fixed)
+            error.attachNote()
+                << kLockBoundNote << fixed << " of its " << lockFailureCapacity
+                << " (" << lockFailureDeclared << " pinned, "
+                << lockFailureImmovable
+                << " in pools only it can hold, such as its own DMA "
+                   "channels')";
+        }
       } else {
         DMAChannelAnalysis channels(device);
         (void)assignChannels(channels);
@@ -2850,6 +3092,14 @@ struct AIEObjectFifoAllocatePass
       allocateBuffers(pool);
       allocateLocks(pool);
     }
+    for (auto lock : llvm::make_early_inc_range(device.getOps<LockOp>())) {
+      Value home = lockPlacements.lookup(lock);
+      if (!home || home == lock.getTile())
+        continue;
+      lock.getTileMutable().assign(home);
+      if (!home.getDefiningOp()->isBeforeInBlock(lock))
+        lock->moveAfter(home.getDefiningOp());
+    }
     for (TileOp tile : spillTiles)
       if (tile->use_empty())
         tile->erase();
@@ -2861,13 +3111,15 @@ struct AIEObjectFifoAllocatePass
 
     // Routes still identify each sender's receiving buffers here, but hardware
     // BD IDs are assigned later. Preserve that pairing with temporary tags
-    // before lowering erases the routes.
-    llvm::EquivalenceClasses<Operation *> matchingPools;
-    DenseMap<Operation *, int64_t> descriptorCounts;
+    // before lowering erases the routes. Each receiving endpoint takes its own
+    // run of tags, so endpoints filling disjoint segments of one pool name
+    // distinct descriptors; a broadcast's receivers share one run.
+    llvm::EquivalenceClasses<Operation *> sharing;
+    SmallVector<ObjectFifoDmaEndpointOp> receivers;
     for (auto flow : device.getOps<RouteOp>()) {
       if (flow.getSources().size() != 1)
         continue;
-      ObjectFifoPoolOp first;
+      ObjectFifoDmaEndpointOp first;
       for (auto destName : flow.getDestinationNames()) {
         RouteEndpoint receiver = lookupEndpoint(destName);
         auto dst =
@@ -2876,28 +3128,24 @@ struct AIEObjectFifoAllocatePass
                 : nullptr;
         if (!dst || !dst.getOutOfOrder())
           continue;
-        ObjectFifoPoolOp pool = dst.getPoolOp();
         if (!first)
-          first = pool;
-        matchingPools.unionSets(first.getOperation(), pool.getOperation());
-        descriptorCounts[pool] = dst.getNumDescriptors();
+          first = dst;
+        if (sharing.findLeader(dst.getOperation()) == sharing.member_end())
+          receivers.push_back(dst);
+        sharing.unionSets(first.getOperation(), dst.getOperation());
       }
     }
     int32_t nextTag = 0;
     DenseMap<Operation *, DenseI32ArrayAttr> tagsOfGroup;
-    for (ObjectFifoPoolOp pool : pools) {
-      auto member = matchingPools.findLeader(pool.getOperation());
-      if (member == matchingPools.member_end())
-        continue;
-      Operation *leader = *member;
-      auto &tags = tagsOfGroup[leader];
+    for (ObjectFifoDmaEndpointOp dst : receivers) {
+      auto &tags = tagsOfGroup[*sharing.findLeader(dst.getOperation())];
       if (!tags) {
         SmallVector<int32_t> values;
-        for (int64_t slot = 0; slot < descriptorCounts.lookup(pool); ++slot)
+        for (int64_t slot = 0; slot < dst.getNumDescriptors(); ++slot)
           values.push_back(nextTag++);
         tags = builder.getDenseI32ArrayAttr(values);
       }
-      pool.setOutOfOrderTagsAttr(tags);
+      dst.setOutOfOrderTagsAttr(tags);
     }
 
     // A sender references the next hop's receiving slots, independently of
@@ -2909,7 +3157,10 @@ struct AIEObjectFifoAllocatePass
       auto src = sender
                      ? dyn_cast<ObjectFifoDmaEndpointOp>(sender.getOperation())
                      : nullptr;
-      if (!src || !src.getOutOfOrder())
+      // The runtime sequence's own sender: its shim allocation records them.
+      auto runtime =
+          sender ? dyn_cast<RouteEndpointOp>(sender.getOperation()) : nullptr;
+      if ((!src || !src.getOutOfOrder()) && !runtime)
         continue;
       for (auto destName : flow.getDestinationNames()) {
         RouteEndpoint receiver = lookupEndpoint(destName);
@@ -2918,7 +3169,10 @@ struct AIEObjectFifoAllocatePass
                 ? dyn_cast<ObjectFifoDmaEndpointOp>(receiver.getOperation())
                 : nullptr;
         if (dst && dst.getOutOfOrder()) {
-          src.setOutOfOrderTagsAttr(dst.getPoolOp().getOutOfOrderTagsAttr());
+          if (src)
+            src.setOutOfOrderTagsAttr(dst.getOutOfOrderTagsAttr());
+          else
+            runtimeSendTags[runtime] = dst.getOutOfOrderTagsAttr();
           break;
         }
       }

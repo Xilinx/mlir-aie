@@ -23,7 +23,7 @@
 //
 // RUN: aie-opt --pass-pipeline='any(aie.device(aie-decompose-large-dma-bd))' \
 // RUN:   --split-input-file %s | FileCheck %s
-// RUN: aie-opt --pass-pipeline='any(aie.device(aie-substitute-shim-dma-allocations,aie-decompose-large-dma-bd,aie-assign-runtime-sequence-bd-ids{reclaim-bds=true}))' \
+// RUN: aie-opt --pass-pipeline='any(aie.device(aie-substitute-shim-dma-allocations,aie-decompose-large-dma-bd),aie-assign-runtime-sequence-bd-ids{reclaim-bds=true})' \
 // RUN:   --split-input-file %s | FileCheck %s --check-prefix=LOWERED
 
 // A transfer of 5 slices issued after a whole one. Only the later task
@@ -821,6 +821,46 @@ module {
       } {issue_token = true, repeat_count = 7 : i32}
       aiex.dma_start_task(%tk)
       aiex.dma_await_task(%tk)
+    }
+  }
+}
+
+// -----
+
+// A free listing a split task after `after` lists its last slice, which takes
+// the task's token and its await; a split task freed after a dependency frees
+// every slice after it.
+// CHECK-LABEL: @after_split
+// CHECK-COUNT-4: aiex.dma_configure_task_for @a
+// CHECK:         %[[A4:.*]] = aiex.dma_configure_task_for @a
+// CHECK-NEXT:      aie.dma_bd({{.*}} offset = 12276 len
+// CHECK-NEXT:      aie.end
+// CHECK-NEXT:    } {issue_token = true}
+// CHECK:         aiex.dma_await_task(%[[A4]])
+// CHECK-NEXT:    aiex.dma_free_task(%{{.*}}) after [%[[A4]]]
+// CHECK-NEXT:    aiex.dma_free_task(%{{.*}}) after [%[[A4]]]
+// CHECK-NEXT:    aiex.dma_free_task(%{{.*}}) after [%[[A4]]]
+// CHECK-NEXT:    aiex.dma_free_task(%{{.*}}) after [%[[A4]]]
+// CHECK-NEXT:    aiex.dma_free_task(%{{.*}}) after [%[[A4]]]
+// CHECK-NEXT:    }
+module {
+  aie.device(npu2_1col) {
+    %t = aie.tile(0, 0)
+    aie.shim_dma_allocation @a (%t, MM2S, 0)
+    aie.shim_dma_allocation @b (%t, MM2S, 1)
+    aie.runtime_sequence @after_split(%in: memref<32768xi32>) {
+      %b = aiex.dma_configure_task_for @b {
+        aie.dma_bd(%in : memref<32768xi32> offset = 0 len = 8198 sizes = [1, 1, 4099, 2] strides = [0, 0, 3, 1])
+        aie.end
+      }
+      aiex.dma_start_task(%b)
+      %a = aiex.dma_configure_task_for @a {
+        aie.dma_bd(%in : memref<32768xi32> offset = 0 len = 8198 sizes = [1, 1, 4099, 2] strides = [0, 0, 3, 1])
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%a)
+      aiex.dma_await_task(%a)
+      aiex.dma_free_task(%b) after [%a]
     }
   }
 }

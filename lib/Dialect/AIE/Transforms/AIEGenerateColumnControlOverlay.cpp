@@ -191,7 +191,8 @@ struct AIEGenerateColumnControlOverlayPass
       builder.setInsertionPoint(overlay.getBody()->getTerminator());
       auto alloc = ShimDMAAllocationOp::create(
           builder, shim.getLoc(), getCtrlPktAllocName(col, channel), shim,
-          DMAChannelDir::MM2S, channel, false, nullptr, nullptr);
+          DMAChannelDir::MM2S, channel, false, nullptr, nullptr, nullptr,
+          nullptr);
       marker.setAttr(alloc, builder.getUnitAttr());
       for (int row = 0; row < model.rows(); ++row) {
         builder.setInsertionPointToStart(overlay.getBody());

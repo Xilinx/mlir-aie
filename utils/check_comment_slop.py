@@ -126,9 +126,13 @@ COMMENT_RE_CISH = re.compile(r"^\s*(//|/\*|\*/|\*(?=\s|$))")
 LICENSE_RE = re.compile(r"^(copyright\b|spdx-license-identifier:)", re.IGNORECASE)
 # A tool directive is an instruction to a linter or formatter, not prose, so the
 # same directive at several sites is not one concept explained several times.
+# A lit or FileCheck line in a test is an instruction to the test runner too.
 DIRECTIVE_RE = re.compile(
     r"^(NOLINT(NEXTLINE|BEGIN|END)?\b|clang-format (on|off)\b|noqa\b"
-    r"|type: ignore\b|pyright: |fmt: (on|off|skip)\b)"
+    r"|type: ignore\b|pyright: |fmt: (on|off|skip)\b"
+    r"|(RUN|REQUIRES|UNSUPPORTED|XFAIL):"
+    r"|[A-Z0-9_-]*CHECK[A-Z0-9_-]*:"
+    r"|[A-Z][A-Z0-9_]*-(NEXT|SAME|NOT|DAG|LABEL|EMPTY|COUNT-\d+):)"
 )
 # The blank separators, the mode line and the LLVM banner that wrap the two
 # lines above in this repo's header conventions.

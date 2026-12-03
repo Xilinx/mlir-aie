@@ -31,10 +31,8 @@ PoolLocks::PoolLocks(DeviceOp device) {
 }
 
 bool PoolLocks::needsLocks(ObjectFifoPoolOp pool) const {
-  std::optional<ArrayAttr> initValues = pool.getInitValues();
   std::optional<StringRef> fifo = pool.getFifoName();
-  return needsLocks(pool.getDisableSynchronization(),
-                    initValues ? initValues->size() : 0, pool.getDepth(),
-                    filled.contains(pool),
+  return needsLocks(pool.getDisableSynchronization(), pool.initialObjects(),
+                    pool.getDepth(), filled.contains(pool),
                     fifo && rearmsByFifo.contains(*fifo));
 }

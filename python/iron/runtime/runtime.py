@@ -443,6 +443,8 @@ class Runtime(Declared, DeviceResources, Resolvable):
                 merged.add_flow(flow)
             for lock in runtime.locks:
                 merged.add_lock(lock)
+            for buffer in runtime.held_buffers:
+                merged.add_buffer(buffer)
             for tile_dma in runtime.tile_dmas:
                 merged.add_tile_dma(tile_dma)
             for parameter in runtime.scratchpad_parameters:
@@ -477,6 +479,8 @@ class Runtime(Declared, DeviceResources, Resolvable):
             configuration.add_flow(flow)
         for lock in self._locks:
             configuration.add_lock(lock)
+        for buffer in self._buffers:
+            configuration.add_buffer(buffer)
         for tile_dma in self._tile_dmas:
             configuration.add_tile_dma(tile_dma)
 
@@ -567,6 +571,17 @@ class Runtime(Declared, DeviceResources, Resolvable):
         if self._configuration is not None:
             self._configuration.add_lock(lock)
 
+    def add_buffer(self, buffer) -> None:
+        """Hold a placed [`Buffer`][aie.iron.Buffer] no Worker or TileDma reaches.
+
+        The configuration emits it at its tile whether or not anything reads
+        it, as a placeholder resident for data keeps its bytes from the
+        configuration's own allocation.
+        """
+        super().add_buffer(buffer)
+        if self._configuration is not None:
+            self._configuration.add_buffer(buffer)
+
     def add_tile_dma(self, tile_dma) -> None:
         """Register a TileDma; channels sharing a Tile are combined at resolution."""
         if self._configuration is not None:
@@ -616,6 +631,8 @@ class Runtime(Declared, DeviceResources, Resolvable):
         egress_shim_col: int = 0,
         implicit_configure_device_ref: str | None = None,
         device: Device | None = None,
+        one_of_entries: bool = False,
+        program: object | None = None,
     ) -> None:
         """Build the ``runtime_sequence`` op and run the sequence body inside it.
 
@@ -641,6 +658,10 @@ class Runtime(Declared, DeviceResources, Resolvable):
                 implicit full-ELF ``aiex.npu.load_pdi``. ``None`` on the xclbin path.
             device: The [`Device`][aie.iron.Device] that places tiles the body
                 reaches first, such as a buffer only a runtime task names.
+            one_of_entries: It is one of a Program's several entries, each of
+                which binds the DispatchTime parameters in its own sequence.
+            program: The Program resolving it, whose entries alone may bind
+                its DispatchTime parameters again.
         """
         # A runtime_sequence block arg per runtime (type) input; folded-constant
         # inputs contribute no block arg.
@@ -663,7 +684,7 @@ class Runtime(Declared, DeviceResources, Resolvable):
             for arg, rt_data in zip(self._fn_args, self._rt_data):
                 if isinstance(arg, _DispatchParameter):
                     assert rt_data is not None
-                    arg._bind(self._dispatch_binding, rt_data.op)
+                    arg._bind(self._dispatch_binding, rt_data.op, program)
 
             if trace_size is not None and trace_size > 0:
                 trace_utils.start_trace(
@@ -723,10 +744,17 @@ class Runtime(Declared, DeviceResources, Resolvable):
                 if rt_data is not None:
                     rt_data.name = name
 
-            with active_sequence_scope(active):
-                with traced_body(self._seq_fn):
-                    self._seq_fn(*body_args)
-                active.finalize()
+            try:
+                with active_sequence_scope(active):
+                    with traced_body(self._seq_fn):
+                        self._seq_fn(*body_args)
+                    active.finalize()
+            finally:
+                # One of several entries holds its DispatchTime parameters'
+                # values while it is emitted; each other entry binds them in its own.
+                for arg in self._fn_args if one_of_entries else ():
+                    if isinstance(arg, _DispatchParameter):
+                        arg._release(self._dispatch_binding)
 
         if implicit_configure_device_ref is not None:
             self.load_pdi_first(entry_block, implicit_configure_device_ref)

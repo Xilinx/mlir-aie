@@ -214,9 +214,17 @@ def pipeline(stages, host_types, transfers, *, trace_size=0, coretile_events=Non
     rt = Runtime(sequence, list(host_types) + [e for e, _, _ in endpoints])
     prog = Program(device, rt, workers=workers)
     if trace_size > 0:
-        # The placer fills shims from column 0, where a kernel with two
-        # outputs takes both S2MM channels; the far column leaves the trace
-        # one.
+        # The placer fills shims' S2MM channels from column 0, so the far
+        # column keeps one for the trace unless the drains take them all.
+        drains = sum(kind == "drain" for _, kind, _ in transfers)
+        if drains >= device.shim_dma_channels_out:
+            raise ValueError(
+                f"tracing needs a shim S2MM channel to send the trace out, but "
+                f"the design's {drains} drains take all "
+                f"{device.shim_dma_channels_out} of the device's "
+                f"({device.cols} column{'s' if device.cols > 1 else ''}); trace "
+                "it on a device with more columns"
+            )
         prog.enable_trace(
             trace_size,
             egress_shim_col=device.cols - 1,

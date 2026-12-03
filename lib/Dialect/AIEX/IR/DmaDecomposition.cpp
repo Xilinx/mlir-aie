@@ -166,16 +166,20 @@ SmallVector<NdDmaPattern> factorings(const NdDmaPattern &pattern,
   return out;
 }
 
-/// The first legal pattern factoring alone reaches, without slicing.
+/// The first legal pattern factoring alone reaches, without slicing, and
+/// whose iteration dimension d3 is `iterations` long when that is given.
 std::optional<NdDmaPattern>
 factorToLegal(Operation *forOp, BaseMemRefType bufType,
               const AIE::AIETargetModel &tm, int col, int row,
-              const NdDmaPattern &pattern, uint64_t elemWidth, uint32_t gran) {
-  if (patternPassesVerification(forOp, bufType, tm, col, row, pattern))
+              const NdDmaPattern &pattern, uint64_t elemWidth, uint32_t gran,
+              std::optional<int64_t> iterations = std::nullopt) {
+  if ((!iterations || pattern.sizes[3] == *iterations) &&
+      patternPassesVerification(forOp, bufType, tm, col, row, pattern))
     return pattern;
   for (const NdDmaPattern &factored : factorings(pattern, elemWidth, gran))
-    if (std::optional<NdDmaPattern> legal = factorToLegal(
-            forOp, bufType, tm, col, row, factored, elemWidth, gran))
+    if (std::optional<NdDmaPattern> legal =
+            factorToLegal(forOp, bufType, tm, col, row, factored, elemWidth,
+                          gran, iterations))
       return legal;
   return std::nullopt;
 }
@@ -619,10 +623,41 @@ AIEX::decomposeTaskBdPattern(AIE::DMABDOp bd,
     plan.pieces = {plan.pass};
     return plan;
   }
+  // A descriptor of a chain shares its task's repeat count with the others,
+  // so it keeps its own iteration count where factoring can.
+  int64_t chained = 0;
+  bd->getParentOp()->walk([&](AIE::DMABDOp) { ++chained; });
+  if (chained > 1 && plan.pass.sizes.size() == kNdDmaDims) {
+    DataLayout dataLayout = DataLayout::closest(bd);
+    if (std::optional<NdDmaPattern> legal = factorToLegal(
+            bd, bufferType, targetModel, tileCol, tileRow, plan.pass,
+            dataLayout.getTypeSizeInBits(bufferType.getElementType()),
+            targetModel.getAddressGenGranularity(), plan.pass.sizes[3])) {
+      plan.pieces = {*legal};
+      return plan;
+    }
+  }
   FailureOr<SmallVector<NdDmaPattern>> pieces = decomposeNdDmaPattern(
       bd, bufferType, plan.pass, targetModel, tileCol, tileRow);
   if (succeeded(pieces))
     plan.pieces =
         std::move(*pieces); // NOLINT(bugprone-unchecked-optional-access)
+  // A chain runs each of its descriptors once a pass, so where the descriptor
+  // walks no iteration dimension of its own, a piece walking one goes in as
+  // one piece per index of it.
+  if (chained > 1 && llvm::all_of(llvm::drop_begin(plan.pass.sizes, 3),
+                                  [](int64_t size) { return size == 1; })) {
+    SmallVector<NdDmaPattern> peeled;
+    for (const NdDmaPattern &sub : plan.pieces)
+      for (int64_t index = 0; index < sub.sizes[3]; ++index) {
+        NdDmaPattern piece = sub;
+        piece.baseOffset += (sub.offsets[3] + index) * sub.strides[3];
+        piece.offsets[3] = 0;
+        piece.sizes[3] = 1;
+        piece.strides[3] = 0;
+        peeled.push_back(piece);
+      }
+    plan.pieces = std::move(peeled);
+  }
   return plan;
 }

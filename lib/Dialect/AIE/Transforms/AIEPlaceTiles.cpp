@@ -6,6 +6,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIE/Transforms/AIEBufferAllocation.h"
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h"
 #include "aie/Dialect/AIE/Transforms/AIEPlacer.h"
 #include "aie/Dialect/AIE/Transforms/AIEStructuralRank.h"
@@ -17,7 +18,9 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Transforms/DialectConversion.h"
 
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSet.h"
 
 #include <cmath>
@@ -124,6 +127,7 @@ struct AIEPlaceTilesPass
       });
     }
     residents.clear();
+    holders.clear();
     placedCores.clear();
     programKeys.clear();
     // Configurations the host loads one right after the other.
@@ -152,6 +156,8 @@ struct AIEPlaceTilesPass
       if (failed(pinResidents(device)) || failed(placeDevice(device)) ||
           failed(recordPlaced(device)))
         return signalPassFailure();
+    if (failed(settleResidents(devices)))
+      return signalPassFailure();
   }
 
   // Pins each resident buffer to the tile and address an earlier device gave
@@ -189,24 +195,139 @@ struct AIEPlaceTilesPass
         logical.setCol(at.col);
         logical.setRow(at.row);
       }
-      auto address = twin.getAddress(), own = buffer.getAddress();
-      if (address && own && *own != *address) {
-        InFlightDiagnostic diag =
-            buffer.emitError("buffer resident for ")
-            << global << " has address " << *own
-            << ", but the earlier buffer resident for it has " << *address;
-        diag.attachNote(twin.getLoc()) << "the earlier buffer";
-        return diag;
+    }
+    return success();
+  }
+
+  // Gives each global's resident buffers one address: the one a holder names,
+  // else the highest free one on the tile. Every other device with that tile
+  // holds the same bytes, unused, so no allocation of its own lands on them.
+  LogicalResult settleResidents(ArrayRef<DeviceOp> devices) {
+    // A resident given no address takes the highest free run on its tile
+    // that nothing any configuration pins there holds: a buffer naming an
+    // address, resident or not, and a core's stack.
+    DenseMap<TileID, SmallVector<std::pair<int64_t, int64_t>>> held;
+    for (DeviceOp device : devices) {
+      for (BufferOp buffer : device.getOps<BufferOp>()) {
+        auto tile = dyn_cast<TileOp>(buffer.getTile().getDefiningOp());
+        if (std::optional<int> own = buffer.getAddress(); tile && own)
+          held[tile.getTileID()].push_back(
+              {*own, *own + buffer.getAllocationSize()});
       }
-      if (address)
-        buffer.setAddress(address);
-      else if (own)
-        twin.setAddress(own);
-      else
-        buffer.emitWarning("buffer resident for ")
-            << global
-            << " has no address, so its data may move between "
-               "configurations; give it and its earlier twin one";
+      for (CoreOp core : device.getOps<CoreOp>())
+        if (auto tile = dyn_cast<TileOp>(core.getTile().getDefiningOp())) {
+          MemoryRun stack = core.getStackRun();
+          held[tile.getTileID()].push_back({stack.start, stack.end()});
+        }
+    }
+    for (auto &[global, buffers] : holders) {
+      auto [first, at] = residents.lookup(global);
+      BufferOp named;
+      std::optional<int> namedAddress;
+      for (BufferOp holder : buffers) {
+        std::optional<int> own = holder.getAddress();
+        if (!own)
+          continue;
+        if (!namedAddress) {
+          named = holder;
+          namedAddress = own;
+          continue;
+        }
+        if (*own != *namedAddress) {
+          InFlightDiagnostic diag =
+              holder.emitError("buffer resident for @")
+              << global.getValue() << " has address " << *own
+              << ", but the earlier buffer resident for it has "
+              << *namedAddress;
+          diag.attachNote(named.getLoc()) << "the earlier buffer";
+          return diag;
+        }
+      }
+      int64_t bytes = first.getAllocationSize();
+      int64_t address;
+      if (namedAddress) {
+        address = *namedAddress;
+      } else {
+        const AIETargetModel &target =
+            first->getParentOfType<DeviceOp>().getTargetModel();
+        int64_t top = target.isMemTile(at.col, at.row)
+                          ? target.getMemTileSize()
+                          : target.getLocalMemorySize();
+        // Aligned for a core's widest vector access, which any DMA satisfies.
+        int64_t align = target.getComputeTileMaxVectorAlignBits() / 8;
+        SmallVector<std::pair<int64_t, int64_t>> &taken = held[at];
+        address = llvm::alignDown(top - bytes, align);
+        for (bool moved = true; moved && address >= 0;) {
+          moved = false;
+          for (auto [start, end] : taken)
+            if (address < end && address + bytes > start) {
+              address = llvm::alignDown(start - bytes, align);
+              moved = true;
+            }
+        }
+        if (address < 0)
+          return first.emitError("buffer resident for @")
+                 << global.getValue() << " needs " << bytes
+                 << " bytes, more than its tile holds beside what the "
+                    "configurations pin there";
+        taken.push_back({address, address + bytes});
+      }
+      IntegerAttr pinned =
+          IntegerAttr::get(IntegerType::get(&getContext(), 32), address);
+      llvm::SmallPtrSet<Operation *, 4> holding;
+      for (BufferOp holder : buffers) {
+        holder.setAddressAttr(pinned);
+        holding.insert(holder->getParentOfType<DeviceOp>());
+      }
+      for (DeviceOp device : devices) {
+        if (holding.contains(device))
+          continue;
+        for (TileOp tile : device.getOps<TileOp>()) {
+          if (tile.getTileID() != at)
+            continue;
+          OpBuilder builder(tile->getContext());
+          builder.setInsertionPointAfter(tile);
+          reserveResident(builder, tile, first);
+          break;
+        }
+      }
+    }
+    // aie-objectfifo-allocate may spill a mem tile's buffers to a neighbour
+    // the device has no tile op at, after this pass, where it sees only its
+    // own device: a neighbour holding a resident gets the tile op and its
+    // reservation here, which may make more neighbours.
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (DeviceOp device : devices) {
+        const AIETargetModel &target = device.getTargetModel();
+        llvm::SmallDenseSet<TileID> declared;
+        SmallVector<TileID> memTiles;
+        for (TileOp tile : device.getOps<TileOp>()) {
+          declared.insert(tile.getTileID());
+          if (tile.isMemTile())
+            memTiles.push_back(tile.getTileID());
+        }
+        for (TileID home : memTiles)
+          for (TileID at : memTileSpillNeighbours(target, home)) {
+            if (declared.contains(at))
+              continue;
+            OpBuilder builder(device.getContext());
+            TileOp made;
+            for (auto &[global, buffers] : holders) {
+              auto [first, there] = residents.lookup(global);
+              if (there != at)
+                continue;
+              if (!made) {
+                made = TileOp::getOrCreate(builder, device, at.col, at.row,
+                                           first.getLoc());
+                declared.insert(at);
+                grew = true;
+              }
+              builder.setInsertionPointAfter(made);
+              reserveResident(builder, made, first);
+            }
+          }
+      }
     }
     return success();
   }
@@ -216,8 +337,10 @@ struct AIEPlaceTilesPass
   LogicalResult recordPlaced(DeviceOp device) {
     for (BufferOp buffer : device.getOps<BufferOp>())
       if (FlatSymbolRefAttr global = buffer.getResidentAttr())
-        if (auto tile = dyn_cast<TileOp>(buffer.getTile().getDefiningOp()))
+        if (auto tile = dyn_cast<TileOp>(buffer.getTile().getDefiningOp())) {
           residents.try_emplace(global.getAttr(), buffer, tile.getTileID());
+          holders[global.getAttr()].push_back(buffer);
+        }
     DenseMap<TileID, unsigned> &cores = placedCores[device];
     for (auto [tile, key] : programKeysOf(device))
       if (auto placed = dyn_cast<TileOp>(tile))
@@ -243,16 +366,11 @@ struct AIEPlaceTilesPass
     // Create placer
     std::shared_ptr<Placer> placer;
     std::shared_ptr<SAPlacer> saPlacer;
-    switch (clPlacerType) {
-    case PlacerType::SequentialPlacer: {
-      std::optional<int> coresPerCol = std::nullopt;
-      if (clCoresPerCol >= 0)
-        coresPerCol = clCoresPerCol;
-      placer = std::make_shared<SequentialPlacer>(
-          coresPerCol, clMergeLogicalTiles, clSpreadUnanchoredTiles);
-      break;
-    }
-    case PlacerType::SAPlacer: {
+    std::shared_ptr<SequentialPlacer> sequentialPlacer;
+    // SA's options are checked whenever SA is asked for, also on a device it
+    // then leaves to the sequential placer.
+    SAConfig config;
+    if (clPlacerType == PlacerType::SAPlacer) {
       double effort = clSAEffort.getValue();
       if (!std::isfinite(effort) || effort <= 0) {
         device.emitError("sa-effort must be positive and finite, got ")
@@ -264,7 +382,6 @@ struct AIEPlaceTilesPass
         device.emitError("placement-budget must be positive, got ") << budget;
         return failure();
       }
-      SAConfig config;
       config.effort = effort;
       config.placementBudget = budget;
       // A device another device's entry names is reported once, by the
@@ -311,9 +428,26 @@ struct AIEPlaceTilesPass
         config.coreDataCharges.insert_or_assign(
             index, SAConfig::CoreDataCharge(size, align));
       }
-      placer = saPlacer = std::make_shared<SAPlacer>(clSASeed, config);
+    }
+
+    // SA has nothing to anneal on a device of placed tiles only, and builds
+    // no lock model there: the sequential placer homes the locks only cores
+    // use and declares the free tiles they need, as allocation requires.
+    PlacerType placerType = clPlacerType;
+    if (device.getOps<LogicalTileOp>().empty())
+      placerType = PlacerType::SequentialPlacer;
+    switch (placerType) {
+    case PlacerType::SequentialPlacer: {
+      std::optional<int> coresPerCol = std::nullopt;
+      if (clCoresPerCol >= 0)
+        coresPerCol = clCoresPerCol;
+      placer = sequentialPlacer = std::make_shared<SequentialPlacer>(
+          coresPerCol, clMergeLogicalTiles, clSpreadUnanchoredTiles);
       break;
     }
+    case PlacerType::SAPlacer:
+      placer = saPlacer = std::make_shared<SAPlacer>(clSASeed, config);
+      break;
     }
 
     placer->initialize(
@@ -326,6 +460,19 @@ struct AIEPlaceTilesPass
           neighbours.push_back(cores->second);
     if (!neighbours.empty())
       placer->setNeighbourCores(programKeysOf(device), std::move(neighbours));
+    // A global this device holds no buffer resident for of its own keeps an
+    // earlier device's resident bytes on their tile.
+    if (sequentialPlacer) {
+      DenseMap<TileID, int64_t> residentBytes;
+      for (auto &[global, resident] : residents)
+        if (llvm::none_of(device.getOps<BufferOp>(),
+                          [&, global = global](BufferOp buffer) {
+                            FlatSymbolRefAttr held = buffer.getResidentAttr();
+                            return held && held.getAttr() == global;
+                          }))
+          residentBytes[resident.second] += resident.first.getAllocationSize();
+      sequentialPlacer->setResidentBytes(std::move(residentBytes));
+    }
     if (failed(placer->place(device)))
       return failure();
     if (saPlacer) {
@@ -347,6 +494,20 @@ struct AIEPlaceTilesPass
     if (failed(applyPartialConversion(device, target, std::move(patterns))))
       return failure();
 
+    // Locks only cores use, counted on a free core tile, need it declared:
+    // aie-objectfifo-allocate takes locks only on the device's tiles. A pass
+    // between may drop the unused tile op, so the positions are also kept on
+    // the device, for allocation to declare them again.
+    OpBuilder builder(device.getContext());
+    SmallVector<int32_t> lockHomes;
+    for (TileID at : placer->lockedPositions()) {
+      TileOp::getOrCreate(builder, device, at.col, at.row, device.getLoc());
+      llvm::append_values(lockHomes, at.col, at.row);
+    }
+    if (!lockHomes.empty())
+      device->setAttr(kLockHomesAttrName,
+                      builder.getDenseI32ArrayAttr(lockHomes));
+
     // Generate objectfifo.allocate ops right after their respective objectfifo
     auto &allocs = placer->getAllocates();
     if (!allocs.empty()) {
@@ -362,7 +523,6 @@ struct AIEPlaceTilesPass
           continue;
 
         // Insert right after the objectfifo op
-        OpBuilder builder(ofOp->getContext());
         builder.setInsertionPointAfter(ofOp);
 
         TileOp delegateTile =
@@ -380,6 +540,8 @@ struct AIEPlaceTilesPass
 private:
   // The first buffer placed resident for each memref.global, and its tile.
   DenseMap<StringAttr, std::pair<BufferOp, TileID>> residents;
+  // Every buffer resident for each memref.global, in placement order.
+  llvm::MapVector<StringAttr, SmallVector<BufferOp>> holders;
   // Each placed device's cores, by position, and the program key each runs.
   DenseMap<Operation *, DenseMap<TileID, unsigned>> placedCores;
   llvm::StringMap<unsigned> programKeys;

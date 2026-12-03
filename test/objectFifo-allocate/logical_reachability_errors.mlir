@@ -40,6 +40,7 @@ module @distant_generated_buffer {
   aie.device(npu2) {
     %home = aie.logical_tile<MemTile>(2, ?)
     %reader = aie.logical_tile<MemTile>(0, ?)
+    // expected-note @+2 {{the pool takes 64 bytes (1 buffer of 64), and the memory its users reach holds 0}}
     // expected-error @+1 {{could not place buffers in accessible memory with available capacity}}
     aie.objectfifo.pool @p(%home) {depth = 1 : i32} : memref<16xi32> {
       aie.objectfifo.segment @s {offset = 0 : i32, size = 16 : i32}
@@ -77,6 +78,7 @@ module @incompatible_tile_types {
   aie.device(npu2) {
     %mem = aie.logical_tile<MemTile>(?, ?)
     %core = aie.logical_tile<CoreTile>(?, ?)
+    // expected-note @+2 {{the pool takes 64 bytes (1 buffer of 64), and the memory its users reach holds 0}}
     // expected-error @+1 {{could not place buffers in accessible memory with available capacity}}
     aie.objectfifo.pool @p(%mem) {depth = 1 : i32} : memref<16xi32> {
       aie.objectfifo.segment @s {offset = 0 : i32, size = 16 : i32}

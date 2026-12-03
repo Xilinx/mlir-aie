@@ -82,6 +82,26 @@ def restart(load_end, store_end, resident, into, out, a, c):
 print(design(restart))
 
 
+def proven(load_end, store_end, resident, into, out, a, c):
+    # The store's completion shows only through the drain it feeds.
+    store = store_end.task(resident)
+    store.start()
+    drain = out.drain(c, wait=True, managed=False)
+    drain.await_()
+    store.free(after=[drain])
+    drain.free()
+
+
+# CHECK-LABEL: aie.runtime_sequence
+# CHECK: %[[STORE:.*]] = aiex.dma_configure_task_for @out_src {
+# CHECK: aiex.dma_start_task(%[[STORE]])
+# CHECK: %[[DRAIN:.*]] = aiex.dma_configure_task_for @out_dst {
+# CHECK: aiex.dma_await_task(%[[DRAIN]])
+# CHECK: aiex.dma_free_task(%[[STORE]]) after [%[[DRAIN]]]
+# CHECK: aiex.dma_free_task(%[[DRAIN]]){{$}}
+print(design(proven))
+
+
 def hoisted(load_end, store_end, resident, into, out, a, c):
     # Built before the loop, so every iteration only pushes.
     load = load_end.task(resident, wait=True)

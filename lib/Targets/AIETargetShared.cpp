@@ -83,9 +83,10 @@ static std::string tileDMATensorStr(int col, int row, int bdNum) {
                           std::to_string(bdNum));
 }
 
-void generateXAieDmaSetMultiDimAddr(raw_ostream &output, int ndims,
-                                    ArrayRef<BDDimLayoutAttr> dims, int col,
-                                    int row, int bdNum, int baseAddrA,
+void generateXAieDmaSetMultiDimAddr(raw_ostream &output,
+                                    const AIETargetModel &targetModel,
+                                    int ndims, ArrayRef<BDDimLayoutAttr> dims,
+                                    int col, int row, int bdNum, int baseAddrA,
                                     int64_t offsetA, uint32_t lenA,
                                     int elementWidthInBytes,
                                     const char *errorRetval) {
@@ -118,6 +119,12 @@ void generateXAieDmaSetMultiDimAddr(raw_ostream &output, int ndims,
       size = static_cast<uint16_t>(dims[i].getSize() * elementWidthIn32bWords);
     }
     stride = stride > 0 ? stride : 1;
+    // The tile's last dimension has no wrap field, the length bounding it,
+    // but aie-rt checks every wrap against the field's width.
+    AIETileType type = targetModel.getTileType(col, row);
+    uint16_t maxWrap = (1u << targetModel.getDmaBdWrapBits(type)) - 1;
+    if (j + 1 == static_cast<int>(targetModel.getBDMaxDims(type)))
+      size = std::min(size, maxWrap);
     // Assume AIE-ML architecture; we assert this above
     output << tensor << ".Dim[" << std::to_string(j) << "].AieMlDimDesc"
            << " = { /* Stride */ " << std::to_string(stride) << ", /* Size */ "

@@ -188,7 +188,7 @@ class Operator:
         self._bound = {
             m.name: m.of(self)
             for m in self.declaration.members
-            if m.when is None or vars(self)[m.when.name]
+            if m.when is None or m.when.holds(vars(self)[m.when.reads.name])
         }
 
     @property
@@ -200,7 +200,7 @@ class Operator:
         """Check the parameters on their own; raise ``ValueError``. Runs at construction."""
 
     def compatible(self) -> None:
-        """Check the parameters against the resolved tunables; raise ``ValueError``.
+        """Check the parameters against the resolved tunables; raise ``Unresolvable``.
 
         Runs on the copy ``resolved`` returns.
         """
@@ -228,7 +228,8 @@ class Operator:
 
         Raises:
             TypeError: ``resolve`` returned ``self`` or another class.
-            Unresolvable: ``resolve`` left a tunable None.
+            Unresolvable: ``resolve`` left a tunable that is not optional
+                None.
         """
         if self._resolved and self._resolved_for == dev:
             return self
@@ -243,7 +244,7 @@ class Operator:
             missing = [
                 n
                 for n, p in self.declaration.params.items()
-                if p.tunable and vars(new)[n] is None
+                if p.tunable and not p.optional and vars(new)[n] is None
             ]
             if missing:
                 raise Unresolvable(
@@ -316,10 +317,15 @@ class Operator:
         resolved), since the resolved tunables depend on it.
         """
         dev = self._resolved_for
+        params = self.declaration.params
         key = (
             type(self),
             ("device", None if dev is None else dev.name),
-            *((n, _key_value(vars(self)[n])) for n in self.declaration.key),
+            *(
+                (n, _key_value(vars(self)[n]))
+                for n in self.declaration.key
+                if not (params[n].optional and vars(self)[n] is None)
+            ),
         )
         return key if self.trace is None else (*key, ("trace", self.trace))
 
@@ -331,7 +337,11 @@ class Operator:
             (
                 ("device", None if dev is None else dev.name),
                 ("trace", self.trace),
-                *((n, _key_value(vars(self)[n])) for n in self.declaration.params),
+                *(
+                    (n, _key_value(vars(self)[n]))
+                    for n, p in self.declaration.params.items()
+                    if not (p.optional and vars(self)[n] is None)
+                ),
             ),
         )
 
@@ -339,6 +349,6 @@ class Operator:
         own = ", ".join(
             f"{n}={vars(self)[n]!r}"
             for n, p in self.declaration.params.items()
-            if p.repr
+            if p.repr and not (p.optional and vars(self)[n] is None)
         )
         return f"{type(self).__name__}({own})"

@@ -46,6 +46,7 @@ module @does_not_fit {
     aie.objectfifo @in(%s0, {%m0}, [1 : i32, 20 : i32]) : !aie.objectfifo<memref<5120xi8>>
     aie.objectfifo @rows(%m0 dimensionsToStream [<size = 20, stride = 5120>, <size = 2, stride = 2560>, <size = 640, stride = 1>], {%s1}, 2 : i32) : !aie.objectfifo<memref<1280xi8>>
     // expected-error @below {{could not place buffers in accessible memory with available capacity}}
+    // expected-note @below {{the pool takes 102400 bytes (1 buffer of 102400), and the memory its users reach holds 1048576}}
     aie.objectfifo.link [@in] -> [@rows] ([] [])
   }
 }

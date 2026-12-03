@@ -397,7 +397,8 @@ bool SAPlacer::isLegalPosition(Operation *tile, TileID pos) const {
   }
 
   return satisfiesConstraints(tile, pos) &&
-         !namedClash(tile, namedAt(tile, pos));
+         !namedClash(tile, namedAt(tile, pos)) &&
+         !takesReservedBdIds(runtimeShimsAt(pos, tile), tile, pos);
 }
 
 SmallVector<Operation *> SAPlacer::namedAt(Operation *tile, TileID pos,
@@ -453,6 +454,7 @@ void SAPlacer::addFifoContribution(size_t fifoIdx, int sign) {
   // otherwise each end off a shim keeps its own, except a link output's
   // producer, whose objects are the link input's consumer pool.
   bool prodCharged = false;
+  bool broadcastCharged = false;
   bool prodNeedsDMA = false;
   // The producer's pool, or a shared one, holds the initial objects; a
   // consumer's starts empty.
@@ -510,6 +512,17 @@ void SAPlacer::addFifoContribution(size_t fifoIdx, int sign) {
       addLocks(consPos, fb.consumerLinkSegments[ci], plan->depth, true);
     }
     bool sharedPool = isSharedMem && !prodLinked && !consLinked;
+    // Its distribute's pool, filled in place, holds each other consumer's
+    // segment on the producer's tile: one each drained in place, one for the
+    // broadcast to those off it; it keeps no pool of its own.
+    if (fb.linkedInPlace && ci != *fb.linkedInPlace && !consLinked) {
+      const std::optional<PlannedDmaEnd> &plan =
+          fb.consumerLinkPlans[*fb.linkedInPlace];
+      if (isSharedMem || !broadcastCharged)
+        addLocks(prodPos, 1, plan ? plan->depth : fb.sharedDepth, true);
+      broadcastCharged |= !isSharedMem;
+      sharedPool = false;
+    }
     if (prodPos == consPos && sharedPool) {
       currentMemUsage[delegatePos.value_or(prodPos)] += sign * sharedBytes;
       chargeCoreFifo(delegatePos.value_or(prodPos), sharedRaw,
@@ -545,7 +558,8 @@ void SAPlacer::addFifoContribution(size_t fifoIdx, int sign) {
       if (ci == 0)
         addLocks(bufTile, 1, fb.sharedDepth, heldLocks(fb.sharedDepth));
     } else if (!isSharedMem) {
-      if (!prodCharged && !prodLinked && !prodIsShim && !fb.linkSharedProd) {
+      if (!prodCharged && !prodLinked && !prodIsShim && !fb.linkSharedProd &&
+          !fb.linkedInPlace) {
         currentMemUsage[prodPos] +=
             sign * fb.producerSizeBytes * fb.producerDepth;
         chargeCoreFifo(prodPos, fb.producerRawBytes, sign * fb.producerDepth);
@@ -1444,6 +1458,7 @@ SAPlacer::lockGroups() const {
       add(endUsers(*prodPos, fb.producerCore, types.producer),
           fb.producerLinkSegments, plan->depth);
     bool prodPool = false;
+    bool broadcast = false;
     for (size_t ci = 0; ci < fb.consumerTiles.size(); ++ci) {
       std::optional<TileID> consPos = positionOf(fb.consumerTiles[ci]);
       if (!consPos)
@@ -1453,9 +1468,23 @@ SAPlacer::lockGroups() const {
         add(endUsers(*consPos, fb.consumerCore[ci], types.consumers[ci]),
             fb.consumerLinkSegments[ci], plan->depth);
       using SharedMemory = AIETargetModel::SharedMemory;
-      if (!fb.forcesDMA && ObjectFifoCreateOp::sharedMemoryOf(
+      bool inPlace =
+          !fb.forcesDMA && ObjectFifoCreateOp::sharedMemoryOf(
                                *targetModel, *prodPos, *consPos, delegatePos,
-                               positionOf(fb.linkTile)) != SharedMemory::None) {
+                               positionOf(fb.linkTile)) != SharedMemory::None;
+      // A segment each of its distribute's pool, filled in place: drained in
+      // place, or one for the broadcast to those off it.
+      if (fb.linkedInPlace && ci != *fb.linkedInPlace && !consLinked) {
+        const std::optional<PlannedDmaEnd> &plan =
+            fb.consumerLinkPlans[*fb.linkedInPlace];
+        if (inPlace || !broadcast)
+          add(endUsers(*prodPos, fb.producerCore, types.producer), 1,
+              plan ? plan->depth : fb.sharedDepth);
+        broadcast |= !inPlace;
+        if (inPlace)
+          continue;
+      }
+      if (inPlace) {
         if (prodLinked || consLinked || ci != 0 || !heldLocks(fb.sharedDepth))
           continue;
         SmallVector<std::pair<TileID, bool>, 2> users;
@@ -1467,7 +1496,7 @@ SAPlacer::lockGroups() const {
         continue;
       }
       if (!prodPool && !prodLinked && !isShimEndType(types.producer) &&
-          !fb.linkSharedProd && fb.producerEnd) {
+          !fb.linkSharedProd && !fb.linkedInPlace && fb.producerEnd) {
         prodPool = true;
         if (heldLocks(fb.producerDepth))
           add(endUsers(*prodPos, fb.producerCore, types.producer), 1,
@@ -1480,6 +1509,8 @@ SAPlacer::lockGroups() const {
     }
   }
   for (const InputLockGroup &group : inputLockGroups) {
+    if (group.coreOnly)
+      continue;
     SmallVector<std::pair<TileID, bool>, 2> users;
     bool placed = true;
     for (auto [tile, localOnly] : group.users) {
@@ -1542,6 +1573,15 @@ int SAPlacer::computeLockPenalty(bool *stopped,
     for (TileID anchor : anchors)
       for (TileID at : lockReach.find(anchor)->second)
         reached.set(at.col * rows + at.row);
+    key.push_back(-2);
+    for (const InputLockGroup &group : inputLockGroups)
+      if (group.coreOnly)
+        if (std::optional<TileID> at = positionOf(group.home)) {
+          llvm::append_values(key, at->col, at->row);
+          reached.set(at->col * rows + at->row);
+          if (at->row + 1 < rows)
+            reached.set(at->col * rows + at->row + 1);
+        }
     key.push_back(-1);
     for (auto &[tile, locks] : fixedLocks) {
       std::optional<TileID> at = positionOf(tile);
@@ -1590,8 +1630,12 @@ int SAPlacer::computeLockPenalty(bool *stopped,
   if (ranked.empty())
     return penalty;
   // A group may take the occupied positions all its users reach, so those
-  // come from the first user's reach, not from every position.
+  // come from the first user's reach, not from every position. One every
+  // user reaches on one position only, occupied or free, cannot move: a
+  // core-only lock stays home whenever such groups leave it room, else it is
+  // homed on the occupied core tile north of it.
   SmallVector<LockPlan::Group> planned;
+  DenseMap<unsigned, int> immovable;
   for (auto &[locks, users] : groups) {
     SmallVector<LockPlan::User> records;
     for (auto [at, localOnly] : users)
@@ -1606,11 +1650,17 @@ int SAPlacer::computeLockPenalty(bool *stopped,
       eligible = ranked;
     } else {
       auto [first, localOnly] = users.front();
+      SmallVector<TileID, 1> reached;
       for (TileID at : localOnly ? ArrayRef<TileID>(first)
                                  : ArrayRef(lockReach.find(first)->second))
-        if (index.contains(at) &&
-            llvm::all_of(users, [&](auto user) { return reachesAt(user, at); }))
-          eligible.push_back(index.lookup(at));
+        if (llvm::all_of(users,
+                         [&](auto user) { return reachesAt(user, at); })) {
+          reached.push_back(at);
+          if (index.contains(at))
+            eligible.push_back(index.lookup(at));
+        }
+      if (reached.size() == 1 && index.contains(reached.front()))
+        immovable[index.lookup(reached.front())] += locks;
     }
 #ifdef EXPENSIVE_CHECKS
     for (unsigned tile : ranked)
@@ -1622,6 +1672,32 @@ int SAPlacer::computeLockPenalty(bool *stopped,
              "a lock group's tiles differ from those every user reaches");
 #endif
     planned.push_back({locks, std::move(eligible), std::move(records)});
+  }
+  SmallVector<TileID> coreOnlyHomes;
+  for (const InputLockGroup &group : inputLockGroups) {
+    if (!group.coreOnly)
+      continue;
+    std::optional<TileID> at = positionOf(group.home);
+    if (!at)
+      continue;
+    unsigned home = tileAt(*at);
+    if (std::optional<int> room = plan.room(home);
+        room && *room >= immovable.lookup(home) + 1) {
+      (void)plan.reserve(home, 1);
+      continue;
+    }
+    LockPlan::Group homing;
+    homing.count = 1;
+    homing.candidates.push_back(home);
+    if (TileID north{at->col, at->row + 1};
+        index.contains(north) &&
+        targetModel->getTileType(north.col, north.row) ==
+            AIETileType::CoreTile &&
+        LockPlan::reaches(*targetModel, *at, north, /*localOnly=*/false))
+      homing.candidates.push_back(index.lookup(north));
+    homing.users.push_back({home, /*localOnly=*/false});
+    planned.push_back(std::move(homing));
+    coreOnlyHomes.push_back(*at);
   }
   // Allocation places in its own order first, which the SA cannot know; the
   // canonical order alone fits only where allocation fits too.
@@ -1637,6 +1713,15 @@ int SAPlacer::computeLockPenalty(bool *stopped,
     if (charged)
       for (auto [at, localOnly] : grouped.second)
         charged->push_back(at);
+  }
+  ArrayRef<std::optional<unsigned>> homed =
+      ArrayRef(assignment.tiles).drop_front(groups.size());
+  for (auto [at, tile] : llvm::zip(coreOnlyHomes, homed)) {
+    if (tile)
+      continue;
+    penalty += config.dmaPenaltyPerChannel;
+    if (charged)
+      charged->push_back(at);
   }
 #ifdef EXPENSIVE_CHECKS
   assert((known == lockVerdicts.end() ||
@@ -1761,6 +1846,15 @@ int SAPlacer::computeTileDMAPenalty(TileID tilePos, int *bdIds) const {
   if (bdIds)
     *bdIds = ids;
   return penalty;
+}
+
+SmallVector<Operation *> SAPlacer::runtimeShimsAt(TileID pos, Operation *tile,
+                                                  Operation *leaving) const {
+  SmallVector<Operation *> here;
+  for (auto &[shim, peak] : runtimeBdIds.users())
+    if (shim != tile && shim != leaving && positionOf(shim) == pos)
+      here.push_back(shim);
+  return here;
 }
 
 void SAPlacer::chargeRuntimeBds(TileID pos) {
@@ -2325,7 +2419,11 @@ bool SAPlacer::generateMove(
         continue;
       if (!satisfiesConstraints(occupant, currentPos) ||
           namedClash(tile, namedAt(tile, targetPos, occupant)) ||
-          namedClash(occupant, namedAt(occupant, currentPos, tile)))
+          namedClash(occupant, namedAt(occupant, currentPos, tile)) ||
+          takesReservedBdIds(runtimeShimsAt(targetPos, tile, occupant), tile,
+                             targetPos) ||
+          takesReservedBdIds(runtimeShimsAt(currentPos, occupant, tile),
+                             occupant, currentPos))
         continue;
       moves.clear();
       moves.push_back({tile, targetPos});
@@ -2528,12 +2626,17 @@ LogicalResult SAPlacer::collectAndBuildModel(DeviceOp device) {
       coreContents[tile].buffers.push_back(buffer);
   }
 
+  // A lock only its core and the runtime sequence use takes any tile the core
+  // reaches, as allocation homes it: a group of one.
   for (LogicalTileOp tile : logicalTiles)
     for (Operation *user : tile->getUsers())
-      if (isa<LockOp>(user))
+      if (auto lock = dyn_cast<LockOp>(user); lock && !LockPlan::coreOnly(lock))
         ++fixedLocks[tile];
   device.walk([&](LockOp lock) {
-    if (auto placed = dyn_cast_or_null<TileOp>(lock.getTile().getDefiningOp()))
+    Operation *tile = lock.getTile().getDefiningOp();
+    if (LockPlan::coreOnly(lock))
+      inputLockGroups.push_back({tile, {{tile, false}}, 1, /*coreOnly=*/true});
+    else if (auto placed = dyn_cast_or_null<TileOp>(tile))
       ++placedLocks[placed.getTileID()];
   });
   for (auto tile : device.getOps<TileOp>())
@@ -2790,9 +2893,9 @@ void SAPlacer::buildFifoBufferInfo(DeviceOp device,
     // A link output's producer objects are the link input's consumer pool.
     fb.linkSharedProd =
         link && llvm::is_contained(link->getOutputObjectFifos(), ofOp);
+    fb.linkedInPlace = ofOp.linkedInPlace();
     fb.unsynchronized = ofOp.getDisableSynchronization();
-    if (auto init = ofOp.getInitValues())
-      fb.initObjects = init->size();
+    fb.initObjects = ofOp.initialObjects();
     fb.rearmed = poolLocks.rearms().contains(ofOp.getSymName());
     fb.producerCore = hasCoreAccess(device, ofOp.getProducerTile(), ofOp,
                                     ObjectFifoPort::Produce);
@@ -2847,6 +2950,9 @@ void SAPlacer::buildFifoBufferInfo(DeviceOp device,
       if (llvm::any_of(link.getInputObjectFifos(), unsynchronized) ||
           llvm::any_of(link.getOutputObjectFifos(), unsynchronized))
         return 0;
+      // A pool its owner fills in place for a distribute (linkedInPlace)
+      // also leads with its reader segments, which depend on where the
+      // readers are: each fifo's contribution counts them as placed.
       return static_cast<int>(link.getPoolSegments().size());
     };
     for (const std::optional<PlannedDmaEnd> &plan : fb.consumerLinkPlans)
@@ -3032,7 +3138,7 @@ LogicalResult SAPlacer::generateInitialPlacement() {
     auto placeIn = [&](ArrayRef<Operation *> ops, ArrayRef<TileID> pool,
                        size_t &next) -> LogicalResult {
       for (Operation *op : ops) {
-        std::optional<TileID> pos, named;
+        std::optional<TileID> pos, named, reserved;
         for (size_t i = 0; i < pool.size() && !pos; ++i) {
           TileID at = pool[(next + i) % pool.size()];
           if (isLegalPosition(op, at))
@@ -3040,7 +3146,16 @@ LogicalResult SAPlacer::generateInitialPlacement() {
           else if (!named && satisfiesConstraints(op, at) &&
                    namedClash(op, namedAt(op, at)))
             named = at;
+          else if (!reserved && satisfiesConstraints(op, at) &&
+                   !namedClash(op, namedAt(op, at)) &&
+                   takesReservedBdIds(runtimeShimsAt(at, op), op, at))
+            reserved = at;
         }
+        // An earlier pick may hold the only shim where its ids are free: start
+        // on a reserved one, its shortfall penalized, and let the anneal move
+        // it; the final check refuses what is left.
+        if (!pos)
+          pos = reserved;
         if (!pos && named)
           if (auto clash = namedClash(op, namedAt(op, *named)))
             return emitNamedClash(op, *named, *clash);
@@ -3402,6 +3517,49 @@ void SAPlacer::printPlacementStats(int64_t elapsedMs) const {
 // Post-SA finalization
 //===----------------------------------------------------------------------===//
 
+void SAPlacer::homeLocksOnFreeTiles() {
+  bool stopped = false;
+  int penalty = computeLockPenalty(&stopped);
+  if (!penalty || stopped)
+    return;
+  llvm::DenseSet<TileID> occupied(placedTiles.begin(), placedTiles.end());
+  for (auto &[op, at] : currentPlacement)
+    occupied.insert(at);
+  // A free tile in a group's first user's column before one in another,
+  // which widens the columns the device takes.
+  llvm::SetVector<TileID> ownColumn, otherColumns;
+  // A core-only lock is homed only on the core tile north of it.
+  for (const InputLockGroup &group : inputLockGroups)
+    if (group.coreOnly)
+      if (std::optional<TileID> at = positionOf(group.home);
+          at && at->row + 1 < targetModel->rows() &&
+          targetModel->getTileType(at->col, at->row + 1) ==
+              AIETileType::CoreTile &&
+          !occupied.contains({at->col, at->row + 1}))
+        ownColumn.insert({at->col, at->row + 1});
+  for (auto &[locks, users] : lockGroups()) {
+    if (users.empty() || users.front().second)
+      continue;
+    TileID first = users.front().first;
+    for (TileID at : lockReach.find(first)->second)
+      if (targetModel->getTileType(at.col, at.row) == AIETileType::CoreTile &&
+          !occupied.contains(at))
+        (at.col == first.col ? ownColumn : otherColumns).insert(at);
+  }
+  for (TileID at : llvm::concat<const TileID>(ownColumn, otherColumns)) {
+    placedTiles.push_back(at);
+    int now = computeLockPenalty(&stopped);
+    if (stopped || now >= penalty) {
+      placedTiles.pop_back();
+      continue;
+    }
+    lockTiles.push_back(at);
+    penalty = now;
+    if (!penalty)
+      return;
+  }
+}
+
 LogicalResult SAPlacer::finalizePlacement(DeviceOp device) {
   // Restore best placement found during SA. Skip if SA loop didn't run
   // (bestOverallCost stays at INT_MAX when runSAMainLoop returns early).
@@ -3422,6 +3580,7 @@ LogicalResult SAPlacer::finalizePlacement(DeviceOp device) {
 
   // Generate allocates (state is fresh from initResourceTracking)
   generateAllocates();
+  homeLocksOnFreeTiles();
   finalLockGroups = lockGroups().size();
   finalLockPenalty = computeLockPenalty(&finalLockStopped);
 
@@ -3449,6 +3608,33 @@ LogicalResult SAPlacer::finalizePlacement(DeviceOp device) {
     explainPenalties(diag);
     return failure();
   }
+  // Ids a sequence reserves are exact too. Moves keep them, but no move
+  // checks shims pinned to one tile, and an initial placement may start a
+  // shim where they are taken. A shim the anneal could move is named first.
+  SmallVector<Operation *> shims;
+  for (auto &[shim, peak] : runtimeBdIds.users())
+    shims.push_back(shim);
+  llvm::sort(shims, [&](Operation *a, Operation *b) {
+    bool aMoves = llvm::is_contained(movableTiles, a);
+    bool bMoves = llvm::is_contained(movableTiles, b);
+    return aMoves != bMoves ? aMoves : a->isBeforeInBlock(b);
+  });
+  for (Operation *shim : shims)
+    if (std::optional<TileID> pos = positionOf(shim);
+        pos && takesReservedBdIds(runtimeShimsAt(*pos, shim), shim, *pos)) {
+      std::string why;
+      llvm::raw_string_ostream os(why);
+      if (llvm::is_contained(movableTiles, shim))
+        os << "no " << stringifyAIETileType(tileTypes.lookup(shim))
+           << " with DMA channels to spare has the buffer descriptor ids its "
+              "runtime tasks need beside those reserved there; the nearest is "
+              "(";
+      else
+        os << "the buffer descriptor ids its runtime tasks need are not free "
+              "on (";
+      os << pos->col << ", " << pos->row << ")";
+      return emitReservedBdIds(shim, *pos, runtimeShimsAt(*pos, shim), why);
+    }
   if (int estimated = getResourcePenalty() - finalDelegate; estimated != 0) {
     InFlightDiagnostic diag =
         device.emitWarning("SA placer's resource estimate is over capacity "
@@ -3526,4 +3712,7 @@ void SAPlacer::explainPenalties(InFlightDiagnostic &diag) {
     for (auto [i, at] : llvm::enumerate(tiles))
       note << (i ? ", " : " on ") << "(" << at.col << ", " << at.row << ")";
   }
+  if (channelPenalty && !shimGatesUnproven.empty())
+    diag.attachNote() << "receiving shim ends share by no proven gate: "
+                      << shimGatesUnproven;
 }

@@ -41,6 +41,15 @@ inline constexpr llvm::StringLiteral kObjectFifoObjectSlotAttrName =
 /// nested in its device.
 inline constexpr llvm::StringLiteral kNoBufferRoom =
     "could not place buffers in accessible memory with available capacity";
+/// The note on it giving the pool's bytes, then the bytes of all the memory
+/// its buffers may take: its tile's, or its mem tile's and the neighbours'
+/// every user reaches.
+inline constexpr llvm::StringLiteral kPoolBytesNote = "the pool takes ";
+/// The note on "could not place locks within tile lock capacity" giving the
+/// tile's lower bound: the locks no assignment can move off it, then its
+/// capacity, then the pinned locks and those in pools only it can hold.
+inline constexpr llvm::StringLiteral kLockBoundNote =
+    "locks that cannot leave this tile: ";
 /// The note on it naming, as its symbol arguments, the mem tile pools channel
 /// turns walked whole: one buffer each, where the SA placer counts objects.
 inline constexpr llvm::StringLiteral kTurnWalkedNote =

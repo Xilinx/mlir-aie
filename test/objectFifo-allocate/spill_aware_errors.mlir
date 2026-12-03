@@ -49,6 +49,7 @@ module @no_common_memory {
     %middle = aie.tile(1, 1)
     %right = aie.tile(2, 1)
     %reserved = aie.buffer(%middle) : memref<524288xi8>
+    // expected-note @+2 {{the pool takes 64 bytes (1 buffer of 64), and the memory its users reach holds 524288}}
     // expected-error @+1 {{could not place buffers in accessible memory with available capacity}}
     aie.objectfifo.pool @p(%middle) {depth = 1 : i32} : memref<16xi32> {
       aie.objectfifo.segment @s {offset = 0 : i32, size = 16 : i32}

@@ -156,8 +156,9 @@ public:
 
   /// Bytes the stream's source sends with the stream's packet id, headers
   /// included where the receiver keeps them, or nullopt when that is
-  /// unbounded or unknown. A BD chain that loops sends only what the lock
-  /// tokens other agents can ever release to it let it.
+  /// unbounded or unknown. An out-of-order receiver keeps none: the header
+  /// picks the BD and the payload alone fills it. A BD chain that loops sends
+  /// only what the lock tokens other agents can ever release to it let it.
   std::optional<uint64_t> sendVolume(const RoutedStream &stream) const;
 
   /// Bytes the receiver at `endpoint` accepts before it waits on another
@@ -192,6 +193,8 @@ private:
                                            const DmaChannelProgram *self) const;
   std::optional<uint64_t> releasesOver(const DmaChannelProgram &program,
                                        LockOp lock) const;
+  /// Whether the receiving channel at `endpoint` runs out of order.
+  bool receivesOutOfOrder(const StreamEndpoint &endpoint) const;
 
   mutable DeviceOp device;
   llvm::ArrayRef<RoutedStream> streams;
@@ -286,6 +289,8 @@ private:
   std::vector<llvm::SmallVector<Edge, 4>> edges;
   std::map<std::pair<Agent::Kind, TileDMAChannel>, unsigned> agentIDs;
   llvm::DenseSet<unsigned> modeled;
+  /// Receivers more than one agent sends to.
+  llvm::DenseSet<unsigned> merging;
 };
 
 /// Which streams can deadlock against each other if they share an arbiter or

@@ -11,12 +11,12 @@
 //
 // RUN: aie-opt --pass-pipeline='any(aie.device(aie-decompose-large-dma-bd))' \
 // RUN:   --split-input-file %s | FileCheck %s
-// RUN: aie-opt --pass-pipeline='any(aie.device(aie-substitute-shim-dma-allocations,canonicalize,aie-normalize-dma-bd-dims,aie-decompose-large-dma-bd,aie-split-long-repeats,aie-assign-runtime-sequence-bd-ids,aie-dma-tasks-to-npu))' \
+// RUN: aie-opt --pass-pipeline='any(aie.device(aie-substitute-shim-dma-allocations,canonicalize,aie-normalize-dma-bd-dims,aie-decompose-large-dma-bd,aie-split-long-repeats),aie-assign-runtime-sequence-bd-ids,aie.device(aie-dma-tasks-to-npu))' \
 // RUN:   --split-input-file %s | FileCheck %s --check-prefix=LOWERED
 //
 // d3 is not mistaken for an iteration dimension: only a real size-2 iteration
 // entry pushed once warns.
-// RUN: aie-opt --pass-pipeline='any(aie.device(aie-substitute-shim-dma-allocations,canonicalize,aie-normalize-dma-bd-dims,aie-decompose-large-dma-bd,aie-split-long-repeats,aie-assign-runtime-sequence-bd-ids,aie-dma-tasks-to-npu))' \
+// RUN: aie-opt --pass-pipeline='any(aie.device(aie-substitute-shim-dma-allocations,canonicalize,aie-normalize-dma-bd-dims,aie-decompose-large-dma-bd,aie-split-long-repeats),aie-assign-runtime-sequence-bd-ids,aie.device(aie-dma-tasks-to-npu))' \
 // RUN:   --split-input-file --verify-diagnostics %s -o /dev/null
 
 // An AIE4 shim NOC tile BD with a size-1 iteration entry and a d3 of 8.

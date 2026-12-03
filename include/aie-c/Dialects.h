@@ -57,6 +57,33 @@ MLIR_CAPI_EXPORTED bool aieTileLikeIsShimPLTile(MlirOperation op);
 MLIR_CAPI_EXPORTED bool aieTileLikeIsShimNOCorPLTile(MlirOperation op);
 
 //===---------------------------------------------------------------------===//
+// Channel turns
+//===---------------------------------------------------------------------===//
+
+/// Whether `op`, an aie.objectfifo, may take turns with others on one DMA
+/// channel (`ObjectFifoCreateOp::canTakeTurns`), written to `canTakeTurns`.
+/// Fails where `op` is no aie.objectfifo.
+MLIR_CAPI_EXPORTED MlirLogicalResult
+aieObjectFifoCanTakeTurns(MlirOperation op, bool *canTakeTurns);
+
+/// planCoreTurns for `core` (see AIEChannelTurns.h), its spared channels
+/// written to `spared` and any refusal's reason passed to `callback`. Fails
+/// where `core` is no aie.core.
+MLIR_CAPI_EXPORTED MlirLogicalResult aieCoreTurnSavings(
+    MlirOperation core, bool coreDrains, int64_t need, bool colocate,
+    int64_t *spared, MlirStringCallback callback, void *userData);
+
+//===---------------------------------------------------------------------===//
+// ObjectFifo pools
+//===---------------------------------------------------------------------===//
+
+/// The memref a core acquires through `op`, an aie.objectfifo.core_endpoint
+/// (`ObjectFifoCoreEndpointOp::getAccessType`). A null type where `op` is no
+/// core endpoint or its pool does not resolve.
+MLIR_CAPI_EXPORTED MlirType
+aieObjectFifoCoreEndpointGetAccessType(MlirOperation op);
+
+//===---------------------------------------------------------------------===//
 // TraceBufferAttr / TraceSliceAttr
 //===---------------------------------------------------------------------===//
 

@@ -42,21 +42,6 @@ namespace xilinx::AIEX {
 
 namespace {
 
-/// Returns true iff this core needs a parameter-sync lock. Reads the explicit
-/// attribute if present; otherwise defaults to true iff the core body reads a
-/// scratchpad parameter or waits for them.
-static bool shouldEmitParameterSyncPreamble(CoreOp coreOp) {
-  if (auto attr = coreOp.getEmitParameterSyncPreambleAttr()) {
-    return attr.getValue();
-  }
-  WalkResult found = coreOp.getBody().walk([&](Operation *op) {
-    return isa<ReadScratchpadParameterOp, WaitScratchpadParametersOp>(op)
-               ? WalkResult::interrupt()
-               : WalkResult::advance();
-  });
-  return found.wasInterrupted();
-}
-
 /// A DMA with runtime offset `o` and length `l` touches elements
 /// [offset + o, last + o + lengthStep * l].
 struct TransferExtent {
@@ -208,8 +193,9 @@ static std::optional<int64_t> getMaxLengthSteps(AIE::DMABDOp op) {
 
 /// Returns true iff the parameter-sync preamble (create_scratchpad + set_lock)
 /// should be emitted into this sequence. Reads the explicit attribute if
-/// present; otherwise defaults to true iff the runtime sequence does not
-/// already contain a `aiex.sync_scratchpad_parameters_from_host` marker and
+/// present; otherwise defaults to true iff the runtime sequence contains
+/// neither a `aiex.sync_scratchpad_parameters_from_host` marker nor the
+/// `aiex.npu.create_scratchpad` of a preamble lowered before, and
 /// either a core of the device waits on a sync lock (`coresWait`) or the device
 /// uses a scratchpad parameter from a core, a DMA BD or a task start.
 static bool shouldEmitParameterSyncPreamble(RuntimeSequenceOp seqOp,
@@ -217,8 +203,12 @@ static bool shouldEmitParameterSyncPreamble(RuntimeSequenceOp seqOp,
   if (auto attr = seqOp.getEmitParameterSyncPreambleAttr()) {
     return attr.getValue();
   }
+  // A sequence lowered before already creates its scratchpad.
   bool hasManualSync = false;
-  seqOp.walk([&](SyncScratchpadParametersFromHostOp) { hasManualSync = true; });
+  seqOp.walk([&](Operation *op) {
+    if (isa<SyncScratchpadParametersFromHostOp, NpuCreateScratchpadOp>(op))
+      hasManualSync = true;
+  });
   if (hasManualSync) {
     return false;
   }
@@ -493,7 +483,7 @@ struct AIELowerScratchpadParametersPass
     }
   }
 
-  // For each core in `device` with shouldEmitParameterSyncPreamble()==true,
+  // For each core in `device` with emitsParameterSyncPreamble()==true,
   // create an aie.lock (no lockID; AIEAssignLockIDs will assign one later) and
   // acquire it: in place of each aiex.wait_scratchpad_parameters if the core
   // has any, else once at the top of the core body. Appends the lock values
@@ -504,7 +494,7 @@ struct AIELowerScratchpadParametersPass
   LogicalResult emitCorePreambles(DeviceOp device, OpBuilder &builder,
                                   SmallVector<Value> &syncLocks) {
     WalkResult result = device.walk([&](CoreOp coreOp) {
-      if (!shouldEmitParameterSyncPreamble(coreOp)) {
+      if (!emitsParameterSyncPreamble(coreOp)) {
         return coreOp.walk([](WaitScratchpadParametersOp wait) {
           wait.emitOpError("waits in a core with emit_parameter_sync_preamble "
                            "= false, which gets no lock to wait on");
@@ -664,6 +654,10 @@ struct AIELowerScratchpadParametersPass
       SetLockOp::create(builder, loc, lock, createConstantI32(builder, loc, 1));
     }
 
+    // The lowered marker is the sequence's preamble, so lowering the sequence
+    // again, as recompiling an already lowered module does, adds none.
+    if (auto seqOp = syncOp->getParentOfType<RuntimeSequenceOp>())
+      seqOp.setEmitParameterSyncPreambleAttr(builder.getBoolAttr(false));
     syncOp.erase();
   }
 

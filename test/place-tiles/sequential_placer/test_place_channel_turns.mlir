@@ -48,9 +48,18 @@ module @three_fifos_two_channels {
 
 // -----
 
-// A core that takes c only under a branch needs its objects in no fixed
-// order, so no two of its fifos can take turns and it does not fit.
-// ERR:         error: {{.*}}requires 3 input/0 output DMA channels, but only 2 input/2 output available
+// A core that takes b only under a branch reads b in no fixed order, but a
+// and c in one: those two take turns, as allocation pairs them, and b keeps a
+// channel of its own.
+// CHECK-LABEL: module @branch
+// CHECK:       aie.mem(%{{.*}})
+// CHECK:       aie.dma_start(S2MM, 0,
+// CHECK:       aie.dma_bd(%a__cons__buf0
+// CHECK-NOT:   aie.dma_start
+// CHECK:       aie.dma_bd(%c__cons__buf0
+// CHECK:       aie.dma_start(S2MM, 1,
+// CHECK-NOT:   aie.dma_bd(%{{[ac]}}__cons
+// CHECK:       aie.dma_bd(%b__cons__buf0
 module @branch {
   aie.device(npu2_1col) {
     %s = aie.logical_tile<ShimNOCTile>(?, ?)

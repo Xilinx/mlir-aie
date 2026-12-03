@@ -18,13 +18,13 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import MISSING
 from enum import Enum
-from types import FunctionType
+from types import FunctionType, SimpleNamespace
 from typing import Any, ClassVar, get_args, get_origin
 
 import numpy as np
 
 from .markers import _Operand
-from .params import Member, OperatorParam, PerCallMember, Select, _text
+from .params import Flag, Match, Member, OperatorParam, PerCallMember, Select, _text
 
 
 def _foreign(d, owner: type) -> bool:
@@ -41,7 +41,9 @@ def _names(dims) -> set[str]:
         if isinstance(d, OperatorParam):
             out.add(d.name)
         elif isinstance(d, Select):
-            out |= _names((d.flag, *(d.when_true or ()), *(d.when_false or ())))
+            if isinstance(d.flag, Flag):
+                out.add(d.flag.reads.name)
+            out |= _names((*(d.when_true or ()), *(d.when_false or ())))
     return out
 
 
@@ -106,7 +108,7 @@ class Declaration:
                 if isinstance(m.declared_dtype, OperatorParam):
                     named.add(m.declared_dtype.name)
                 if m.when is not None:
-                    named.add(m.when.name)
+                    named.add(m.when.reads.name)
             if m.streamed and m.declared_coded is not False:
                 # A coded obj_shape reads the row's length.
                 named |= _names(m.dims[-1:])
@@ -248,9 +250,9 @@ class Declaration:
             )
         for s in _selects(m.dims):
             if (
-                not isinstance(s.flag, OperatorParam)
-                or _foreign(s.flag, owner)
-                or s.flag.tunable
+                not isinstance(s.flag, Flag)
+                or _foreign(s.flag.reads, owner)
+                or s.flag.reads.tunable
             ):
                 raise TypeError(
                     f"{where}: Select() flag {s.flag!r} must be a param() of {owner.__name__}; a host shape may not depend on tuning"
@@ -274,9 +276,9 @@ class Declaration:
                 f"{where}: at most one T | None dimension {optional}, since the rank tells whether it is present"
             )
         if m.when is not None and (
-            not isinstance(m.when, OperatorParam)
-            or _foreign(m.when, owner)
-            or m.when.tunable
+            not isinstance(m.when, Flag)
+            or _foreign(m.when.reads, owner)
+            or m.when.reads.tunable
         ):
             raise TypeError(
                 f"{where}: when={m.when!r} must be a param(), the flag the operand exists under"
@@ -291,7 +293,7 @@ class Declaration:
                 f"{where}: a Select() with a None branch is the whole obj_shape, the stream it gives or not"
             )
         for s in _selects(obj_dims):
-            if not isinstance(s.flag, OperatorParam) or _foreign(s.flag, owner):
+            if not isinstance(s.flag, Flag) or _foreign(s.flag.reads, owner):
                 raise TypeError(
                     f"{where}: obj_shape Select() flag {s.flag!r} is not a param() or a tunable() of {owner.__name__}"
                 )
@@ -371,31 +373,73 @@ class Declaration:
         for m in operands:
             names |= _names(m.dims)
         given = {k: v for k, v in kwargs.items() if k in names}
-        flags: dict[str, bool] = {}
+        # An optional input's presence says whether its flag holds: a bare
+        # param() is then true or false, and a Match is its value only where
+        # it holds.
+        held: dict[Flag, bool] = {}
+        flags: dict[str, Any] = {}
         for m in operands:
             if not m.fills or m.when is None:
                 continue
-            flag, has = m.when.name, m.name in inputs
-            if flags.setdefault(flag, has) != has:
+            flag, has = m.when.reads.name, m.name in inputs
+            where = (
+                f"{flag} is {m.when.value!r}"
+                if isinstance(m.when, Match)
+                else f"{flag} is true"
+            )
+            if held.setdefault(m.when, has) != has:
                 raise TypeError(
-                    f"{self.name}: the operands {flag}= brings are given together"
+                    f"{self.name}: the operands {m.when!r} brings are given together"
+                    if isinstance(m.when, Match)
+                    else f"{self.name}: the operands {flag}= brings are given together"
                 )
-            if flag in given and bool(given[flag]) != has:
+            if flag in given and m.when.holds(given[flag]) != has:
                 raise TypeError(
-                    f"{self.name}({flag}=True) takes {m.name}="
+                    f"{self.name}({flag}={given[flag]!r}) takes {m.name}="
                     if not has
-                    else f"{self.name}: {m.name}= is an operand only where {flag} is true"
+                    else f"{self.name}: {m.name}= is an operand only where {where}"
+                )
+            if not isinstance(m.when, Match):
+                flags[flag] = has
+            elif has and flags.setdefault(flag, m.when.value) != m.when.value:
+                raise TypeError(
+                    f"{self.name}: {m.name}= is an operand only where {where}, "
+                    f"but another operand given needs {flag} to be {flags[flag]!r}"
                 )
         given |= flags
-        # An operand's flag left out is its plain default; a computed one is unknown, so false.
+        # An operand's flag left out is its default; a computed one reads the
+        # parameters given or plainly defaulted, and is unknown, so false,
+        # where it reads any other or one still None.
+        known = SimpleNamespace(
+            **{
+                n: p.default
+                for n, p in self.params.items()
+                if p.default is not MISSING and not isinstance(p.default, FunctionType)
+            }
+            | given
+        )
+        decided: dict[str, Any] = {}
+        for m in operands:
+            if m.when is None:
+                continue
+            name, default = m.when.reads.name, m.when.reads.default
+            if name in given:
+                decided[name] = given[name]
+            elif isinstance(default, FunctionType):
+                try:
+                    decided[name] = default(known)
+                # A parameter it reads is unknown here, or None until given.
+                except (AttributeError, TypeError):
+                    pass
+            elif default is not MISSING:
+                decided[name] = default
         present = {
             m.name
             for m in operands
             if m.when is None
             or (
-                (v := given.get(m.when.name, m.when.default)) is not MISSING
-                and not isinstance(v, FunctionType)
-                and bool(v)
+                m.when.reads.name in decided
+                and m.when.holds(decided[m.when.reads.name])
             )
         }
         ins = [m for m in operands if m.fills and m.name in present]
@@ -405,10 +449,9 @@ class Declaration:
             )
         for m in operands:
             if outputs and not m.fills and m.when is not None:
-                v = given.get(m.when.name, m.when.default)
-                if v is MISSING or isinstance(v, FunctionType):
+                if m.when.reads.name not in decided:
                     raise ValueError(
-                        f"{self.name}: {m.when.name} decides whether {m.name} is an output and has no default; pass it explicitly"
+                        f"{self.name}: {m.when.reads.name} decides whether {m.name} is an output and has no default; pass it explicitly"
                     )
         outs = [m for m in operands if not m.fills and m.name in present]
         if outputs and len(outputs) != len(outs):
@@ -446,12 +489,12 @@ class Declaration:
                 if not isinstance(d, Select):
                     expanded.append(d)
                     continue
-                value = bound.get(d.flag.name, d.flag.default)
+                value = bound.get(d.flag.reads.name, d.flag.reads.default)
                 if value is MISSING or isinstance(value, FunctionType):
                     raise ValueError(
-                        f"{self.name}: {d.flag.name} selects {m.name}'s shape and has no default; pass it explicitly"
+                        f"{self.name}: {d.flag.reads.name} selects {m.name}'s shape and has no default; pass it explicitly"
                     )
-                branch = d.when_true if value else d.when_false
+                branch = d.when_true if d.flag.holds(value) else d.when_false
                 assert branch is not None
                 dims[:0] = branch
             dims = expanded

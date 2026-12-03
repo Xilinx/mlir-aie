@@ -10,7 +10,7 @@
 // so the placer puts them on separate shims.
 
 // RUN: aie-opt --aie-place-tiles %s | FileCheck %s
-// RUN: aie-opt --pass-pipeline='builtin.module(aie-place-tiles,aie.device(aie-objectFifo-stateful-transform,aie-materialize-bd-chains,aie-substitute-shim-dma-allocations,aie-decompose-large-dma-bd,aie-assign-runtime-sequence-bd-ids))' %s | FileCheck %s --check-prefix=LOWER
+// RUN: aie-opt --pass-pipeline='builtin.module(aie-place-tiles,aie.device(aie-objectFifo-stateful-transform,aie-materialize-bd-chains,aie-substitute-shim-dma-allocations,aie-decompose-large-dma-bd),aie-assign-runtime-sequence-bd-ids)' %s | FileCheck %s --check-prefix=LOWER
 
 // CHECK-LABEL: @split_shims
 // CHECK-DAG:   %[[S0:.*]] = aie.tile(0, 0)

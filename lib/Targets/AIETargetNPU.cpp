@@ -369,10 +369,11 @@ struct TxnEncoder {
         foldDDRAddrOffset(foldDDRAddrOffset) {}
 
   void encode(Operation &o);
-  LogicalResult encodeConfig(DeviceOp configured, NpuConfigCache::Kind kind,
+  LogicalResult encodeConfig(DeviceOp configured, DeviceOp after,
+                             NpuConfigCache::Kind kind,
                              NpuConfigCache::Config &config);
   void appendConfig(Operation *op, FlatSymbolRefAttr deviceRef,
-                    NpuConfigCache::Kind kind);
+                    FlatSymbolRefAttr afterRef, NpuConfigCache::Kind kind);
 
   DeviceOp device;
   const AIETargetModel &tm;
@@ -396,8 +397,9 @@ struct TxnEncoder {
 
 // Generates `configured`'s configuration, teardown or partition reset ops
 // (`kind`), as the expand-load-pdi pass would inline them, in a scratch device
-// of its own, and encodes them as a sequence's own ops are.
-LogicalResult TxnEncoder::encodeConfig(DeviceOp configured,
+// of its own, and encodes them as a sequence's own ops are. A configuration
+// written `after` another device's teardown loads only what that left.
+LogicalResult TxnEncoder::encodeConfig(DeviceOp configured, DeviceOp after,
                                        NpuConfigCache::Kind kind,
                                        NpuConfigCache::Config &config) {
   MLIRContext *ctx = device.getContext();
@@ -425,7 +427,10 @@ LogicalResult TxnEncoder::encodeConfig(DeviceOp configured,
           ? generateAndInsertTeardownOps(builder, configured, payloads)
       : kind == NpuConfigCache::Reset
           ? generateAndInsertPartitionResetOps(builder, configured, payloads)
-          : generateAndInsertConfigOps(builder, configured, payloads);
+          : generateAndInsertConfigOps(
+                builder, configured, payloads, /*clElfDir=*/"",
+                AIEToConfigurationOutputType::Transaction,
+                /*skipCtrlPktOverlay=*/false, after);
   if (failed(generated))
     return failure();
   // The locmap is kept whether or not this translation writes one: another
@@ -440,19 +445,24 @@ LogicalResult TxnEncoder::encodeConfig(DeviceOp configured,
 
 // `deviceRef` names the configured device; a reset resets this sequence's.
 void TxnEncoder::appendConfig(Operation *op, FlatSymbolRefAttr deviceRef,
+                              FlatSymbolRefAttr afterRef,
                               NpuConfigCache::Kind kind) {
   DeviceOp configured =
       kind == NpuConfigCache::Reset
           ? device
           : dyn_cast_or_null<DeviceOp>(
                 SymbolTable::lookupSymbolIn(device->getParentOp(), deviceRef));
+  auto after = afterRef
+                   ? dyn_cast_or_null<DeviceOp>(SymbolTable::lookupSymbolIn(
+                         device->getParentOp(), afterRef))
+                   : DeviceOp();
   const NpuConfigCache::Config *config =
-      configured
-          ? configs.getOrEncode(configured, kind,
-                                [&](NpuConfigCache::Config &c) {
-                                  return encodeConfig(configured, kind, c);
-                                })
-          : nullptr;
+      configured ? configs.getOrEncode(configured, after, kind,
+                                       [&](NpuConfigCache::Config &c) {
+                                         return encodeConfig(configured, after,
+                                                             kind, c);
+                                       })
+                 : nullptr;
   if (!config) {
     if (kind == NpuConfigCache::Reset)
       op->emitOpError("cannot generate the partition reset");
@@ -588,13 +598,16 @@ void TxnEncoder::encode(Operation &o) {
                      op->getName().getStringRef(), std::nullopt, op, tm);
       })
       .Case<NpuWriteConfigOp>([&](auto op) {
-        appendConfig(op, op.getDeviceRefAttr(), NpuConfigCache::Configuration);
+        appendConfig(op, op.getDeviceRefAttr(), op.getAfterAttr(),
+                     NpuConfigCache::Configuration);
       })
       .Case<NpuWriteTeardownOp>([&](auto op) {
-        appendConfig(op, op.getDeviceRefAttr(), NpuConfigCache::Teardown);
+        appendConfig(op, op.getDeviceRefAttr(), FlatSymbolRefAttr(),
+                     NpuConfigCache::Teardown);
       })
       .Case<NpuWriteResetOp>([&](auto op) {
-        appendConfig(op, /*deviceRef=*/nullptr, NpuConfigCache::Reset);
+        appendConfig(op, /*deviceRef=*/nullptr, FlatSymbolRefAttr(),
+                     NpuConfigCache::Reset);
       })
       .Default([&](Operation *op) {
         // Pure values (constants, the operands above) need no encoding;
@@ -611,10 +624,10 @@ void TxnEncoder::encode(Operation &o) {
 } // namespace
 
 const NpuConfigCache::Config *xilinx::AIE::NpuConfigCache::getOrEncode(
-    Operation *device, Kind kind,
+    Operation *device, Operation *after, Kind kind,
     llvm::function_ref<LogicalResult(Config &)> encode) {
   std::lock_guard<std::mutex> lock(mutex);
-  auto [it, inserted] = configs[kind].try_emplace(device);
+  auto [it, inserted] = configs[kind].try_emplace({device, after});
   if (inserted) {
     auto config = std::make_unique<Config>();
     if (succeeded(encode(*config)))

@@ -5,6 +5,7 @@
 Provides the primary abstractions for describing NPU designs:
 
 - [`Buffer`][aie.iron.Buffer] — named memory region shared between Workers and the Runtime
+- [`Resident`][aie.iron.Resident] — data one configuration leaves in a tile for a later one
 - [`ObjectFifo`][aie.iron.ObjectFifo] — synchronized dataflow channel between program components
 - [`CascadeFlow`][aie.iron.CascadeFlow] — directed cascade stream connection between two Workers
 - [`Worker`][aie.iron.Worker] — a task running on an AIE compute core
@@ -69,7 +70,7 @@ from aie.utils.compile.jit import (
 from aie.utils.jit import jit
 
 from . import algorithms, kernels
-from .buffer import Buffer
+from .buffer import Buffer, Resident
 from .configuration import DeviceConfiguration
 from .dataflow import (
     Acquire,
@@ -109,6 +110,7 @@ __all__ = [
     "PoolSegment",
     # Core design abstractions
     "Buffer",
+    "Resident",
     "DeviceConfiguration",
     "ExternalFunction",
     "Kernel",

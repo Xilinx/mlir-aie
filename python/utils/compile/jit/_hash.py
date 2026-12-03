@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import dis
 import hashlib
+import inspect
 import json
 import logging
 import marshal
@@ -61,7 +62,7 @@ import sysconfig
 import threading
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from functools import cache, partial
+from functools import cache, cached_property, partial
 from pathlib import Path
 from types import CodeType, FunctionType, MethodType, ModuleType
 from typing import Any, Callable, Mapping
@@ -374,6 +375,11 @@ def _python_identity(
     # The descent currently being digested: a reference back up it is a
     # cycle and contributes a marker instead of recursing.
     active: set[int] = set()
+    # Per file-backed instance, the state its digest takes (cached_property
+    # memos sorted out); and what the walk recomputed to sort them, kept alive
+    # so that no other object takes an id `digests` holds for them.
+    kept_states: dict[int, dict] = {}
+    derived_values: list = []
     todo: list = []
     modules: list[ModuleType] = []
 
@@ -520,6 +526,54 @@ def _python_identity(
                 state = object.__getattribute__(value, "__dict__")
             except AttributeError:
                 state = None
+            # A cached_property's memo is there only once read, so keying it
+            # would key the access history: a memo equal to what its property
+            # derives now is left out. A value assigned under its name, or a
+            # memo its inputs have since moved past, differs, and the design
+            # reads it, so it is keyed.
+            if id(value) in active:
+                return f"{binding}=<cycle>"
+            if id(value) not in kept_states:
+                active.add(id(value))
+                try:
+                    kept = {}
+                    for attr, member in list((state or {}).items()):
+                        prop = inspect.getattr_static(type(value), attr, None)
+                        if isinstance(prop, cached_property):
+                            try:
+                                derived = prop.func(value)
+                            except Exception:
+                                # Underivable now: the design reads the memo.
+                                kept[attr] = member
+                                continue
+                            derived_values.append(derived)
+                            at = f"{where}.{attr}"
+                            marks = (len(modules), len(todo), len(digests))
+                            marks_snapshot = len(snapshot or ())
+                            if describe(derived, at, depth + 1) == describe(
+                                member, at, depth + 1
+                            ):
+                                # A memo left out adds nothing to the key: drop
+                                # the module stamps, code and digests (which
+                                # would skip a later walk of the same objects)
+                                # its comparison gathered.
+                                for obj in todo[marks[1] :]:
+                                    seen.discard(id(obj))
+                                del modules[marks[0] :]
+                                del todo[marks[1] :]
+                                for added in list(digests)[marks[2] :]:
+                                    del digests[added]
+                                if snapshot is not None:
+                                    for added in list(snapshot)[marks_snapshot:]:
+                                        del snapshot[added]
+                                        if obj_snapshot is not None:
+                                            obj_snapshot.pop(added, None)
+                                continue
+                        kept[attr] = member
+                    kept_states[id(value)] = kept
+                finally:
+                    active.discard(id(value))
+            state = kept_states[id(value)]
             if not state:
                 return binding
             if id(value) in frozen:
@@ -534,7 +588,9 @@ def _python_identity(
                     return f"{binding}=<cycle>"
                 if depth >= _MAX_KEY_DEPTH:
                     raise _too_deep(where)
-                digests[id(value)] = d = _instance_digest(value, binding, where, depth)
+                digests[id(value)] = d = _instance_digest(
+                    value, state, binding, where, depth
+                )
             if snapshot is not None:
                 snapshot[id(value)] = f"{binding}={d}"
                 if obj_snapshot is not None:
@@ -635,13 +691,14 @@ def _python_identity(
         finally:
             active.discard(id(value))
 
-    def _instance_digest(value, binding: str, where: str, depth: int) -> str:
+    def _instance_digest(
+        value, state: dict, binding: str, where: str, depth: int
+    ) -> str:
         """Digest the state a file-backed instance holds, attribute by attribute."""
         active.add(id(value))
         try:
             h = hashlib.sha256()
             h.update(binding.encode())
-            state = value.__dict__
             for attr in sorted(state):
                 member = describe(state[attr], f"{where}.{attr}", depth + 1)
                 h.update(f".{attr}={member}\0".encode())

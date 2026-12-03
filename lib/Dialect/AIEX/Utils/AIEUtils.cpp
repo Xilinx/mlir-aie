@@ -11,6 +11,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/CheckedArithmetic.h"
@@ -387,17 +388,83 @@ bool AIEX::namesFifo(Operation *op, StringRef fifo,
                      SymbolTableCollection &symbols) {
   auto uses = SymbolTable::getSymbolUses(op);
   return uses && llvm::any_of(*uses, [&](const SymbolTable::SymbolUse &use) {
-           auto end = dyn_cast_or_null<AIE::RouteEndpoint>(
-               symbols.lookupNearestSymbolFrom(op, use.getSymbolRef()));
+           Operation *named =
+               symbols.lookupNearestSymbolFrom(op, use.getSymbolRef());
+           if (auto create = dyn_cast_or_null<AIE::ObjectFifoCreateOp>(named))
+             return create.getSymName() == fifo;
+           auto end = dyn_cast_or_null<AIE::RouteEndpoint>(named);
            return end && end.getFifoName() == fifo;
          });
 }
 
+bool AIEX::configuredFromOutside(AIE::DeviceOp device) {
+  auto module = device->getParentOfType<ModuleOp>();
+  if (!module)
+    return false;
+  auto acts = [](Operation *op) {
+    return op
+        ->walk([](Operation *nested) {
+          return isa<RunOp>(nested) || isMemoryEffectFree(nested) ||
+                         nested->hasTrait<OpTrait::IsTerminator>()
+                     ? WalkResult::advance()
+                     : WalkResult::interrupt();
+        })
+        .wasInterrupted();
+  };
+  auto targets = [&](FlatSymbolRefAttr symbol) {
+    return SymbolTable::lookupSymbolIn(module, symbol) == device;
+  };
+  // A configure is a sequence's own op (HasParent), and resolves its device
+  // at module scope, as aie-materialize-runtime-sequences reads them.
+  for (auto other : module.getOps<AIE::DeviceOp>()) {
+    if (other == device)
+      continue;
+    bool loads = llvm::any_of(
+        other.getOps<AIE::RuntimeSequenceOp>(),
+        [&](AIE::RuntimeSequenceOp sequence) {
+          return llvm::any_of(sequence.getBody().front(), [&](Operation &op) {
+            if (auto configure = dyn_cast<ConfigureOp>(op))
+              return targets(configure.getSymbolAttr());
+            if (auto load = dyn_cast<NpuLoadPdiOp>(op))
+              return !load.getDeviceRefAttr() ||
+                     targets(load.getDeviceRefAttr());
+            return false;
+          });
+        });
+    if (!loads)
+      continue;
+    for (auto sequence : other.getOps<AIE::RuntimeSequenceOp>()) {
+      // The array holds what the sequence last configured or loaded; before
+      // its first, or in a sequence with none, what an earlier dispatch of
+      // this device left, which may be `device`.
+      bool holds = true;
+      for (Operation &op : sequence.getBody().front()) {
+        if (auto configure = dyn_cast<ConfigureOp>(op)) {
+          holds = targets(configure.getSymbolAttr());
+          for (Operation &inside : configure.getBody().getOps())
+            if (holds && acts(&inside))
+              return true;
+        } else if (auto load = dyn_cast<NpuLoadPdiOp>(op)) {
+          holds = !load.getDeviceRefAttr() || targets(load.getDeviceRefAttr());
+        } else if (holds && acts(&op)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 LogicalResult AIEX::checkResidentsSurvive(AIE::RuntimeSequenceOp seq,
                                           ArrayRef<ConfigStep> steps) {
+  // Each configuration holding a resident buffer initialises its own locks.
+  if (seq->getParentOfType<AIE::DeviceOp>().getTargetModel().hasProperty(
+          AIE::AIETargetModel::ResetKeepsDataMemory))
+    return success();
   struct Cleared {
     AIE::BufferOp holder;
     Operation *reset;
+    Operation *undrained;
   };
   llvm::MapVector<FlatSymbolRefAttr, AIE::BufferOp> held;
   llvm::DenseMap<FlatSymbolRefAttr, Cleared> cleared;
@@ -414,7 +481,7 @@ LogicalResult AIEX::checkResidentsSurvive(AIE::RuntimeSequenceOp seq,
       lastLoad = step.load;
     if (resets) {
       for (auto [resident, holder] : held)
-        cleared.try_emplace(resident, Cleared{holder, step.op});
+        cleared.try_emplace(resident, Cleared{holder, step.op, step.undrained});
       held.clear();
     }
     if (!step.configures)
@@ -424,14 +491,21 @@ LogicalResult AIEX::checkResidentsSurvive(AIE::RuntimeSequenceOp seq,
       if (!resident)
         continue;
       if (auto it = cleared.find(resident); it != cleared.end()) {
-        auto [holder, reset] = it->second;
+        auto [holder, reset, undrained] = it->second;
         InFlightDiagnostic diag =
             reset->emitOpError("resets the array between @")
             << holder->getParentOfType<AIE::DeviceOp>().getSymName() << " and @"
             << step.configures.getSymName()
             << ", which both hold a buffer resident on " << resident
-            << (again ? " when the sequence runs again" : "")
-            << "; needs --reconfig-teardown";
+            << (again ? " when the sequence runs again" : "");
+        if (undrained) {
+          diag << "; teardown cannot drain @"
+               << undrained->getParentOfType<AIE::DeviceOp>().getSymName()
+               << ", which sends without end";
+          diag.attachNote(undrained->getLoc()) << "sends without end here";
+        } else {
+          diag << "; needs --reconfig-teardown";
+        }
         diag.attachNote(holder.getLoc()) << "resident here";
         if (buffer != holder)
           diag.attachNote(buffer.getLoc()) << "resident here";
@@ -451,6 +525,18 @@ LogicalResult AIEX::checkResidentsSurvive(AIE::RuntimeSequenceOp seq,
 std::string AIEX::scratchpadCommandName(AIE::RuntimeSequenceOp seq) {
   auto device = seq->getParentOfType<AIE::DeviceOp>();
   return (device.getSymName() + ":" + seq.getSymName()).str();
+}
+
+bool AIEX::emitsParameterSyncPreamble(AIE::CoreOp core) {
+  if (BoolAttr attr = core.getEmitParameterSyncPreambleAttr())
+    return attr.getValue();
+  return core.getBody()
+      .walk([&](Operation *op) {
+        return isa<ReadScratchpadParameterOp, WaitScratchpadParametersOp>(op)
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
 }
 
 void AIEX::emitScratchpadParamsFile(ModuleOp moduleOp, llvm::raw_ostream &os) {
@@ -578,6 +664,8 @@ static StringAttr runtimeDmaSymbol(Operation *op) {
 Operation *AIEX::getRuntimeDmaTile(Operation *op, SymbolTable &symbols) {
   if (auto task = dyn_cast<AIEX::DMAConfigureTaskOp>(op))
     return task.getTile().getDefiningOp();
+  if (auto reserve = dyn_cast<AIEX::ReserveBdIdsOp>(op))
+    return reserve.getTile().getDefiningOp();
   StringAttr symbol = runtimeDmaSymbol(op);
   Operation *named = symbol ? symbols.lookup(symbol) : nullptr;
   if (auto alloc = dyn_cast_or_null<AIE::ShimDMAAllocationOp>(named))
@@ -641,6 +729,12 @@ void AIEX::forEachRuntimePinnedBdId(
     }
     if (auto copy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op)) {
       pinned(op, tile, channel, dir, static_cast<int32_t>(copy.getId()));
+      return;
+    }
+    // Ids the sequence programs itself, on no one channel.
+    if (auto reserve = dyn_cast<AIEX::ReserveBdIdsOp>(op)) {
+      for (int32_t id : reserve.getIds())
+        pinned(op, tile, std::nullopt, std::nullopt, id);
       return;
     }
     cast<AIEX::DMAConfigureTaskLike>(op).getBody().walk([&](AIE::DMABDOp bd) {

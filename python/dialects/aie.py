@@ -30,6 +30,7 @@ from array import array
 from .._mlir_libs._aie import (
     ObjectFifoType,
     dma_bd_fits,
+    objectfifo_walk_bds,
     get_target_model,
     aie_llvm_link,
     generate_bcf,
@@ -45,6 +46,9 @@ from .._mlir_libs._aie import (
     tile_like_is_shim_noc_tile,
     tile_like_is_shim_pl_tile,
     tile_like_is_shim_tile,
+    object_fifo_can_take_turns,
+    object_fifo_core_endpoint_access_type,
+    core_turn_savings,
 )
 from ..extras import types as T
 from ..extras.meta import region_op
@@ -546,6 +550,7 @@ class buffer(BufferOp):
         mem_bank=None,
         initial_value: np.ndarray | None = None,
         use_write_rtp: bool = False,
+        resident=None,
         loc=None,
         ip=None,
     ):
@@ -565,6 +570,7 @@ class buffer(BufferOp):
             address=address,
             mem_bank=mem_bank,
             initial_value=initial_value,
+            resident=resident,
             loc=loc,
             ip=ip,
         )

@@ -17,6 +17,7 @@
 #include "aie/Dialect/AIE/Transforms/AIEShimSharing.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SortedVectorMap.h"
 
@@ -130,6 +131,9 @@ public:
 
   virtual llvm::StringRef getName() const = 0;
 
+  // See kLockHomesAttrName.
+  virtual llvm::SmallVector<TileID> lockedPositions() const { return {}; }
+
   std::optional<TileID> getPlacement(mlir::Operation *logicalTile) const {
     auto it = result.find(logicalTile);
     if (it != result.end())
@@ -148,10 +152,28 @@ public:
   // coords.
   struct Adjacency {
     llvm::SmallVector<std::pair<TileLike, TileLike>, 4> edges;
+    // Per edge, the fifo whose pool on first's tile second reads in place
+    // (ObjectFifoCreateOp::linkedInPlace), or null: one broadcast from the
+    // pool serves every such reader out of its reach.
+    llvm::SmallVector<mlir::Operation *, 4> pools;
+    // Per edge, its locks apart and shared, and the fifo ends (consumer
+    // index, -1 the producer) it carries; see SequentialPlacer::locksPlacing.
+    llvm::SmallVector<std::pair<int64_t, int64_t>, 4> locksApart;
+    llvm::SmallVector<int64_t, 4> locksShared;
+    llvm::DenseSet<std::pair<mlir::Operation *, int>> carriedEnds;
     llvm::DenseMap<mlir::Operation *, llvm::SmallVector<unsigned, 2>>
         tileToEdges;
 
-    void addEdge(TileLike first, TileLike second);
+    void addEdge(TileLike first, TileLike second,
+                 mlir::Operation *pool = nullptr,
+                 std::pair<int64_t, int64_t> apart = {0, 0},
+                 int64_t shared = 0);
+
+    // Whether `edge`'s ends, at `first` and `second`, share the memory its
+    // objects sit in: second must reach a pool on first's tile; other
+    // compute peers share either one's.
+    bool shares(const AIETargetModel &target, unsigned edge, TileID first,
+                TileID second) const;
 
     // Convenience for IR walkers: skip if either Value isn't a TileLike.
     void addEdgeFromValues(mlir::Value a, mlir::Value b);
@@ -350,18 +372,21 @@ public:
   // #aie.consumed_by proofs aie-objectfifo-verify finds on a copy of the
   // design with every fifo between two tiles moved by DMA. Placing a fifo on
   // shared memory instead keeps every proof the DMA-moved copy has, so these
-  // never promise a turn allocation refuses. Empty when the copy does not
-  // verify.
+  // never promise a turn allocation refuses. Empty when the copy cannot be
+  // placed or does not verify, or another device writes into this one
+  // (AIEX::configuredFromOutside), and `unproven` then says why.
   static llvm::DenseMap<mlir::StringAttr,
                         llvm::SmallVector<ShimTransferSpans::Gate>>
-  provenShimGates(DeviceOp device);
+  provenShimGates(DeviceOp device, std::string *unproven = nullptr);
 
   // The BD ids a shim tile's DMAs take, as aie-assign-bd-ids and
   // aie-assign-runtime-sequence-bd-ids hand them out: static BDs around the ids
   // runtime tasks and copies pin; each sequence's tasks their pinned ids, then
   // the lowest free (head aligned, descriptors split as
-  // aie-decompose-large-dma-bd splits them), held from configure to the first
-  // await or free; a copy holds its id to the sequence's end. Reclaim,
+  // aie-decompose-large-dma-bd splits them), held from configure to a free,
+  // or to an await once its channel's queue has retired it; a copy holds its
+  // id to the sequence's end; a reservation nested in one of the same shim's
+  // takes its ids again, and one overlapping another shim's clashes. Reclaim,
   // restarts, already-taken tokens, ids a copy forbids, BD chains and aiex.run
   // callees are not followed, so the count can err either way and the pass
   // checks exactly. Placed shims count where they sit.
@@ -383,9 +408,38 @@ public:
       return peaks;
     }
 
-    // The ids the DMAs of `onTile` and of the shim already placed at `tile`
-    // cannot get when they share it.
-    int shortfall(llvm::ArrayRef<mlir::Operation *> onTile, TileID tile) const;
+    // What the DMAs of `onTile` and of the shim already placed at `tile` cannot
+    // get when they share it: the ids missing, those of them the sequences'
+    // reservations cannot take where they open (a task or another hold
+    // there), and those reservations.
+    struct Shortfall {
+      int missing = 0;
+      int reserved = 0;
+      llvm::SmallVector<mlir::Operation *, 2> reserves;
+    };
+    // `withPlaced` adds the shim already placed at `tile`.
+    const Shortfall &replay(llvm::ArrayRef<mlir::Operation *> onTile,
+                            TileID tile, bool withPlaced = true) const;
+    int shortfall(llvm::ArrayRef<mlir::Operation *> onTile, TileID tile) const {
+      return replay(onTile, tile).missing;
+    }
+
+    // The aiex.reserve_bd_ids of `shim`'s sequences.
+    llvm::ArrayRef<mlir::Operation *>
+    reservations(mlir::Operation *shim) const {
+      auto it = reservationsOf.find(shim);
+      return it == reservationsOf.end() ? llvm::ArrayRef<mlir::Operation *>()
+                                        : llvm::ArrayRef(it->second);
+    }
+    // The placed shim tile op at `tile` with DMAs there, if any.
+    mlir::Operation *placedAt(TileID tile) const { return placed.lookup(tile); }
+
+    // The aiex.reserve_bd_ids of `onTile` held while another of them has a
+    // task, a reservation or static BDs on the tile: the reservations sharing
+    // it would break. With `joiner`, only those where `joiner` is one side.
+    llvm::SmallVector<mlir::Operation *>
+    meeting(llvm::ArrayRef<mlir::Operation *> onTile,
+            mlir::Operation *joiner = nullptr) const;
 
   private:
     struct Task {
@@ -396,6 +450,8 @@ public:
       // An aiex.npu.dma_memcpy_nd: its one id stays held to the end of the
       // sequence.
       bool copy = false;
+      // The aiex.reserve_bd_ids holding these ids, for a reservation.
+      mlir::Operation *reserve = nullptr;
     };
     struct StaticBds {
       llvm::SmallVector<uint32_t> pinned;
@@ -406,6 +462,8 @@ public:
     llvm::SmallVector<llvm::SmallVector<std::pair<unsigned, bool>>> sequences;
     llvm::DenseMap<mlir::Operation *, StaticBds> statics;
     llvm::DenseMap<mlir::Operation *, Peak> peaks;
+    llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Operation *>>
+        reservationsOf;
     llvm::DenseMap<TileID, mlir::Operation *> placed;
     const AIETargetModel *targetModel = nullptr;
     // Each shim in `peaks` by index: its tasks, and per sequence the places
@@ -419,7 +477,7 @@ public:
     llvm::DenseMap<mlir::Operation *, unsigned> indexOf;
     // Every shim tile lays out its BD ids alike, so the answer depends only on
     // which shims share one.
-    mutable llvm::DenseMap<llvm::SmallBitVector, int> shortfallOf;
+    mutable llvm::DenseMap<llvm::SmallBitVector, Shortfall> shortfallOf;
   };
 
 protected:
@@ -432,10 +490,26 @@ protected:
   // Shim channels count one per end until a shim tile runs out; then ends
   // never in flight together count once, as allocation will share them.
   std::optional<ShimTransferSpans> shimSpans;
+  // Why no receiving shim end may share by a gate, when provenShimGates found
+  // none; a shim refusal says so.
+  std::string shimGatesUnproven;
   ShareableShimEnds shareableShimEnds;
   // A shim tile is also charged for the runtime BD ids its tile ops' tasks
   // lack.
   RuntimeBdIds runtimeBdIds;
+  // Whether `logicalTile` joining the shim tile ops `onTile` at `tile` takes
+  // BD ids a sequence of one of them, or of its own, reserves there
+  // (aiex.reserve_bd_ids). Unlike ids a task holds for a while, no placement
+  // may break those.
+  bool takesReservedBdIds(llvm::ArrayRef<mlir::Operation *> onTile,
+                          mlir::Operation *logicalTile, TileID tile) const;
+  // Reports that `logicalTile` cannot have the BD ids its runtime tasks need
+  // at `tile` beside `onTile`: `why`, then the ids reserved there and the
+  // sequences reserving them.
+  mlir::LogicalResult
+  emitReservedBdIds(mlir::Operation *logicalTile, TileID tile,
+                    llvm::ArrayRef<mlir::Operation *> onTile,
+                    llvm::StringRef why) const;
   // The DDR traffic of shim tile ops' ends, one group per runtime sequence
   // and direction: each end's tile op, its share of the bytes the group
   // moves (all alike when any end's are dynamic), and which pairs may be in
@@ -563,7 +637,8 @@ protected:
 
 // Invoke `fn(peer, thisIsFirst)` for each edge in `adjacency` that
 // mentions `op`. `peer` is the OTHER endpoint of the edge; `thisIsFirst`
-// is true when `op` is `edge.first`.
+// is true when `op` is `edge.first`. A callback taking a third argument also
+// gets the edge's index.
 template <typename F>
 inline void forEachPeer(mlir::Operation *op, const Placer::Adjacency &adjacency,
                         F &&fn) {
@@ -574,7 +649,10 @@ inline void forEachPeer(mlir::Operation *op, const Placer::Adjacency &adjacency,
     auto [first, second] = adjacency.edges[idx];
     bool thisIsFirst = first.getOperation() == op;
     TileLike peer = thisIsFirst ? second : first;
-    fn(peer, thisIsFirst);
+    if constexpr (std::is_invocable_v<F &, TileLike, bool, unsigned>)
+      fn(peer, thisIsFirst, idx);
+    else
+      fn(peer, thisIsFirst);
   }
 }
 
@@ -657,7 +735,24 @@ public:
 
   llvm::StringRef getName() const override { return "sequential_placer"; }
 
+  llvm::SmallVector<TileID> lockedPositions() const override {
+    llvm::SmallVector<TileID> positions;
+    for (auto [at, locks] : tileLocksUsed)
+      if (locks > 0 && !declaredTiles.contains(at))
+        positions.push_back(at);
+    llvm::sort(positions);
+    return positions;
+  }
+
+  // The bytes buffers resident in configurations placed before keep on each
+  // tile, which this one must leave them; AIEPlaceTiles reserves them in it
+  // only once every configuration is placed.
+  void setResidentBytes(llvm::DenseMap<TileID, int64_t> bytes) {
+    residentBytes = std::move(bytes);
+  }
+
 private:
+  llvm::DenseMap<TileID, int64_t> residentBytes;
   std::optional<int> coresPerCol;
   bool mergeLogicalTiles;
   // When a non-core LTO has no CoreTile peers, rank candidates by DMA load
@@ -679,10 +774,34 @@ private:
   void recordShimEnds(TileID tile, mlir::Operation *logicalTile);
 
   // Counts once in `requirements` each group of fifos between a core and one
-  // mem tile that allocation's planTurnSharing will put on one channel.
+  // mem tile that allocation's planTurnSharing will put on one channel
+  // (planCoreTurns), and notes the mem tiles to place as one for it.
   void countTurns(
-      DeviceOp device, llvm::ArrayRef<ObjectFifoCreateOp> objectFifos,
+      DeviceOp device,
       llvm::DenseMap<mlir::Operation *, std::pair<int, int>> &requirements);
+  // Mem tiles countTurns places as one, and the channels of that mem tile
+  // their fifos' turns spare.
+  struct ColocatedSet {
+    llvm::SmallVector<mlir::Operation *> peers;
+    llvm::SmallVector<CoreOp> cores;
+    int sparedIn = 0;
+    int sparedOut = 0;
+  };
+  llvm::SmallVector<ColocatedSet> colocatedSets;
+  llvm::DenseMap<mlir::Operation *, unsigned> colocatedSetOf;
+  // Why a core still short of channels took no more turns.
+  llvm::DenseMap<mlir::Operation *, std::string> turnRefusalOf;
+  // Places a ColocatedSet on the one mem tile with channels for all of it.
+  mlir::LogicalResult
+  placeColocated(const ColocatedSet &set, LogicalTileOp first,
+                 std::optional<int> targetCol,
+                 const llvm::DenseMap<mlir::Operation *, std::pair<int, int>>
+                     &channelRequirements);
+  // Records `logicalTile` placed at `tile`, taking `inputChannels` and
+  // `outputChannels` there beside what its pinned ends hold.
+  mlir::LogicalResult recordNonCorePlacement(LogicalTileOp logicalTile,
+                                             TileID tile, int inputChannels,
+                                             int outputChannels);
 
   // DMA channel direction selector.
   enum class DmaDir { In, Out };
@@ -698,14 +817,17 @@ private:
 
   // targetCol == nullopt means no routing anchor is known, so candidates are
   // ranked by DMA load rather than by distance to a column. `withinBudgets`
-  // also requires fitsStreamAndBdBudgets; `apartByName` requires that no
-  // tile op there names a channel `logicalTile` names (namedClash).
+  // also requires fitsStreamBudgets, keepsRuntimeBdIds, fitsMemTileBytes and
+  // fitsTileLocks, and that raisesStreamCuts does not hold; `apartByName`
+  // requires that no tile op there names a channel `logicalTile` names
+  // (namedClash); `needsRuntimeBdIds`, that the runtime BD ids fit beside
+  // those a sequence reserves there, which no fallback may take.
   std::optional<TileID>
   findTileWithCapacity(std::optional<int> targetCol,
                        llvm::ArrayRef<TileID> tiles, int requiredInputChannels,
                        int requiredOutputChannels, AIETileType requestedType,
                        mlir::Operation *logicalTile, bool withinBudgets,
-                       bool apartByName = true);
+                       bool apartByName = true, bool needsRuntimeBdIds = true);
 
   // Diagnosis for a failed findTileWithCapacity() call. `findTileWithCapacity`
   // scans every tile of `requestedType` on the device -- `targetCol` orders
@@ -760,10 +882,87 @@ private:
   PinnedChannelUse pinsAt;
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<PinnedChannels::End>>
       pinnedEnds;
+  // In-place fifos whose broadcast the producer's tile counts already (see
+  // Adjacency::pools).
+  llvm::DenseSet<mlir::Operation *> broadcastsCounted;
 
-  // True if `tile`'s stream ports and BDs still fit `logicalTile`'s demand on
-  // top of what earlier placements use.
-  bool fitsStreamAndBdBudgets(mlir::Operation *logicalTile, TileID tile) const;
+  // True if `tile`'s stream ports still fit `logicalTile`'s demand on top of
+  // what earlier placements use.
+  bool fitsStreamBudgets(mlir::Operation *logicalTile, TileID tile) const;
+  // True if the runtime BD ids `logicalTile`'s tasks take still fit `tile`
+  // beside those of the shims already there.
+  bool keepsRuntimeBdIds(mlir::Operation *logicalTile, TileID tile) const;
+  // The shim tile ops placed at `tile`, whose runtime tasks hold BD ids there.
+  llvm::SetVector<mlir::Operation *> shimsHoldingBdIds(TileID tile) const;
+  // The bytes each unplaced mem tile LTO's pools and buffers take, and those
+  // each mem tile holds already: buffers pinned there, earlier
+  // configurations' residents, pools of ends placed there, and the LTOs
+  // placed since. A pool aie-objectfifo-allocate may
+  // spill to a neighbour, so a mem tile fits an LTO where it and its spill
+  // neighbours have the room together.
+  llvm::DenseMap<mlir::Operation *, int64_t> memTileBytes;
+  llvm::DenseMap<TileID, int64_t> memTileBytesUsed;
+  // Likewise the locks each unplaced LTO's pools and pinned lock ops take,
+  // and those each tile holds. As LockPlan places them, only a segment a DMA
+  // walks pins its locks to its pool's tile; a pair of locks only cores use
+  // (a core's fifo in its own memory, two cores' in reach of each other, or a
+  // core-only lock, a pair of one) takes a core tile each of them reaches,
+  // declared or not: a free one the count relies on is declared once
+  // placement is done (lockedPositions), as LockPlan takes locks only on
+  // declared tiles. A fifo between compute peers counts as the placer puts
+  // them (locksPlacing). Homing is greedy, so a tile's count bounds its locks
+  // from below only summed with the other tiles the same cores reach.
+  llvm::DenseMap<mlir::Operation *, int64_t> tileLocks;
+  llvm::DenseMap<TileID, int64_t> tileLocksUsed;
+  // Of an unplaced LTO's `tileLocks`, the lock ops declared on it.
+  llvm::DenseMap<mlir::Operation *, int64_t> declaredLocks;
+  // The core-only pairs each core LTO's fifos in its own memory take, its
+  // core-only locks (LockPlan::coreOnly, and a parameter sync), and the
+  // positions the device has a tile op at, placed or physical.
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int64_t, 2>>
+      selfPairLocks;
+  llvm::DenseMap<mlir::Operation *, int64_t> coreOnlyLocks;
+  llvm::DenseSet<TileID> declaredTiles;
+  void buildTileFootprints(DeviceOp device,
+                           llvm::ArrayRef<ObjectFifoCreateOp> objectFifos,
+                           const Adjacency &computePeers);
+  bool fitsMemTileBytes(mlir::Operation *logicalTile, TileID tile) const;
+  bool fitsTileLocks(mlir::Operation *logicalTile, TileID tile) const;
+  // The core tiles every core on `users` reaches the memory of, the first
+  // user's own first.
+  llvm::SmallVector<TileID> lockPairReach(llvm::ArrayRef<TileID> users) const;
+  // The tile a pair of `locks` only the cores on `users` use takes, given
+  // `used`: the first user's when it has room, else the one in
+  // lockPairReach with the most, a declared one before a free one and one in
+  // the first user's column before another. Nothing when none has room.
+  std::optional<TileID>
+  lockPairHome(llvm::ArrayRef<TileID> users, int64_t locks,
+               const llvm::DenseMap<TileID, int64_t> &used) const;
+  // The tile a core-only lock of the core on `core` takes, given `used`, as
+  // aie-objectfifo-allocate homes it: its own when it has room, else the core
+  // tile north of it, so the runtime's set_lock rides the control path of the
+  // parameters it guards, behind them. Nothing when neither has room.
+  std::optional<TileID>
+  coreOnlyLockHome(TileID core,
+                   const llvm::DenseMap<TileID, int64_t> &used) const;
+  // Each tile's locks with core `logicalTile` placed on `tile`, `own` more of
+  // its own there: its fifos with placed compute peers apart take each end's
+  // pool on its tile, those in reach and those in its own memory a pair
+  // homed by lockPairHome. `fits` where every tile holds them so; `mayFit`
+  // unless a true lower bound fails: the locks pinned to a tile past it, or
+  // pairs past the room left on all the tiles their cores reach.
+  struct LockCount {
+    bool fits = true;
+    bool mayFit = true;
+    llvm::DenseMap<TileID, int64_t> used;
+  };
+  LockCount locksPlacing(mlir::Operation *logicalTile, TileID tile, int64_t own,
+                         const Adjacency &computePeers) const;
+  // Charges `need` of `used` on `tile`, what it has no room for on its
+  // spill neighbours, least used first, as aie-objectfifo-allocate spills
+  // a mem tile's buffers.
+  void chargeSpilling(llvm::DenseMap<TileID, int64_t> &used, TileID tile,
+                      int64_t need, int64_t capacity) const;
   // Records the streams, BDs and named DMA channels `logicalTile` takes on
   // `tile`.
   void recordStreamAndBdUsage(mlir::Operation *logicalTile, TileID tile);
@@ -778,6 +977,11 @@ private:
   // `at` and what it clashes with.
   void notePinClash(mlir::InFlightDiagnostic &diag, LogicalTileOp logicalTile,
                     TileID at);
+  // Notes on `diag` the locks no placement moves off `logicalTile`'s tile,
+  // against a compute tile's capacity (kLockBoundNote); `pinned` is the
+  // position a pin puts it at, whose locks are counted there.
+  void noteLockBound(mlir::InFlightDiagnostic &diag, LogicalTileOp logicalTile,
+                     std::optional<TileID> pinned) const;
 
   mlir::LogicalResult validateAndUpdateChannelUsage(
       LogicalTileOp logicalTile, TileID tile,
@@ -872,6 +1076,7 @@ private:
     bool sawConstraintMatch = false;
     bool allConstraintMatchesFailedAdjacency = true;
     bool computePeerWasCause = false;
+    bool locksWereCause = false;
     // The first candidate passing every other check where a pin of the LTO
     // clashes with one placed there.
     std::optional<TileID> pinClash;
@@ -972,8 +1177,10 @@ private:
   // Compute-peer in/out edge counts for `op`, looked up from a prebuilt
   // `computePeerAdjacency`. Returns {0, 0} if `op` has no entry. Producer
   // is edges[idx].first, consumer is .second (per buildComputePeerAdjacency).
-  static std::pair<int, int> totalComputePeers(mlir::Operation *op,
-                                               const Adjacency &adjacency);
+  // A pool's readers are one sending peer of its producer, none where its
+  // broadcast is already counted (broadcastsCounted).
+  std::pair<int, int> totalComputePeers(mlir::Operation *op,
+                                        const Adjacency &adjacency) const;
 
   // Diagnostic peer notes. `labelPeer(thisIsFirst)` names the peer endpoint
   // role; the attached note reads "<label> peer placed at (col, row)".
@@ -1189,6 +1396,9 @@ public:
   llvm::StringRef getName() const override { return "sa_placer"; }
   int getFinalCost() const { return finalCost; }
   int getFinalLockGroups() const { return finalLockGroups; }
+  llvm::SmallVector<TileID> lockedPositions() const override {
+    return lockTiles;
+  }
   int getFinalLockPenalty() const { return finalLockPenalty; }
   bool getFinalLockStopped() const { return finalLockStopped; }
 
@@ -1231,6 +1441,10 @@ private:
     mlir::Operation *home;
     llvm::SmallVector<std::pair<mlir::Operation *, bool>, 2> users;
     int locks;
+    // A core-only lock (LockPlan::coreOnly): fixed on its home whenever the
+    // locks that cannot move leave it room, else homed on the core tile north
+    // of it, as aie-objectfifo-allocate does.
+    bool coreOnly = false;
   };
   llvm::SmallVector<InputLockGroup> inputLockGroups;
 
@@ -1279,6 +1493,10 @@ private:
     bool allocateFallsBackToDMA = false;
     bool fitsLinkPool = true;
     bool linkSharedProd = false;
+    // ObjectFifoCreateOp::linkedInPlace(): the consumer whose distribute's
+    // pool the producer fills in place, each other consumer a whole-object
+    // segment of it (in place, or one broadcast for those off it).
+    std::optional<unsigned> linkedInPlace;
     // PoolLocks::needsLocks' facts for the pools the split makes, and which
     // ends' cores use the fifo.
     bool unsynchronized = false;
@@ -1535,6 +1753,13 @@ private:
   void initializeSAState();
   void runSAMainLoop();
   mlir::LogicalResult finalizePlacement(DeviceOp device);
+  /// Where LockPlan finds no room for the lock groups on the tiles in use,
+  /// adds free core tiles their first users reach, each one's own column
+  /// first, while each lowers the lock penalty (lockTiles).
+  void homeLocksOnFreeTiles();
+  // Free core tiles taken for locks only cores use, which aie-place-tiles
+  // declares.
+  llvm::SmallVector<TileID> lockTiles;
 
   // Cost and resource methods
   void initResourceTracking();
@@ -1588,6 +1813,10 @@ private:
   /// Charges `pos` for the runtime BD ids the shims there lack, in
   /// runtimeBdAt.
   void chargeRuntimeBds(TileID pos);
+  /// The tile ops with runtime BD ids at `pos`, but `tile` and `leaving`.
+  llvm::SmallVector<mlir::Operation *>
+  runtimeShimsAt(TileID pos, mlir::Operation *tile,
+                 mlir::Operation *leaving = nullptr) const;
   /// Fills `bdShortfallAt` and returns the penalty it gives.
   int computeBDCountPenalty();
   int computeDelegatePenalty(

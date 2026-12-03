@@ -104,8 +104,12 @@ struct TaskBdDecomposition {
 };
 
 /// Plan the split of `bd`, a runtime task's descriptor, on tile (`tileCol`,
-/// `tileRow`). Fails when `bd` has padding or a non-constant offset, length,
-/// size or stride, which the pass leaves whole.
+/// `tileRow`). A descriptor of a chain keeps its iteration count, since the
+/// chain shares its task's repeat count: it factors without moving a
+/// dimension into d3 where it can, and else, walking no iteration dimension
+/// of its own, its pieces go in one per index of theirs. Fails when
+/// `bd` has padding or a non-constant offset, length, size or stride, which
+/// the pass leaves whole.
 mlir::FailureOr<TaskBdDecomposition>
 decomposeTaskBdPattern(xilinx::AIE::DMABDOp bd,
                        const xilinx::AIE::AIETargetModel &targetModel,

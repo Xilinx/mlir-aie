@@ -190,16 +190,39 @@ NB_MODULE(_aie, m) {
       "dma_bd_fits",
       [](uint32_t device, int col, int row, MlirType elementType,
          int64_t offset, const std::vector<int64_t> &sizes,
-         const std::vector<int64_t> &strides, int64_t len) {
+         const std::vector<int64_t> &strides, int64_t len, bool iteration) {
         if (sizes.size() != 4 || strides.size() != 4)
           throw nb::value_error("dma_bd_fits takes four sizes and strides");
         return aieDmaBdFits(device, col, row, elementType, offset, sizes.data(),
-                            strides.data(), len);
+                            strides.data(), len, iteration);
       },
       "device"_a, "col"_a, "row"_a, "element_type"_a, "offset"_a, "sizes"_a,
-      "strides"_a, "len"_a,
+      "strides"_a, "len"_a, "iteration"_a,
       "Whether one DMA buffer descriptor of a tile holds an access pattern: "
-      "four sizes and strides, outermost first, and the descriptor's length.");
+      "four sizes and strides, outermost first, and the descriptor's length; "
+      "`iteration`, whether its iteration may take the outermost dimension, "
+      "as a runtime-sequence task's does, not an objectfifo walk's.");
+
+  m.def(
+      "objectfifo_walk_bds",
+      [](uint32_t device, int col, int row, MlirType elementType,
+         const std::vector<int64_t> &sizes, const std::vector<int64_t> &strides,
+         int64_t length) {
+        if (sizes.size() != strides.size())
+          throw nb::value_error(
+              "objectfifo_walk_bds takes a stride for each size");
+        return aieObjectFifoWalkBDs(device, col, row, elementType, sizes.data(),
+                                    strides.data(), sizes.size(), length);
+      },
+      "device"_a, "col"_a, "row"_a, "element_type"_a, "sizes"_a, "strides"_a,
+      "length"_a,
+      "The buffer descriptors an objectfifo end on a tile moves each "
+      "length-element object by, walking it by sizes and strides (outermost "
+      "first; none, in order): 1, a chain's pieces, 0 where a piece is past a "
+      "descriptor's limits, -1 where it needs a chain and the tile's locks are "
+      "binary, or -2 where its innermost dimension alone is past one "
+      "descriptor's length, or its dimensions are all of size one at a stride "
+      "past 1, which moves the object's elements past its end.");
 
   nb::class_<PyAieTargetModel>(m, "AIETargetModel")
       .def(
@@ -323,6 +346,26 @@ NB_MODULE(_aie, m) {
            [](PyAieTargetModel &self) {
              return aieTargetModelGetLocalMemorySize(self.get());
            })
+      .def(
+          "get_program_memory_size",
+          [](PyAieTargetModel &self) {
+            return aieTargetModelGetProgramMemorySize(self.get());
+          },
+          "The size in bytes of a core's program memory.")
+      .def(
+          "get_program_memory_address",
+          [](PyAieTargetModel &self) {
+            return aieTargetModelGetProgramMemoryAddress(self.get());
+          },
+          "The address of a core's program memory in its tile's address "
+          "space, where the host writes a program.")
+      .def(
+          "get_compute_tile_max_vector_align_bits",
+          [](PyAieTargetModel &self) {
+            return aieTargetModelGetComputeTileMaxVectorAlignBits(self.get());
+          },
+          "The alignment in bits a compute tile's buffer needs for a "
+          "full-width vector access.")
       .def("get_default_core_stack_size",
            [](PyAieTargetModel &self) {
              return aieTargetModelGetDefaultCoreStackSize(self.get());
@@ -335,6 +378,27 @@ NB_MODULE(_aie, m) {
            [](PyAieTargetModel &self, int col, int row) {
              return aieTargetModelGetNumBDs(self.get(), col, row);
            })
+      .def(
+          "get_bd_id_range_for_channel",
+          [](PyAieTargetModel &self, int col, int row, int channel) {
+            uint32_t first, last;
+            if (aieTargetModelGetBdIdRangeForChannel(self.get(), col, row,
+                                                     channel, &first, &last))
+              return nb::make_tuple(first, last);
+            std::string tile =
+                "(" + std::to_string(col) + ", " + std::to_string(row) + ")";
+            if (col < 0 || col >= aieTargetModelColumns(self.get()) ||
+                row < 0 || row >= aieTargetModelRows(self.get()))
+              throw nb::value_error(
+                  (tile + " is not a tile of this device").c_str());
+            throw nb::value_error(("tile " + tile + " has no DMA channel " +
+                                   std::to_string(channel))
+                                      .c_str());
+          },
+          "The half-open range (first, last) of buffer descriptor ids that "
+          "channel `channel` of the tile at (col, row) can submit. Raises "
+          "ValueError for a tile outside the device or a channel past the "
+          "tile's DMA channels.")
       .def("get_max_lock_value",
            [](PyAieTargetModel &self) {
              return aieTargetModelGetMaxLockValue(self.get());
@@ -346,6 +410,16 @@ NB_MODULE(_aie, m) {
       .def("get_dma_task_queue_depth",
            [](PyAieTargetModel &self) {
              return aieTargetModelGetDmaTaskQueueDepth(self.get());
+           })
+      .def("get_shim_burst_lengths",
+           [](PyAieTargetModel &self) {
+             std::vector<uint32_t> lengths;
+             for (uint32_t i = 0,
+                           n = aieTargetModelGetNumShimBurstLengths(self.get());
+                  i < n; ++i)
+               lengths.push_back(
+                   aieTargetModelGetShimBurstLength(self.get(), i));
+             return lengths;
            })
       .def("get_dma_bd_wrap_bits",
            [](PyAieTargetModel &self, int col, int row) {
@@ -408,6 +482,10 @@ NB_MODULE(_aie, m) {
            [](PyAieTargetModel &self) {
              return aieTargetModelIsNPU(self.get());
            })
+      .def("reset_keeps_data_memory",
+           [](PyAieTargetModel &self) {
+             return aieTargetModelResetKeepsDataMemory(self.get());
+           })
       .def("get_target_arch",
            [](PyAieTargetModel &self) {
              return aieTargetModelGetTargetArch(self.get());
@@ -467,6 +545,55 @@ NB_MODULE(_aie, m) {
       "tile_like_is_shim_tile",
       [](MlirOperation op) { return aieTileLikeIsShimNOCorPLTile(op); },
       "Returns true if the tile operation is a shim tile (NOC or PL).");
+
+  // The placer's channel turns (AIEChannelTurns.h).
+  m.def(
+      "object_fifo_can_take_turns",
+      [](MlirOperation op) {
+        bool canTakeTurns = false;
+        if (mlirLogicalResultIsFailure(
+                aieObjectFifoCanTakeTurns(op, &canTakeTurns)))
+          throw nb::type_error("object_fifo_can_take_turns: not an "
+                               "aie.objectfifo");
+        return canTakeTurns;
+      },
+      "op"_a,
+      "Whether an aie.objectfifo may take turns with others on one DMA "
+      "channel (ObjectFifoCreateOp::canTakeTurns).");
+  m.def(
+      "core_turn_savings",
+      [](MlirOperation core, bool coreDrains, int64_t need,
+         bool colocate) -> std::pair<int64_t, nb::object> {
+        int64_t spared = 0;
+        std::string reason;
+        auto collect = [](MlirStringRef text, void *userData) {
+          static_cast<std::string *>(userData)->append(text.data, text.length);
+        };
+        if (mlirLogicalResultIsFailure(aieCoreTurnSavings(
+                core, coreDrains, need, colocate, &spared, collect, &reason)))
+          throw nb::type_error("core_turn_savings: not an aie.core");
+        return {spared, reason.empty() ? nb::none() : nb::str(reason.c_str())};
+      },
+      "core"_a, "core_drains"_a, "need"_a, "colocate"_a = true,
+      "The DMA channels of one direction an aie.core needing `need` of them "
+      "spares by taking turns, as the sequential placer counts them, and why "
+      "some candidates took none (None where all did). `colocate` is the "
+      "placer's merge-logical-tiles, under which mem tiles with no position "
+      "yet are placed as one where that helps.");
+
+  m.def(
+      "object_fifo_core_endpoint_access_type",
+      [](MlirOperation op) {
+        MlirType type = aieObjectFifoCoreEndpointGetAccessType(op);
+        if (mlirTypeIsNull(type))
+          throw nb::value_error("object_fifo_core_endpoint_access_type: not "
+                                "an aie.objectfifo.core_endpoint whose pool "
+                                "resolves");
+        return type;
+      },
+      "op"_a,
+      "The memref a core acquires through an aie.objectfifo.core_endpoint "
+      "(ObjectFifoCoreEndpointOp::getAccessType).");
 
   // #aie.trace_buffer and #aie.trace_slice field access
   m.def(

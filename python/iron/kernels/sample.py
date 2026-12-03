@@ -35,12 +35,14 @@ A draw is passed to the device as a four-word int32 row, ``draw_row``.
 
 import re
 from bisect import bisect_right
-from functools import cache
+from functools import cache, partial
 from itertools import accumulate
+from typing import get_args
 
 import numpy as np
 from aie.iron.kernel import ExternalFunction
 from aie.utils.compile.jit.markers import In, InOut, Out
+from aie.utils.compile.jit.operator import Unresolvable
 from ml_dtypes import bfloat16
 
 from ._common import (
@@ -50,6 +52,7 @@ from ._common import (
     _kernel_source,
     _make_extern,
 )
+from .zero import zero
 
 # int32 words of a draw row: temperature bits, top-k, n53 low, n53 high.
 ROW_WORDS = 4
@@ -105,14 +108,14 @@ def _non_negative(owner: str, **values) -> None:
 def _check_slice(owner: str, slice_size: int, k_max: int) -> None:
     _positive(owner, slice_size=slice_size, k_max=k_max)
     if slice_size < k_max:
-        raise ValueError(f"{owner}: a slice must hold at least k_max logits")
+        raise Unresolvable(f"{owner}: a slice must hold at least k_max logits")
     if k_max > K_MAX_LIMIT:
-        raise ValueError(
+        raise Unresolvable(
             f"{owner}: k_max {k_max} is above {K_MAX_LIMIT}, the largest "
             "verified on hardware"
         )
     if slice_size >= 1 << 24:
-        raise ValueError(f"{owner}: slice_size must be below 2**24")
+        raise Unresolvable(f"{owner}: slice_size must be below 2**24")
 
 
 def select_row_words(max_ranges: int = 0, probability_rule: bool = False) -> int:
@@ -164,6 +167,112 @@ def split_word(split: int) -> np.ndarray:
     coordinates.
     """
     return np.array([split], dtype=np.int32)
+
+
+def _zero_argument(fn, *, index: int) -> ExternalFunction:
+    """Build the ``zero`` that clears argument ``index`` of ``fn`` before each traced call."""
+    shape, dtype = get_args(fn.arg_types()[index])
+    return zero(shape, get_args(dtype)[0], use_chess=fn.use_chess)
+
+
+def sample_select_sample(
+    rng,
+    calls: int,
+    *,
+    chunk: int,
+    max_ranges: int,
+    probability_rule: bool,
+    logits_in: bool,
+) -> list[np.ndarray]:
+    """Return ``sample_select``'s inputs for ``calls`` independent calls.
+
+    Args:
+        rng: The generator to draw from.
+        calls: How many calls.
+        chunk: Logits per call.
+        max_ranges: Range slots in a row, left unused.
+        probability_rule: Whether a row carries its split word.
+        logits_in: Whether ``x`` is an input (not written in place).
+
+    Returns:
+        ``x`` (``calls`` chunks of bf16 logits) where it is an input, then
+        each call's row: a ``draw_row`` at a top-k the kernel clamps to its
+        k_max, its unused range slots and, with ``probability_rule``, a split.
+    """
+    rows = []
+    for _ in range(calls):
+        row = [
+            draw_row(
+                np.float32(rng.uniform(0.5, 2.0)),
+                int(rng.integers(1, 1 << 10)),
+                int(rng.integers(0, 1 << 53)),
+            ),
+            range_words([], max_ranges),
+        ]
+        if probability_rule:
+            row.append(split_word(int(rng.integers(0, chunk))))
+        rows.append(np.concatenate(row))
+    x = rng.standard_normal((calls, chunk)).astype(bfloat16)
+    return [x, np.stack(rows)] if logits_in else [np.stack(rows)]
+
+
+def sample_combine_sample(
+    rng,
+    calls: int,
+    *,
+    columns: int,
+    slice_size: int,
+    k_max: int,
+    last_slice: int,
+    probability_rule: bool,
+) -> list[np.ndarray]:
+    """Return ``sample_combine``'s inputs for ``calls`` independent calls.
+
+    Each call's summaries are what ``sample_select`` writes for its column of
+    a row of random bf16 logits (``select_summary_ref``), so every count in
+    them is one the kernel can walk; with ``probability_rule`` each column
+    also carries its ``[split, ...)``-only summary and its reduction.
+
+    Args:
+        rng: The generator to draw from.
+        calls: How many calls.
+        columns: Summaries per call.
+        slice_size: Each column's slice.
+        k_max: The largest top-k the summaries carry.
+        last_slice: The last column's slice.
+        probability_rule: Whether columns carry the rule's words and rows a
+            split.
+
+    Returns:
+        The summaries, then the rows, one per call.
+    """
+    sizes = [slice_size] * (columns - 1) + [last_slice]
+    summaries, rows = [], []
+    for _ in range(calls):
+        row = draw_row(
+            np.float32(rng.uniform(0.5, 2.0)),
+            int(rng.integers(1, k_max + 1)),
+            int(rng.integers(0, 1 << 53)),
+        )
+        logits = [rng.standard_normal(n).astype(bfloat16) for n in sizes]
+        if probability_rule:
+            split = int(rng.integers(0, columns * slice_size))
+            words = []
+            for c, column in enumerate(logits):
+                local = min(max(split - c * slice_size, 0), slice_size)
+                words += [
+                    select_summary_ref(column, k_max),
+                    select_summary_ref(apply_ranges_ref(column, [(0, local)]), k_max),
+                    np.array(logsumexp_reduction_ref(column, local), np.float32).view(
+                        np.int32
+                    ),
+                ]
+            row = np.concatenate([row, split_word(split)])
+        else:
+            words = [select_summary_ref(column, k_max) for column in logits]
+        summaries.append(np.concatenate(words))
+        rows.append(row)
+    return [np.stack(summaries), np.stack(rows)]
 
 
 def select_streams(slice_size: int, chunk: int) -> int:
@@ -224,14 +333,14 @@ def sample_select(
     _non_negative("sample_select", base=base, max_ranges=max_ranges)
     valid = slice_size if valid is None else valid
     if not k_max <= valid <= slice_size:
-        raise ValueError(
+        raise Unresolvable(
             f"sample_select: valid ({valid}) must be from k_max ({k_max}) to "
             f"slice_size ({slice_size})"
         )
     if slice_size % chunk:
-        raise ValueError("sample_select: chunk must divide slice_size")
+        raise Unresolvable("sample_select: chunk must divide slice_size")
     if chunk % 2:
-        raise ValueError("sample_select: chunk must be even (4-byte DMA)")
+        raise Unresolvable("sample_select: chunk must be even (4-byte DMA)")
     row_words = select_row_words(max_ranges, probability_rule)
     summary_shape = (summary_words(slice_size, k_max),)
     arg_types = [
@@ -276,6 +385,22 @@ def sample_select(
             trace=Trace.whole_call(),
             roles=tuple(roles),
             ops_per_call=0,
+            sample=partial(
+                sample_select_sample,
+                chunk=chunk,
+                max_ranges=max_ranges,
+                probability_rule=probability_rule,
+                logits_in=roles[0] is In,
+            ),
+            # Each traced call starts a position: its state and summaries
+            # zero, and an x written in place (padding, ranges) zero logits.
+            # KernelDesign refuses that in-place form (three InOut drains on
+            # a core's two MM2S channels), so x's initializer is never traced.
+            initializers=tuple(
+                (i, partial(_zero_argument, index=i))
+                for i, role in enumerate(roles)
+                if role is InOut
+            ),
             # A position's calls are not equal work: the first of each pass
             # (begin(), zeroing the bitmap, and a cut=0 scan keeping every
             # key) and the last (end_pass()) do more than the steady-state
@@ -322,24 +447,25 @@ def sample_combine(
         The kernel.
 
     Raises:
-        ValueError: When a size is out of range, or ``probability_rule`` is
+        Unresolvable: When a size is out of range, or ``probability_rule`` is
             given with a ``last_slice``.
+        ValueError: When a count is not a positive integer.
     """
     last = slice_size if last_slice is None else last_slice
     _check_slice("sample_combine", slice_size, k_max)
     _positive("sample_combine", columns=columns, last_slice=last)
     # A tie's index in its column must stay below SAMPLE_SLICE, its sentinel.
     if not k_max <= last <= slice_size:
-        raise ValueError(
+        raise Unresolvable(
             "sample_combine: last_slice must hold k_max to slice_size logits"
         )
     if columns * slice_size >= 1 << 31:
-        raise ValueError("sample_combine: a token must fit int32")
+        raise Unresolvable("sample_combine: a token must fit int32")
     if probability_rule:
         # The core strides by a whole column, so the last's restricted
         # summary must sit where a full column's would.
         if last != slice_size:
-            raise ValueError("sample_combine: probability_rule needs equal slices")
+            raise Unresolvable("sample_combine: probability_rule needs equal slices")
         summaries_shape = (columns * rule_column_words(slice_size, k_max),)
     else:
         summaries_shape = (
@@ -370,7 +496,17 @@ def sample_combine(
         arg_types,
         compile_flags=compile_flags,
         contract=KernelContract(
-            trace=Trace.whole_call(), roles=tuple(roles), ops_per_call=0
+            trace=Trace.whole_call(),
+            roles=tuple(roles),
+            ops_per_call=0,
+            sample=partial(
+                sample_combine_sample,
+                columns=columns,
+                slice_size=slice_size,
+                k_max=k_max,
+                last_slice=last,
+                probability_rule=probability_rule,
+            ),
         ),
     )
 

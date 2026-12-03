@@ -152,7 +152,7 @@ compiler allocates the BD ids for you.
 | `aiex.dma_configure_task_for` | As `dma_configure_task`, but the tile/direction/channel are taken from a referenced `aie.shim_dma_allocation` symbol. | shim (via allocation) | `%t = aiex.dma_configure_task_for @alloc { /* ... */ }` |
 | `aiex.dma_start_task` | Submit a previously configured task to its channel's queue for execution. | the task's tile/channel | `aiex.dma_start_task(%t)` |
 | `aiex.dma_await_task` | Block the sequence until a submitted task completes. The task must have been configured with `issue_token = true`. | the task's tile/channel | `aiex.dma_await_task(%t)` |
-| `aiex.dma_free_task` | Tell the BD allocator the task's BD ids may be reused. Only safe once the task is known complete. | the task's tile/channel | `aiex.dma_free_task(%t)` |
+| `aiex.dma_free_task` | Tell the BD allocator the task's BD ids may be reused. Only safe once the task is known complete; `after` lists awaited tasks whose completion implies it. | the task's tile/channel | `aiex.dma_free_task(%t)`, `aiex.dma_free_task(%t) after [%drain]` |
 | `aiex.dma_start_bd_chain` | Materialize an abstract `aie.bd_chain` with concrete arguments as a task on `tile`/`direction`/`channel` and start it immediately. | any tile; `MM2S` / `S2MM` | `%t = aiex.dma_start_bd_chain @chain(%a) : (memref<32xi32>) on (%tile, MM2S, 0)` |
 | `aiex.dma_start_bd_chain_for` | As `dma_start_bd_chain`, but the endpoint is a referenced `aie.shim_dma_allocation` symbol. | shim (via allocation) | `%t = aiex.dma_start_bd_chain_for @chain(%a) : (memref<32xi32>) for @alloc` |
 | `aiex.dma_bd_pool_pop` *(compiler-emitted)* | Draw a free BD id from a tile's runtime free-list pool for the ids `[bd_begin, bd_end)` and return it as an SSA value: the dynamic counterpart to the static BD-id allocator, inserted by the `aie-lower-dynamic-bd-pool` pass inside a runtime-bound `scf.for`. | any tile (dynamic-BD path) | `%bd = aiex.dma_bd_pool_pop(0, 1) partition [0, 24) : i32` |
@@ -1547,14 +1547,22 @@ def AIE_NpuWriteConfigOp
     An `aiex.npu.write_reset` may stand in for that load. On AIE4, where
     loading a PDI does not reset the array, it must.
 
+    With `after`, it follows the `aiex.npu.write_teardown` of that device:
+    the array holds that configuration, torn down, whose core programs survive
+    a teardown. A core whose ELF is the same file contents on the same tile in
+    both keeps its program memory; the writes load only its data sections.
+
     Example:
     ```
       aiex.npu.load_pdi {device_ref = @empty_0}
       aiex.npu.write_config @dev
+      aiex.npu.write_teardown @dev
+      aiex.npu.write_config @next after @dev
     ```
   }];
-  let arguments = (ins FlatSymbolRefAttr:$device_ref);
-  let assemblyFormat = [{ $device_ref attr-dict }];
+  let arguments = (ins FlatSymbolRefAttr:$device_ref,
+      OptionalAttr<FlatSymbolRefAttr>:$after);
+  let assemblyFormat = [{ $device_ref (`after` $after^)? attr-dict }];
   let hasVerifier = 1;
 }
 
@@ -1766,12 +1774,22 @@ def AIE_DMAFreeTaskOp
     With the `reclaim-bds` option of `aie-assign-runtime-sequence-bd-ids`, freeing is optional for a started task: when a tile runs out of BD ids, the pass takes them back from a started task that was never freed, once a poll of its channel's status proves it finished. A later `dma_free_task` of such a task is a no-op. The pass cannot see dependencies through cores or other tiles, so a task it may have to wait on must not depend on a push issued after it.
 
     Potential future implementations of dynamic buffer descriptor allocators may lower this to a `free` instruction.
+
+    `aie-assign-runtime-sequence-bd-ids` warns where a later transfer reuses an id that a free released while nothing the pass can see proves its task finished (`warn-unsafe-bd-reuse`). It sees an await on the task's channel, a status poll, and an output's await that `#aie.consumed_by` proofs credit. It cannot see completion established through cores or other tiles. The free's `dependencies`, listed after `after` as upstream's `async.execute` lists its own, are tasks whose completion implies this one's, such as an output whose data its cores compute from what this task moved. An `aiex.dma_await_task` of each must precede the free on every path: in its block or an enclosing one, not only inside an `scf.if` or a loop body. Each must come from the free's own runtime sequence and differ from its task. `aie-assign-runtime-sequence-bd-ids` then requires each to be finished at the free by its channel's tokens, and counts the task finished there. The implication itself is the producer's claim: no pass can check it.
+
+    Example:
+    ```mlir
+    aiex.dma_await_task(%drain)
+    aiex.dma_free_task(%fill) after [%drain]
+    ```
   }];
-  let arguments = (ins Index:$task);
+  let arguments = (ins Index:$task, Variadic<Index>:$dependencies);
 
   let assemblyFormat = [{
-    `(` $task `)` attr-dict
+    `(` $task `)` (`after` ` ` `[` $dependencies^ `]`)? attr-dict
   }];
+
+  let hasVerifier = 1;
 
   let extraClassDeclaration = [{
     DMAConfigureTaskOp getTaskOp();
@@ -1780,6 +1798,72 @@ def AIE_DMAFreeTaskOp
   let extraClassDefinition = [{
     DMAConfigureTaskOp DMAFreeTaskOp::getTaskOp() { return dyn_cast_or_null<DMAConfigureTaskOp>(getTask().getDefiningOp()); }
   }];
+}
+
+def AIE_ReserveBdIdsOp
+    : AIEX_Op<"reserve_bd_ids", [HasAncestor<"AIE::RuntimeSequenceOp">]> {
+  let summary = "Reserve BD IDs the Runtime Sequence Programs Itself";
+  let description = [{
+    Declares that the runtime sequence writes these buffer descriptor ids of
+    `tile` by means other than a DMA task (as control packets an operator
+    sends to the tile's control port), so that no other transfer may take
+    them for the whole sequence. The placers charge them to the tile as
+    runtime-pinned ids (`forEachRuntimePinnedBdId`, so
+    `aie-reserve-runtime-bd-ids` also keeps the static BD allocator off them),
+    and `aie-assign-runtime-sequence-bd-ids` hands none of them to a task.
+    It emits no instruction: that pass erases it.
+
+    Where an `aiex.release_bd_ids` of the same tile and ids closes it, the
+    reservation holds from itself to that release instead. Reservations and
+    releases of the same tile and ids nest: a release closes the nearest open
+    reservation before it. `aie-materialize-runtime-sequences` scopes each
+    sequence an `aiex.run` inlines that way, so its reservations hold for its
+    own span only.
+
+    The contract a scoped reservation relies on: a sequence that programs
+    reserved ids itself syncs those writes, and awaits the transfers they
+    start, before it ends, so that the ids are idle once its span closes.
+
+    ```mlir
+    aiex.reserve_bd_ids(%shim) [0, 1, 2, 3]
+    ```
+  }];
+  let arguments = (ins Index:$tile, DenseI32ArrayAttr:$ids);
+  let assemblyFormat = [{
+    `(` $tile `)` $ids attr-dict
+  }];
+  let extraClassDeclaration = [{
+    // The aiex.release_bd_ids closing this reservation, if one does.
+    ReleaseBdIdsOp getRelease();
+  }];
+  let hasVerifier = 1;
+}
+
+def AIE_ReleaseBdIdsOp
+    : AIEX_Op<"release_bd_ids", [HasAncestor<"AIE::RuntimeSequenceOp">]> {
+  let summary = "End an aiex.reserve_bd_ids";
+  let description = [{
+    Closes the nearest open `aiex.reserve_bd_ids` of the same tile and ids
+    before it in its block: tasks after it may take those ids, unless another
+    reservation still holds them. Like the reservation, it emits no
+    instruction. The sequence has synced its own writes to those ids, and
+    awaited the transfers they start, before it.
+
+    ```mlir
+    aiex.reserve_bd_ids(%shim) [0, 1, 2, 3]
+    ...
+    aiex.release_bd_ids(%shim) [0, 1, 2, 3]
+    ```
+  }];
+  let arguments = (ins Index:$tile, DenseI32ArrayAttr:$ids);
+  let assemblyFormat = [{
+    `(` $tile `)` $ids attr-dict
+  }];
+  let extraClassDeclaration = [{
+    // The aiex.reserve_bd_ids this release closes.
+    ReserveBdIdsOp getReservation();
+  }];
+  let hasVerifier = 1;
 }
 
 def AIE_DMAStartTaskOp
@@ -2260,6 +2344,52 @@ def AIEX_DmaChannelResetForOp
   }];
   let arguments = (ins FlatSymbolRefAttr:$objfifo);
   let assemblyFormat = [{ `(` $objfifo `)` attr-dict }];
+  let hasVerifier = 1;
+}
+
+def AIEX_DmaChannelRearmForOp
+    : AIEX_Op<"dma_channel_rearm_for", [HasParent<"AIE::RuntimeSequenceOp">,
+                                        SkipAccessibilityCheckTrait]> {
+  let summary = "Re-arm bounded objectFIFOs' DMA channels for another call";
+  let description = [{
+    Pushes, once more, the task each core/mem DMA channel of the objectFIFOs
+    `objfifos` was armed with at load: the head BD id and repeat count of the
+    channel's `aie.dma_start`. A fifo bounded by `iter_count` stops its
+    channels after that many passes; re-arming them in every runtime sequence
+    makes the bound hold per call, so the fifo serves call after call without
+    a reconfiguration.
+
+    It neither resets a channel nor writes a lock: each push queues one more
+    task behind the one the channel runs, and the locks stay where the
+    fifos' cores and DMAs leave them. Unlike `aiex.dma_channel_reset_for`, a
+    core that has already produced the next call's objects keeps them. A
+    channel armed a call ahead lets a sender run a round past what its pool
+    holds, which an out-of-order channel stalls on, so
+    `--aie-objectfifo-verify` takes a sequence to re-arm a fifo once, after
+    every wait and free it makes, and after a wait on a transfer of the
+    fifo's own or of one its objects reach (a join's drain, or what a core
+    taking them fills where it takes them before it fills any). It cannot
+    tell an xclbin's sequences that run as phases of one call from
+    alternative entries, each a call of its own, so where sequences are
+    phases, re-arm a channel in one phase's sequence only.
+
+    A channel several of the fifos share, such as an out-of-order join's
+    receiving channel, is pushed once. Every fifo using a channel the op
+    pushes must be named in it: a channel shared with an unnamed fifo is
+    refused, since that fifo's own channels would stay idle. Shim endpoints
+    are skipped (the host's tasks drive those), and core-pushed channels are
+    refused, as for `aiex.dma_channel_reset_for`.
+
+    Each push is an `aiex.npu.push_queue`, lowered by `--aie-dma-to-npu` to one
+    write of the channel's task queue.
+
+    Example:
+    ```
+      aiex.dma_channel_rearm_for [@a, @b]
+    ```
+  }];
+  let arguments = (ins FlatSymbolRefArrayAttr:$objfifos);
+  let assemblyFormat = [{ $objfifos attr-dict }];
   let hasVerifier = 1;
 }
 

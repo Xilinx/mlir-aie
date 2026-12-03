@@ -218,6 +218,18 @@ void walkLoopsTwice(Region &region, function_ref<void(Operation *)> fn) {
   }
 }
 
+// The packet header a BD sends or receives with: its own attribute, or the
+// aie.dma_bd_packet its block sets ahead of it.
+static std::optional<PacketInfoAttr> bdPacket(DMABDOp bd) {
+  if (std::optional<PacketInfoAttr> packet = bd.getPacket())
+    return packet;
+  if (Block *block = bd->getBlock())
+    for (auto set : block->getOps<DMABDPACKETOp>())
+      return PacketInfoAttr::get(bd.getContext(), set.getPacketType(),
+                                 set.getPacketId());
+  return std::nullopt;
+}
+
 // Packet ids each sending channel is programmed with.
 std::map<TileDMAChannel, std::set<int>> collectSentPacketIDs(DeviceOp device) {
   std::map<TileDMAChannel, std::set<int>> ids;
@@ -225,7 +237,7 @@ std::map<TileDMAChannel, std::set<int>> collectSentPacketIDs(DeviceOp device) {
     if (!isMM2S(p.dma.dir))
       continue;
     forEachInProgram<DMABDOp>(p, [&](DMABDOp bd) {
-      if (std::optional<PacketInfoAttr> packet = bd.getPacket())
+      if (std::optional<PacketInfoAttr> packet = bdPacket(bd))
         ids[p.dma].insert(packet->assignedId());
     });
   }
@@ -500,6 +512,44 @@ static std::optional<uint64_t> lockTokens(UseLockOp use) {
 
 constexpr int maxBDSteps = 1024;
 
+// The most bytes a runtime-sequence transfer's runtime length adds, at
+// `unitBytes` a unit: the largest value of the parameter it reads, as
+// --aie-lower-scratchpad-parameters records it (max_value), whether the
+// transfer still names the parameter or holds its state-table slot. Commands
+// may share a slot, so where the sequence does not list what it reads, every
+// parameter on the slot counts. Zero without a runtime length; nullopt where a
+// parameter it may read has no recorded bound.
+static std::optional<uint64_t> runtimeLengthBytes(Operation *op,
+                                                  FlatSymbolRefAttr parameter,
+                                                  std::optional<uint8_t> slot,
+                                                  uint64_t unitBytes) {
+  if (!parameter && !slot)
+    return 0;
+  auto module = op->getParentOfType<ModuleOp>();
+  if (!module)
+    return std::nullopt;
+  auto sequence = op->getParentOfType<RuntimeSequenceOp>();
+  ArrayAttr reads = sequence ? sequence.getScratchpadParametersAttr() : nullptr;
+  std::optional<int64_t> most;
+  for (auto p : module.getOps<AIEX::ScratchpadParameterOp>()) {
+    bool read = parameter ? p.getSymName() == parameter.getValue()
+                          : p.getStateTableIdx() == slot &&
+                                (!reads ||
+                                 llvm::is_contained(
+                                     reads.getAsValueRange<FlatSymbolRefAttr>(),
+                                     p.getSymName()));
+    if (!read)
+      continue;
+    std::optional<int32_t> max = p.getMaxValue();
+    if (!max)
+      return std::nullopt;
+    most = std::max<int64_t>(most.value_or(0), *max);
+  }
+  if (!most)
+    return std::nullopt;
+  return static_cast<uint64_t>(*most) * unitBytes;
+}
+
 std::optional<uint64_t>
 StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
   std::optional<TileDMAChannel> sender =
@@ -508,25 +558,32 @@ StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
     return std::nullopt;
   TileDMAChannel dma = *sender;
   constexpr uint64_t pktHeaderBytes = 4;
+  bool keepsHeader = stream.keepsPktHeader && !receivesOutOfOrder(stream.dst);
   auto headerBytes = [&](std::optional<PacketInfoAttr> packet) -> uint64_t {
-    return packet && stream.keepsPktHeader ? pktHeaderBytes : 0;
+    return packet && keepsHeader ? pktHeaderBytes : 0;
   };
   auto bytesOf = [&](DMABDOp bd) -> uint64_t {
-    if (!stream.carries(bd.getPacket()))
+    if (!stream.carries(bdPacket(bd)))
       return 0;
-    return bd.getLenInBytes() + headerBytes(bd.getPacket());
+    return bd.getLenInBytes() + headerBytes(bdPacket(bd));
   };
   bool known = false;
   uint64_t total = 0;
   if (auto it = programs.find(dma); it != programs.end()) {
     for (const DmaChannelProgram &p : it->second) {
       bool carried = false;
-      uint64_t bytes = 0;
+      // A BD with a runtime length counts at its parameter's largest value.
+      std::optional<uint64_t> bytes = 0;
       forEachInProgram<DMABDOp>(p, [&](DMABDOp bd) {
-        if (!stream.carries(bd.getPacket()))
+        if (!stream.carries(bdPacket(bd)))
           return;
         carried = true;
-        bytes += bytesOf(bd);
+        std::optional<uint64_t> added = runtimeLengthBytes(
+            bd, bd.getLengthParameterAttr(), bd.getLengthStateTableIdx(),
+            static_cast<uint64_t>(bd.getLengthUnit().value_or(0)) *
+                bd.getBufferElementTypeWidthInBytes());
+        bytes = bytes && added ? std::optional(*bytes + bytesOf(bd) + *added)
+                               : std::nullopt;
       });
       known = true;
       if (!carried)
@@ -559,7 +616,9 @@ StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
           runs += p.passes;
         }
       }
-      total += bytes * runs;
+      if (!bytes)
+        return std::nullopt;
+      total += *bytes * runs;
     }
   }
   if (auto it = memcpys.find(dma); it != memcpys.end()) {
@@ -586,9 +645,17 @@ StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
       // The outermost dimension re-runs the BD (as iterations, or as repeats
       // when its stride is 0), and each run sends its own header.
       uint64_t runs = sizes->front();
+      std::optional<uint64_t> added = runtimeLengthBytes(
+          memcpy, memcpy.getLengthParameterAttr(),
+          memcpy.getLengthStateTableIdx(),
+          static_cast<uint64_t>(memcpy.getLengthUnit().value_or(0)) *
+              type.getElementTypeBitWidth() / 8);
+      if (!added)
+        return std::nullopt;
       known = true;
+      // Each run adds its runtime length too.
       total += elements * type.getElementTypeBitWidth() / 8 +
-               runs * headerBytes(packet);
+               runs * (headerBytes(packet) + *added);
     }
   }
   if (!known)
@@ -710,8 +777,8 @@ StreamVolumeAnalysis::maySendAfter(const RoutedStream &first,
   const DmaChannelProgram &p = it->second.front();
   bool sent = false, after = false;
   auto visit = [&](DMABDOp bd) {
-    after |= sent && then.carries(bd.getPacket());
-    sent |= first.carries(bd.getPacket());
+    after |= sent && then.carries(bdPacket(bd));
+    sent |= first.carries(bdPacket(bd));
   };
   if (p.loops) {
     if (!walkLoop(p, visit))
@@ -732,6 +799,57 @@ StreamVolumeAnalysis::releasesOver(const DmaChannelProgram &p,
   if (!isa<DMAStartOp, DMAOp>(p.op))
     return std::nullopt;
   SmallVector<Block *> sequence = chainBlocks(p);
+  // An out-of-order receiver fills one BD per packet, the one the packet
+  // names, until its task has taken `passes` packets: a BD completes as often
+  // as packets for it arrive, not once a pass of the chain.
+  auto start = dyn_cast<DMAStartOp>(p.op);
+  auto dmaOp = dyn_cast<DMAOp>(p.op);
+  if (!p.loops && p.dma.dir == DMAChannelDir::S2MM &&
+      ((start && start.getOutOfOrder()) || (dmaOp && dmaOp.getOutOfOrder()))) {
+    StreamEndpoint endpoint{p.dma.tile, {WireBundle::DMA, p.dma.channel}};
+    uint64_t tokens = 0, most = 0;
+    for (const RoutedStream &s : streams) {
+      if (s.dst != endpoint)
+        continue;
+      // The BDs its packets land in: the fewest bytes one takes, and the
+      // most tokens one releases to `lock`.
+      std::optional<uint64_t> smallest;
+      uint64_t released = 0;
+      for (Block *b : sequence) {
+        uint64_t bytes = 0, tokensHere = 0;
+        bool lands = false;
+        for (Operation &bdOp : *b) {
+          if (auto bd = dyn_cast<DMABDOp>(bdOp)) {
+            lands |= s.carries(bdPacket(bd));
+            bytes += bd.getLenInBytes();
+          } else if (auto use = dyn_cast<UseLockOp>(bdOp);
+                     use && use.release() &&
+                     use.getLock().getDefiningOp() == lock) {
+            std::optional<uint64_t> n = lockTokens(use);
+            if (!n)
+              return std::nullopt;
+            tokensHere += *n;
+          }
+        }
+        most = std::max(most, tokensHere);
+        if (!lands)
+          continue;
+        smallest = std::min(bytes, smallest.value_or(bytes));
+        released = std::max(released, tokensHere);
+      }
+      if (!smallest || !released)
+        continue;
+      uint64_t packets = p.passes;
+      // Its volume leaves out the headers this receiver does not store, so a
+      // packet is its BD's length, the object's, as the objectfifo lowering
+      // emits.
+      if (std::optional<uint64_t> sent = sendVolume(s); sent && *smallest)
+        packets =
+            std::min<uint64_t>(packets, llvm::divideCeil(*sent, *smallest));
+      tokens += packets * released;
+    }
+    return std::min(tokens, p.passes * most);
+  }
   if (!p.loops) {
     uint64_t perPass = 0;
     for (Block *b : sequence)
@@ -776,6 +894,21 @@ StreamVolumeAnalysis::releasesOver(const DmaChannelProgram &p,
     }
   }
   return std::nullopt;
+}
+
+bool StreamVolumeAnalysis::receivesOutOfOrder(
+    const StreamEndpoint &endpoint) const {
+  if (endpoint.port.bundle != WireBundle::DMA)
+    return false;
+  auto it = programs.find(
+      {endpoint.tile, DMAChannelDir::S2MM, endpoint.port.channel});
+  if (it == programs.end())
+    return false;
+  return llvm::any_of(it->second, [](const DmaChannelProgram &p) {
+    auto start = dyn_cast<DMAStartOp>(p.op);
+    auto dmaOp = dyn_cast<DMAOp>(p.op);
+    return (start && start.getOutOfOrder()) || (dmaOp && dmaOp.getOutOfOrder());
+  });
 }
 
 static std::optional<uint64_t> programCapacity(const DmaChannelProgram &p,
@@ -931,6 +1064,7 @@ StreamWaitGraph::StreamWaitGraph(DeviceOp device,
           addEdge(p, q, EdgeKind::Lock);
   }
 
+  DenseMap<unsigned, unsigned> senderOf;
   for (const RoutedStream &s : streams) {
     std::optional<unsigned> from, to;
     if (std::optional<Agent> agent = Agent::at(s.src, true))
@@ -941,6 +1075,8 @@ StreamWaitGraph::StreamWaitGraph(DeviceOp device,
       continue;
     addEdge(*from, *to, EdgeKind::Stream, /*sends=*/true);
     addEdge(*to, *from, EdgeKind::Stream, /*sends=*/false, /*receives=*/true);
+    if (senderOf.try_emplace(*to, *from).first->second != *from)
+      merging.insert(*to);
   }
 
   // The host issues a channel's transfer only after every wait before it in
@@ -1141,15 +1277,13 @@ SmallVector<unsigned> StreamWaitGraph::drainersOf(unsigned agent) const {
 SmallVector<unsigned>
 StreamWaitGraph::waitChain(ArrayRef<unsigned> from, ArrayRef<unsigned> targets,
                            ArrayRef<unsigned> avoid) const {
-  // A state is an agent plus `took`, the subset of channel agents already
-  // waited on to reach it, and `taking`, whether it was reached as a DMA
-  // receiver still taking data. A state is dropped once a prior state at the
-  // same agent is at least as free and took a subset of the same agents: it
-  // leads nowhere new. Live states per agent therefore form an antichain in
-  // that subset lattice, so by Sperner's theorem their count can be
-  // exponential in the worst case -- a known, understood limitation, not an
-  // oversight. No smaller *exact* representation preserves this dominance
-  // search's soundness.
+  // A state is an agent plus `took`, the merging receivers already waited on
+  // to take data, which a chain may not come back to, and `taking`, whether it
+  // was reached as a DMA receiver still taking data. A state is dropped once a
+  // prior state at the same agent is at least as free and took a subset of
+  // the same agents: it leads nowhere new. A chain that comes back to a
+  // receiver with one sender can skip the loop (to that sender, if it leaves
+  // for it), so the shortest chain never does and `took` leaves them out.
   struct State {
     unsigned agent;
     bool taking;
@@ -1193,7 +1327,7 @@ StreamWaitGraph::waitChain(ArrayRef<unsigned> from, ArrayRef<unsigned> targets,
       bool takes = e.kind == EdgeKind::Stream && e.sends &&
                    agents[e.to].kind == Agent::Kind::Channel;
       llvm::SparseBitVector<> took = state.took;
-      if (takes)
+      if (takes && merging.contains(e.to))
         took.set(e.to);
       visit({e.to, takes, std::move(took), index});
     }

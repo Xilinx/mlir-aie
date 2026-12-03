@@ -450,6 +450,15 @@ struct LinkPoolPlan {
   int64_t depthAt(const AIETargetModel &target, TilePositions positions) const;
 };
 
+// One descriptor of the chain a DMA end moves a selected segment by
+// (ObjectFifoDmaEndpointOp::getSegmentChain): where in the segment it starts,
+// the elements it moves, and the dimensions it walks them by, if any.
+struct SegmentPiece {
+  int64_t offset;
+  int64_t size;
+  BDDimLayoutArrayAttr dimensions;
+};
+
 // The DMA end aie-objectfifo-split gives a fifo on one tile, known before
 // placement.
 struct PlannedDmaEnd {
@@ -475,7 +484,8 @@ struct PlannedDmaEnd {
 // (ObjectFifoCreateOp::linkPoolMisfit).
 enum class LinkPoolMisfit {
   None,
-  // The pool's owner has another object type.
+  // The pool's owner has another object type, and the fifo's objects are not
+  // its segment of the pool's (a join's input, a distribute's output).
   ObjectType,
   // The fifo has initial objects, but the pool starts with its owner's.
   InitialValues,
@@ -565,6 +575,35 @@ int64_t getMemRefSizeInBytes(mlir::MemRefType type,
 // dimensions' product (a leading repeat outside the length).
 std::optional<llvm::SmallVector<BDDimLayoutAttr>>
 normalizedBDDims(llvm::ArrayRef<BDDimLayoutAttr> dims, int64_t len);
+
+// The elements each descriptor of a chain moving `elements` of `element` on a
+// tile of `type` takes, and how many: equal pieces of whole address granules,
+// none past one descriptor's length. One, for an element with no bit width.
+std::pair<int64_t, int64_t> descriptorChain(const AIETargetModel &target,
+                                            AIETileType type, int64_t elements,
+                                            mlir::Type element);
+
+// A walk split into a chain of descriptors (walkChain): where each starts,
+// and the dimensions each walks; with no offsets, why none walks it.
+struct WalkChain {
+  llvm::SmallVector<int64_t> offsets;
+  llvm::SmallVector<BDDimLayoutAttr> inner;
+  std::string why;
+};
+
+// The descriptors a walk by `dims` (outermost first) moving `length`
+// `element`s takes on a tile of `type` where one descriptor cannot, the walk
+// too deep or too long: one per index of the fewest outer dimensions that
+// leave the rest one descriptor's, each starting at that index's offset and
+// walking the rest. Dimensions of one size go first. None when one descriptor
+// walks it as written; no offsets when none can. A walk of only dimensions of
+// one size moves its `length` elements along its outermost's stride at any
+// depth: in order at a stride of 0 or 1 (the lowerings step a stride of 0 as
+// 1), else in one dimension of `length` steps, for 32-bit elements only.
+std::optional<WalkChain> walkChain(const AIETargetModel &target,
+                                   AIETileType type,
+                                   llvm::ArrayRef<BDDimLayoutAttr> dims,
+                                   mlir::Type element, int64_t length);
 
 // The byte size of `lengthUnit` elements of `buffer`, checked to be a multiple
 // of 16 bytes whose word count fits a 32-bit BD length.

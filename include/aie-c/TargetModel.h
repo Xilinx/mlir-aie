@@ -52,6 +52,11 @@ MLIR_CAPI_EXPORTED int aieTargetModelRows(AieTargetModel targetModel);
 /// Returns true if this is an NPU target model.
 MLIR_CAPI_EXPORTED bool aieTargetModelIsNPU(AieTargetModel targetModel);
 
+/// Returns true if a PDI load's array reset leaves tiles' data memory as it
+/// was (it resets locks).
+MLIR_CAPI_EXPORTED bool
+aieTargetModelResetKeepsDataMemory(AieTargetModel targetModel);
+
 /// Returns the AIE architecture (as the underlying value of
 /// xilinx::AIE::AIEArch: AIE1=1, AIE2=2, AIE2p=3).
 MLIR_CAPI_EXPORTED uint32_t
@@ -131,6 +136,19 @@ aieTargetModelGetMemWestBaseAddress(AieTargetModel targetModel);
 MLIR_CAPI_EXPORTED uint32_t
 aieTargetModelGetLocalMemorySize(AieTargetModel targetModel);
 
+/// The size in bytes of a core's program memory.
+MLIR_CAPI_EXPORTED uint32_t
+aieTargetModelGetProgramMemorySize(AieTargetModel targetModel);
+
+/// The address of a core's program memory in its tile's address space.
+MLIR_CAPI_EXPORTED uint32_t
+aieTargetModelGetProgramMemoryAddress(AieTargetModel targetModel);
+
+/// The alignment in bits a compute tile's buffer needs for a full-width
+/// vector access.
+MLIR_CAPI_EXPORTED uint32_t
+aieTargetModelGetComputeTileMaxVectorAlignBits(AieTargetModel targetModel);
+
 MLIR_CAPI_EXPORTED uint32_t
 aieTargetModelGetDefaultCoreStackSize(AieTargetModel targetModel);
 
@@ -139,6 +157,15 @@ aieTargetModelGetNumLocks(AieTargetModel targetModel, int col, int row);
 
 MLIR_CAPI_EXPORTED uint32_t aieTargetModelGetNumBDs(AieTargetModel targetModel,
                                                     int col, int row);
+
+/// The half-open range [*first, *last) of buffer descriptor ids that channel
+/// `channel` of the tile at (`col`, `row`) can submit. Returns false, leaving
+/// both unset, when (`col`, `row`) is no tile of the device or `channel` is
+/// past the tile's DMA channels in both directions.
+MLIR_CAPI_EXPORTED bool
+aieTargetModelGetBdIdRangeForChannel(AieTargetModel targetModel, int col,
+                                     int row, int channel, uint32_t *first,
+                                     uint32_t *last);
 
 /// Largest value a lock register holds.
 MLIR_CAPI_EXPORTED uint32_t
@@ -151,6 +178,15 @@ aieTargetModelGetMaxRepeatCount(AieTargetModel targetModel);
 /// How many tasks one DMA channel's task queue holds (unsupported = 0).
 MLIR_CAPI_EXPORTED uint32_t
 aieTargetModelGetDmaTaskQueueDepth(AieTargetModel targetModel);
+
+/// How many burst lengths a shim DMA's buffer descriptor selects among.
+MLIR_CAPI_EXPORTED uint32_t
+aieTargetModelGetNumShimBurstLengths(AieTargetModel targetModel);
+
+/// The `index`th burst length a shim DMA's buffer descriptor selects, in bytes,
+/// shortest first.
+MLIR_CAPI_EXPORTED uint32_t
+aieTargetModelGetShimBurstLength(AieTargetModel targetModel, uint32_t index);
 
 /// Field widths of a DMA buffer descriptor, which differ by tile type. The step
 /// field counts address granules, not elements -- see
@@ -174,13 +210,25 @@ MLIR_CAPI_EXPORTED uint32_t
 aieTargetModelGetNumBanks(AieTargetModel targetModel, int col, int row);
 
 /// Whether one DMA buffer descriptor of tile (col, row) on `device` holds the
-/// pattern, as aie-normalize-dma-bd-dims and the DMA lowerings take it.
-/// `sizes` and `strides` are four dimensions, outermost first, and `len` the
-/// descriptor's length, all in elements of `elementType`.
+/// four-dimension pattern, as aie-normalize-dma-bd-dims takes it; see
+/// aie.iron's Device.dma_bd_fits for the arguments. `iteration` lets the
+/// outermost be a runtime task's iteration.
 MLIR_CAPI_EXPORTED bool aieDmaBdFits(uint32_t device, int col, int row,
                                      MlirType elementType, int64_t offset,
                                      const int64_t *sizes,
-                                     const int64_t *strides, int64_t len);
+                                     const int64_t *strides, int64_t len,
+                                     bool iteration);
+
+/// How many buffer descriptors an objectfifo end on tile (col, row) moves
+/// each object by, as the lowering chains them (see xilinx::AIE::walkChain;
+/// `rank` 0 for an end with no walk). 0 where a piece does not fit; -1 where
+/// it needs a chain the tile's binary locks cannot hold; -2 where the
+/// innermost step alone does not fit.
+MLIR_CAPI_EXPORTED int64_t aieObjectFifoWalkBDs(uint32_t device, int col,
+                                                int row, MlirType elementType,
+                                                const int64_t *sizes,
+                                                const int64_t *strides,
+                                                size_t rank, int64_t length);
 
 MLIR_CAPI_EXPORTED uint32_t aieTargetModelGetMaxChannelNumForAdjacentTile(
     AieTargetModel targetModel, int col, int row);

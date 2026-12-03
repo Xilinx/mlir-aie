@@ -311,6 +311,109 @@ module @rtp_set_before_write {
 
 // -----
 
+// The core waits for the lock without consuming it (Acquire), as an IRON
+// barrier does by default. The lock still starts at 0 and first rises by the
+// sequence's set_lock, after its write, so the row's length is the constant.
+
+// CHECK-LABEL: module @rtp_row_equal_wait
+// CHECK-DAG: aie.route_endpoint @angle__prod__dma({{.*}}) DMA {consumed_by = [#aie.consumed_by<output = @out__cons__dma, input_bytes = 1, output_bytes = 24>], fifoName = "angle"}
+// CHECK-DAG: aie.route_endpoint @x__prod__dma({{.*}}) DMA {consumed_by = [#aie.consumed_by<output = @out__cons__dma, input_bytes = 1, output_bytes = 1>], fifoName = "x"}
+module @rtp_row_equal_wait {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    %shim1 = aie.tile(1, 0)
+    %core = aie.tile(0, 2)
+    aie.objectfifo @x(%shim, {%core}, 2 : i32) : !aie.objectfifo<memref<128xbf16>>
+    aie.objectfifo @angle(%shim1, {%core}, 2 : i32) : !aie.objectfifo<memref<128xbf16>>
+    aie.objectfifo @out(%core, {%shim}, 2 : i32) : !aie.objectfifo<memref<128xbf16>>
+    %rtp = aie.buffer(%core) {sym_name = "rtp"} : memref<1xi32>
+    %barrier = aie.lock(%core)
+    aie.core(%core) {
+      %c0 = arith.constant 0 : index
+      %wait = arith.constant 1 : i32
+      %c1 = arith.constant 1 : index
+      scf.while : () -> () {
+        %true = arith.constant true
+        scf.condition(%true)
+      } do {
+        aie.use_lock(%barrier, Acquire, %wait)
+        %n = memref.load %rtp[%c0] : memref<1xi32>
+        aie.use_lock(%barrier, Release, %wait)
+        %cols = arith.index_cast %n : i32 to index
+        %a = aie.objectfifo.acquire @angle(Consume, 1) : memref<128xbf16>
+        scf.for %j = %c0 to %cols step %c1 {
+          %i = aie.objectfifo.acquire @x(Consume, 1) : memref<128xbf16>
+          %o = aie.objectfifo.acquire @out(Produce, 1) : memref<128xbf16>
+          aie.objectfifo.release @x(Consume, 1)
+          aie.objectfifo.release @out(Produce, 1)
+        }
+        aie.objectfifo.release @angle(Consume, 1)
+        scf.yield
+      }
+      aie.end
+    }
+    aie.runtime_sequence @seq(%a: memref<128xbf16>) {
+      %c24 = arith.constant 24 : i32
+      aiex.npu.rtp_write(@rtp, 0, %c24) : i32
+      %c1 = arith.constant 1 : i32
+      aiex.set_lock(%barrier, %c1)
+    }
+  }
+}
+
+// -----
+
+// A wait for 0 passes before any sequence writes the word, so the core may
+// read a stale length: only `x` is proven.
+
+// CHECK-LABEL: module @rtp_row_equal_wait_for_zero
+// CHECK-DAG: aie.route_endpoint @angle__prod__dma({{.*}}) DMA {fifoName = "angle"}
+// CHECK-DAG: aie.route_endpoint @x__prod__dma({{.*}}) DMA {consumed_by = [#aie.consumed_by<output = @out__cons__dma, input_bytes = 1, output_bytes = 1>], fifoName = "x"}
+module @rtp_row_equal_wait_for_zero {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    %shim1 = aie.tile(1, 0)
+    %core = aie.tile(0, 2)
+    aie.objectfifo @x(%shim, {%core}, 2 : i32) : !aie.objectfifo<memref<128xbf16>>
+    aie.objectfifo @angle(%shim1, {%core}, 2 : i32) : !aie.objectfifo<memref<128xbf16>>
+    aie.objectfifo @out(%core, {%shim}, 2 : i32) : !aie.objectfifo<memref<128xbf16>>
+    %rtp = aie.buffer(%core) {sym_name = "rtp"} : memref<1xi32>
+    %barrier = aie.lock(%core)
+    aie.core(%core) {
+      %c0 = arith.constant 0 : index
+      %wait = arith.constant 0 : i32
+      %c1 = arith.constant 1 : index
+      scf.while : () -> () {
+        %true = arith.constant true
+        scf.condition(%true)
+      } do {
+        aie.use_lock(%barrier, Acquire, %wait)
+        %n = memref.load %rtp[%c0] : memref<1xi32>
+        aie.use_lock(%barrier, Release, %wait)
+        %cols = arith.index_cast %n : i32 to index
+        %a = aie.objectfifo.acquire @angle(Consume, 1) : memref<128xbf16>
+        scf.for %j = %c0 to %cols step %c1 {
+          %i = aie.objectfifo.acquire @x(Consume, 1) : memref<128xbf16>
+          %o = aie.objectfifo.acquire @out(Produce, 1) : memref<128xbf16>
+          aie.objectfifo.release @x(Consume, 1)
+          aie.objectfifo.release @out(Produce, 1)
+        }
+        aie.objectfifo.release @angle(Consume, 1)
+        scf.yield
+      }
+      aie.end
+    }
+    aie.runtime_sequence @seq(%a: memref<128xbf16>) {
+      %c24 = arith.constant 24 : i32
+      aiex.npu.rtp_write(@rtp, 0, %c24) : i32
+      %c1 = arith.constant 1 : i32
+      aiex.set_lock(%barrier, %c1)
+    }
+  }
+}
+
+// -----
+
 // The pass takes its input under a branch on data, so it may release an
 // output without taking anything.
 
