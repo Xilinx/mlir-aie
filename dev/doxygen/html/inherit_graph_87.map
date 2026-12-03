@@ -1,0 +1,35 @@
+<map id="Graphical Class Hierarchy" name="Graphical Class Hierarchy">
+<area shape="rect" id="Node000000" href="$classxilinx_1_1AIE_1_1AIETargetModel.html" title=" " alt="" coords="5,222,201,250"/>
+<area shape="rect" id="Node000001" href="$classxilinx_1_1AIE_1_1AIE1TargetModel.html" title=" " alt="" coords="249,92,452,120"/>
+<area shape="poly" id="edge240_Node000000_Node000001" title=" " alt="" coords="143,212,323,118,321,123,146,217"/>
+<area shape="rect" id="Node000003" href="$classxilinx_1_1AIE_1_1AIE2TargetModel.html" title=" " alt="" coords="249,222,452,250"/>
+<area shape="poly" id="edge242_Node000000_Node000003" title=" " alt="" coords="215,233,251,234,246,237,217,238"/>
+<area shape="rect" id="Node000013" href="$classxilinx_1_1AIE_1_1AIE4TargetModel.html" title="AIE4 (npu3) base model." alt="" coords="249,351,452,379"/>
+<area shape="poly" id="edge252_Node000000_Node000013" title=" " alt="" coords="145,254,324,349,320,352,144,260"/>
+<area shape="rect" id="Node000002" href="$classxilinx_1_1AIE_1_1VC1902TargetModel.html" title=" " alt="" coords="509,5,693,50"/>
+<area shape="poly" id="edge241_Node000001_Node000002" title=" " alt="" coords="410,85,530,49,525,52,413,90"/>
+<area shape="rect" id="Node000004" href="$classxilinx_1_1AIE_1_1AIE2PSTargetModel.html" title=" " alt="" coords="512,75,691,119"/>
+<area shape="poly" id="edge243_Node000003_Node000004" title=" " alt="" coords="379,210,433,169,499,129,529,119,524,121,501,134,436,174,382,214"/>
+<area shape="rect" id="Node000006" href="$classxilinx_1_1AIE_1_1BaseNPU1TargetModel.html" title=" " alt="" coords="500,144,702,189"/>
+<area shape="poly" id="edge245_Node000003_Node000006" title=" " alt="" coords="417,215,520,188,515,190,419,220"/>
+<area shape="rect" id="Node000008" href="$classxilinx_1_1AIE_1_1BaseNPU2TargetModel.html" title=" " alt="" coords="500,213,702,258"/>
+<area shape="poly" id="edge247_Node000003_Node000008" title=" " alt="" coords="467,233,502,235,497,236,469,238"/>
+<area shape="rect" id="Node000011" href="$classxilinx_1_1AIE_1_1VE2302TargetModel.html" title=" " alt="" coords="510,283,693,327"/>
+<area shape="poly" id="edge250_Node000003_Node000011" title=" " alt="" coords="418,251,520,281,515,283,418,257"/>
+<area shape="rect" id="Node000012" href="$classxilinx_1_1AIE_1_1VE2802TargetModel.html" title=" " alt="" coords="510,352,693,397"/>
+<area shape="poly" id="edge251_Node000003_Node000012" title=" " alt="" coords="381,257,436,297,501,337,529,352,524,351,499,342,433,302,380,262"/>
+<area shape="rect" id="Node000005" href="$classxilinx_1_1AIE_1_1VE3858TargetModel.html" title=" " alt="" coords="764,75,947,119"/>
+<area shape="poly" id="edge244_Node000004_Node000005" title=" " alt="" coords="706,94,766,96,761,98,707,100"/>
+<area shape="rect" id="Node000007" href="$classxilinx_1_1AIE_1_1VirtualizedNPU1TargetModel.html" title=" " alt="" coords="773,144,938,189"/>
+<area shape="poly" id="edge246_Node000006_Node000007" title=" " alt="" coords="717,164,775,166,770,167,718,169"/>
+<area shape="rect" id="Node000009" href="$classxilinx_1_1AIE_1_1NPU2TargetModel.html" title=" " alt="" coords="750,218,961,246"/>
+<area shape="poly" id="edge248_Node000008_Node000009" title=" " alt="" coords="717,231,752,233,747,234,718,236"/>
+<area shape="rect" id="Node000010" href="$classxilinx_1_1AIE_1_1VirtualizedNPU2TargetModel.html" title=" " alt="" coords="773,269,938,314"/>
+<area shape="poly" id="edge249_Node000008_Node000010" title=" " alt="" coords="718,259,776,273,770,274,718,264"/>
+<area shape="rect" id="Node000014" href="$classxilinx_1_1AIE_1_1BaseNPU3TargetModel.html" title=" " alt="" coords="500,421,702,466"/>
+<area shape="poly" id="edge253_Node000013_Node000014" title=" " alt="" coords="412,381,530,420,525,421,411,387"/>
+<area shape="rect" id="Node000015" href="$classxilinx_1_1AIE_1_1NPU3TargetModel.html" title=" " alt="" coords="750,399,961,427"/>
+<area shape="poly" id="edge254_Node000014_Node000015" title=" " alt="" coords="717,427,747,426,752,425,718,432"/>
+<area shape="rect" id="Node000016" href="$classxilinx_1_1AIE_1_1VirtualizedNPU3TargetModel.html" title=" " alt="" coords="773,451,938,495"/>
+<area shape="poly" id="edge255_Node000014_Node000016" title=" " alt="" coords="718,454,776,464,770,463,717,460"/>
+</map>
