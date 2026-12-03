@@ -1516,11 +1516,10 @@ public:
                    DecodedMulElemOp::Kind::FP32_FP32_FP32_32x1x2x1) {
       auto flatTy =
           getFlattenedVectorType(cast<VectorType>(adaptor.getLhs().getType()));
-      mulElemOp = emulateFP32Mul(
-          rewriter, loc, flatTy.getNumElements(),
-          forceCastValueToType(rewriter, loc, adaptor.getLhs(), flatTy),
-          forceCastValueToType(rewriter, loc, adaptor.getRhs(), flatTy),
-          confCst);
+      Value lhs = forceCastValueToType(rewriter, loc, adaptor.getLhs(), flatTy);
+      Value rhs = forceCastValueToType(rewriter, loc, adaptor.getRhs(), flatTy);
+      mulElemOp = emulateFP32Mul(rewriter, loc, flatTy.getNumElements(), lhs,
+                                 rhs, confCst);
     } else if (decodedMulElemOp.kind ==
                DecodedMulElemOp::Kind::BF16_BF16_FP32_64x1x2x1) {
       // 64-lane bfloat16: <64 x bfloat> x <64 x bfloat> -> <64 x float>

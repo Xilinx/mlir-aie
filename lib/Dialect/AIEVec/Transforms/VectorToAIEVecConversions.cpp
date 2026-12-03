@@ -1403,8 +1403,11 @@ struct ConvertFMAToAIEVecFMAElemOpAIE2PPattern : OpConversionPattern<FMAOpTy> {
     if (!isAIE2PFMAElem(fmaOp.getType(), fmaOp->getOperand(0),
                         fmaOp->getOperand(1)))
       return failure();
-    auto [lhsF32, rhsF32, fmsub] = *getBF16FMAFactors(
-        fmaOp->getOperand(0), fmaOp->getOperand(1), ops[0], ops[1]);
+    auto factors = getBF16FMAFactors(fmaOp->getOperand(0), fmaOp->getOperand(1),
+                                     ops[0], ops[1]);
+    if (!factors)
+      return failure();
+    auto [lhsF32, rhsF32, fmsub] = *factors;
     Location loc = fmaOp.getLoc();
     Value lhs = getBF16Source(rewriter, loc, lhsF32);
     Value rhs = getBF16Source(rewriter, loc, rhsF32);
