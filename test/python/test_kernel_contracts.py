@@ -1520,6 +1520,40 @@ def test_mha_band_reaches_the_kernel_and_its_reference():
             )
 
 
+def test_mha_softmax_group_packs_each_position_s_heads_position_major():
+    """mha_softmax(group=) compiles -DMHA_GROUP only off 1 and places row i at the block's first position plus i // group."""
+    assert (
+        kernels.mha_softmax(group=1).compile_flags
+        == kernels.mha_softmax().compile_flags
+    )
+    assert "-DMHA_GROUP=4" in kernels.mha_softmax(dim_m=16, group=4).compile_flags
+    for bad in (0, 3):
+        with pytest.raises(ValueError, match="must divide dim_m"):
+            kernels.mha_softmax(dim_m=16, group=bad)
+    # Causal: row r of query block q, offset o, is at position
+    # q * (16 // group) + o + r // group, keeping keys up to it.
+    for group in (1, 2, 4):
+        for kv, q, offset in ((0, 0, 0), (0, 1, 3), (1, 2, 0)):
+            p, _ = kernels.mha_softmax_ref(
+                np.zeros((1, 16 * 32)),
+                (kv, q, offset),
+                64,
+                90,
+                scale=1.0,
+                dim_m=16,
+                dim_n=32,
+                group=group,
+            )
+            want = np.zeros((16, 32))
+            for r in range(16):
+                position = q * (16 // group) + offset + r // group
+                for c in range(32):
+                    key = kv * 32 + c
+                    if q * 16 + r < 64 and key < 90 and key <= position:
+                        want[r, c] = 1
+            assert np.array_equal(p.reshape(16, 32), want), (group, kv, q, offset)
+
+
 @pytest.mark.parametrize("emulate", [False, True])
 @pytest.mark.parametrize("pv", [False, True])
 @pytest.mark.parametrize("b_col_maj", [False, True])

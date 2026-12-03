@@ -2405,6 +2405,7 @@ def mha_softmax(
     packed: bool = False,
     scale: float = np.log2(np.e) / 8,
     f32_scores: bool = False,
+    group: int = 1,
 ) -> ExternalFunction:
     """One block of ``mha.cc``'s online softmax, ``partial_softmax``.
 
@@ -2448,6 +2449,11 @@ def mha_softmax(
         f32_scores: ``A`` is float32, as [`mha`][aie.iron.kernels.linalg.mha]'s
             ``f32_scores`` leaves it (``-DMHA_F32_SCORES``): ``A - m`` is
             taken in float32 and times ``s`` as three bf16 limbs.
+        group: Each position's query heads a block packs, position-major, as
+            for [`mha`][aie.iron.kernels.linalg.mha]'s ``group``
+            (``-DMHA_GROUP``): row ``i`` is at the block's first position
+            plus ``i // group``, the query block's first row at position
+            ``query block * (dim_m // group) + row offset``.
 
     Returns:
         ExternalFunction for ``partial_softmax``.
@@ -2455,7 +2461,8 @@ def mha_softmax(
     Raises:
         ValueError: A ``dim_m`` that is not a positive multiple of 8, a
             ``dim_n`` not 16, 32 or 64, a ``scale`` that is not positive and
-            finite, or a negative window.
+            finite, a negative window, or a ``group`` that does not divide
+            ``dim_m``.
     """
     if dim_m <= 0 or dim_m % 8:
         raise ValueError(
@@ -2465,11 +2472,22 @@ def mha_softmax(
         raise ValueError(
             f"mha_softmax: dim_n must be one of {_MHA_KEY_BLOCKS}, got {dim_n}"
         )
+    if group < 1 or dim_m % group:
+        raise ValueError(f"mha_softmax: group ({group}) must divide dim_m ({dim_m})")
     scale = float(bfloat16(scale))
     if not 0 < scale < np.inf:
         raise ValueError(f"mha_softmax: scale must be positive and finite, got {scale}")
     band_flags = _mha_band_flags("mha_softmax", causal, window, packed)
-    band = dict(dim_m=dim_m, dim_n=dim_n, causal=causal, window=window, packed=packed)
+    if group != 1:
+        band_flags.append(f"-DMHA_GROUP={group}")
+    band = dict(
+        dim_m=dim_m,
+        dim_n=dim_n,
+        causal=causal,
+        window=window,
+        packed=packed,
+        group=group,
+    )
     scores = np.ndarray[
         (dim_m * dim_n,), np.dtype[np.float32 if f32_scores else bfloat16]
     ]
@@ -2560,6 +2578,7 @@ def mha_softmax_ref(
     causal=True,
     window=0,
     packed=False,
+    group=1,
 ):
     """Numpy reference for [`mha_softmax`][aie.iron.kernels.linalg.mha_softmax]: ``(P, scale_buffer)``.
 
@@ -2570,7 +2589,8 @@ def mha_softmax_ref(
     """
     kv, q, offset = (int(i) for i in np.asarray(idx).ravel())
     rows, cols = np.indices((dim_m, dim_n))
-    key = kv * dim_n + cols - (s_kv_eff - 1 if packed else q * dim_m + offset + rows)
+    position = s_kv_eff - 1 if packed else q * (dim_m // group) + offset + rows // group
+    key = kv * dim_n + cols - position
     keep = (rows < s_q_eff - q * dim_m) & (cols < s_kv_eff - kv * dim_n)
     if causal or window:
         keep &= key <= (0 if causal else window)
