@@ -365,6 +365,14 @@ class ProducedLater(Base):
     y = Out(M, when=flagged)
 
 
+class ProducedFromNone(Base):
+    M: int = param()
+    D: int | None = param(default=None)
+    flagged: bool = param(default=lambda op: op.D > 2)
+    x = In(M)
+    y = Out(M, when=flagged)
+
+
 def test_an_output_whose_flag_a_function_computes_from_known_params_is_decided():
     assert Produced.declaration.infer({"x": (8,)}, [(8,)]) == {"M": 8}
     with pytest.raises(TypeError, match="produces 0 output\\(s\\)"):
@@ -374,6 +382,12 @@ def test_an_output_whose_flag_a_function_computes_from_known_params_is_decided()
 def test_an_output_whose_flag_reads_an_inferred_param_asks_for_it():
     with pytest.raises(ValueError, match="flagged decides whether y is an output"):
         ProducedLater.declaration.infer({"x": (8,)}, [(8,)])
+    with pytest.raises(ValueError, match="flagged decides whether y is an output"):
+        ProducedFromNone.declaration.infer({"x": (8,)}, [(8,)])
+    assert ProducedFromNone.declaration.infer({"x": (8,)}, [(8,)], D=3) == {
+        "D": 3,
+        "M": 8,
+    }
     assert ProducedLater.declaration.infer({"x": (8,)}, [(8,)], flagged=True) == {
         "flagged": True,
         "M": 8,

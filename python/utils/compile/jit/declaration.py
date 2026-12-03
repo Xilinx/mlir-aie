@@ -409,7 +409,7 @@ class Declaration:
         given |= flags
         # An operand's flag left out is its default; a computed one reads the
         # parameters given or plainly defaulted, and is unknown, so false,
-        # where it reads any other.
+        # where it reads any other or one still None.
         known = SimpleNamespace(
             **{
                 n: p.default
@@ -428,7 +428,8 @@ class Declaration:
             elif isinstance(default, FunctionType):
                 try:
                     decided[name] = default(known)
-                except AttributeError:
+                # A parameter it reads is unknown here, or None until given.
+                except (AttributeError, TypeError):
                     pass
             elif default is not MISSING:
                 decided[name] = default
