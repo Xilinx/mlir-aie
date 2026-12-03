@@ -734,8 +734,8 @@ verifyRunOpsInConfigureOp(ConfigureOp configureOp, AIE::DeviceOp referencedDev,
     WalkResult clash = runtimeSeq.walk([&](Operation *op) {
       for (Value operand : op->getOperands()) {
         auto lock = operand.getDefiningOp<AIE::LockOp>();
-        auto tile = lock ? lock.getTile().getDefiningOp<AIE::TileOp>()
-                         : AIE::TileOp();
+        auto tile =
+            lock ? lock.getTile().getDefiningOp<AIE::TileOp>() : AIE::TileOp();
         if (!tile || !lock.getLockID())
           continue;
         WalkResult owned = caller.walk([&](AIE::LockOp own) {
@@ -744,12 +744,12 @@ verifyRunOpsInConfigureOp(ConfigureOp configureOp, AIE::DeviceOp referencedDev,
               ownTile.getTileID() != tile.getTileID() ||
               own.getLockID() != lock.getLockID())
             return WalkResult::advance();
-          InFlightDiagnostic diag =
-              runOp.emitOpError("clones lock ")
-              << name(lock) << " (id " << *lock.getLockID() << ") onto tile ("
-              << tile.getCol() << ", " << tile.getRow()
-              << "), where the caller holds its own lock " << name(own)
-              << " with that id";
+          InFlightDiagnostic diag = runOp.emitOpError("clones lock ")
+                                    << name(lock) << " (id "
+                                    << *lock.getLockID() << ") onto tile ("
+                                    << tile.getCol() << ", " << tile.getRow()
+                                    << "), where the caller holds its own lock "
+                                    << name(own) << " with that id";
           diag.attachNote(own.getLoc()) << "the caller's lock";
           diag.attachNote(lock.getLoc()) << "the lock it clones";
           return WalkResult::interrupt();

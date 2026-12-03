@@ -267,8 +267,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         for (DMAConfigureTaskOp live : liveByTile.lookup(tile))
           if (!releasedTasks.contains(live) && !knownComplete.contains(live) &&
               !provenFinished.contains(live) &&
-              gen.targetModel.getBdPoolId(tile.col, tile.row,
-                                          live.getChannel(),
+              gen.targetModel.getBdPoolId(tile.col, tile.row, live.getChannel(),
                                           live.getDirection()) == pool)
             live.walk([&](AIE::DMABDOp bd) {
               if (bd.getBdId() == id)
@@ -352,10 +351,9 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     DmaQueueModel::ChannelKey key = DmaQueueModel::keyOf(cfg);
     if (resetChannels.count(key))
       return success();
-    auto &starts =
-        loopingStartsOf(configuredDevice ? configuredDevice
-                        : loadedDevice   ? loadedDevice
-                                         : current);
+    auto &starts = loopingStartsOf(configuredDevice ? configuredDevice
+                                   : loadedDevice   ? loadedDevice
+                                                    : current);
     auto it = starts.find(key);
     if (it == starts.end())
       return success();
@@ -1038,12 +1036,13 @@ struct AIEAssignRuntimeSequenceBDIDsPass
               task.walk([&](AIE::DMABDOp bd) {
                     return bd.getBdId() == id ? WalkResult::interrupt()
                                               : WalkResult::advance();
-                  }).wasInterrupted())
+                  })
+                  .wasInterrupted())
             diag.attachNote(task.getLoc()) << "the task holding it is here";
         for (const TileBdId &owned : loadState.copyOwned)
           if (std::get<0>(owned) == tileId && std::get<2>(owned) == id) {
-            diag.attachNote(copyHolding(tileId, std::get<1>(owned), id)
-                                ->copy->getLoc())
+            diag.attachNote(
+                copyHolding(tileId, std::get<1>(owned), id)->copy->getLoc())
                 << "the copy holding it is here";
             break;
           }
@@ -1740,13 +1739,13 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                        DmaQueueModel::keyOf(std::get<1>(b)));
     });
     for (auto [input, output, why] : unbalanced) {
-      auto diag = last->emitOpError()
-                  << "leaves " << FlatSymbolRefAttr::get(loaded.getSymNameAttr())
-                  << " loaded, and its next dispatch, whose proof that @"
-                  << input.getSymName() << " is consumed by @"
-                  << output.getSymName()
-                  << " counts on a clean start, finds what this "
-                     "sequence's last stretch left: it ";
+      auto diag =
+          last->emitOpError()
+          << "leaves " << FlatSymbolRefAttr::get(loaded.getSymNameAttr())
+          << " loaded, and its next dispatch, whose proof that @"
+          << input.getSymName() << " is consumed by @" << output.getSymName()
+          << " counts on a clean start, finds what this "
+             "sequence's last stretch left: it ";
       if (why == Unbalanced::Excess)
         diag << "moves more through that input than the output proves "
                 "taken";
@@ -2779,9 +2778,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                       startedOnChannel[DmaQueueModel::keyOf(task.configure)];
                   return fitsNow(task.configure) &&
                          channel.tasks.size() - channel.finished <
-                             current
-                                 .getTargetModel()
-                                 .getDmaTaskQueueDepth() &&
+                             current.getTargetModel().getDmaTaskQueueDepth() &&
                          llvm::none_of(
                              channel.tasks,
                              [](const StartedTask &push) {

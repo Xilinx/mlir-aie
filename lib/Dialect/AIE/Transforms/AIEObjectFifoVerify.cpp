@@ -388,8 +388,7 @@ public:
     if (!waits)
       return std::nullopt;
     Value lock = waits->first.getLock();
-    std::optional<int64_t> value =
-        getConstantIntValue(waits->first.getValue());
+    std::optional<int64_t> value = getConstantIntValue(waits->first.getValue());
     if (writesTileOf(device, lock.getDefiningOp<LockOp>().getTileOp()))
       return std::nullopt;
     SmallVector<AIEX::SetLockOp> sets;
@@ -730,16 +729,14 @@ static bool everySetterAwaits(DeviceOp device, Value barrier,
                     .wasInterrupted();
     if (!sets)
       continue;
-    bool awaits = llvm::any_of(sequence.getOps<AIEX::DMAAwaitTaskOp>(),
-                               [&](AIEX::DMAAwaitTaskOp await) {
-                                 auto task =
-                                     await.getTask()
-                                         .getDefiningOp<
-                                             AIEX::DMAConfigureTaskForOp>();
-                                 return task && task.getIssueToken() &&
-                                        task.getAlloc().getRootReference() ==
-                                            output;
-                               });
+    bool awaits = llvm::any_of(
+        sequence.getOps<AIEX::DMAAwaitTaskOp>(),
+        [&](AIEX::DMAAwaitTaskOp await) {
+          auto task =
+              await.getTask().getDefiningOp<AIEX::DMAConfigureTaskForOp>();
+          return task && task.getIssueToken() &&
+                 task.getAlloc().getRootReference() == output;
+        });
     if (!awaits)
       return false;
   }
@@ -1261,8 +1258,8 @@ struct AIEObjectFifoVerifyPass
       std::optional<int32_t> iterations = endpoint.getIterCount();
       ObjectFifoPoolOp pool = poolOf(endpoint);
       if (!iterations || !pool ||
-          (sequences && rearmedIn.lookup(endpoint.getFifoName().value_or(
-                            "")) == sequences)) {
+          (sequences && rearmedIn.lookup(endpoint.getFifoName().value_or("")) ==
+                            sequences)) {
         continue;
       }
       budgets[pool] = {endpoint, *iterations,
@@ -1907,14 +1904,13 @@ struct AIEObjectFifoVerifyPass
       // within one of its dispatches.
       llvm::MapVector<std::pair<Operation *, RuntimeSequenceOp>, Share>
           withinProofs;
-      auto proveWithin = [&](RouteEndpointOp output,
-                             RuntimeSequenceOp sequence, const Reach &reach) {
+      auto proveWithin = [&](RouteEndpointOp output, RuntimeSequenceOp sequence,
+                             const Reach &reach) {
         Share share{reach.inBytes, reach.outBytes, 0};
         auto [it, inserted] =
             withinProofs.try_emplace({output, sequence}, share);
         int64_t lhs, rhs;
-        if (!inserted &&
-            !llvm::MulOverflow(share.in, it->second.out, lhs) &&
+        if (!inserted && !llvm::MulOverflow(share.in, it->second.out, lhs) &&
             !llvm::MulOverflow(it->second.in, share.out, rhs) && lhs > rhs)
           it->second = share;
       };
@@ -2307,8 +2303,7 @@ struct AIEObjectFifoVerifyPass
 
     if (failed(verifyFlows(device, symbolTables)) ||
         failed(verifyFanIn(device, symbolTables)) ||
-        failed(verifyOverRelease(device)) ||
-        failed(verifyRearms(device)) ||
+        failed(verifyOverRelease(device)) || failed(verifyRearms(device)) ||
         failed(verifyTransferBudgets(device)) ||
         failed(verifyHeldAtEnd(device, symbolTables)) ||
         failed(verifyAdvances(device)) ||

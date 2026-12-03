@@ -457,13 +457,12 @@ void TxnEncoder::appendConfig(Operation *op, FlatSymbolRefAttr deviceRef,
                          device->getParentOp(), afterRef))
                    : DeviceOp();
   const NpuConfigCache::Config *config =
-      configured
-          ? configs.getOrEncode(configured, after, kind,
-                                [&](NpuConfigCache::Config &c) {
-                                  return encodeConfig(configured, after, kind,
-                                                      c);
-                                })
-          : nullptr;
+      configured ? configs.getOrEncode(configured, after, kind,
+                                       [&](NpuConfigCache::Config &c) {
+                                         return encodeConfig(configured, after,
+                                                             kind, c);
+                                       })
+                 : nullptr;
   if (!config) {
     if (kind == NpuConfigCache::Reset)
       op->emitOpError("cannot generate the partition reset");

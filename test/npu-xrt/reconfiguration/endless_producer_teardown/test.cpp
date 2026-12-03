@@ -42,7 +42,7 @@ int main(int argc, const char *argv[]) {
     correct &= same;
     std::cout << "run " << r << " ("
               << std::chrono::duration_cast<std::chrono::microseconds>(stop -
-                                                                        start)
+                                                                       start)
                      .count()
               << " us):";
     for (int32_t v : out)

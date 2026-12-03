@@ -190,7 +190,8 @@ static LogicalResult expandDmaChannelResetForOps(DeviceOp device) {
     MLIRContext *ctx = builder.getContext();
     SmallVector<std::tuple<Value, DMAChannelDir, int32_t>> armed;
     for (auto name : op.getObjfifos().getAsRange<FlatSymbolRefAttr>()) {
-      auto binding = symbolTable.lookup<ObjectFifoRearmBindingOp>(name.getAttr());
+      auto binding =
+          symbolTable.lookup<ObjectFifoRearmBindingOp>(name.getAttr());
       if (!binding) {
         op.emitOpError("could not resolve ")
             << name

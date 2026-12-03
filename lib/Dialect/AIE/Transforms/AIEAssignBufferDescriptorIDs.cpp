@@ -583,8 +583,8 @@ struct AIEAssignBufferDescriptorIDsPass
         }
       }
     }
-    std::map<std::pair<Channel, int32_t>, std::pair<ShimDMAAllocationOp,
-                                                    Operation *>>
+    std::map<std::pair<Channel, int32_t>,
+             std::pair<ShimDMAAllocationOp, Operation *>>
         named;
     auto check = [&](Operation *transfer, SymbolRefAttr symbol,
                      ArrayRef<int32_t> ids) -> LogicalResult {
@@ -592,14 +592,14 @@ struct AIEAssignBufferDescriptorIDsPass
                                 device, symbol.getRootReference().getValue())
                           : ShimDMAAllocationOp();
       TileOp tile = alloc ? alloc.getTileOp() : TileOp();
-      std::optional<uint16_t> packet =
-          alloc && alloc.getPacket() ? alloc.getPacket()->getPktId()
-                                     : std::nullopt;
+      std::optional<uint16_t> packet = alloc && alloc.getPacket()
+                                           ? alloc.getPacket()->getPktId()
+                                           : std::nullopt;
       if (!tile || !packet || alloc.getChannelDir() != DMAChannelDir::MM2S)
         return success();
-      auto it = receiving.find(
-          {tile.getCol(), tile.getRow(),
-           static_cast<int>(alloc.getChannelIndex()), *packet});
+      auto it =
+          receiving.find({tile.getCol(), tile.getRow(),
+                          static_cast<int>(alloc.getChannelIndex()), *packet});
       if (it == receiving.end())
         return success();
       std::optional<ArrayRef<int32_t>> allowed = alloc.getOutOfOrderIds();
@@ -632,8 +632,7 @@ struct AIEAssignBufferDescriptorIDsPass
               << entry->second.first.getSymName()
               << "'s packets also name there; each sender into an "
                  "out-of-order channel needs descriptors of its own";
-          diag.attachNote(entry->second.second->getLoc())
-              << "the other sender";
+          diag.attachNote(entry->second.second->getLoc()) << "the other sender";
           return diag;
         }
       }
@@ -648,9 +647,8 @@ struct AIEAssignBufferDescriptorIDsPass
       if (!task)
         return WalkResult::advance();
       SmallVector<int32_t> ids;
-      task.walk([&](DMABDOp bd) {
-        ids.push_back(bd.getOutOfOrderId().value_or(0));
-      });
+      task.walk(
+          [&](DMABDOp bd) { ids.push_back(bd.getOutOfOrderId().value_or(0)); });
       return failed(check(op, task.getAllocAttr(), ids))
                  ? WalkResult::interrupt()
                  : WalkResult::advance();

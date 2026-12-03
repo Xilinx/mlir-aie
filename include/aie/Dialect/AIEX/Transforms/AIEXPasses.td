@@ -693,8 +693,8 @@ def AIEDMATasksToNPU : Pass<"aie-dma-tasks-to-npu", "AIE::DeviceOp"> {
   let constructor = "xilinx::AIEX::createAIEDMATasksToNPUPass()";
   let dependentDialects = ["mlir::arith::ArithDialect",
                            "mlir::cf::ControlFlowDialect",
-                           "mlir::scf::SCFDialect",
-                           "mlir::ub::UBDialect", "xilinx::AIE::AIEDialect",
+                           "mlir::scf::SCFDialect", "mlir::ub::UBDialect",
+                           "xilinx::AIE::AIEDialect",
                            "xilinx::AIEX::AIEXDialect",
   ];
 }

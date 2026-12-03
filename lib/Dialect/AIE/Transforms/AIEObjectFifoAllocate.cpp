@@ -602,8 +602,8 @@ struct AIEObjectFifoAllocatePass
       SmallVector<unsigned> column{tile};
       if (auto like = cast<TileLike>(lock.getTile().getDefiningOp());
           like.tryGetCol() && like.tryGetRow())
-        if (auto north = declaredAt.find({*like.tryGetCol(),
-                                          *like.tryGetRow() + 1});
+        if (auto north =
+                declaredAt.find({*like.tryGetCol(), *like.tryGetRow() + 1});
             north != declaredAt.end())
           column.push_back(north->second);
       LockPlan::Group homing{1, column, {{tile, /*localOnly=*/false}}};
@@ -2015,15 +2015,15 @@ struct AIEObjectFifoAllocatePass
           }
         }
         if (reason.empty())
-          reason = turnFeedRefusal(
-              feeds, turns.turns(),
-              [&](ArrayRef<Operation *> farEnds, CoreTurns &farTurns,
-                  std::string &why) {
-                SmallVector<ObjectFifoCoreEndpointOp> ends;
-                for (Operation *end : farEnds)
-                  ends.push_back(cast<ObjectFifoCoreEndpointOp>(end));
-                return farTurns.read(ends, why);
-              });
+          reason = turnFeedRefusal(feeds, turns.turns(),
+                                   [&](ArrayRef<Operation *> farEnds,
+                                       CoreTurns &farTurns, std::string &why) {
+                                     SmallVector<ObjectFifoCoreEndpointOp> ends;
+                                     for (Operation *end : farEnds)
+                                       ends.push_back(
+                                           cast<ObjectFifoCoreEndpointOp>(end));
+                                     return farTurns.read(ends, why);
+                                   });
         // Over plain pools the chain unrolls to whole passes over each; past
         // the peers' channel BDs, or where a pool walked whole does not
         // divide among its turns, walking them whole takes one a turn
@@ -2064,25 +2064,23 @@ struct AIEObjectFifoAllocatePass
           ObjectFifoPoolOp pool = peer.getPoolOp();
           SmallVector<ObjectFifoDmaEndpointOp> others = othersOf(pool);
           pool.setContiguous(true);
-          bool linedUp =
-              llvm::all_of(others, [&](ObjectFifoDmaEndpointOp end) {
-                SmallVector<ObjectFifoDmaEndpointOp> ends = turnEndpoints(end);
-                SmallVector<unsigned> order;
-                for (auto name :
-                     end.getTurnsAttr().getAsRange<FlatSymbolRefAttr>())
-                  order.push_back(
-                      llvm::find_if(ends,
-                                    [&](ObjectFifoDmaEndpointOp e) {
-                                      return e.getSymNameAttr() ==
-                                             name.getAttr();
-                                    }) -
-                      ends.begin());
-                return contiguousWalkersFit(ends, order);
-              });
+          bool linedUp = llvm::all_of(others, [&](ObjectFifoDmaEndpointOp end) {
+            SmallVector<ObjectFifoDmaEndpointOp> ends = turnEndpoints(end);
+            SmallVector<unsigned> order;
+            for (auto name : end.getTurnsAttr().getAsRange<FlatSymbolRefAttr>())
+              order.push_back(llvm::find_if(ends,
+                                            [&](ObjectFifoDmaEndpointOp e) {
+                                              return e.getSymNameAttr() ==
+                                                     name.getAttr();
+                                            }) -
+                              ends.begin());
+            return contiguousWalkersFit(ends, order);
+          });
           LLVM_DEBUG(llvm::dbgs()
                      << "  " << pool.getSymName() << " walked whole"
-                     << (linedUp ? "" : ", but its other turns would not "
-                                        "line up")
+                     << (linedUp ? ""
+                                 : ", but its other turns would not "
+                                   "line up")
                      << "\n");
           if (linedUp) {
             walked.push_back(pool);
@@ -2521,9 +2519,8 @@ struct AIEObjectFifoAllocatePass
             continue;
           return rearm.emitOpError("re-arms ")
                  << stringifyDMAChannelDir(endpoint.getRouteDirection())
-                 << " channel " << *channel << " of @" << *fifo
-                 << ", which @" << *otherFifo
-                 << " also uses; name @" << *otherFifo
+                 << " channel " << *channel << " of @" << *fifo << ", which @"
+                 << *otherFifo << " also uses; name @" << *otherFifo
                  << " too, or its own channels stay idle after the call";
         }
       }
@@ -2547,7 +2544,8 @@ struct AIEObjectFifoAllocatePass
             dma && dma.getReleaseStrategy() == ObjectFifoRelease::PushQueue) {
           for (Operation *user : users)
             user->emitOpError("does not support core-pushed DMA channels; ")
-                << (isa<AIEX::DmaChannelResetForOp>(user) ? "reset" : "a re-arm")
+                << (isa<AIEX::DmaChannelResetForOp>(user) ? "reset"
+                                                          : "a re-arm")
                 << " requires coordination with the issuing core and all "
                    "shared senders";
           return failure();
@@ -2875,7 +2873,8 @@ struct AIEObjectFifoAllocatePass
     builder = OpBuilder(device.getContext());
     // The free tiles placement counted core-only locks on, which a pass since
     // may have dropped unused.
-    if (auto homes = device->getAttrOfType<DenseI32ArrayAttr>(kLockHomesAttrName)) {
+    if (auto homes =
+            device->getAttrOfType<DenseI32ArrayAttr>(kLockHomesAttrName)) {
       for (int64_t i = 0; i + 1 < homes.size(); i += 2)
         TileOp::getOrCreate(builder, device, homes[i], homes[i + 1],
                             device.getLoc());
@@ -3008,8 +3007,8 @@ struct AIEObjectFifoAllocatePass
         if (!walkSearchStopped && !bufferFailure.getBuffers()) {
           const AIETargetModel &target = device.getTargetModel();
           bool local = localPools.contains(bufferFailure);
-          Value home =
-              local ? localPools.lookup(bufferFailure) : bufferFailure.getTile();
+          Value home = local ? localPools.lookup(bufferFailure)
+                             : bufferFailure.getTile();
           bool memTile = memTileIndex(home).has_value();
           int64_t each =
               memTile ? target.getMemTileSize() : target.getLocalMemorySize();

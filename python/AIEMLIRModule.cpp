@@ -206,8 +206,8 @@ NB_MODULE(_aie, m) {
   m.def(
       "objectfifo_walk_bds",
       [](uint32_t device, int col, int row, MlirType elementType,
-         const std::vector<int64_t> &sizes,
-         const std::vector<int64_t> &strides, int64_t length) {
+         const std::vector<int64_t> &sizes, const std::vector<int64_t> &strides,
+         int64_t length) {
         if (sizes.size() != strides.size())
           throw nb::value_error(
               "objectfifo_walk_bds takes a stride for each size");
@@ -385,8 +385,8 @@ NB_MODULE(_aie, m) {
             if (aieTargetModelGetBdIdRangeForChannel(self.get(), col, row,
                                                      channel, &first, &last))
               return nb::make_tuple(first, last);
-            std::string tile = "(" + std::to_string(col) + ", " +
-                               std::to_string(row) + ")";
+            std::string tile =
+                "(" + std::to_string(col) + ", " + std::to_string(row) + ")";
             if (col < 0 || col >= aieTargetModelColumns(self.get()) ||
                 row < 0 || row >= aieTargetModelRows(self.get()))
               throw nb::value_error(

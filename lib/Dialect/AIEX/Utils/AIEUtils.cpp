@@ -422,15 +422,14 @@ bool AIEX::configuredFromOutside(AIE::DeviceOp device) {
     bool loads = llvm::any_of(
         other.getOps<AIE::RuntimeSequenceOp>(),
         [&](AIE::RuntimeSequenceOp sequence) {
-          return llvm::any_of(
-              sequence.getBody().front(), [&](Operation &op) {
-                if (auto configure = dyn_cast<ConfigureOp>(op))
-                  return targets(configure.getSymbolAttr());
-                if (auto load = dyn_cast<NpuLoadPdiOp>(op))
-                  return !load.getDeviceRefAttr() ||
-                         targets(load.getDeviceRefAttr());
-                return false;
-              });
+          return llvm::any_of(sequence.getBody().front(), [&](Operation &op) {
+            if (auto configure = dyn_cast<ConfigureOp>(op))
+              return targets(configure.getSymbolAttr());
+            if (auto load = dyn_cast<NpuLoadPdiOp>(op))
+              return !load.getDeviceRefAttr() ||
+                     targets(load.getDeviceRefAttr());
+            return false;
+          });
         });
     if (!loads)
       continue;
@@ -482,8 +481,7 @@ LogicalResult AIEX::checkResidentsSurvive(AIE::RuntimeSequenceOp seq,
       lastLoad = step.load;
     if (resets) {
       for (auto [resident, holder] : held)
-        cleared.try_emplace(resident,
-                            Cleared{holder, step.op, step.undrained});
+        cleared.try_emplace(resident, Cleared{holder, step.op, step.undrained});
       held.clear();
     }
     if (!step.configures)

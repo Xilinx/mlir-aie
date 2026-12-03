@@ -289,8 +289,7 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
     Location loc = releaseOp.getLoc();
     if (releaseOp.getSize() != 1) {
       releaseOp->emitOpError("releases ")
-          << releaseOp.getSize()
-          << " objects of a fifo it "
+          << releaseOp.getSize() << " objects of a fifo it "
           << (endpoint.drains() ? "drains" : "fills")
           << " in pieces, one at a time";
       ctx.sawError = true;
@@ -298,8 +297,9 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
     }
     memref::AllocaOp part = ctx.partIndex.lookup(key);
     memref::AllocaOp held = ctx.heldCount.lookup(key);
-    assert(part && held && "piece and held counters exist for every endpoint "
-                           "in pieces");
+    assert(part && held &&
+           "piece and held counters exist for every endpoint "
+           "in pieces");
     Value at =
         memref::LoadOp::create(rewriter, loc, part.getResult(), ValueRange{});
     Value zero =
@@ -517,8 +517,7 @@ struct LowerAcquire : OpRewritePattern<ObjectFifoAcquireOp> {
     Location loc = acquireOp.getLoc();
     if (wanted != 1) {
       acquireOp->emitOpError("acquires ")
-          << wanted
-          << " objects of a fifo it "
+          << wanted << " objects of a fifo it "
           << (endpoint.drains() ? "drains" : "fills")
           << " in pieces, one at a time";
       ctx.sawError = true;
@@ -526,8 +525,9 @@ struct LowerAcquire : OpRewritePattern<ObjectFifoAcquireOp> {
     }
     memref::AllocaOp part = ctx.partIndex.lookup(key);
     memref::AllocaOp held = ctx.heldCount.lookup(key);
-    assert(part && held && "piece and held counters exist for every endpoint "
-                           "in pieces");
+    assert(part && held &&
+           "piece and held counters exist for every endpoint "
+           "in pieces");
     Value at =
         memref::LoadOp::create(rewriter, loc, part.getResult(), ValueRange{});
     Value holding =

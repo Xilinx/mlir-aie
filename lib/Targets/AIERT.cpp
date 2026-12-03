@@ -1737,8 +1737,7 @@ programWrites(StringRef elf, uint32_t programMemorySize) {
   SmallVector<std::pair<uint32_t, StringRef>> writes;
   for (const auto &header : *headers) {
     // <elf.h>, through aie_codegen.h, makes PT_LOAD a macro.
-    if (header.p_type != PT_LOAD ||
-        header.p_paddr >= programMemorySize)
+    if (header.p_type != PT_LOAD || header.p_paddr >= programMemorySize)
       continue;
     uint64_t bytes = llvm::alignTo(header.p_memsz, 4);
     if (header.p_offset + bytes > elf.size())

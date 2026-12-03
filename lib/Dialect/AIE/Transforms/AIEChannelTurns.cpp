@@ -235,13 +235,12 @@ LogicalResult CoreTurns::read(CoreOp core, ArrayRef<StringAttr> names,
     period.clear();
     counters.clear();
     variableSpans.clear();
-    return llvm::all_of(
-        cast<LoopLikeOpInterface>(candidate).getLoopRegions(),
-        [&](Region *region) {
-          return llvm::all_of(*region, [&](Block &block) {
-            return succeeded(unroll(block));
-          });
-        });
+    return llvm::all_of(cast<LoopLikeOpInterface>(candidate).getLoopRegions(),
+                        [&](Region *region) {
+                          return llvm::all_of(*region, [&](Block &block) {
+                            return succeeded(unroll(block));
+                          });
+                        });
   };
   for (Operation *candidate : candidates) {
     variableLoops.clear();
@@ -747,9 +746,8 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
         coreDrains ? fifo.getProducerLink() : fifo.getConsumerLink(0);
     if (!link)
       return feed;
-    std::vector<ObjectFifoCreateOp> side = coreDrains
-                                               ? link.getOutputObjectFifos()
-                                               : link.getInputObjectFifos();
+    std::vector<ObjectFifoCreateOp> side =
+        coreDrains ? link.getOutputObjectFifos() : link.getInputObjectFifos();
     feed.pool = link.getOperation();
     feed.poolDepth = link.getPoolDepth();
     feed.segment = side.size() > 1 && llvm::all_of(side, [&](auto other) {
@@ -845,8 +843,8 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
         plan.reason = "a peer's pool is not one the split plans";
         return false;
       }
-      pools.push_back({end->bds, end->depth, end->contiguousObjects > 0,
-                       end->walkable});
+      pools.push_back(
+          {end->bds, end->depth, end->contiguousObjects > 0, end->walkable});
     }
     const AIETargetModel &target = device.getTargetModel();
     int64_t bdIds = 0;
@@ -905,26 +903,26 @@ CoreTurnPlan xilinx::AIE::planCoreTurns(CoreOp core, bool coreDrains,
   // that can take turns joins, one at a time, while the core still needs
   // channels: first groups to one mem tile, then, with `colocate`, groups to
   // mem tiles with no position yet, those mem tiles then placed as one.
-  auto join = [&](function_ref<bool(ObjectFifoCreateOp, ObjectFifoCreateOp)>
-                      mayShare) {
-    for (bool joined = true; joined && need - plan.spared > budget;) {
-      joined = false;
-      for (size_t i = 0; i < groups.size() && !joined; ++i)
-        for (size_t j = i + 1; j < groups.size() && !joined; ++j) {
-          if (!mayShare(groups[i].front(), groups[j].front()))
-            continue;
-          SmallVector<ObjectFifoCreateOp> both(groups[i]);
-          llvm::append_range(both, groups[j]);
-          if (!takeTurns(both))
-            continue;
-          chainOf[both.front()] = joinedChain;
-          groups[i] = std::move(both);
-          groups.erase(groups.begin() + j);
-          ++plan.spared;
-          joined = true;
+  auto join =
+      [&](function_ref<bool(ObjectFifoCreateOp, ObjectFifoCreateOp)> mayShare) {
+        for (bool joined = true; joined && need - plan.spared > budget;) {
+          joined = false;
+          for (size_t i = 0; i < groups.size() && !joined; ++i)
+            for (size_t j = i + 1; j < groups.size() && !joined; ++j) {
+              if (!mayShare(groups[i].front(), groups[j].front()))
+                continue;
+              SmallVector<ObjectFifoCreateOp> both(groups[i]);
+              llvm::append_range(both, groups[j]);
+              if (!takeTurns(both))
+                continue;
+              chainOf[both.front()] = joinedChain;
+              groups[i] = std::move(both);
+              groups.erase(groups.begin() + j);
+              ++plan.spared;
+              joined = true;
+            }
         }
-    }
-  };
+      };
   auto samePeer = [&](ObjectFifoCreateOp a, ObjectFifoCreateOp b) {
     return peerOf[a] == peerOf[b];
   };

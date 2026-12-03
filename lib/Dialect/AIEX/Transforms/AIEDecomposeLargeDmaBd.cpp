@@ -869,8 +869,8 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
   SmallVector<Block *> blocks;
   blocks.push_back(op->getBlock());
   for (unsigned i = 1; i < bds.size(); ++i)
-    blocks.push_back(rewriter.createBlock(
-        body, std::next(blocks.back()->getIterator())));
+    blocks.push_back(
+        rewriter.createBlock(body, std::next(blocks.back()->getIterator())));
 
   for (auto [idx, subPattern] : llvm::enumerate(bds)) {
     Block *block = blocks[idx];

@@ -1207,7 +1207,8 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
                                                    payloads, outputType)
               : generateAndInsertConfigOps(configBuilder, configured, payloads,
                                            /*clElfDir=*/"", outputType,
-                                           /*skipCtrlPktOverlay=*/ctrlPkt, after);
+                                           /*skipCtrlPktOverlay=*/ctrlPkt,
+                                           after);
       if (failed(result))
         return at->emitError(kind == Teardown ? "Failed to generate teardown "
                                                 "operations"

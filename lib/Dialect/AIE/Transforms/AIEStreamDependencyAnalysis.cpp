@@ -519,9 +519,10 @@ constexpr int maxBDSteps = 1024;
 // may share a slot, so where the sequence does not list what it reads, every
 // parameter on the slot counts. Zero without a runtime length; nullopt where a
 // parameter it may read has no recorded bound.
-static std::optional<uint64_t>
-runtimeLengthBytes(Operation *op, FlatSymbolRefAttr parameter,
-                   std::optional<uint8_t> slot, uint64_t unitBytes) {
+static std::optional<uint64_t> runtimeLengthBytes(Operation *op,
+                                                  FlatSymbolRefAttr parameter,
+                                                  std::optional<uint8_t> slot,
+                                                  uint64_t unitBytes) {
   if (!parameter && !slot)
     return 0;
   auto module = op->getParentOfType<ModuleOp>();
@@ -531,14 +532,12 @@ runtimeLengthBytes(Operation *op, FlatSymbolRefAttr parameter,
   ArrayAttr reads = sequence ? sequence.getScratchpadParametersAttr() : nullptr;
   std::optional<int64_t> most;
   for (auto p : module.getOps<AIEX::ScratchpadParameterOp>()) {
-    bool read =
-        parameter
-            ? p.getSymName() == parameter.getValue()
-            : p.getStateTableIdx() == slot &&
-                  (!reads ||
-                   llvm::is_contained(
-                       reads.getAsValueRange<FlatSymbolRefAttr>(),
-                       p.getSymName()));
+    bool read = parameter ? p.getSymName() == parameter.getValue()
+                          : p.getStateTableIdx() == slot &&
+                                (!reads ||
+                                 llvm::is_contained(
+                                     reads.getAsValueRange<FlatSymbolRefAttr>(),
+                                     p.getSymName()));
     if (!read)
       continue;
     std::optional<int32_t> max = p.getMaxValue();

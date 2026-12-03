@@ -174,18 +174,18 @@ struct AIEObjectFifoLowerDMAsPass
       for (auto [position, segment] : llvm::enumerate(segments)) {
         SmallVector<SegmentPiece> pieces = endpoint.getSegmentChain(position);
         for (auto [k, piece] : llvm::enumerate(pieces)) {
-          Descriptor descriptor{
-              buffer,
-              segment.getOffset() + piece.offset,
-              piece.size,
-              piece.dimensions,
-              position < padding.size() ? padding[position]
-                                        : BDPadLayoutArrayAttr(),
-              drains ? segment.getConsumeLockAttr()
-                     : segment.getProduceLockAttr(),
-              drains ? segment.getProduceLockAttr()
-                     : segment.getConsumeLockAttr(),
-              static_cast<int64_t>(index)};
+          Descriptor descriptor{buffer,
+                                segment.getOffset() + piece.offset,
+                                piece.size,
+                                piece.dimensions,
+                                position < padding.size()
+                                    ? padding[position]
+                                    : BDPadLayoutArrayAttr(),
+                                drains ? segment.getConsumeLockAttr()
+                                       : segment.getProduceLockAttr(),
+                                drains ? segment.getProduceLockAttr()
+                                       : segment.getConsumeLockAttr(),
+                                static_cast<int64_t>(index)};
           descriptor.acquires = k == 0;
           descriptor.releases = k + 1 == pieces.size();
           descriptor.ordinal = static_cast<int64_t>(descriptors.size());
@@ -272,9 +272,8 @@ struct AIEObjectFifoLowerDMAsPass
                "the allocator names every descriptor of an out-of-order pool");
         int64_t slot = transmittedObject >= 0 && drains
                            ? transmittedObject % tags->size()
-                       : !drains && descriptor.ordinal >= 0
-                           ? descriptor.ordinal
-                           : descriptor.object;
+                       : !drains && descriptor.ordinal >= 0 ? descriptor.ordinal
+                                                            : descriptor.object;
         int32_t tag = (*tags)[slot];
         if (endpoint.getRouteDirection() == DMAChannelDir::MM2S)
           bd.setOutOfOrderTag(tag);

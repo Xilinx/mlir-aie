@@ -1561,7 +1561,7 @@ def AIE_NpuWriteConfigOp
     ```
   }];
   let arguments = (ins FlatSymbolRefAttr:$device_ref,
-                   OptionalAttr<FlatSymbolRefAttr>:$after);
+      OptionalAttr<FlatSymbolRefAttr>:$after);
   let assemblyFormat = [{ $device_ref (`after` $after^)? attr-dict }];
   let hasVerifier = 1;
 }

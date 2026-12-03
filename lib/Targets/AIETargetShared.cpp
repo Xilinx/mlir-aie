@@ -86,8 +86,7 @@ static std::string tileDMATensorStr(int col, int row, int bdNum) {
 void generateXAieDmaSetMultiDimAddr(raw_ostream &output,
                                     const AIETargetModel &targetModel,
                                     int ndims, ArrayRef<BDDimLayoutAttr> dims,
-                                    int col,
-                                    int row, int bdNum, int baseAddrA,
+                                    int col, int row, int bdNum, int baseAddrA,
                                     int64_t offsetA, uint32_t lenA,
                                     int elementWidthInBytes,
                                     const char *errorRetval) {

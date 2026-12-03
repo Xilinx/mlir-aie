@@ -1216,8 +1216,7 @@ LogicalResult ObjectFifoPoolOp::verify() {
   // Several readers of one object each hold a whole-object segment, ahead of
   // any pieces tiling it.
   size_t readers = 0;
-  while (readers + 1 < segments.size() &&
-         segments[readers].getOffset() == 0 &&
+  while (readers + 1 < segments.size() && segments[readers].getOffset() == 0 &&
          static_cast<int64_t>(segments[readers].getSize()) == getObjectSize())
     ++readers;
   int64_t previous = -1;
@@ -1282,10 +1281,10 @@ xilinx::AIE::descriptorChain(const AIETargetModel &target, AIETileType type,
   return {piece, llvm::divideCeil(elements, piece)};
 }
 
-std::optional<WalkChain>
-xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
-                       ArrayRef<BDDimLayoutAttr> dims, Type element,
-                       int64_t length) {
+std::optional<WalkChain> xilinx::AIE::walkChain(const AIETargetModel &target,
+                                                AIETileType type,
+                                                ArrayRef<BDDimLayoutAttr> dims,
+                                                Type element, int64_t length) {
   size_t most = target.getBDMaxDims(type);
   int64_t maxWrap = (int64_t(1) << target.getDmaBdWrapBits(type)) - 1;
   int64_t bits = element.isIntOrFloat() ? element.getIntOrFloatBitWidth() : 32;
@@ -1306,9 +1305,8 @@ xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
   };
   MLIRContext *context = element.getContext();
   if (!dims.empty() && length > 1 &&
-      llvm::all_of(dims, [](BDDimLayoutAttr dim) {
-        return dim.getSize() == 1;
-      })) {
+      llvm::all_of(dims,
+                   [](BDDimLayoutAttr dim) { return dim.getSize() == 1; })) {
     int64_t stride = dims.front().getStride();
     if (stride <= 1) {
       auto [piece, count] = descriptorChain(target, type, length, element);
@@ -1415,8 +1413,10 @@ xilinx::AIE::walkChain(const AIETargetModel &target, AIETileType type,
   }
   if (peeled)
     return peeled;
-  return WalkChain{{}, {}, "its innermost dimension alone is past one "
-                           "descriptor's length"};
+  return WalkChain{{},
+                   {},
+                   "its innermost dimension alone is past one "
+                   "descriptor's length"};
 }
 
 // The furthest index a descriptor walking `dims` reaches as it moves `length`
@@ -1540,19 +1540,18 @@ bool ObjectFifoPoolOp::canWalkWhole() {
                auto dims = end.getDimensions();
                // A drain walking whole walks no dimensions; a fill's walk
                // fits one descriptor, which a chain would not.
-               bool walks = dims && !dims->empty() &&
-                            !(*dims)[0].getValue().empty();
+               bool walks =
+                   dims && !dims->empty() && !(*dims)[0].getValue().empty();
                return end.getPool() != getSymName() ||
                       (!end.getDispatch() && !end.getOutOfOrder() &&
                        end.getReleaseStrategy() !=
                            ObjectFifoRelease::PushQueue &&
-                       (!walks ||
-                        (!end.drains() &&
-                         !needsChain(device.getTargetModel(),
-                                     getTileLike().getTileType(),
-                                     (*dims)[0].getValue(),
-                                     type.getElementType(),
-                                     type.getNumElements()))));
+                       (!walks || (!end.drains() &&
+                                   !needsChain(device.getTargetModel(),
+                                               getTileLike().getTileType(),
+                                               (*dims)[0].getValue(),
+                                               type.getElementType(),
+                                               type.getNumElements()))));
              });
 }
 
@@ -1733,7 +1732,8 @@ MemRefType ObjectFifoCoreEndpointOp::getAccessType() {
   // A run is a plain memref of its own, as the fifo's ends declare it: a
   // leading one a view of the pool's buffer, any other a buffer aliasing it.
   return MemRefType::get({size}, elemType.getElementType(),
-                         MemRefLayoutAttrInterface{}, elemType.getMemorySpace());
+                         MemRefLayoutAttrInterface{},
+                         elemType.getMemorySpace());
 }
 
 TileLike ObjectFifoDmaEndpointOp::getTileLike() {
@@ -1846,8 +1846,7 @@ ObjectFifoDmaEndpointOp::getUnchainedReason(size_t position) {
     return StringRef("its core pushes one task per object (push_queue)");
   // The packets of a route's other sources can come between a chain's.
   if (drains())
-    for (RouteOp route :
-         (*this)->getParentOfType<DeviceOp>().getOps<RouteOp>())
+    for (RouteOp route : (*this)->getParentOfType<DeviceOp>().getOps<RouteOp>())
       if (route.isFanIn() && route.namesAsSource(getSymName()))
         return StringRef("it is one of several sources of a packet route");
   return std::nullopt;
@@ -2806,8 +2805,7 @@ LinkPoolMisfit ObjectFifoCreateOp::linkPoolMisfit() {
     if (!segment || pool.getRank() != 1 || !pool.getLayout().isIdentity() ||
         link.getLinkedElemType(*this).getElementType() !=
             MemRefType::get({segment->second}, pool.getElementType(),
-                            MemRefLayoutAttrInterface{},
-                            pool.getMemorySpace()))
+                            MemRefLayoutAttrInterface{}, pool.getMemorySpace()))
       return LinkPoolMisfit::ObjectType;
   }
   return getInitValues() ? LinkPoolMisfit::InitialValues : LinkPoolMisfit::None;
@@ -3046,8 +3044,8 @@ std::optional<bool> ObjectFifoCreateOp::drainsInPlace(unsigned consumer) {
   return drainsInPlace(consumer, placedAt);
 }
 
-std::optional<bool>
-ObjectFifoCreateOp::drainsInPlace(unsigned consumer, TilePositions positions) {
+std::optional<bool> ObjectFifoCreateOp::drainsInPlace(unsigned consumer,
+                                                      TilePositions positions) {
   std::optional<unsigned> linkedAt = linkedInPlace();
   std::optional<ObjectFifoAllocateOp> alloc = getAllocate();
   // An end a link claims is that link's to fill from: a join's input end on
@@ -3140,16 +3138,16 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
   // the link's first output or input, walking the inputs' or outputs' one
   // layout.
   bool shared = link && (drains ? link.isDispatch() : link.isMerge());
-  ObjectFifoCreateOp maker = !shared ? *this
+  ObjectFifoCreateOp maker = !shared  ? *this
                              : drains ? link.getInputObjectFifos().front()
                                       : link.getOutputObjectFifos().front();
   ObjectFifoCreateOp stream =
       drains && shared ? link.getOutputObjectFifos().front() : *this;
   BDDimLayoutArrayAttr walk =
       drains ? stream.getDimensionsToStreamAttr() : from;
-  bool padded = drains && !stream.getPadDimensions()
-                               .value_or(ArrayRef<BDPadLayoutAttr>())
-                               .empty();
+  bool padded =
+      drains &&
+      !stream.getPadDimensions().value_or(ArrayRef<BDPadLayoutAttr>()).empty();
   bool chains =
       device.getTargetModel().hasProperty(AIETargetModel::UsesSemaphoreLocks) &&
       ordered(maker, drains) && !(drains && mergeInput) && !padded &&
@@ -3190,10 +3188,9 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
       for (unsigned reader : readers)
         if (drainsInPlace(reader, positions).value_or(true))
           depth = std::max(depth, dmaDepth(reader));
-    MemRefType type =
-        cast<AIEObjectFifoType>(drains ? drained
-                                       : getConsumerElemTypeOrDefault())
-            .getElementType();
+    MemRefType type = cast<AIEObjectFifoType>(
+                          drains ? drained : getConsumerElemTypeOrDefault())
+                          .getElementType();
     int64_t descriptors =
         depth * chain(type.getNumElements(), type.getElementType());
     if (!drains)
@@ -3208,17 +3205,16 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
                            channel};
     bool inHardware = repeat > 1 && (usesPushQueue(*this) ||
                                      (descriptors == 1 && !getIterCount()));
-    return PlannedDmaEnd{descriptors * (inHardware ? 1 : repeat),
-                         *this,
-                         -1,
-                         depth,
-                         walkable(depth) && ordered(*this, true) &&
-                             !getRepeatCount() &&
-                             getDimensionsToStream().empty() &&
-                             descriptors == depth,
-                         objectBytes(drained),
-                         0,
-                         channel};
+    return PlannedDmaEnd{
+        descriptors * (inHardware ? 1 : repeat),
+        *this,
+        -1,
+        depth,
+        walkable(depth) && ordered(*this, true) && !getRepeatCount() &&
+            getDimensionsToStream().empty() && descriptors == depth,
+        objectBytes(drained),
+        0,
+        channel};
   }
 
   // A merge's participants fill one end, a dispatch's drain one, made by the
@@ -3247,10 +3243,10 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
     size_t index = llvm::find(side, *this) - side.begin();
     // A join input giving several objects a round takes a descriptor each.
     int64_t pieces = drains ? 1 : link.getJoinPieces(*this);
-    perObject = index < poolSegments.size()
-                    ? pieces * chain(poolSegments[index].second / pieces,
-                                     element)
-                    : 1;
+    perObject =
+        index < poolSegments.size()
+            ? pieces * chain(poolSegments[index].second / pieces, element)
+            : 1;
   } else {
     std::vector<ObjectFifoCreateOp> ins = link.getInputObjectFifos();
     for (auto [index, segment] : llvm::enumerate(poolSegments)) {
@@ -3310,8 +3306,8 @@ ObjectFifoCreateOp::plannedDmaEnd(std::optional<unsigned> consumer,
                        depth,
                        walkable(depth) && segments == 1 && perObject == 1 &&
                            !link.getRepeatCount() && !link.walksStream() &&
-                           !link.isDispatch() && !drainLaysOut &&
-                           !fillChains && linkOrdered,
+                           !link.isDispatch() && !drainLaysOut && !fillChains &&
+                           linkOrdered,
                        objectBytes(link.getLinkedElemType(link.getPoolOwner())),
                        contiguousObjects,
                        channel};
@@ -3928,10 +3924,11 @@ LogicalResult ObjectFifoLinkOp::verify() {
         }
         if (failed(verifyWalkCovers(
                 emit, out.name().getValue(), dims, padded, object,
-                isTime() ? "" : "; to send part of each input object, walk "
-                                "the stream (an outer dimension stepping "
-                                "whole input objects) into output objects "
-                                "of that part's size")))
+                isTime() ? ""
+                         : "; to send part of each input object, walk "
+                           "the stream (an outer dimension stepping "
+                           "whole input objects) into output objects "
+                           "of that part's size")))
           return failure();
       }
       for (ObjectFifoCreateOp in : getInputObjectFifos())
@@ -4126,10 +4123,9 @@ LinkPoolPlan ObjectFifoLinkOp::getPoolPlan() {
     for (unsigned index = 0, e = owner.getConsumerTiles().size(); index < e;
          ++index)
       if (index != *linkedAt)
-        plan.sharers.push_back({owner.getProducerTile(),
-                                owner.getConsumerTiles()[index],
-                                owner.getAllocate()->getDelegateTile(),
-                                owner.dmaDepth(index)});
+        plan.sharers.push_back(
+            {owner.getProducerTile(), owner.getConsumerTiles()[index],
+             owner.getAllocate()->getDelegateTile(), owner.dmaDepth(index)});
   // The owner's allocate puts both its ends in the pool; another
   // participant's puts there only its end off the link's tile, the one its
   // no-allocate twin keeps in a pool of its own (no core acquires on the
@@ -4149,11 +4145,10 @@ LinkPoolPlan ObjectFifoLinkOp::getPoolPlan() {
       plan.depth = std::max<int64_t>({plan.depth, produced, consumed});
     else if (plan.linkTile && fifo.getConsumerTiles().size() == 1 &&
              fifo.linkPoolMisfit() == LinkPoolMisfit::None)
-      plan.sharers.push_back({fifo.getProducerTile(),
-                              fifo.getConsumerTiles()[0],
-                              alloc->getDelegateTile(),
-                              llvm::is_contained(outs, fifo) ? consumed
-                                                             : produced});
+      plan.sharers.push_back(
+          {fifo.getProducerTile(), fifo.getConsumerTiles()[0],
+           alloc->getDelegateTile(),
+           llvm::is_contained(outs, fifo) ? consumed : produced});
   }
   return plan;
 }
@@ -4175,8 +4170,7 @@ int64_t LinkPoolPlan::depthAt(const AIETargetModel &target,
   return result;
 }
 
-AIEObjectFifoType
-ObjectFifoLinkOp::getLinkedElemType(ObjectFifoCreateOp fifo) {
+AIEObjectFifoType ObjectFifoLinkOp::getLinkedElemType(ObjectFifoCreateOp fifo) {
   if (llvm::is_contained(getInputObjectFifos(), fifo))
     return cast<AIEObjectFifoType>(fifo.getConsumerElemTypeOrDefault());
   return cast<AIEObjectFifoType>(fifo.getElemType());
@@ -4231,10 +4225,9 @@ int64_t ObjectFifoLinkOp::getJoinPieces(ObjectFifoCreateOp in) {
   // pad or replay them.
   if (!isJoin() || !in.getOutOfOrder() || in.getConsumerElemType() ||
       in.getRepeatCount() || !in.getDimensionsToStream().empty() ||
-      llvm::any_of(in.getDimensionsFromStreamPerConsumer(),
-                   [](BDDimLayoutArrayAttr dims) {
-                     return dims && !dims.empty();
-                   }) ||
+      llvm::any_of(
+          in.getDimensionsFromStreamPerConsumer(),
+          [](BDDimLayoutArrayAttr dims) { return dims && !dims.empty(); }) ||
       getRepeatCount() ||
       llvm::any_of(getOutputObjectFifos(),
                    [](ObjectFifoCreateOp out) {
@@ -4249,10 +4242,10 @@ int64_t ObjectFifoLinkOp::getJoinPieces(ObjectFifoCreateOp in) {
   SmallVector<std::pair<int64_t, int64_t>> segments = getPoolSegments();
   if (index >= segments.size())
     return 1;
-  MemRefType object = cast<AIEObjectFifoType>(in.getElemType()).getElementType();
-  if (object.getElementType() != getLinkedElemType(getPoolOwner())
-                                     .getElementType()
-                                     .getElementType())
+  MemRefType object =
+      cast<AIEObjectFifoType>(in.getElemType()).getElementType();
+  if (object.getElementType() !=
+      getLinkedElemType(getPoolOwner()).getElementType().getElementType())
     return 1;
   int64_t elements = object.getNumElements();
   int64_t size = segments[index].second;
@@ -6199,8 +6192,8 @@ LogicalResult BufferOp::verify() {
     if (getCoreData() || getBankReserved() || getInitialValue())
       return emitOpError("an alias holds no memory of its own: no core_data, "
                          "bank_reserved or initial_value");
-    auto base = lookupNamedOp<BufferOp>(
-        (*this)->getParentOfType<DeviceOp>(), getAliasOfAttr().getAttr());
+    auto base = lookupNamedOp<BufferOp>((*this)->getParentOfType<DeviceOp>(),
+                                        getAliasOfAttr().getAttr());
     if (!base)
       return emitOpError("alias_of names no buffer ") << getAliasOfAttr();
     if (base.getAliasOfAttr())
@@ -7470,8 +7463,8 @@ LogicalResult DMABDOp::verify() {
         return emitOpError() << "Innermost size may not exceed " << maxSize
                              << " 32-bit words.";
       if (dim.getStride() * bits / 32 > static_cast<int64_t>(maxStride))
-        return emitOpError() << "Stride may not exceed " << maxStride
-                             << " 32-bit words.";
+        return emitOpError()
+               << "Stride may not exceed " << maxStride << " 32-bit words.";
     }
 
     // Since streams read 32b words, there's no way to read eg 16b with stride

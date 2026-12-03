@@ -165,12 +165,11 @@ static Operation *findEndlessSend(AIE::DeviceOp device) {
     bool takes = use.acquireGE() && use.getAcqEn();
     if (!use.release() && !takes)
       return;
-    std::optional<int64_t> moved =
-        llvm::checkedMul(times, takes ? -value.getSExtValue()
-                                      : value.getSExtValue());
+    std::optional<int64_t> moved = llvm::checkedMul(
+        times, takes ? -value.getSExtValue() : value.getSExtValue());
     int64_t &net = loop.net[use.getLock()];
-    if (std::optional<int64_t> sum = moved ? llvm::checkedAdd(net, *moved)
-                                           : std::nullopt)
+    if (std::optional<int64_t> sum =
+            moved ? llvm::checkedAdd(net, *moved) : std::nullopt)
       net = *sum;
   };
   device.walk([&](Operation *op) {
@@ -358,13 +357,14 @@ static void appendPreload(AIE::RuntimeSequenceOp seq,
 // `teardownData`, in program order, since masked writes fold onto the control
 // packets before them. Without teardown, control packets go in once every
 // load_pdi is known (`ctrlPktReloads`), so a sequence's loads share them.
-static LogicalResult transformLoadPdi(
-    NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned parity,
-    AIEX::ExpandMode defaultMode, bool keepPreload, AIE::DeviceOp after,
-    bool teardown, bool undrained, AIEX::BlockwriteData *configData,
-    AIEX::BlockwriteData *teardownData,
-    SmallVectorImpl<CtrlPktReload> &ctrlPktReloads, OverlayCopies &copies,
-    SmallVectorImpl<PlacedReset> &resets) {
+static LogicalResult
+transformLoadPdi(NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned parity,
+                 AIEX::ExpandMode defaultMode, bool keepPreload,
+                 AIE::DeviceOp after, bool teardown, bool undrained,
+                 AIEX::BlockwriteData *configData,
+                 AIEX::BlockwriteData *teardownData,
+                 SmallVectorImpl<CtrlPktReload> &ctrlPktReloads,
+                 OverlayCopies &copies, SmallVectorImpl<PlacedReset> &resets) {
   OpBuilder builder(loadPdiOp);
 
   // Only process load_pdi ops that reference a device
@@ -408,8 +408,8 @@ static LogicalResult transformLoadPdi(
                                                      AIEX::ExpandMode::none));
     } else {
       placeReset(builder, loadPdiOp.getLoc(), referencedDevice.getDevice(),
-                 parity, resets, loadPdiOp.getIdAttr(),
-                 loadPdiOp.getSizeAttr(), loadPdiOp.getAddressAttr());
+                 parity, resets, loadPdiOp.getIdAttr(), loadPdiOp.getSizeAttr(),
+                 loadPdiOp.getAddressAttr());
     }
   }
   Operation *beforeConfig = loadPdiOp->getPrevNode();
@@ -480,13 +480,12 @@ verifyPdiLoadResets(ModuleOp module, ArrayRef<NpuLoadPdiOp> loadPdiOps,
 
 // The checks that need no expansion, so the pass fails before it changes the
 // IR.
-static LogicalResult
-verifyExpansion(ModuleOp module, ArrayRef<NpuLoadPdiOp> loadPdiOps,
-                function_ref<AIEX::ExpandMode(NpuLoadPdiOp)> expandMode,
-                ArrayRef<bool> keepPreloads, ArrayRef<Operation *> undrainedBy,
-                const llvm::MapVector<AIE::RuntimeSequenceOp, Operation *>
-                    &endsUndrained,
-                bool teardown, bool initEntry) {
+static LogicalResult verifyExpansion(
+    ModuleOp module, ArrayRef<NpuLoadPdiOp> loadPdiOps,
+    function_ref<AIEX::ExpandMode(NpuLoadPdiOp)> expandMode,
+    ArrayRef<bool> keepPreloads, ArrayRef<Operation *> undrainedBy,
+    const llvm::MapVector<AIE::RuntimeSequenceOp, Operation *> &endsUndrained,
+    bool teardown, bool initEntry) {
   if (initEntry && !teardown)
     return module.emitError(
         "aie-expand-load-pdi: init-entry requires teardown");
@@ -526,8 +525,7 @@ verifyExpansion(ModuleOp module, ArrayRef<NpuLoadPdiOp> loadPdiOps,
       steps[seq].push_back(
           {loadPdiOp, expanded ? NpuLoadPdiOp() : loadPdiOp,
            expanded && keepPreload,
-           ref ? module.lookupSymbol<AIE::DeviceOp>(ref) : nullptr,
-           undrained});
+           ref ? module.lookupSymbol<AIE::DeviceOp>(ref) : nullptr, undrained});
     }
   }
   for (auto [seq, undrained] : endsUndrained)
@@ -764,13 +762,12 @@ struct AIEExpandLoadPdiPass
                         .first->second;
       }
       FlatSymbolRefAttr ref = loadPdiOp.getDeviceRefAttr();
-      bool undrained =
-          clTeardown && ref &&
-          endlessSend(module.lookupSymbol<AIE::DeviceOp>(ref));
-      if (failed(transformLoadPdi(loadPdiOp, module, parities[idx],
-                                  defaultMode, keepPreload, afters[idx],
-                                  clTeardown, undrained, config, teardown,
-                                  ctrlPktReloads, copies, resets))) {
+      bool undrained = clTeardown && ref &&
+                       endlessSend(module.lookupSymbol<AIE::DeviceOp>(ref));
+      if (failed(transformLoadPdi(loadPdiOp, module, parities[idx], defaultMode,
+                                  keepPreload, afters[idx], clTeardown,
+                                  undrained, config, teardown, ctrlPktReloads,
+                                  copies, resets))) {
         signalPassFailure();
         return;
       }
@@ -861,13 +858,13 @@ struct AIEExpandLoadPdiPass
               isa<AIE::AIE4TargetModel>(AIE::getTargetModel(info.device)))
             continue;
           unsigned parity = 1 - info.lastParity;
-          appendPreload(seq,
-                        ctrlPkt ? FlatSymbolRefAttr::get(
-                                      overlayPreload(info.lastOverlay, parity,
-                                                     copies)
-                                          .getSymNameAttr())
-                                : FlatSymbolRefAttr(),
-                        info.device, parity, resets);
+          appendPreload(
+              seq,
+              ctrlPkt ? FlatSymbolRefAttr::get(
+                            overlayPreload(info.lastOverlay, parity, copies)
+                                .getSymNameAttr())
+                      : FlatSymbolRefAttr(),
+              info.device, parity, resets);
         }
       }
     }

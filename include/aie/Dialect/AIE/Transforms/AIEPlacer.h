@@ -797,11 +797,11 @@ private:
   // Why a core still short of channels took no more turns.
   llvm::DenseMap<mlir::Operation *, std::string> turnRefusalOf;
   // Places a ColocatedSet on the one mem tile with channels for all of it.
-  mlir::LogicalResult placeColocated(
-      const ColocatedSet &set, LogicalTileOp first,
-      std::optional<int> targetCol,
-      const llvm::DenseMap<mlir::Operation *, std::pair<int, int>>
-          &channelRequirements);
+  mlir::LogicalResult
+  placeColocated(const ColocatedSet &set, LogicalTileOp first,
+                 std::optional<int> targetCol,
+                 const llvm::DenseMap<mlir::Operation *, std::pair<int, int>>
+                     &channelRequirements);
   // Records `logicalTile` placed at `tile`, taking `inputChannels` and
   // `outputChannels` there beside what its pinned ends hold.
   mlir::LogicalResult recordNonCorePlacement(LogicalTileOp logicalTile,
@@ -941,10 +941,9 @@ private:
   // `used`: the first user's when it has room, else the one in
   // lockPairReach with the most, a declared one before a free one and one in
   // the first user's column before another. Nothing when none has room.
-  std::optional<TileID> lockPairHome(llvm::ArrayRef<TileID> users,
-                                     int64_t locks,
-                                     const llvm::DenseMap<TileID, int64_t> &used)
-      const;
+  std::optional<TileID>
+  lockPairHome(llvm::ArrayRef<TileID> users, int64_t locks,
+               const llvm::DenseMap<TileID, int64_t> &used) const;
   // The tile a core-only lock of the core on `core` takes, given `used`, as
   // aie-objectfifo-allocate homes it: its own when it has room, else the core
   // tile north of it, so the runtime's set_lock rides the control path of the
@@ -963,8 +962,8 @@ private:
     bool mayFit = true;
     llvm::DenseMap<TileID, int64_t> used;
   };
-  LockCount locksPlacing(mlir::Operation *logicalTile, TileID tile,
-                         int64_t own, const Adjacency &computePeers) const;
+  LockCount locksPlacing(mlir::Operation *logicalTile, TileID tile, int64_t own,
+                         const Adjacency &computePeers) const;
   // Charges `need` of `used` on `tile`, what it has no room for on its
   // spill neighbours, least used first, as aie-objectfifo-allocate spills
   // a mem tile's buffers.

@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 // Host for the empty-transfer passthrough: for each tile count on the command
-// line, build the instruction stream (generate_txn_main_sequence, from GEN_HDR),
-// dispatch it and check that the first n tiles of the output are the input's
-// and the rest still hold the sentinel. At n = 0 the dispatch must complete
-// with the output untouched. argv: n...
+// line, build the instruction stream (generate_txn_main_sequence, from
+// GEN_HDR), dispatch it and check that the first n tiles of the output are the
+// input's and the rest still hold the sentinel. At n = 0 the dispatch must
+// complete with the output untouched. argv: n...
 
 #include <algorithm>
 #include <cstdlib>
@@ -84,8 +84,8 @@ int main(int argc, const char *argv[]) {
       int32_t want = i < n * TILE_LEN ? input[i] : SENTINEL;
       mismatches += output[i] != want;
     }
-    std::cout << "n=" << n << ": " << instr->size() << " words, "
-              << mismatches << " mismatches\n";
+    std::cout << "n=" << n << ": " << instr->size() << " words, " << mismatches
+              << " mismatches\n";
     pass &= mismatches == 0;
   }
   std::cout << (pass ? "PASS!" : "FAIL.") << "\n";

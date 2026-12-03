@@ -177,8 +177,7 @@ bool aieTargetModelGetBdIdRangeForChannel(AieTargetModel targetModel, int col,
   const xilinx::AIE::AIETargetModel &tm = unwrap(targetModel);
   using xilinx::AIE::DMAChannelDir;
   // A PL shim tile has no DMA, though its shim mux counts as channels.
-  if (!tm.isValidTile({col, row}) || tm.isShimPLTile(col, row) ||
-      channel < 0 ||
+  if (!tm.isValidTile({col, row}) || tm.isShimPLTile(col, row) || channel < 0 ||
       static_cast<uint32_t>(channel) >=
           std::max(tm.getNumDMAChannels(col, row, DMAChannelDir::MM2S),
                    tm.getNumDMAChannels(col, row, DMAChannelDir::S2MM)))
@@ -358,8 +357,7 @@ int64_t aieObjectFifoWalkBDs(uint32_t device, int col, int row,
   xilinx::AIE::AIETileType type = tm.getTileType(col, row);
   // A chain's pieces release the object's lock but on its last, which a
   // binary lock cannot hold to.
-  bool chains =
-      tm.hasProperty(xilinx::AIE::AIETargetModel::UsesSemaphoreLocks);
+  bool chains = tm.hasProperty(xilinx::AIE::AIETargetModel::UsesSemaphoreLocks);
 
   // A walk-less end moves its object in order, in equal pieces where it is
   // past one descriptor's length (the chain the lowering builds).

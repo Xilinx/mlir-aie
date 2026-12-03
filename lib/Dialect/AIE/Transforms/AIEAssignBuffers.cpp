@@ -1532,7 +1532,8 @@ static LogicalResult allocateTile(TileOp tile, int64_t budget,
     return failure();
   }
   for (BufferOp alias : aliases) {
-    auto base = lookupNamedOp<BufferOp>(device, alias.getAliasOfAttr().getAttr());
+    auto base =
+        lookupNamedOp<BufferOp>(device, alias.getAliasOfAttr().getAttr());
     int64_t address = *base.getAddress() + *alias.getAliasOffset();
     // A core reads the alias as a buffer of its own, at the alignment one
     // the allocator places would have.

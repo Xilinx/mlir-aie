@@ -1468,10 +1468,10 @@ SAPlacer::lockGroups() const {
         add(endUsers(*consPos, fb.consumerCore[ci], types.consumers[ci]),
             fb.consumerLinkSegments[ci], plan->depth);
       using SharedMemory = AIETargetModel::SharedMemory;
-      bool inPlace = !fb.forcesDMA &&
-                     ObjectFifoCreateOp::sharedMemoryOf(
-                         *targetModel, *prodPos, *consPos, delegatePos,
-                         positionOf(fb.linkTile)) != SharedMemory::None;
+      bool inPlace =
+          !fb.forcesDMA && ObjectFifoCreateOp::sharedMemoryOf(
+                               *targetModel, *prodPos, *consPos, delegatePos,
+                               positionOf(fb.linkTile)) != SharedMemory::None;
       // A segment each of its distribute's pool, filled in place: drained in
       // place, or one for the broadcast to those off it.
       if (fb.linkedInPlace && ci != *fb.linkedInPlace && !consLinked) {
@@ -3627,7 +3627,8 @@ LogicalResult SAPlacer::finalizePlacement(DeviceOp device) {
       if (llvm::is_contained(movableTiles, shim))
         os << "no " << stringifyAIETileType(tileTypes.lookup(shim))
            << " with DMA channels to spare has the buffer descriptor ids its "
-              "runtime tasks need beside those reserved there; the nearest is (";
+              "runtime tasks need beside those reserved there; the nearest is "
+              "(";
       else
         os << "the buffer descriptor ids its runtime tasks need are not free "
               "on (";

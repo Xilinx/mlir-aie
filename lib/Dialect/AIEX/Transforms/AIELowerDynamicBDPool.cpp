@@ -690,8 +690,8 @@ struct AIELowerDynamicBDPoolPass
                       static_cast<uint32_t>(copy.getId())});
     });
     seq.walk([&](ReserveBdIdsOp reserve) {
-      if (auto tile = dyn_cast_or_null<AIE::TileOp>(
-              reserve.getTile().getDefiningOp()))
+      if (auto tile =
+              dyn_cast_or_null<AIE::TileOp>(reserve.getTile().getDefiningOp()))
         for (int32_t id : reserve.getIds())
           taken.insert(
               {tile.getCol(), tile.getRow(), static_cast<uint32_t>(id)});

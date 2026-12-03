@@ -2353,7 +2353,8 @@ static LogicalResult verifyTransferCoversWholeObjects(
     error << ", with this runtime sequence's other transfers through it ("
           << *total << " bytes in all),";
   error << " is not a whole number of its " << partial->objectBytes
-        << (partial->walksStream ? "-byte buffer descriptors" : "-byte objects");
+        << (partial->walksStream ? "-byte buffer descriptors"
+                                 : "-byte objects");
   if (partial->walksStream)
     return error << "; the far end's walk over the stream moves each "
                     "forwarded object as one, so a partial one never completes";

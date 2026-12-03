@@ -118,14 +118,13 @@ std::string moved(DMABDOp bd) {
   if (sizes.empty())
     return text;
   auto list = [](ArrayRef<OpFoldResult> values) {
-    return llvm::join(llvm::map_range(values,
-                                      [](OpFoldResult value) {
-                                        std::optional<int64_t> n =
-                                            getConstantIntValue(value);
-                                        return n ? std::to_string(*n)
-                                                 : std::string("?");
-                                      }),
-                      ", ");
+    return llvm::join(
+        llvm::map_range(values,
+                        [](OpFoldResult value) {
+                          std::optional<int64_t> n = getConstantIntValue(value);
+                          return n ? std::to_string(*n) : std::string("?");
+                        }),
+        ", ");
   };
   return text + " in sizes [" + list(sizes) + "] strides [" +
          list(bd.getMixedStrides()) + "]";
@@ -172,7 +171,8 @@ Allocation allocationOf(DeviceOp device) {
         allocation.chains[name] = {{coordsOf(program.getTile()),
                                     start.getChannelDir(),
                                     start.getChannelIndex()},
-                                   bdIds, bds};
+                                   bdIds,
+                                   bds};
       }
 
   device.walk([&](AIEX::DMAConfigureTaskOp task) {

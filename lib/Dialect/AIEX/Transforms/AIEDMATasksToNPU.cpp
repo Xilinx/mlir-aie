@@ -150,10 +150,10 @@ struct DMAStartTaskOpPattern : OpRewritePattern<DMAStartTaskOp> {
     bool issueToken = op.getPushIssueToken(task_op);
     replaceIfMoves(
         rewriter, op, moves.lookup(task_op), [&](PatternRewriter &b) {
-          return NpuPushQueueOp::create(
-              b, loc, tile.getCol(), tile.getRow(), task_op.getDirection(),
-              task_op.getChannel(), issueToken, repeatCount, bdIdVal,
-              repeatIdx);
+          return NpuPushQueueOp::create(b, loc, tile.getCol(), tile.getRow(),
+                                        task_op.getDirection(),
+                                        task_op.getChannel(), issueToken,
+                                        repeatCount, bdIdVal, repeatIdx);
         });
     return success();
   }

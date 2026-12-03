@@ -296,7 +296,7 @@ partial_softmax_row_f32(const float *__restrict A, bfloat16 *__restrict P,
 #ifdef SOFTMAX_F32_PLAIN_ROW
 #error "SOFTMAX_F32_PLAIN_ROW follows from the cap, addend and mask flags"
 #endif
-#if !defined(SOFTMAX_SOFT_CAP) && !defined(SOFTMAX_ADDEND) &&                 \
+#if !defined(SOFTMAX_SOFT_CAP) && !defined(SOFTMAX_ADDEND) &&                  \
     !defined(SOFTMAX_MASKED)
 #define SOFTMAX_F32_PLAIN_ROW
 #endif
@@ -449,8 +449,8 @@ static void softmax_f32_sum_block(const float *__restrict x,
   sum.from_vector(aie::load_v<SM_VEC_LEN>(state));
   AIE_LOOP_MIN_ITERATION_COUNT(1)
   for (int32_t c = 0; c < n; c += SM_VEC_LEN)
-    sum = aie::add(sum,
-                   exp_f32_centred(aie::load_v<SM_VEC_LEN>(x + c), centre));
+    sum =
+        aie::add(sum, exp_f32_centred(aie::load_v<SM_VEC_LEN>(x + c), centre));
   aie::store_v(state, sum.to_vector<float>());
   ::aie::set_rounding(saved_rounding);
 }
