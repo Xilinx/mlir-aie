@@ -11081,6 +11081,8 @@ and a signless element type is treated as signed.</p>
  `vector&lt;8x8xi8&gt;`    | `vector&lt;8x8xi8&gt;`    | `vector&lt;8x8xi32&gt;`
  `vector&lt;8x2xi16&gt;`   | `vector&lt;2x8xi16&gt;`   | `vector&lt;8x8xi32&gt;`
 </code></pre></div>
+<p>In the 8x8x8 and 4x8x8 bf16 multiplies through bfp16, either operand may
+be f32 instead: it is rounded to bfp16 once.</p>
 <p><code>lhs_transposed</code> and <code>rhs_transposed</code> mean what they do for
 <code>aievec.matmul</code>. The bf16 multiplies through bfp16 (an <code>rhs</code> of
 <code>vector&lt;8x8xbf16&gt;</code>) read <code>rhs</code> as <code>[n, k]</code>, and the elementwise
@@ -11873,20 +11875,21 @@ again.</p>
 </tbody>
 </table>
 <h3 id="aievecto_bfp16-xilinxaievectobfp16op"><code>aievec.to_bfp16</code> (::xilinx::aievec::ToBFP16Op)<a class="headerlink" href="#aievecto_bfp16-xilinxaievectobfp16op" title="Permanent link">&para;</a></h3>
-<p><em>AIE2P bf16 tile to bfp16ebs8</em></p>
+<p><em>AIE2P bf16 or f32 tile to bfp16ebs8</em></p>
 <p>Syntax:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a>operation ::= `aievec.to_bfp16` $source (`transpose` $transpose^)? attr-dict `:`
 <a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a>              type($source) `-&gt;` type($mantissas) `,`
 <a id="__codelineno-30-3" name="__codelineno-30-3" href="#__codelineno-30-3"></a>              type($exponents)
 </code></pre></div>
-<p>AMD AIEv2P-specific conversion of a bf16 tile to bfp16ebs8, the block
+<p>AMD AIEv2P-specific conversion of a bf16 or f32 tile to bfp16ebs8, the block
 floating point format of the <code>8x8_8x8T</code> matrix multiplication mode, in
 which each row of 8 values shares one exponent. The tile is <code>source</code>, or
 its transpose if <code>transpose</code> is set, and has 4 or 8 rows of 8 values.
 <code>mantissas</code> holds the 8-bit mantissas of 8 rows and <code>exponents</code> their
 exponents; for a 4-row tile, the last 4 rows are undefined.</p>
-<p><code>aievec.matmul_aie2p</code> on bf16 tiles is lowered as this conversion of each
-operand followed by <code>aievec.matmul_aie2p_bfp16</code>.</p>
+<p>An f32 tile is rounded to bfp16ebs8 once, without rounding to bf16 first.</p>
+<p><code>aievec.matmul_aie2p</code> on bf16 or f32 tiles is lowered as this conversion
+of each operand followed by <code>aievec.matmul_aie2p_bfp16</code>.</p>
 <p>Traits: <code>AlwaysSpeculatableImplTrait</code></p>
 <p>Interfaces: <code>ConditionallySpeculatable</code>, <code>NoMemoryEffect (MemoryEffectOpInterface)</code></p>
 <p>Effects: <code>MemoryEffects::Effect{}</code></p>
@@ -11907,7 +11910,7 @@ operand followed by <code>aievec.matmul_aie2p_bfp16</code>.</p>
 <tbody>
 <tr>
 <td style="text-align: center;"><code>source</code></td>
-<td>vector of bfloat16 type values of ranks 2</td>
+<td>vector of bfloat16 type or 32-bit float values of ranks 2</td>
 </tr>
 </tbody>
 </table>
