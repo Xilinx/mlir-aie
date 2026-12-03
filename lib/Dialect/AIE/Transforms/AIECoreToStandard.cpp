@@ -781,17 +781,16 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
     std::optional<int32_t> explicitRounding = op.getRoundingMode();
     if (hasSRS || hasBF16Matmul || explicitRounding) {
       if (device) {
-        if (!canSetCoreEntryModes(device.getTargetModel())) {
-          if (!hasSRS && !hasBF16Matmul)
-            return op.emitOpError("has a rounding_mode, which cannot be set "
-                                  "at core entry on ")
-                   << stringifyAIEArch(device.getTargetModel().getTargetArch());
+        AIEArch arch = device.getTargetModel().getTargetArch();
+        if (explicitRounding && arch != AIEArch::AIE2 && arch != AIEArch::AIE2p)
+          return op.emitOpError("has a rounding_mode, which cannot be set at "
+                                "core entry on ")
+                 << stringifyAIEArch(arch);
+        if (!canSetCoreEntryModes(device.getTargetModel()))
           return op.emitOpError("needs the rounding and saturation modes set "
                                 "for aievec.srs or bf16 matmul, which has no "
                                 "lowering for ")
-                 << stringifyAIEArch(device.getTargetModel().getTargetArch());
-        }
-        AIEArch arch = device.getTargetModel().getTargetArch();
+                 << stringifyAIEArch(arch);
         if (arch == AIEArch::AIE2 || arch == AIEArch::AIE2p) {
           std::string ctrlRegFuncName = (arch == AIEArch::AIE2p)
                                             ? "llvm.aie2p.set.ctrl.reg"

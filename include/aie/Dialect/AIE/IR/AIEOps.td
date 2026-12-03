@@ -460,8 +460,9 @@ def AIE_CoreOp
           UnitAttr:$processor_bus,
           // Rounding mode the core sets at entry, as aie::rounding_mode
           // encodes it. Absent means the mode is chosen from the core's ops.
-          OptionalAttr<ConfinedAttr<AIEI32Attr, [IntMinValue<0>,
-                                                 IntMaxValue<15>]>>:$rounding_mode,
+          OptionalAttr<
+              ConfinedAttr<AIEI32Attr, [IntIsOneOf<[0, 1, 2, 3, 8, 9, 10, 11,
+                                                    12, 13]>]>>:$rounding_mode,
           OptionalAttr<CoreLockAcquiresAttr>:$lock_acquires);
   let summary = "Declare a core module";
   let description = [{
