@@ -42,6 +42,17 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(blocks, [])
         self.assertEqual(code, 5)
 
+    def test_lit_and_filecheck_lines_are_not_blocks(self):
+        checks = [f"# CHECK-NEXT: line {i}" for i in range(20)]
+        checks += ["# RUN: %python %s | FileCheck %s", "# WIDE-DAG: aie.tile(7, 0)"]
+        blocks, _ = slop.collect(diff(("test/python/t.py", 1, checks)))
+        self.assertEqual(blocks, [])
+        # Prose between check lines is still a comment, and still counted.
+        blocks, _ = slop.collect(
+            diff(("t.py", 1, ["# CHECK: a", "# The filler takes both.", "# CHECK: b"]))
+        )
+        self.assertEqual([b.lines for b in blocks], [["The filler takes both."]])
+
     def test_code_between_comments_splits_the_block(self):
         blocks, _ = slop.collect(diff(("a.cpp", 1, ["// one", "int x = 1;", "// two"])))
         self.assertEqual(len(blocks), 2)
