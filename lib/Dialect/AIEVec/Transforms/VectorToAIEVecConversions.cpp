@@ -5696,10 +5696,11 @@ static bool isVecBf16x32(Type ty) {
 /// The native f32 multiply, MAC and MSC treat subnormal inputs as zero and
 /// return zero for subnormal results, keeping the sign. arith promises IEEE
 /// behavior, and `contract` permits only fusion, so the caller must accept the
-/// flushing separately (`aie4-flush-subnormals`). The native ops always round
-/// to nearest even, so an op that names any other rounding mode stays
-/// generic. Ops that stay generic reach Peano as generic
-/// <32 x float> arithmetic, which it cannot yet select for fmul.
+/// flushing separately (`aie4-flush-subnormals`). The native ops round as
+/// crVecRnd selects, and this lowering assumes round-to-nearest-even, so an
+/// op that names any other rounding mode stays generic. Ops that stay generic
+/// reach Peano as generic <32 x float> arithmetic, which it cannot yet select
+/// for fmul.
 static bool allowsNativeFloat(Operation *op, bool flushSubnormals) {
   if (!flushSubnormals)
     return false;
