@@ -62,6 +62,35 @@ aiecc --get-full-elf --device-name=main design.mlir   # main and the devices it 
 aiecc --get-pdi --pdi-name=design.pdi --device-name=main design.mlir   # main only
 ```
 
+### AIE4 full ELF
+
+The full ELF of an AIE4 (npu3) design has no PDIs. It holds one CERT program,
+the control code of the entry device, `--device-name` or `main` by default:
+
+- the program runs one runtime sequence of the entry: its only one, or the
+  one `--sequence-name` selects (an entry with several is refused without it);
+- every device they load or configure is a section of the program, holding
+  that device's configuration, cores' programs included, after a reset of the
+  partition (see [AIE4 configuration delivery](../../docs/AIE4ConfigurationDelivery.md));
+- `full_elf_config.json` has one kernel, named after the entry, with one
+  instance, named after the sequence, and `aiebu` assembles it as
+  `aie4_config`.
+
+The program goes through `convert-aie-to-transaction`, `aie-npu-to-cert`,
+`cert-legalize-pages{fill-pages=true}`, `aie-cert-per-site-sections`,
+`aie-cert-assign-pdi-ids` and `aie-cert-verify`, and is written to
+`full_elf_cert.asm` in the work directory, with a `<section>.asm` beside it
+for each section.
+
+`--expand-load-pdis` works on AIE4: each load becomes a partition reset and
+the device's configuration, written in line. `--reconfig-init-entry` is
+refused: the AIE4 array does not keep its state for a hardware context.
+aiecc does not generate control packets for AIE4 yet
+(`--load-pdi-to-ctrl-pkt`, `--generate-ctrl-pkt-overlay`, `--get-ctrlpkt`).
+An AIE4 design has no xclbin, PDI, CDO or instruction stream, so
+`--get-xclbin`, `--get-pdi`, `--get-cdo`, `--get-npu-insts` and `--get-elf`
+are refused.
+
 ### Full-ELF entries of a reconfiguring design
 
 Each runtime sequence is a full-ELF entry named `<device>:<sequence>`, e.g.

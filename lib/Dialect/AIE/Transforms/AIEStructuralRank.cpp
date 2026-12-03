@@ -105,6 +105,9 @@ StructuralGraph StructuralGraph::of(DeviceOp device) {
       }
     });
   }
+  // One index of each symbol table: every reference of every nested op is
+  // resolved, and an unindexed lookup scans the whole device.
+  SymbolTableCollection symbolTables;
   for (Operation *node : SmallVector<Operation *>(graph.nodes)) {
     node->walk<WalkOrder::PreOrder>([&](Operation *nested) {
       std::string at = std::to_string(position.lookup(nested).second);
@@ -125,7 +128,7 @@ StructuralGraph StructuralGraph::of(DeviceOp device) {
               cast<ArrayAttr>(attr.getValue()).getAsRange<SymbolRefAttr>());
         for (auto [index, ref] : llvm::enumerate(refs)) {
           auto it =
-              position.find(SymbolTable::lookupNearestSymbolFrom(nested, ref));
+              position.find(symbolTables.lookupNearestSymbolFrom(nested, ref));
           if (it == position.end())
             continue;
           auto [target, within] = it->second;

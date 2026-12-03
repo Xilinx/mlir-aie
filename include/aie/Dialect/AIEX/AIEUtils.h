@@ -124,13 +124,22 @@ DMAConfigureTaskOp getUniqueReachableConfigure(Value task);
 // placement; null for any other op or symbol.
 Operation *getRuntimeDmaTile(Operation *op, SymbolTable &symbols);
 
+// Calls `fn` with each tile of `device` whose DMA channels may send
+// task-complete tokens to a controller: every shim tile, and the tile of each
+// runtime task or queue push that asks for a token. A tile may come more than
+// once.
+void forEachTokenIssuingTile(AIE::DeviceOp device,
+                             llvm::function_ref<void(AIE::TileID)> fn);
+
 // Calls `pinned` for each BD id the runtime sequences of `device` fix at
 // compile time, in IR order, with the tile getRuntimeDmaTile gives; a static BD
-// on that tile must not take one. `channel` is unset until allocation.
+// on that tile must not take one. `channel` and its direction `dir` are unset
+// until allocation.
 void forEachRuntimePinnedBdId(
     AIE::DeviceOp device,
     llvm::function_ref<void(Operation *op, Operation *tile,
-                            std::optional<int> channel, int32_t id)>
+                            std::optional<int> channel,
+                            std::optional<AIE::DMAChannelDir> dir, int32_t id)>
         pinned);
 
 // How many times `op` runs when its core, or runtime sequence, runs to

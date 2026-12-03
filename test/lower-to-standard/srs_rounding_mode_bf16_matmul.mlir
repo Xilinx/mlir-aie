@@ -8,11 +8,13 @@
 //  - Integer matmul (i8) does NOT trigger conv_even
 //  - BF16 matmul + float SRS: conv_even (12)
 //  - No matmul/no SRS core does not emit ctrl_reg calls
+//  - BF16 matmul + float SRS in a func the core calls: conv_even (12)
 //===----------------------------------------------------------------------===//
 
 // RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=2" %s | FileCheck --check-prefix=CHECK-INT-MATMUL %s
 // RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=3" %s | FileCheck --check-prefix=CHECK-BF16-FLOAT-SRS %s
 // RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=4" %s | FileCheck --check-prefix=CHECK-NO-MATMUL-NO-SRS %s
+// RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=5" %s | FileCheck --check-prefix=CHECK-BF16-IN-CALLEE %s
 
 // Integer matmul (i8 x i8 -> i32): should NOT trigger conv_even.
 // No SRS present either, so no ctrl_reg calls at all.
@@ -32,11 +34,21 @@
 // CHECK-NO-MATMUL-NO-SRS:  func.func @core_0_4
 // CHECK-NO-MATMUL-NO-SRS-NOT:  call @llvm.aie2.set.ctrl.reg
 
+// BF16 matmul + float SRS in a func the core calls: the core sets the same
+// modes as when they are in its own body.
+// CHECK-BF16-IN-CALLEE:  func.func @core_0_5
+// CHECK-BF16-IN-CALLEE:    call @llvm.aie2.set.ctrl.reg(%c9_i32, %c1_i32)
+// CHECK-BF16-IN-CALLEE:    %c6_i32 = arith.constant 6 : i32
+// CHECK-BF16-IN-CALLEE:    %c12_i32 = arith.constant 12 : i32
+// CHECK-BF16-IN-CALLEE:    call @llvm.aie2.set.ctrl.reg(%c6_i32, %c12_i32)
+// CHECK-BF16-IN-CALLEE:    call @bf16_mm()
+
 module @test_bf16_matmul_rounding {
   aie.device(npu1_1col) {
     %t02 = aie.tile(0, 2)
     %t03 = aie.tile(0, 3)
     %t04 = aie.tile(0, 4)
+    %t05 = aie.tile(0, 5)
 
     // Integer matmul (i8 x i8 -> i32): should NOT trigger conv_even
     %core02 = aie.core(%t02) {
@@ -65,6 +77,22 @@ module @test_bf16_matmul_rounding {
     %core04 = aie.core(%t04) {
       %v = arith.constant dense<1> : vector<16xi32>
       %sum = arith.addi %v, %v : vector<16xi32>
+      aie.end
+    }
+
+    // BF16 matmul + float SRS, in a func the core calls
+    func.func private @bf16_mm() {
+      %c0 = arith.constant 0 : i32
+      %lhs = arith.constant dense<1.0> : vector<4x8xbf16>
+      %rhs = arith.constant dense<1.0> : vector<8x4xbf16>
+      %acc = arith.constant dense<0.0> : vector<4x4xf32>
+      %res = aievec.matmul %lhs, %rhs, %acc :
+        vector<4x8xbf16>, vector<8x4xbf16> into vector<4x4xf32>
+      %srs = aievec.srs %res, %c0 : vector<4x4xf32>, i32, vector<4x4xbf16>
+      return
+    }
+    %core05 = aie.core(%t05) {
+      func.call @bf16_mm() : () -> ()
       aie.end
     }
   }

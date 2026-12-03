@@ -232,3 +232,19 @@ func.func @matmul_aie2p_i8_default(%A : vector<8x8xi8>, %B : vector<8x8xi8>,
 // CHECK-LABEL: @matmul_aie2p_i8_default
 // CHECK:      %[[CONF:.*]] = llvm.mlir.constant(776 : i32) : i32
 // CHECK:      "xllvm.intr.aie2p.I512.I512.ACC2048.mac.conf"({{.*}}, {{.*}}, {{.*}}, %[[CONF]])
+
+// An f32 tile is already the accumulator's values: it is converted as is,
+// and a 4-row tile is padded to 64 lanes.
+// CHECK-LABEL: @to_bfp16_f32
+// CHECK-SAME: %[[A:.*]]: vector<8x8xf32>, %[[C:.*]]: vector<4x8xf32>
+// CHECK: %[[FA:.*]] = vector.shape_cast %[[A]] : vector<8x8xf32> to vector<64xf32>
+// CHECK-NOT: to.v32accfloat
+// CHECK: "xllvm.intr.aie2p.v64accfloat.to.v64bfp16ebs8"(%[[FA]])
+// CHECK: %[[FC:.*]] = vector.shape_cast %[[C]] : vector<4x8xf32> to vector<32xf32>
+// CHECK: %[[PC:.*]] = vector.shuffle %[[FC]], %[[FC]] {{.*}}-1, -1{{.*}} : vector<32xf32>, vector<32xf32>
+// CHECK: "xllvm.intr.aie2p.v64accfloat.to.v64bfp16ebs8"(%[[PC]])
+func.func @to_bfp16_f32(%a: vector<8x8xf32>, %c: vector<4x8xf32>) -> (vector<64xi8>, vector<64xi8>) {
+  %am, %ae = aievec.to_bfp16 %a : vector<8x8xf32> -> vector<64xi8>, vector<8xi8>
+  %cm, %ce = aievec.to_bfp16 %c : vector<4x8xf32> -> vector<64xi8>, vector<8xi8>
+  return %am, %cm : vector<64xi8>, vector<64xi8>
+}

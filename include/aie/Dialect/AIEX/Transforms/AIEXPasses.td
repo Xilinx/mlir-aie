@@ -221,6 +221,16 @@ def AIENpuToCert : Pass<"aie-npu-to-cert", "mlir::ModuleOp"> {
 
     Referenced devices are absorbed into cert.section operations and removed
     from the output, keeping only the main device.
+
+    On AIE4, where loading a PDI does not reset the array, generated
+    configuration (the tagged `configure` sequence) starts with a partition
+    reset (`aiex.npu.write_reset`). The main device's configuration becomes a
+    cert.section of the device's name, loaded by a LOAD_PDI in job 1
+    (`{cert.configure}`), so the uC skips it while the device is still loaded;
+    a leading `aiex.npu.load_pdi` of the main device is that load. Multi-uC
+    programs, and other targets, keep the configuration itself as job 1. A
+    main device that both configures its own resources and configures other
+    devices is an error, since their reset would undo its configuration.
   }];
 
   let options = [Option<"deviceName", "device-name", "std::string",
@@ -245,10 +255,84 @@ def AIECertPages : Pass<"cert-legalize-pages", "AIE::DeviceOp"> {
     limit of the aiebu tools and cert firmware. After splitting, it moves job
     IDs that collide modulo 64 on a page to unused slots. A page with more
     than 64 jobs is an error.
+
+    By default a page over the limit is cut about in half. With `fill-pages`
+    the earlier page is filled as far as fits, minimising the page count.
   }];
+
+  let options =
+      [Option<
+           "fillPages", "fill-pages", "bool", /*default=*/"false",
+           "Cut an oversized page where the earlier page is as full as fits, "
+           "instead of about in half">,
+  ];
 
   let constructor = "xilinx::AIEX::createAIECertPagesPass()";
   let dependentDialects = ["mlir::func::FuncDialect", "xilinx::AIE::AIEDialect",
+                           "xilinx::AIEX::AIEXDialect",
+  ];
+}
+
+def AIECertPerSiteSections
+    : Pass<"aie-cert-per-site-sections", "AIE::DeviceOp"> {
+  let summary = "Give every cert.load_pdi site a copy of its section";
+  let description = [{
+    aiebu rejects two `LOAD_PDI`s of one label in a column, and two section
+    files of one name. This pass gives each `cert.load_pdi` site (in program
+    order; section bodies are not entered) its own copy of the section it
+    loads, labelled `<lower-case name>__site<n>` (aiebu folds labels to lower
+    case), and retargets the load. All copies are cloned from one template
+    whose job ids are renumbered 1..n per page, so they are byte-identical,
+    get one id from `aie-cert-assign-pdi-ids`, and a repeated load is still
+    skipped. The template is erased unless a `cert.preempt` still names it.
+
+    Run it after `cert-legalize-pages` (it detects multi-uC programs by
+    non-zero `cert.attach_to_group` ids) and before `aie-cert-assign-pdi-ids`.
+    A section that loads another section, and a program on more than one uC
+    (unless `multi-uc`), are errors.
+  }];
+  let constructor = "xilinx::AIEX::createAIECertPerSiteSectionsPass()";
+  let dependentDialects = ["xilinx::AIE::AIEDialect",
+                           "xilinx::AIEX::AIEXDialect",
+  ];
+  let options = [Option<"multiUc", "multi-uc", "bool", /*default=*/"false",
+                        "Experiment only: allow programs on more than one "
+                        "microcontroller.",
+                        "::llvm::cl::Hidden">];
+}
+
+def AIECertAssignPdiIds : Pass<"aie-cert-assign-pdi-ids", "AIE::DeviceOp"> {
+  let summary = "Derive cert.load_pdi ids from the content of their sections";
+  let description = [{
+    Replaces the `pdi_id` of every `cert.load_pdi` (including nested ones)
+    with a 32-bit id hashed from the content of the section it loads, so ids
+    identify the configuration across ELFs rather than its position in a
+    module (see `cert.load_pdi`).
+
+    The hash (xxh3-128, domain "mlir-aie.cert.pdi.v3") walks the section body
+    in IR order: op names, regions, blocks and attributes, job ids included.
+    Labels and helper symbol names are not hashed: references are resolved to
+    their definitions (uC-DMA chains, `memref.global` data, nested sections),
+    and nested loads' `pdi_id`s are skipped, so equal content shares an id.
+
+    The digest is folded to 32 bits, rehashing the reserved 0 and 0xFFFFFFFF.
+    Two different sections that fold to one id and are loaded on the same uC
+    are an error (a nested load inherits its section's uCs). Section labels
+    must be unique. Collisions across compilations cannot be checked (about
+    2^-32 per pair).
+
+    Run after `cert-legalize-pages`, once section contents are final.
+  }];
+
+  let options = [Option<"testIdBits", "test-id-bits", "unsigned",
+                        /*default=*/"32",
+                        "Testing only: truncate ids to this many bits (>= 2) "
+                        "to force collisions",
+                        "::llvm::cl::Hidden">];
+
+  let constructor = "xilinx::AIEX::createAIECertAssignPdiIdsPass()";
+  let dependentDialects = ["mlir::memref::MemRefDialect",
+                           "xilinx::AIE::AIEDialect",
                            "xilinx::AIEX::AIEXDialect",
   ];
 }
@@ -263,6 +347,14 @@ def AIECertVerify : Pass<"aie-cert-verify", "AIE::DeviceOp"> {
     The uC (microcontroller / CERT group) of a cert op is the `group_id` of
     its nearest enclosing `cert.attach_to_group`, or 0 if the op is at device
     level (not inside any `cert.attach_to_group`).
+
+    Preemption rules (AIE4). Restoring a preempted command restores memtile
+    data memory, then replays the section the uC loaded last:
+    - every `cert.preempt` needs an earlier `cert.load_pdi` on its uC (a
+      configure job is not a load);
+    - in a device with a `cert.preempt`, no loaded section may write memtile
+      data memory (the replay would clobber it), including a
+      `cert.write32_d` with `address_is_reg`, whose address is unknown.
   }];
 
   let constructor = "xilinx::AIEX::createAIECertVerifyPass()";
@@ -490,12 +582,18 @@ def AIEReserveRuntimeBDIDs
   let summary =
       "Reserve runtime-sequence pinned BD ids for the static allocator";
   let description = [{
-    Records the compile-time BD ids the runtime sequence pins, per tile, as an
-    `aiex.reserved_bd_ids` attribute on each `aie.tile`: the `bd_id`s of
-    `aiex.dma_configure_task` and `aiex.dma_configure_task_for` BDs, and the
-    `id` of each `aiex.npu.dma_memcpy_nd`. The static allocator (`aie-assign-bd-ids`) runs in the AIE
-    dialect and cannot walk AIEX ops, so it reads this attribute to keep its
-    auto-assignment off ids the runtime sequence already claimed.
+    Records the compile-time BD ids the runtime sequence pins, per tile, on
+    each `aie.tile`: the `bd_id`s of `aiex.dma_configure_task` and
+    `aiex.dma_configure_task_for` BDs, and the `id` of each
+    `aiex.npu.dma_memcpy_nd`. An id goes in `aiex.reserved_bd_ids` when it is
+    reserved in every BD pool of the tile that holds it, which is the case on
+    tiles with a single pool, for ids only one pool holds (an AIE4 shim bank),
+    and for ids whose channel is unknown. An id only
+    the pinning channel's private pool should give up goes in
+    `aiex.reserved_channel_bd_ids`, a dictionary from `<direction>_<channel>`
+    (e.g. `MM2S_0`) to ids. The static allocator (`aie-assign-bd-ids`) runs in
+    the AIE dialect and cannot walk AIEX ops, so it reads these attributes to
+    keep its auto-assignment off ids the runtime sequence already claimed.
   }];
 
   let constructor = "xilinx::AIEX::createAIEReserveRuntimeBDIDsPass()";
@@ -792,6 +890,10 @@ def AIECoalesceControlPackets
 def AIELegalizeControlPacket
     : Pass<"aie-legalize-ctrl-packet", "AIE::DeviceOp"> {
   let summary = "Legalize control packet operations for target";
+  let description = [{
+    Splits each write payload into packets that each stay within one aligned
+    line of as many words as one packet carries: 4 words, or 16 on AIE4.
+  }];
 
   let constructor = "xilinx::AIEX::createAIELegalizeControlPacketPass()";
   let dependentDialects = ["xilinx::AIE::AIEDialect",
@@ -891,6 +993,12 @@ def AIEExpandLoadPdi : Pass<"aie-expand-load-pdi", "mlir::ModuleOp"> {
     configuration and its first when the host runs it again. Every load_pdi
     resets the array unless the firmware skips it as the PDI it loaded last;
     under `teardown`, an expanded load resets it only through its preload.
+
+    On AIE4, loading a PDI does not reset the array, so the reset is an
+    `aiex.npu.write_reset` and no empty device or trailing reset is emitted.
+    Expansion to control packets (which cannot carry the reset) is refused, as
+    is expansion in a device holding a `cert.preempt`, since restoring a
+    preempted command replays the last loaded section, not inline writes.
   }];
 
   let constructor = "xilinx::AIEX::createAIEExpandLoadPdiPass()";
