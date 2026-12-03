@@ -1388,31 +1388,6 @@ struct ConvertFMAToAIEVecFMAElemOpAIE2PPattern : OpConversionPattern<FMAOpTy> {
   }
 };
 
-// The multiply-only form of the pattern above, for 32 or 64 lanes.
-struct ConvertMulFToAIEVecMulElemOpAIE2PPattern
-    : OpConversionPattern<arith::MulFOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(arith::MulFOp mulOp, OpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const override {
-    auto resVecTy = dyn_cast<VectorType>(mulOp.getType());
-    if (!resVecTy || !resVecTy.getElementType().isF32() ||
-        resVecTy.getRank() != 1 ||
-        (resVecTy.getNumElements() != 32 && resVecTy.getNumElements() != 64) ||
-        !holdsBF16(adaptor.getLhs()) || !holdsBF16(adaptor.getRhs()))
-      return failure();
-    Location loc = mulOp.getLoc();
-    Value lhs = getBF16Source(rewriter, loc, adaptor.getLhs());
-    Value rhs = getBF16Source(rewriter, loc, adaptor.getRhs());
-    auto mulElemOp =
-        aievec::MulElemOp::create(rewriter, loc, resVecTy, lhs, rhs);
-    rewriter.replaceOpWithNewOp<aievec::CastOp>(mulOp, resVecTy, mulElemOp,
-                                                /*isResAcc=*/false);
-    return success();
-  }
-};
-
 // A 32-lane f32 multiply whose operands are not both bf16: one f32
 // mul_elem, which AIEVecToLLVM emulates with bf16 multiplies.
 static bool isAIE2PF32MulF(arith::MulFOp op) {
@@ -1422,29 +1397,12 @@ static bool isAIE2PF32MulF(arith::MulFOp op) {
          !(holdsBF16(op.getLhs()) && holdsBF16(op.getRhs()));
 }
 
-struct ConvertF32MulFToAIEVecMulElemOpAIE2PPattern
-    : OpConversionPattern<arith::MulFOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(arith::MulFOp mulOp, OpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const override {
-    if (!isAIE2PF32MulF(mulOp))
-      return failure();
-    auto resVecTy = cast<VectorType>(mulOp.getType());
-    auto mulElemOp = aievec::MulElemOp::create(
-        rewriter, mulOp.getLoc(), resVecTy, adaptor.getLhs(), adaptor.getRhs());
-    rewriter.replaceOpWithNewOp<aievec::CastOp>(mulOp, resVecTy, mulElemOp,
-                                                /*isResAcc=*/false);
-    return success();
-  }
-};
-
-// A multiply of two 32-lane bf16 vectors as one 32-lane multiply into an
-// f32 accumulator and an srs to bf16. The product of two bf16 values is
-// exact in f32 unless it underflows; the srs rounds it in the core's
-// rounding mode.
-struct ConvertBF16MulFToAIEVecMulElemOpAIE2PPattern
+// The multiply-only form of the pattern above, as one mul_elem: an f32
+// product of 32 or 64 bf16 lanes, or of 32 f32 lanes; or a product of 32
+// bf16 lanes, into an f32 accumulator and an srs to bf16. The product of two
+// bf16 values is exact in f32 unless it underflows; the srs rounds it in the
+// core's rounding mode.
+struct ConvertMulFToAIEVecMulElemOpAIE2PPattern
     : OpConversionPattern<arith::MulFOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -1452,18 +1410,34 @@ struct ConvertBF16MulFToAIEVecMulElemOpAIE2PPattern
   matchAndRewrite(arith::MulFOp mulOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto resVecTy = dyn_cast<VectorType>(mulOp.getType());
-    if (!resVecTy || resVecTy.isScalable() ||
-        !resVecTy.getElementType().isBF16() || resVecTy.getRank() != 1 ||
-        resVecTy.getNumElements() != 32)
+    if (!resVecTy || resVecTy.isScalable() || resVecTy.getRank() != 1)
       return failure();
+    int64_t lanes = resVecTy.getNumElements();
+    Type elemTy = resVecTy.getElementType();
     Location loc = mulOp.getLoc();
-    auto accTy = VectorType::get({32}, rewriter.getF32Type());
-    auto mulElemOp = aievec::MulElemOp::create(
-        rewriter, loc, accTy, adaptor.getLhs(), adaptor.getRhs());
-    auto shift =
-        arith::ConstantOp::create(rewriter, loc, rewriter.getI32IntegerAttr(0));
-    rewriter.replaceOpWithNewOp<aievec::SRSOp>(mulOp, resVecTy, mulElemOp,
-                                               shift);
+    Value lhs = adaptor.getLhs(), rhs = adaptor.getRhs();
+    if (elemTy.isBF16() && lanes == 32) {
+      auto accTy = VectorType::get({32}, rewriter.getF32Type());
+      auto mulElemOp =
+          aievec::MulElemOp::create(rewriter, loc, accTy, lhs, rhs);
+      auto shift = arith::ConstantOp::create(rewriter, loc,
+                                             rewriter.getI32IntegerAttr(0));
+      rewriter.replaceOpWithNewOp<aievec::SRSOp>(mulOp, resVecTy, mulElemOp,
+                                                 shift);
+      return success();
+    }
+    if (!elemTy.isF32())
+      return failure();
+    if (holdsBF16(lhs) && holdsBF16(rhs) && (lanes == 32 || lanes == 64)) {
+      lhs = getBF16Source(rewriter, loc, lhs);
+      rhs = getBF16Source(rewriter, loc, rhs);
+    } else if (!isAIE2PF32MulF(mulOp)) {
+      return failure();
+    }
+    auto mulElemOp =
+        aievec::MulElemOp::create(rewriter, loc, resVecTy, lhs, rhs);
+    rewriter.replaceOpWithNewOp<aievec::CastOp>(mulOp, resVecTy, mulElemOp,
+                                                /*isResAcc=*/false);
     return success();
   }
 };
@@ -5977,11 +5951,8 @@ static void populateAIEVecV2PConversionPatterns(
       patterns.getContext());
   patterns.add<ConvertFMAToAIEVecFMAElemOpAIE2PPattern<vector::FMAOp>,
                ConvertFMAToAIEVecFMAElemOpAIE2PPattern<math::FmaOp>,
-               ConvertMulFToAIEVecMulElemOpAIE2PPattern,
-               ConvertF32MulFToAIEVecMulElemOpAIE2PPattern,
-               ConvertBF16MulFToAIEVecMulElemOpAIE2PPattern>(
-      patterns.getContext(),
-      /*benefit=*/2);
+               ConvertMulFToAIEVecMulElemOpAIE2PPattern>(patterns.getContext(),
+                                                         /*benefit=*/2);
   patterns.add<LowerVectorSIToFPI16BF16AIE2pPattern,
                LowerVectorUIToFPI16BF16AIE2pPattern>(
       patterns.getContext(), /*accumulatorAdd=*/true, /*benefit=*/4);
