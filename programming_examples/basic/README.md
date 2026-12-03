@@ -31,5 +31,6 @@ These programming examples provide a good starting point to illustrate how to bu
 * [Event Trace](./event_trace) - Demonstrates the AIE hardware trace unit for measuring kernel cycle counts and stall events. See also [Section 4b](../../programming_guide/section-4/section-4b/) of the programming guide.
 * [Packet Switch](./packet_switch) - Demonstrates packet-switched routing for multiplexing multiple data streams over shared interconnect.
 * [Route Vias](./route_vias) - Pins selected stream-switch ports while the router assigns the remaining route.
+* [Resident Data](./resident_data) - One configuration of a full-ELF program loads weights into a mem tile; another reads them there on every call, through an `ObjectFifo` given the same `Resident`.
 * [Tiling Exploration](./tiling_exploration) - Interactive exploration of the `TensorAccessPattern` algebra for n-dimensional DMA tiling. Includes visualization tools.
 * [Memcpy](./memcpy) - **Exercise design.** A parameterized multi-column memcpy with an intentionally unoptimized runtime sequence. The goal is to add task groups to achieve peak bandwidth. See [getting_started/00_memcpy](../getting_started/00_memcpy/) for the reference solution.
