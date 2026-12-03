@@ -5021,10 +5021,20 @@ struct LowerScalarShRSIToAIEVecUPSSRS : OpConversionPattern<arith::ShRSIOp> {
     auto lhsBcast = aievec::BroadcastScalarOp::create(rewriter, loc, vecType,
                                                       adaptor.getLhs());
 
+    // SRS rounds by the core's rounding mode; with the shifted-out bits
+    // cleared it has nothing to round, so the result is the floor shrsi
+    // defines.
+    auto allOnes = arith::ConstantOp::create(
+        rewriter, loc, rewriter.getIntegerAttr(intType, -1));
+    auto keep = arith::ShLIOp::create(rewriter, loc, allOnes, adaptor.getRhs());
+    auto keepBcast =
+        aievec::BroadcastScalarOp::create(rewriter, loc, vecType, keep);
+    auto cleared =
+        arith::AndIOp::create(rewriter, loc, lhsBcast.getResult(), keepBcast);
+
     // UPS: vector<16xi32> -> accumulator type (vector<16xi64>)
     Type accType = getVectorOpDestType(vecType, /*AIE2=*/true);
-    auto upsOp =
-        aievec::UPSOp::create(rewriter, loc, accType, lhsBcast.getResult());
+    auto upsOp = aievec::UPSOp::create(rewriter, loc, accType, cleared);
 
     // SRS: accumulator + i32 shift -> vector<16xi32>
     auto srsOp = aievec::SRSOp::create(rewriter, loc, vecType,
