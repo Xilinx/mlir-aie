@@ -636,11 +636,11 @@ PacketIdSpace::PacketIdSpace(DeviceOp device, bool reserveControllerIds)
           .isAttrPresent(device)) {
     for (auto [tile, id] :
          device.getTargetModel().getTileToControllerIdMap(true))
-      taken.insert(id);
+      reserved.insert(id);
     for (auto tile : device.getOps<TileOp>())
       if (auto id = tile->getAttrOfType<PacketInfoAttr>("controller_id");
           id && id.isAssigned())
-        taken.insert(id.assignedId());
+        reserved.insert(id.assignedId());
   }
   device.walk([&](PacketFlowOp flow) {
     for (int id : matchedPacketIds(flow, max))
@@ -674,7 +674,7 @@ PacketIdSpace::PacketIdSpace(DeviceOp device, bool reserveControllerIds)
 
 std::optional<int> PacketIdSpace::takeLowestFrom(int from) {
   for (int id = from; id <= max; id++) {
-    if (taken.insert(id).second) {
+    if (!reserved.contains(id) && taken.insert(id).second) {
       return id;
     }
   }

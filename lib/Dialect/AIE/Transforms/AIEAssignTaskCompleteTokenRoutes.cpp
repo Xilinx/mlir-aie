@@ -123,6 +123,12 @@ struct AIEAssignTaskCompleteTokenRoutesPass
       return !existing.otherIds.count(id) &&
              (tokenIds.count(id) || !space.isTaken(id));
     };
+    // A configuration overlay reserves each tile's controller id for that
+    // tile's control traffic, which includes its tokens.
+    auto isFreeForOwnTokens = [&](int id) {
+      return !existing.otherIds.count(id) &&
+             (tokenIds.count(id) || !space.isHeld(id));
+    };
     // The id given in place of a preferred one another flow holds.
     DenseMap<int, int> replaced;
     DenseMap<TileID, int> preferred = model.getTileToControllerIdMap(true);
@@ -168,7 +174,7 @@ struct AIEAssignTaskCompleteTokenRoutesPass
               << "with packet id " << routes.front().first;
           return signalPassFailure();
         }
-        if (!isFree(pktId)) {
+        if (!isFreeForOwnTokens(pktId)) {
           tile.emitOpError("has controller_id ")
               << pktId
               << ", which another packet flow uses: its task-complete tokens "
@@ -191,7 +197,7 @@ struct AIEAssignTaskCompleteTokenRoutesPass
         tile->setAttr("controller_id", PacketInfoAttr::get(ctx, 0, pktId));
       } else {
         pktId = preferred[id];
-        if (!isFree(pktId)) {
+        if (!isFreeForOwnTokens(pktId)) {
           auto it = replaced.find(pktId);
           if (it == replaced.end()) {
             std::optional<int> free = space.takeLowestFrom(0);

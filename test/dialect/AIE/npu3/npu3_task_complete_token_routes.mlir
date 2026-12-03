@@ -330,6 +330,64 @@ module @control_to_controller_and_dma {
 
 // -----
 
+// A configuration overlay reserves each tile's controller id for that tile's
+// control traffic. Its tokens are part of that traffic, so they keep the id the
+// overlay gave the tile.
+
+// CHECK-LABEL: @reserved_controller_id
+// CHECK: %[[SHIM:.*]] = aie.tile(0, 0) {controller_id = #aie.packet_info<pkt_id = 15>}
+// CHECK: aie.packet_flow(15) {
+// CHECK-NEXT: aie.packet_source<%[[SHIM]], Control32 : 0>
+// CHECK-NEXT: aie.packet_dest<%[[SHIM]], Controller32 : 0>
+// CHECK: aie.packet_flow(15) {
+// CHECK-NEXT: aie.packet_source<%[[SHIM]], Control32 : 1>
+// CHECK-NEXT: aie.packet_dest<%[[SHIM]], Controller32 : 0>
+// CHECK-NOT: aie.packet_flow
+module @reserved_controller_id {
+  aie.device(npu3) {
+    %shim = aie.tile(0, 0) {controller_id = #aie.packet_info<pkt_id = 15>}
+    %mem = aie.tile(0, 1) {controller_id = #aie.packet_info<pkt_id = 26>}
+    aie.objectfifo @out(%mem, {%shim}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.runtime_sequence(%b: memref<16xi32>) {
+      %0 = aiex.dma_configure_task_for @out {
+        aie.dma_bd(%b : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%0)
+      aiex.dma_await_task(%0)
+    }
+  } {aie.reserve_controller_packet_ids}
+}
+
+// -----
+
+// The same with no controller id yet: the tile takes the one reserved for it.
+
+// CHECK-LABEL: @reserved_preferred_id
+// CHECK: %[[SHIM:.*]] = aie.tile(0, 0) {controller_id = #aie.packet_info<pkt_id = 15>}
+// CHECK: aie.packet_flow(15) {
+// CHECK-NEXT: aie.packet_source<%[[SHIM]], Control32 : 0>
+// CHECK: aie.packet_flow(15) {
+// CHECK-NEXT: aie.packet_source<%[[SHIM]], Control32 : 1>
+// CHECK-NOT: aie.packet_flow
+module @reserved_preferred_id {
+  aie.device(npu3) {
+    %shim = aie.tile(0, 0)
+    %mem = aie.tile(0, 1)
+    aie.objectfifo @out(%mem, {%shim}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
+    aie.runtime_sequence(%b: memref<16xi32>) {
+      %0 = aiex.dma_configure_task_for @out {
+        aie.dma_bd(%b : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%0)
+      aiex.dma_await_task(%0)
+    }
+  } {aie.reserve_controller_packet_ids}
+}
+
+// -----
+
 // A control-packet overlay is left alone.
 
 // CHECK-LABEL: @overlay
