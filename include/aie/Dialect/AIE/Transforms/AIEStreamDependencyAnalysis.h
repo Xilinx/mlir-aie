@@ -205,10 +205,10 @@ private:
 
 /// Which agent waits on which. An agent is a core, one DMA channel, or the
 /// controller of a tile, which sends the task-complete tokens the host waits
-/// for on its TileControl port. P waits on Q when P acquires a lock Q
-/// releases, when P sends a stream Q receives or the reverse, or when P is a
-/// runtime-issued channel the host issues only after waiting on Q. Waiting on
-/// a channel waits on the controllers of its column too, whose tokens tell
+/// for on its TileControl (or Control32) port. P waits on Q when P acquires a
+/// lock Q releases, when P sends a stream Q receives or the reverse, or when P
+/// is a runtime-issued channel the host issues only after waiting on Q. Waiting
+/// on a channel waits on the controllers of its column too, whose tokens tell
 /// the host it is done. A channel with no program in the design may wait on
 /// anything on its tile. A receiving channel that takes in all it is sent
 /// before its locks run out waits on no lock. Program order within an agent

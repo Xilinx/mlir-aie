@@ -911,6 +911,28 @@ def AIEAssignTileCtrlIDs : Pass<"aie-assign-tile-controller-ids", "DeviceOp"> {
   ];
 }
 
+def AIEAssignTaskCompleteTokenRoutes
+    : Pass<"aie-assign-task-complete-token-routes", "DeviceOp"> {
+  let summary = "Route AIE4 task-complete tokens to the controller";
+  let description = [{
+    On AIE4, the microcontroller of the shim tile in column 0 runs the runtime
+    sequence and waits on the task-complete tokens of its DMA tasks. A tile
+    sends a token from its Control32 ports, as a packet with the tile's
+    `controller_id` as its id.
+
+    For every shim tile, and every tile a runtime task or queue push asks for
+    a token, this pass adds a packet flow from each Control32 port of the tile
+    that the design does not already route to a Controller32 port, to
+    Controller32:0 of the shim tile in column 0. A tile without a
+    `controller_id` is given the one `aie-assign-tile-controller-ids` would
+    give it, or a free packet id if another flow uses that one. Devices of
+    other targets, and control-packet overlays, are left alone.
+  }];
+
+  let constructor = "xilinx::AIE::createAIEAssignTaskCompleteTokenRoutesPass()";
+  let dependentDialects = ["xilinx::AIE::AIEDialect"];
+}
+
 def AIEImportOverlay : Pass<"aie-import-overlay", "mlir::ModuleOp"> {
   let summary = "Import operations from a referenced overlay device";
   let description = [{
@@ -1049,6 +1071,12 @@ def AIEInsertTraceFlows : Pass<"aie-insert-trace-flows", "DeviceOp"> {
     With `lateral-routing`, trace destinations are redirected from columns
     with active cores to spare shim NOC columns, reducing data path
     perturbation. Use `lateral-target-col` to force a specific target.
+
+    Where the shims have a dedicated trace DMA (TraceS2MM, AIE4), the trace
+    streams drain through it instead of a data S2MM channel. `shim-channel`
+    and `default-bd-id` then name a TraceS2MM channel and a BD of its private
+    pool; they default to channel 0 and the pool's last BD (3).
+    `distribute-channels` has no second channel to use there.
   }];
 
   let constructor = "xilinx::AIE::createAIEInsertTraceFlowsPass()";
@@ -1060,9 +1088,11 @@ def AIEInsertTraceFlows : Pass<"aie-insert-trace-flows", "DeviceOp"> {
 
   let options =
       [Option<"clShimChannel", "shim-channel", "int", "1",
-              "S2MM DMA channel to use for trace (default: 1)">,
+              "S2MM DMA channel to use for trace (default: 1; TraceS2MM "
+              "channel 0 where the shims have one)">,
        Option<"clDefaultBdId", "default-bd-id", "int", "15",
-              "Buffer descriptor ID for trace (default: 15)">,
+              "Buffer descriptor ID for trace (default: 15; the last BD of "
+              "the TraceS2MM pool where the shims have one)">,
        Option<"clPacketIdStart", "packet-id-start", "int", "1",
               "Starting packet ID for trace flows (default: 1)">,
        Option<"clTraceBurstLength", "burst-length", "int", "64",

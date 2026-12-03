@@ -17,6 +17,8 @@ add_mlir_dialect_library(AIEXTransforms
   AIEDecomposeLargeDmaBd.cpp
   AIENpuToCert.cpp
   AIECertVerify.cpp
+  AIECertAssignPdiIds.cpp
+  AIECertPerSiteSections.cpp
   AIEMaterializeBDChains.cpp
   AIEMaterializeRuntimeSequences.cpp
   AIEAssignRuntimeSequenceBDIDs.cpp

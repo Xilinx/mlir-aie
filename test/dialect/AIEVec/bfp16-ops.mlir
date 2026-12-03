@@ -27,6 +27,16 @@ func.func @convert_and_multiply(%a: vector<8x8xbf16>, %b: vector<8x8xbf16>,
   return %r8, %r4 : vector<8x8xf32>, vector<4x8xf32>
 }
 
+// CHECK-LABEL: func.func @convert_f32
+// CHECK: aievec.to_bfp16 %{{.*}} : vector<8x8xf32> -> vector<64xi8>, vector<8xi8>
+// CHECK: aievec.to_bfp16 %{{.*}} : vector<4x8xf32> -> vector<64xi8>, vector<8xi8>
+func.func @convert_f32(%a: vector<8x8xf32>, %c: vector<4x8xf32>)
+    -> (vector<64xi8>, vector<64xi8>) {
+  %am, %ae = aievec.to_bfp16 %a : vector<8x8xf32> -> vector<64xi8>, vector<8xi8>
+  %cm, %ce = aievec.to_bfp16 %c : vector<4x8xf32> -> vector<64xi8>, vector<8xi8>
+  return %am, %cm : vector<64xi8>, vector<64xi8>
+}
+
 // CHECK-LABEL: func.func @blocks
 // CHECK: aievec.load_bfp16 %{{.*}}[%{{.*}}] : memref<576xi8> -> vector<64xi8>, vector<8xi8>
 // CHECK: aievec.fifo_start %{{.*}}[%{{.*}}] : memref<576xi8> -> vector<32xi32>
