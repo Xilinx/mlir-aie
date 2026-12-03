@@ -39,7 +39,7 @@ namespace xilinx {
 namespace AIEX {
 
 void getHardwareStridesWraps(const AIE::AIETargetModel &targetModel,
-                             mlir::Operation *op,
+                             mlir::Operation *op, int tileCol, int tileRow,
                              mlir::BaseMemRefType referencedBufType,
                              llvm::SmallVector<int64_t, 4> inputSizes,
                              llvm::SmallVector<int64_t, 4> inputStrides,
@@ -73,6 +73,12 @@ bool isContiguousTransfer(llvm::ArrayRef<int64_t> sizes,
 bool isLinearModeTransfer(const AIE::AIETargetModel &targetModel, int col,
                           int row, llvm::ArrayRef<int64_t> sizes,
                           llvm::ArrayRef<int64_t> strides);
+
+// isLinearModeTransfer for [d0, d1, d2, d3, iteration] where the BD has a d3:
+// a contiguous scan of all four on a shim NOC tile.
+bool isLinearModeD3Transfer(const AIE::AIETargetModel &targetModel, int col,
+                            int row, llvm::ArrayRef<int64_t> sizes,
+                            llvm::ArrayRef<int64_t> strides);
 
 // Folds an SSA value to a compile-time uint32_t if it is a constant integer,
 // otherwise returns nullopt. Used by ops whose operands carry
@@ -112,9 +118,15 @@ mlir::FailureOr<llvm::SmallVector<ControlPacketMulticast>>
 controlPacketMulticasts(mlir::ModuleOp module,
                         mlir::FlatSymbolRefAttr reference);
 
+// A BD id a static DMA takes, with its channel if already known.
+struct StaticBd {
+  std::optional<std::pair<int, AIE::DMAChannelDir>> channel;
+  uint32_t id;
+};
+
 // The buffer descriptor ids the static DMAs of `devices` take on `tile`.
-std::set<uint32_t> staticBdIds(llvm::ArrayRef<AIE::DeviceOp> devices,
-                               AIE::TileID tile);
+llvm::SmallVector<StaticBd> staticBdIds(llvm::ArrayRef<AIE::DeviceOp> devices,
+                                        AIE::TileID tile);
 
 } // namespace AIEX
 } // namespace xilinx

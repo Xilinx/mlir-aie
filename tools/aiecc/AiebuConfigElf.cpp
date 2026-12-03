@@ -11,8 +11,8 @@
 
 #include <exception>
 
-std::string xilinx::aiecc::assembleAie2ConfigElf(
-    const std::string &configJson,
+static std::string assembleConfigElf(
+    aiebu::aiebu_assembler::buffer_type type, const std::string &configJson,
     std::vector<std::pair<std::string, std::vector<char>>> &&files,
     std::vector<char> &elf) {
   try {
@@ -20,8 +20,7 @@ std::string xilinx::aiecc::assembleAie2ConfigElf(
     for (auto &[name, contents] : files)
       artifact.add_vfile(name, std::move(contents));
     aiebu::aiebu_assembler assembler(
-        aiebu::aiebu_assembler::buffer_type::aie2_config,
-        std::vector<char>(configJson.begin(), configJson.end()), artifact,
+        type, std::vector<char>(configJson.begin(), configJson.end()), artifact,
         /*flags=*/{});
     elf = assembler.get_elf();
     return {};
@@ -32,4 +31,20 @@ std::string xilinx::aiecc::assembleAie2ConfigElf(
   } catch (...) {
     return "unknown aiebu error";
   }
+}
+
+std::string xilinx::aiecc::assembleAie2ConfigElf(
+    const std::string &configJson,
+    std::vector<std::pair<std::string, std::vector<char>>> &&files,
+    std::vector<char> &elf) {
+  return assembleConfigElf(aiebu::aiebu_assembler::buffer_type::aie2_config,
+                           configJson, std::move(files), elf);
+}
+
+std::string xilinx::aiecc::assembleAie4ConfigElf(
+    const std::string &configJson,
+    std::vector<std::pair<std::string, std::vector<char>>> &&files,
+    std::vector<char> &elf) {
+  return assembleConfigElf(aiebu::aiebu_assembler::buffer_type::aie4_config,
+                           configJson, std::move(files), elf);
 }

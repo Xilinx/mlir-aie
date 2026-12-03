@@ -52,3 +52,21 @@ module @test_aie2p {
   }
  }
 }
+
+// -----
+
+// CHECK-LABEL: test_aie4
+// CHECK: %[[C0:.*]] = arith.constant 0 : i32
+// CHECK: call @llvm.aie4.event(%[[C0]]) : (i32) -> ()
+// CHECK: %[[C1:.*]] = arith.constant 1 : i32
+// CHECK: call @llvm.aie4.event(%[[C1]]) : (i32) -> ()
+module @test_aie4 {
+ aie.device(npu3) {
+  %tile02 = aie.tile(0, 2)
+  %core02 = aie.core(%tile02) {
+    aie.event(0)
+    aie.event(1)
+    aie.end
+  }
+ }
+}

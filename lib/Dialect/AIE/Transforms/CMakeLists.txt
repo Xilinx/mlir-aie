@@ -44,6 +44,7 @@ add_mlir_dialect_library(
   AIEObjectFifoVerify.cpp
   AIEObjectFifoUnroll.cpp
   AIELowerCascadeFlows.cpp
+  AIEAssignTaskCompleteTokenRoutes.cpp
   AIEGenerateColumnControlOverlay.cpp
   AIEImportOverlay.cpp
   AIETraceToConfig.cpp

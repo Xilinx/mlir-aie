@@ -700,3 +700,42 @@ func.func @i8_signedness_acc_nm(%A: vector<8x8xi8>, %B: vector<8x8xi8>, %C: vect
   %0 = vector.contract {indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d2, d1)>, affine_map<(d0, d1, d2) -> (d1, d0)>], iterator_types = ["parallel", "parallel", "reduction"], kind = #vector.kind<add>} %a, %b, %C : vector<8x8xi32>, vector<8x8xi32> into vector<8x8xi32>
   return %0 : vector<8x8xi32>
 }
+
+// -----
+
+// f32 operands that are not widened from bf16 are converted to bfp16 from
+// their f32 values.
+// CHECK-LABEL: func.func @f32_operands(
+// CHECK-SAME: %[[A:.*]]: vector<8x8xf32>, %[[B:.*]]: vector<8x8xf32>, %[[C:.*]]: vector<8x8xf32>)
+// CHECK: %[[AM:.*]], %[[AE:.*]] = aievec.to_bfp16 %[[A]] : vector<8x8xf32> -> vector<64xi8>, vector<8xi8>
+// CHECK: %[[BM:.*]], %[[BE:.*]] = aievec.to_bfp16 %[[B]] : vector<8x8xf32> -> vector<64xi8>, vector<8xi8>
+// CHECK: aievec.matmul_aie2p_bfp16 %[[AM]], %[[AE]], %[[BM]], %[[BE]], %[[C]] : vector<64xi8>, vector<8xi8>, vector<64xi8>, vector<8xi8> into vector<8x8xf32>
+func.func @f32_operands(%A: vector<8x8xf32>, %B: vector<8x8xf32>, %C: vector<8x8xf32>) -> vector<8x8xf32> {
+  %0 = vector.contract {indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>], iterator_types = ["parallel", "parallel", "reduction"], kind = #vector.kind<add>} %A, %B, %C : vector<8x8xf32>, vector<8x8xf32> into vector<8x8xf32>
+  return %0 : vector<8x8xf32>
+}
+
+// -----
+
+// A 4-row f32 lhs takes the 4x8x8 bfp16 multiply.
+// CHECK-LABEL: func.func @f32_operands_4x8x8(
+// CHECK: aievec.to_bfp16 %{{.*}} : vector<4x8xf32> -> vector<64xi8>, vector<8xi8>
+// CHECK: aievec.to_bfp16 %{{.*}} : vector<8x8xf32> -> vector<64xi8>, vector<8xi8>
+// CHECK: aievec.matmul_aie2p_bfp16 {{.*}} into vector<4x8xf32>
+func.func @f32_operands_4x8x8(%A: vector<4x8xf32>, %B: vector<8x8xf32>, %C: vector<4x8xf32>) -> vector<4x8xf32> {
+  %0 = vector.contract {indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>], iterator_types = ["parallel", "parallel", "reduction"], kind = #vector.kind<add>} %A, %B, %C : vector<4x8xf32>, vector<8x8xf32> into vector<4x8xf32>
+  return %0 : vector<4x8xf32>
+}
+
+// -----
+
+// An f32 operand next to a bf16 one: each is converted from its own type.
+// CHECK-LABEL: func.func @f32_lhs_bf16_rhs(
+// CHECK: aievec.to_bfp16 %{{.*}} : vector<8x8xf32> -> vector<64xi8>, vector<8xi8>
+// CHECK: aievec.to_bfp16 %{{.*}} : vector<8x8xbf16> -> vector<64xi8>, vector<8xi8>
+// CHECK: aievec.matmul_aie2p_bfp16
+func.func @f32_lhs_bf16_rhs(%A: vector<8x8xf32>, %B: vector<8x8xbf16>, %C: vector<8x8xf32>) -> vector<8x8xf32> {
+  %b = arith.extf %B : vector<8x8xbf16> to vector<8x8xf32>
+  %0 = vector.contract {indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>], iterator_types = ["parallel", "parallel", "reduction"], kind = #vector.kind<add>} %A, %b, %C : vector<8x8xf32>, vector<8x8xf32> into vector<8x8xf32>
+  return %0 : vector<8x8xf32>
+}
