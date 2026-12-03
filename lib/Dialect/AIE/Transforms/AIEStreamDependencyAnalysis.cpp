@@ -37,6 +37,19 @@ using namespace xilinx::AIE;
 
 namespace {
 
+// The DMA channel sending (or, if not `sending`, receiving) at a tile port;
+// data, control and trace DMAs use distinct bundles (getDMAChannelBundle).
+std::optional<TileDMAChannel> dmaChannelAt(const StreamEndpoint &endpoint,
+                                           bool sending) {
+  for (DMAChannelDir dir :
+       {DMAChannelDir::MM2S, DMAChannelDir::S2MM, DMAChannelDir::ControlMM2S,
+        DMAChannelDir::TraceS2MM})
+    if (isMM2S(dir) == sending &&
+        getDMAChannelBundle(dir) == endpoint.port.bundle)
+      return TileDMAChannel{endpoint.tile, dir, endpoint.port.channel};
+  return std::nullopt;
+}
+
 std::optional<TileID> tileOf(Value tile) {
   if (auto tileOp = dyn_cast_or_null<TileOp>(tile.getDefiningOp()))
     return tileOp.getTileID();
@@ -209,7 +222,7 @@ void walkLoopsTwice(Region &region, function_ref<void(Operation *)> fn) {
 std::map<TileDMAChannel, std::set<int>> collectSentPacketIDs(DeviceOp device) {
   std::map<TileDMAChannel, std::set<int>> ids;
   for (const DmaChannelProgram &p : collectDmaPrograms(device)) {
-    if (p.dma.dir != DMAChannelDir::MM2S)
+    if (!isMM2S(p.dma.dir))
       continue;
     forEachInProgram<DMABDOp>(p, [&](DMABDOp bd) {
       if (std::optional<PacketInfoAttr> packet = bd.getPacket())
@@ -254,8 +267,9 @@ public:
     for (auto &[tile, sb] : switchboxes)
       for (Port p : inputPorts(sb.getConnections()))
         // A bundle with a wire to another switchbox carries streams both ways,
-        // so its inputs are not where streams enter the fabric.
-        if (!getLinkedInput(tile, p))
+        // so its inputs are not where streams enter the fabric; nor are those
+        // of SouthControl, the input end of the northbound control wires.
+        if (p.bundle != WireBundle::SouthControl && !getLinkedInput(tile, p))
           traceFrom({tile, p}, sb, p);
     return std::move(streams);
   }
@@ -282,9 +296,8 @@ private:
 
   void traceFrom(StreamEndpoint src, Interconnect interconnect, Port input) {
     std::optional<std::set<int>> ids;
-    // A tile sends from its MM2S channel on the port of the same number.
-    if (src.port.bundle == WireBundle::DMA) {
-      auto it = sentIDs.find({src.tile, DMAChannelDir::MM2S, src.port.channel});
+    if (auto dma = dmaChannelAt(src, /*sending=*/true)) {
+      auto it = sentIDs.find(*dma);
       if (it != sentIDs.end())
         ids = it->second;
     }
@@ -489,10 +502,11 @@ constexpr int maxBDSteps = 1024;
 
 std::optional<uint64_t>
 StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
-  if (stream.src.port.bundle != WireBundle::DMA)
+  std::optional<TileDMAChannel> sender =
+      dmaChannelAt(stream.src, /*sending=*/true);
+  if (!sender)
     return std::nullopt;
-  TileDMAChannel dma{stream.src.tile, DMAChannelDir::MM2S,
-                     stream.src.port.channel};
+  TileDMAChannel dma = *sender;
   constexpr uint64_t pktHeaderBytes = 4;
   auto headerBytes = [&](std::optional<PacketInfoAttr> packet) -> uint64_t {
     return packet && stream.keepsPktHeader ? pktHeaderBytes : 0;
@@ -684,10 +698,11 @@ StreamVolumeAnalysis::maySendAfter(const RoutedStream &first,
       ((*first.packetID ^ *then.packetID) & first.packetMask &
        then.packetMask) == 0)
     return true;
-  if (first.src.port.bundle != WireBundle::DMA)
+  std::optional<TileDMAChannel> sender =
+      dmaChannelAt(first.src, /*sending=*/true);
+  if (!sender)
     return std::nullopt;
-  TileDMAChannel dma{first.src.tile, DMAChannelDir::MM2S,
-                     first.src.port.channel};
+  TileDMAChannel dma = *sender;
   auto it = programs.find(dma);
   if (it == programs.end() || it->second.size() != 1 ||
       !isa<DMAStartOp, DMAOp>(it->second.front().op) || memcpys.count(dma))
@@ -730,9 +745,10 @@ StreamVolumeAnalysis::releasesOver(const DmaChannelProgram &p,
     return perPass * p.passes;
   }
   // A looping receiver finishes only the BDs what it is sent fills.
-  if (p.dma.dir != DMAChannelDir::S2MM || sequence.empty())
+  if (!isS2MM(p.dma.dir) || sequence.empty())
     return std::nullopt;
-  StreamEndpoint endpoint{p.dma.tile, {WireBundle::DMA, p.dma.channel}};
+  StreamEndpoint endpoint{p.dma.tile,
+                          {getDMAChannelBundle(p.dma.dir), p.dma.channel}};
   uint64_t received = 0;
   for (const RoutedStream &s : streams) {
     if (s.dst != endpoint)
@@ -834,10 +850,11 @@ static std::optional<uint64_t> programCapacity(const DmaChannelProgram &p,
 
 std::optional<uint64_t>
 StreamVolumeAnalysis::receiveCapacity(const StreamEndpoint &endpoint) const {
-  if (endpoint.port.bundle != WireBundle::DMA)
+  std::optional<TileDMAChannel> receiver =
+      dmaChannelAt(endpoint, /*sending=*/false);
+  if (!receiver)
     return 0;
-  auto it = programs.find(
-      {endpoint.tile, DMAChannelDir::S2MM, endpoint.port.channel});
+  auto it = programs.find(*receiver);
   if (it == programs.end())
     return 0;
   std::optional<uint64_t> capacity;
@@ -869,9 +886,9 @@ StreamWaitGraph::StreamWaitGraph(DeviceOp device,
                                  const StreamVolumeAnalysis &volumes) {
   std::set<TileDMAChannel> neverFull;
   for (const RoutedStream &s : streams)
-    if (s.dst.port.bundle == WireBundle::DMA &&
-        !volumes.canFill(s.dst, streams))
-      neverFull.insert({s.dst.tile, DMAChannelDir::S2MM, s.dst.port.channel});
+    if (auto receiver = dmaChannelAt(s.dst, /*sending=*/false))
+      if (!volumes.canFill(s.dst, streams))
+        neverFull.insert(*receiver);
   auto waitsOnLocks = [&](unsigned agent) {
     const Agent &a = agents[agent];
     return a.kind == Agent::Kind::Core || !neverFull.count(a.dma);
@@ -954,7 +971,8 @@ StreamWaitGraph::StreamWaitGraph(DeviceOp device,
              push.getDirection(),
              static_cast<int>(push.getChannel())}};
       if (isa<AIEX::NpuWrite32Op, AIEX::NpuMaskWrite32Op, AIEX::NpuBlockWriteOp,
-              AIEX::NpuWriteConfigOp, AIEX::NpuWriteTeardownOp>(op))
+              AIEX::NpuWriteConfigOp, AIEX::NpuWriteTeardownOp,
+              AIEX::NpuWriteResetOp>(op))
         return SmallVector<TileDMAChannel>{};
       return std::nullopt;
     };
@@ -973,11 +991,16 @@ StreamWaitGraph::StreamWaitGraph(DeviceOp device,
                                rows = getConstantIntValue(sync.getRowNum());
         if (!col || !row || !dir || !channel || !cols || !rows)
           return SmallVector<TileDMAChannel>{};
+        std::optional<DMAChannelDir> direction =
+            *dir < 0 ? std::nullopt
+                     : symbolizeDMAChannelDir(static_cast<uint32_t>(*dir));
+        if (!direction)
+          return SmallVector<TileDMAChannel>{};
         SmallVector<TileDMAChannel> keys;
         for (int64_t c = *col; c < *col + *cols; c++)
           for (int64_t r = *row; r < *row + *rows; r++)
             keys.push_back({{static_cast<int>(c), static_cast<int>(r)},
-                            *dir ? DMAChannelDir::MM2S : DMAChannelDir::S2MM,
+                            *direction,
                             static_cast<int>(*channel)});
         return keys;
       }
@@ -1059,14 +1082,13 @@ std::optional<StreamWaitGraph::Agent>
 StreamWaitGraph::Agent::at(const StreamEndpoint &endpoint, bool sending) {
   if (endpoint.port.bundle == WireBundle::Core)
     return core(endpoint.tile);
-  if (endpoint.port.bundle == WireBundle::TileControl && sending)
+  if (sending && (endpoint.port.bundle == WireBundle::TileControl ||
+                  endpoint.port.bundle == WireBundle::Control32))
     return controller(endpoint.tile);
-  if (endpoint.port.bundle == WireBundle::DMA)
-    return channel({endpoint.tile,
-                    sending ? DMAChannelDir::MM2S : DMAChannelDir::S2MM,
-                    endpoint.port.channel});
-  // Other ports (PLIO, NOC, a receiving TileControl) are taken to always
-  // drain, so the streams into them never block.
+  if (std::optional<TileDMAChannel> dma = dmaChannelAt(endpoint, sending))
+    return channel(*dma);
+  // Other ports (PLIO, NOC, a receiving TileControl or Controller32) are taken
+  // to always drain, so the streams into them never block.
   return std::nullopt;
 }
 

@@ -30,9 +30,24 @@ struct AIENormalizeDmaBdDimsPass
 
   void runOnOperation() override {
     DeviceOp device = getOperation();
+    const AIETargetModel &targetModel = device.getTargetModel();
+    // With a d3 dimension, runtime BD dims are [iteration, d3, d2, d1, d0];
+    // dropping a unit entry would change which entry is the iteration.
+    auto hasD3 = [&](AIETileType tileType) {
+      const DmaBdLayout *layout = targetModel.getDmaBdLayout(tileType);
+      return layout && layout->d3Stride.exists();
+    };
+    bool runtimeD3 =
+        hasD3(AIETileType::MemTile) || hasD3(AIETileType::ShimNOCTile);
 
     device.walk([&](DMABDOp op) {
       if (op.getMixedSizes().empty())
+        return;
+
+      size_t numDims = op.getMixedSizes().size();
+      if (runtimeD3 && (numDims == 5 || (op.getIteration() && numDims == 4)) &&
+          (op->getParentOfType<RuntimeSequenceOp>() ||
+           op->getParentOfType<BDChainOp>()))
         return;
 
       for (OpFoldResult s : op.getMixedSizes())

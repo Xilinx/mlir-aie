@@ -199,9 +199,8 @@ static std::optional<int64_t> tripCount(scf::ForOp forOp, DeviceOp device) {
     if (!col || !row) {
       if (!address)
         return true;
-      col = *address >> tm.getColumnShift();
-      row = (*address >> tm.getRowShift()) &
-            ((1 << (tm.getColumnShift() - tm.getRowShift())) - 1);
+      col = tm.getColumnFromAddress(static_cast<uint32_t>(*address));
+      row = tm.getRowFromAddress(static_cast<uint32_t>(*address));
     }
     return *col == tile.getCol() && *row == tile.getRow();
   };
@@ -522,6 +521,17 @@ struct AIEObjectFifoVerifyPass
   /// nothing a core holds stays taken.
   std::shared_ptr<PoolLocks> poolLocks;
 
+  /// Each endpoint's pool, resolved once per run. The checks below pair every
+  /// endpoint with the others of its pool, and `getPoolOp` scans the whole
+  /// device for the name: quadratic in the device's endpoints otherwise.
+  DenseMap<Operation *, ObjectFifoPoolOp> pools;
+
+  template <typename EndpointOp>
+  ObjectFifoPoolOp poolOf(EndpointOp endpoint) {
+    auto it = pools.find(endpoint);
+    return it != pools.end() ? it->second : endpoint.getPoolOp();
+  }
+
   /// Every segment needs an actor at each end, so that what one writes another
   /// reads. A segment may go unfilled when the pool's objects start full, and
   /// may name no endpoint at an end its `manualFill` or `manualDrain` hands to
@@ -791,7 +801,7 @@ struct AIEObjectFifoVerifyPass
     DenseMap<Operation *, TransferBudget> budgets;
     for (auto endpoint : device.getOps<ObjectFifoDmaEndpointOp>()) {
       std::optional<int32_t> iterations = endpoint.getIterCount();
-      ObjectFifoPoolOp pool = endpoint.getPoolOp();
+      ObjectFifoPoolOp pool = poolOf(endpoint);
       if (!iterations || !pool) {
         continue;
       }
@@ -822,14 +832,14 @@ struct AIEObjectFifoVerifyPass
 
     for (auto endpoint : device.getOps<ObjectFifoCoreEndpointOp>()) {
       // A segment-selecting endpoint sees a share of the pool, not the whole.
-      auto budget = budgets.find(endpoint.getPoolOp());
+      auto budget = budgets.find(poolOf(endpoint));
       if (budget == budgets.end() || endpoint.getSegments()) {
         continue;
       }
       StringRef name = endpoint.getSymName();
       int64_t count = released.lookup(name);
       ObjectFifoDmaEndpointOp dma = budget->second.endpoint;
-      ObjectFifoPoolOp pool = endpoint.getPoolOp();
+      ObjectFifoPoolOp pool = poolOf(endpoint);
       int64_t depth = pool.getDepth();
       if (count > budget->second.objects) {
         InFlightDiagnostic diag =
@@ -923,7 +933,7 @@ struct AIEObjectFifoVerifyPass
         auto endpoint =
             symbolTables.lookupNearestSymbolFrom<ObjectFifoCoreEndpointOp>(
                 device, acquire.getObjFifoNameAttr());
-        ObjectFifoPoolOp pool = endpoint ? endpoint.getPoolOp() : nullptr;
+        ObjectFifoPoolOp pool = endpoint ? poolOf(endpoint) : nullptr;
         std::optional<StringRef> fifo =
             pool ? pool.getFifoName() : std::nullopt;
         auto rearms =
@@ -993,17 +1003,17 @@ struct AIEObjectFifoVerifyPass
     };
 
     for (auto endpoint : device.getOps<ObjectFifoCoreEndpointOp>()) {
-      ObjectFifoPoolOp pool = endpoint.getPoolOp();
+      ObjectFifoPoolOp pool = poolOf(endpoint);
       if (!pool || pool.getInitValues() || endpoint.getSegments() ||
           !poolLocks->needsLocks(pool))
         continue;
       Operation *keepsMoving = nullptr;
       for (auto dma : device.getOps<ObjectFifoDmaEndpointOp>())
-        if (dma.getPoolOp() == pool && dma.drains() != endpoint.drains() &&
+        if (poolOf(dma) == pool && dma.drains() != endpoint.drains() &&
             !dma.getIterCount() && !dma.getSegments())
           keepsMoving = dma;
       for (auto other : device.getOps<ObjectFifoCoreEndpointOp>()) {
-        if (keepsMoving || other.getPoolOp() != pool ||
+        if (keepsMoving || poolOf(other) != pool ||
             other.drains() == endpoint.drains() || other.getSegments())
           continue;
         CoreTurns otherTurns;
@@ -1112,7 +1122,7 @@ struct AIEObjectFifoVerifyPass
                other && throughPool && other.drains() != endpoint.drains()) {
       ObjectFifoDmaEndpointOp toward;
       for (auto candidate : device.getOps<ObjectFifoDmaEndpointOp>()) {
-        if (candidate == other || candidate.getPoolOp() != other.getPoolOp() ||
+        if (candidate == other || poolOf(candidate) != poolOf(other) ||
             candidate.drains() == other.drains())
           continue;
         if (toward)
@@ -1168,14 +1178,14 @@ struct AIEObjectFifoVerifyPass
       return success();
 
     for (auto endpoint : device.getOps<ObjectFifoCoreEndpointOp>()) {
-      ObjectFifoPoolOp pool = endpoint.getPoolOp();
+      ObjectFifoPoolOp pool = poolOf(endpoint);
       if (!pool || pool.getInitValues() || endpoint.getSegments() ||
           !poolLocks->needsLocks(pool))
         continue;
       ObjectFifoDmaEndpointOp dma;
       bool single = true;
       for (auto candidate : device.getOps<ObjectFifoDmaEndpointOp>()) {
-        if (candidate.getPoolOp() != pool ||
+        if (poolOf(candidate) != pool ||
             candidate.drains() == endpoint.drains())
           continue;
         single = !dma;
@@ -1319,7 +1329,7 @@ struct AIEObjectFifoVerifyPass
       auto fill = dyn_cast_or_null<ObjectFifoDmaEndpointOp>(dest);
       if (!fill || fill.drains() || !passesOn(fill))
         continue;
-      ObjectFifoPoolOp pool = fill.getPoolOp();
+      ObjectFifoPoolOp pool = poolOf(fill);
       if (!pool || pool.getInitValues() || pool.getContiguous() ||
           !poolLocks->needsLocks(pool) || onPath.contains(pool))
         continue;
@@ -1459,9 +1469,9 @@ struct AIEObjectFifoVerifyPass
         if (!core)
           continue;
         int64_t takenBytes =
-            segmentBytes(consumer.getPoolOp(), consumer.getSelectedSegments());
+            segmentBytes(poolOf(consumer), consumer.getSelectedSegments());
         for (auto producer : device.getOps<ObjectFifoCoreEndpointOp>()) {
-          ObjectFifoPoolOp pool = producer.getPoolOp();
+          ObjectFifoPoolOp pool = poolOf(producer);
           if (producer.drains() || producer.getSegments() ||
               producer.getTile() != consumer.getTile() || !pool ||
               pool.getInitValues() || !poolLocks->needsLocks(pool))
@@ -1590,14 +1600,13 @@ struct AIEObjectFifoVerifyPass
         if (!firstReceiver)
           firstReceiver = dst;
         if (firstReceiver.getNumDescriptors() != dst.getNumDescriptors() ||
-            objectBytes(firstReceiver.getPoolOp()) !=
-                objectBytes(dst.getPoolOp()))
+            objectBytes(poolOf(firstReceiver)) != objectBytes(poolOf(dst)))
           return flow.emitOpError(
               "out-of-order broadcast destinations require matching buffer "
               "counts and object sizes");
         if (!src || !src.getOutOfOrder())
           continue;
-        ObjectFifoPoolOp from = src.getPoolOp(), to = dst.getPoolOp();
+        ObjectFifoPoolOp from = poolOf(src), to = poolOf(dst);
         if (!from || !to)
           continue;
         if (src.getNumDescriptors() != dst.getNumDescriptors() ||
@@ -1617,13 +1626,24 @@ struct AIEObjectFifoVerifyPass
     DeviceOp device = getOperation();
     poolLocks = std::make_shared<PoolLocks>(device);
 
+    SymbolTableCollection symbolTables;
+    pools.clear();
+    auto resolve = [&](auto endpoint) {
+      pools[endpoint] = symbolTables.lookupSymbolIn<ObjectFifoPoolOp>(
+          device, endpoint.getPoolAttr());
+    };
+    for (auto endpoint : device.getOps<ObjectFifoCoreEndpointOp>())
+      resolve(endpoint);
+    for (auto endpoint : device.getOps<ObjectFifoDmaEndpointOp>())
+      resolve(endpoint);
+
     DenseMap<Operation *, SmallVector<SegmentActors>> actorsPerPool;
     for (auto pool : device.getOps<ObjectFifoPoolOp>()) {
       actorsPerPool[pool].resize(pool.getSegmentOps().size());
     }
 
     auto record = [&](auto endpoint) {
-      ObjectFifoPoolOp pool = endpoint.getPoolOp();
+      ObjectFifoPoolOp pool = poolOf(endpoint);
       if (!pool) {
         return;
       }
@@ -1649,7 +1669,6 @@ struct AIEObjectFifoVerifyPass
       }
     }
 
-    SymbolTableCollection symbolTables;
     if (failed(verifyFlows(device, symbolTables)) ||
         failed(verifyFanIn(device, symbolTables)) ||
         failed(verifyOverRelease(device)) ||

@@ -260,6 +260,9 @@ static VirtualizedNPU2TargetModel NPU2model4col(4);
 static VirtualizedNPU2TargetModel NPU2model5col(5);
 static VirtualizedNPU2TargetModel NPU2model6col(6);
 static VirtualizedNPU2TargetModel NPU2model7col(7);
+static NPU3TargetModel NPU3model;
+static VirtualizedNPU3TargetModel NPU3model1col(1);
+static VirtualizedNPU3TargetModel NPU3model2col(2);
 
 const AIETargetModel &xilinx::AIE::getTargetModel(Operation *op) {
   if (auto t = dyn_cast<AIETarget>(op))
@@ -311,6 +314,12 @@ const AIETargetModel &xilinx::AIE::getTargetModel(AIEDevice device) {
     return NPU2model7col;
   case AIEDevice::xcve3858:
     return VE3858model;
+  case AIEDevice::npu3:
+    return NPU3model;
+  case AIEDevice::npu3_1col:
+    return NPU3model1col;
+  case AIEDevice::npu3_2col:
+    return NPU3model2col;
   }
   // No default: label above, so -Wswitch still reports a newly added device.
   // This handles values that are not enumerators at all, which
@@ -496,6 +505,120 @@ struct HasSomeTerminator {
   }
 };
 
+// AIE4 channels draw from small BD pools that may reuse ids. Check each pool's
+// BDs fit, pinned ids lie in the chain's pool, and no BD is reached from two
+// pools.
+static LogicalResult verifyBdPools(Operation *op, Region &body, TileLike tile,
+                                   const AIETargetModel &targetModel) {
+  std::optional<int> col = tile.tryGetCol();
+  std::optional<int> row = tile.tryGetRow();
+  if (!col || !row)
+    return success();
+
+  DenseMap<Block *, SmallVector<DMAChannel, 1>> blockChannels;
+  for (Block &block : body) {
+    for (auto dmaStart : block.getOps<DMAStartOp>()) {
+      // No channel index until --aie-objectfifo-allocate.
+      if (dmaStart.getEndpoint())
+        continue;
+      DMAChannel chan = {dmaStart.getChannelDir(), dmaStart.getChannelIndex()};
+      if (chan.channel < 0 || !targetModel.isDmaChannelSupported(
+                                  {*col, *row}, chan.direction, chan.channel))
+        continue;
+      SmallPtrSet<Block *, 16> visited;
+      SmallVector<Block *> worklist = {dmaStart.getDest()};
+      while (!worklist.empty()) {
+        Block *bdBlock = worklist.pop_back_val();
+        if (!visited.insert(bdBlock).second)
+          continue;
+        blockChannels[bdBlock].push_back(chan);
+        if (bdBlock->mightHaveTerminator())
+          llvm::append_range(worklist,
+                             bdBlock->getTerminator()->getSuccessors());
+      }
+    }
+  }
+
+  // Channels sharing a pool compete for it, so both forms share the counters.
+  DenseMap<uint32_t, uint32_t> poolBdCount;
+  auto checkBds = [&](DMAChannel chan, uint32_t pool,
+                      MutableArrayRef<DMABDOp> bdOps) -> LogicalResult {
+    uint32_t poolSize = targetModel.getNumBDsInPool(*col, *row, pool);
+    if (++poolBdCount[pool] > poolSize)
+      return (op->emitOpError("BD pool for channel (")
+              << stringifyDMAChannelDir(chan.direction) << ", " << chan.channel
+              << ") exceeds limit of " << poolSize << " BDs")
+          .attachNote(bdOps.front().getLoc())
+          .append("no space for this BD");
+
+    uint32_t poolStart = targetModel.getBdPoolStartId(*col, *row, pool);
+    auto checkBdId = [&](DMABDOp bdOp, std::optional<int32_t> id,
+                         StringRef what) -> LogicalResult {
+      if (!id || *id < 0 ||
+          targetModel.isBdChannelAccessible(*col, *row,
+                                            static_cast<uint32_t>(*id),
+                                            chan.channel, chan.direction))
+        return success();
+      return (op->emitOpError(what)
+              << " " << *id << " is not accessible from channel ("
+              << stringifyDMAChannelDir(chan.direction) << ", " << chan.channel
+              << "), whose BD pool spans ids " << poolStart << " to "
+              << (poolStart + poolSize - 1))
+          .attachNote(bdOp.getLoc())
+          .append("this BD");
+    };
+    for (DMABDOp bdOp : bdOps) {
+      if (failed(checkBdId(bdOp, bdOp.getBdId(), "bd_id")) ||
+          failed(checkBdId(bdOp, bdOp.getNextBdId(), "next_bd_id")))
+        return failure();
+    }
+    return success();
+  };
+
+  for (Block &block : body) {
+    auto it = blockChannels.find(&block);
+    if (it == blockChannels.end())
+      continue;
+    auto bdOps = llvm::to_vector_of<DMABDOp>(block.getOps<DMABDOp>());
+    if (bdOps.empty())
+      continue;
+    DMAChannel chan = it->second.front();
+    uint32_t pool =
+        targetModel.getBdPoolId(*col, *row, chan.channel, chan.direction);
+    for (DMAChannel other : llvm::drop_begin(it->second))
+      if (targetModel.getBdPoolId(*col, *row, other.channel, other.direction) !=
+          pool)
+        return (op->emitOpError("BD is reached from channels (")
+                << stringifyDMAChannelDir(chan.direction) << ", "
+                << chan.channel << ") and ("
+                << stringifyDMAChannelDir(other.direction) << ", "
+                << other.channel
+                << "), which draw from different BD pools; one BD cannot "
+                   "serve both")
+            .attachNote(bdOps.front().getLoc())
+            .append("this BD");
+    if (failed(checkBds(chan, pool, bdOps)))
+      return failure();
+  }
+
+  // Region form: each aie.dma region is one BD of that op's channel.
+  for (auto dma : body.getOps<DMAOp>()) {
+    DMAChannel chan = {dma.getChannelDir(),
+                       static_cast<int>(dma.getChannelIndex())};
+    if (chan.channel < 0 || !targetModel.isDmaChannelSupported(
+                                {*col, *row}, chan.direction, chan.channel))
+      continue;
+    uint32_t pool =
+        targetModel.getBdPoolId(*col, *row, chan.channel, chan.direction);
+    for (Region &bdRegion : dma.getBds()) {
+      auto bdOps = llvm::to_vector_of<DMABDOp>(bdRegion.getOps<DMABDOp>());
+      if (!bdOps.empty() && failed(checkBds(chan, pool, bdOps)))
+        return failure();
+    }
+  }
+  return success();
+}
+
 // Check that the given DMA-like op (e.g. MemOp, ShimDMAOp)
 // has valid BDs.
 template <typename ConcreteType>
@@ -507,7 +630,11 @@ LogicalResult HasValidBDs<ConcreteType>::verifyTrait(Operation *op) {
   if (!tile)
     return op->emitOpError("tile must implement TileLike interface");
 
-  int bdMax = targetModel.getNumBDs(tile.getTileType());
+  if (isa<AIE4TargetModel>(targetModel) &&
+      failed(verifyBdPools(op, element.getBody(), tile, targetModel)))
+    return failure();
+
+  int bdMax = targetModel.getTotalNumBDs(tile.getTileType());
 
   int bdNum = 0;
   for (auto &block : element.getBody()) {
@@ -583,6 +710,9 @@ LogicalResult HasValidDMAChannels<ConcreteType>::verifyTrait(Operation *op) {
       }
       DMAChannel dmaChan = {dmaStart.getChannelDir(),
                             dmaStart.getChannelIndex()};
+      // Control/trace channels are verified by aie.dma_start.
+      if (getDMAChannelBundle(dmaChan.direction) != WireBundle::DMA)
+        continue;
       // check if number of input and output channels is more than available
       // hardware
       if (dmaChan.direction == DMAChannelDir::S2MM)
@@ -1136,10 +1266,17 @@ LogicalResult verifyEndpoint(Operation *op, ObjectFifoPoolOp pool,
   return success();
 }
 
+// The pool named `name` in `op`'s device. Only pools are compared: a generic
+// symbol lookup asks every op of the device for its name through an interface,
+// and endpoints, verifiers and passes look pools up often.
 ObjectFifoPoolOp lookupPool(Operation *op, StringRef name) {
   auto device = op->getParentOfType<DeviceOp>();
-  return SymbolTable::lookupNearestSymbolFrom<ObjectFifoPoolOp>(
-      device, StringAttr::get(op->getContext(), name));
+  if (!device)
+    return nullptr;
+  for (auto pool : device.getOps<ObjectFifoPoolOp>())
+    if (pool.getSymName() == name)
+      return pool;
+  return nullptr;
 }
 
 } // namespace
@@ -2888,7 +3025,25 @@ LogicalResult ObjectFifoLinkOp::verify() {
                            << " objects needs a lock counting that many, "
                               "but locks count to "
                            << target.getMaxLockValue();
-    int64_t bds = target.getNumBDs(AIETileType::MemTile) / 2;
+    // The output channel is unallocated: use the smallest MemTile MM2S pool
+    // (all memtiles alike, so an unplaced tile uses column 0's).
+    std::optional<int> col = tile.tryGetCol(), row = tile.tryGetRow();
+    for (int r = 0; (!col || !row) && r < target.rows(); ++r) {
+      if (target.isMemTile(0, r)) {
+        col = 0;
+        row = r;
+      }
+    }
+    std::optional<int64_t> poolBds;
+    if (col && row)
+      for (uint32_t channel = 0, channels = target.getNumDMAChannels(
+                                     *col, *row, DMAChannelDir::MM2S);
+           channel < channels; ++channel)
+        poolBds =
+            std::min<int64_t>(poolBds.value_or(INT64_MAX),
+                              target.getNumBDsForChannel(*col, *row, channel,
+                                                         DMAChannelDir::MM2S));
+    int64_t bds = poolBds.value_or(target.getNumBDs(AIETileType::MemTile) / 2);
     if (window.outputs > bds)
       return emitOpError() << "a walk over a stream lowers to one descriptor "
                               "per output, "
@@ -3233,13 +3388,21 @@ ObjectFifoCreateOp ObjectFifoRegisterExternalBuffersOp::getObjectFifo() {
 namespace {
 
 /// Symbol an objectFifo access names: the fifo it belongs to, or the core
-/// endpoint it works through.
+/// endpoint it works through. Only those two kinds of op are compared (see
+/// lookupPool).
 Operation *lookupAccessTarget(Operation *op, StringRef name) {
   for (Operation *parent = op->getParentOp(); parent;
        parent = parent->getParentOp()) {
-    if (parent->hasTrait<OpTrait::SymbolTable>()) {
-      if (Operation *target = SymbolTable::lookupSymbolIn(parent, name)) {
-        return target;
+    if (!parent->hasTrait<OpTrait::SymbolTable>() ||
+        parent->getNumRegions() != 1 || parent->getRegion(0).empty())
+      continue;
+    for (Operation &target : parent->getRegion(0).front()) {
+      if (auto fifo = dyn_cast<ObjectFifoCreateOp>(target)) {
+        if (fifo.getSymName() == name)
+          return fifo;
+      } else if (auto endpoint = dyn_cast<ObjectFifoCoreEndpointOp>(target)) {
+        if (endpoint.getSymName() == name)
+          return endpoint;
       }
     }
   }
@@ -3562,15 +3725,61 @@ LogicalResult GetCascadeOp::verify() {
   Type type = getCascadeValue().getType();
   DataLayout dataLayout = DataLayout::closest(*this);
   auto bits = dataLayout.getTypeSizeInBits(type);
-  if (isa<AIE1TargetModel>(targetModel)) {
-    if (bits != 384)
-      return emitOpError("must be a 384-bit type");
-  } else if (isa<AIE2TargetModel>(targetModel)) {
-    if (bits != 512)
-      return emitOpError("must be a 512-bit type");
-  } else
-    return emitOpError("cascade not supported in ")
-           << stringifyAIEArch(targetModel.getTargetArch());
+  auto archbits = targetModel.getAccumulatorCascadeSize();
+  if (bits != archbits)
+    return emitOpError("must be a ") << archbits << "-bit type";
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// GetStreamOp, PutStreamOp
+//===----------------------------------------------------------------------===//
+
+// AIE4 cores read two input streams in 512/1024-bit units and write one output
+// in 32/256/512-bit units; earlier cores have no vector stream access.
+
+LogicalResult GetStreamOp::verify() {
+  Type type = getStreamValue().getType();
+  auto vectorType = dyn_cast<VectorType>(type);
+  if (!isa<AIE4TargetModel>(getTargetModel(*this))) {
+    if (vectorType)
+      return emitOpError("vector stream reads are only supported on AIE4");
+    return success();
+  }
+  if (!vectorType)
+    return emitOpError("AIE4 cores read streams in 512-bit or 1024-bit units; "
+                       "use a vector<16xi32> or vector<32xi32> result instead "
+                       "of ")
+           << type
+           << " (a 32-bit read has no AIE4 equivalent outside the load-FIFO "
+              "mode)";
+  if (vectorType.getRank() != 1 || vectorType.isScalable())
+    return emitOpError("AIE4 stream reads require a fixed rank-1 "
+                       "vector<16xi32> or vector<32xi32> result; got ")
+           << type;
+  APInt channel;
+  if (matchPattern(getChannel(), m_ConstantInt(&channel)) && channel.ugt(1))
+    return emitOpError("AIE4 cores have input streams 0 and 1 only; got ")
+           << llvm::toString(channel, /*Radix=*/10, /*Signed=*/false);
+  return success();
+}
+
+LogicalResult PutStreamOp::verify() {
+  Type type = getStreamValue().getType();
+  auto vectorType = dyn_cast<VectorType>(type);
+  if (!isa<AIE4TargetModel>(getTargetModel(*this))) {
+    if (vectorType)
+      return emitOpError("vector stream writes are only supported on AIE4");
+    return success();
+  }
+  if (!type.isSignlessInteger(32) &&
+      (!vectorType || vectorType.getRank() != 1 || vectorType.isScalable()))
+    return emitOpError("AIE4 stream writes require i32 or a fixed rank-1 "
+                       "vector<8xi32> or vector<16xi32> value; got ")
+           << type;
+  APInt channel;
+  if (matchPattern(getChannel(), m_ConstantInt(&channel)) && !channel.isZero())
+    return emitOpError("AIE4 cores have output stream 0 only");
   return success();
 }
 
@@ -4128,7 +4337,7 @@ size_t LogicalTileOp::getNumSourceConnections(WireBundle bundle) {
 
   if (bundle == WireBundle::Core || bundle == WireBundle::DMA) {
     // Note dest is correct here, since direction is reversed.
-    if (isShimNOCorPLTile())
+    if (targetModel.hasShimMux(tile.col, tile.row))
       return targetModel.getNumDestShimMuxConnections(tile.col, tile.row,
                                                       bundle);
     return targetModel.getNumDestSwitchboxConnections(tile.col, tile.row,
@@ -4143,7 +4352,7 @@ size_t LogicalTileOp::getNumDestConnections(WireBundle bundle) {
 
   if (bundle == WireBundle::Core || bundle == WireBundle::DMA) {
     // Note source is correct here, since direction is reversed.
-    if (isShimNOCorPLTile())
+    if (targetModel.hasShimMux(tile.col, tile.row))
       return targetModel.getNumSourceShimMuxConnections(tile.col, tile.row,
                                                         bundle);
     return targetModel.getNumSourceSwitchboxConnections(tile.col, tile.row,
@@ -4297,7 +4506,7 @@ size_t TileOp::getNumSourceConnections(WireBundle bundle) {
   // Note dest is correct here, since direction is reversed.
   {
     // Note dest is correct here, since direction is reversed.
-    if (isShimNOCorPLTile())
+    if (targetModel.hasShimMux(getCol(), getRow()))
       return targetModel.getNumDestShimMuxConnections(getCol(), getRow(),
                                                       bundle);
     return targetModel.getNumDestSwitchboxConnections(getCol(), getRow(),
@@ -4312,7 +4521,7 @@ size_t TileOp::getNumDestConnections(WireBundle bundle) {
   // Note source is correct here, since direction is reversed.
   {
     // Note source is correct here, since direction is reversed.
-    if (isShimNOCorPLTile())
+    if (targetModel.hasShimMux(getCol(), getRow()))
       return targetModel.getNumSourceShimMuxConnections(getCol(), getRow(),
                                                         bundle);
     return targetModel.getNumSourceSwitchboxConnections(getCol(), getRow(),
@@ -4383,6 +4592,13 @@ LogicalResult ShimMuxOp::verify() {
   // mirroring SwitchboxOp::verify and the UsesAreAccessible trait.
   if (!isa<TileOp>(getTile().getDefiningOp()))
     return success();
+
+  TileOp tile = getTileOp();
+  if (!getTargetModel(*this).hasShimMux(tile.getCol(), tile.getRow()))
+    return emitOpError("tile (")
+           << tile.getCol() << ", " << tile.getRow()
+           << ") has no shim mux: its DMA connects to the switchbox "
+              "directly";
 
   Region &body = getConnections();
   DenseSet<Port> destset;
@@ -4469,19 +4685,37 @@ bool xilinx::AIE::keepsPktHeader(TileID tile, Port master,
 }
 
 // A Core or DMA port a flow starts or ends at on a placed tile must exist
-// there. The placer checks logical tiles' channel budgets.
+// there, as must a NOC or PLIO port on a shim without a shim mux. The placer
+// checks logical tiles' channel budgets.
 static LogicalResult verifyFlowEndpoint(Operation *op, Value tile, Port port,
                                         bool isSource) {
   if (!isa_and_nonnull<TileLike>(tile.getDefiningOp()))
     return op->emitOpError(
         "tile operand is not an aie.tile or aie.logical_tile");
-  if (port.bundle != WireBundle::Core && port.bundle != WireBundle::DMA)
+  bool shimPort =
+      port.bundle == WireBundle::NOC || port.bundle == WireBundle::PLIO;
+  if (port.bundle != WireBundle::Core && port.bundle != WireBundle::DMA &&
+      !shimPort)
     return success();
   auto tileOp = dyn_cast_or_null<TileOp>(tile.getDefiningOp());
   if (!tileOp)
     return success();
-  size_t channels = isSource ? tileOp.getNumDestConnections(port.bundle)
-                             : tileOp.getNumSourceConnections(port.bundle);
+  size_t channels;
+  if (shimPort) {
+    const auto &targetModel = getTargetModel(op);
+    int col = tileOp.getCol(), row = tileOp.getRow();
+    if (!targetModel.isShimNOCorPLTile(col, row) ||
+        targetModel.hasShimMux(col, row))
+      return success();
+    channels =
+        isSource
+            ? targetModel.getNumSourceSwitchboxConnections(col, row,
+                                                           port.bundle)
+            : targetModel.getNumDestSwitchboxConnections(col, row, port.bundle);
+  } else {
+    channels = isSource ? tileOp.getNumDestConnections(port.bundle)
+                        : tileOp.getNumSourceConnections(port.bundle);
+  }
   if (static_cast<size_t>(port.channel) < channels)
     return success();
   return op->emitOpError() << (isSource ? "source " : "destination ")
@@ -4629,11 +4863,7 @@ LogicalResult PacketFlowOp::verify() {
 /// The channels a core's own tile has in `direction`.
 static uint32_t channelsOfOwnTile(TileOp tile, DMAChannelDir direction,
                                   const AIETargetModel &targetModel) {
-  int col = tile.getCol(), row = tile.getRow();
-  if (direction == DMAChannelDir::MM2S)
-    return targetModel.getNumSourceSwitchboxConnections(col, row,
-                                                        WireBundle::DMA);
-  return targetModel.getNumDestSwitchboxConnections(col, row, WireBundle::DMA);
+  return targetModel.getNumDMAChannels(tile.getCol(), tile.getRow(), direction);
 }
 
 LogicalResult DmaPushQueueOp::verify() {
@@ -5261,6 +5491,8 @@ static LogicalResult verifyDMAChannelInRange(Operation *op, DMAChannelDir dir,
 LogicalResult xilinx::AIE::verifyDMAChannelIndex(Operation *op, TileLike tile,
                                                  DMAChannelDir dir,
                                                  int64_t channel) {
+  if (getDMAChannelBundle(dir) != WireBundle::DMA)
+    return verifyControlOrTraceDMAChannel(op, tile, dir, channel);
   int64_t channels = dir == DMAChannelDir::MM2S
                          ? tile.getNumDestConnections(WireBundle::DMA)
                          : tile.getNumSourceConnections(WireBundle::DMA);
@@ -5292,6 +5524,9 @@ LogicalResult xilinx::AIE::verifyDMAChannel(Operation *op,
                                             int64_t channel) {
   if (targetModel.isShimPLTile(col, row))
     return emitShimPLTileHasNoDMA(op, col, row);
+  if (getDMAChannelBundle(dir) != WireBundle::DMA)
+    return verifyControlOrTraceDMAChannel(op, targetModel, col, row, dir,
+                                          channel);
   return verifyDMAChannelInRange(op, dir, channel,
                                  targetModel.getNumDMAChannels(col, row, dir));
 }
@@ -5348,7 +5583,8 @@ LogicalResult xilinx::AIE::verifyDMABDIteration(DMABDOp bd,
       return bd.emitOpError(
           "BD iteration stride must be aligned to 32-bit words");
     int64_t stepInWords = strideInBytes / 4;
-    int64_t maxStep = 1LL << targetModel.getDmaBdStepBits(tileType);
+    int64_t maxStep = (1LL << targetModel.getDmaBdStepBits(tileType)) - 1 +
+                      targetModel.getDmaBdStepBias(tileType);
     if (stepInWords < 1 || stepInWords > maxStep)
       return bd.emitOpError() << "BD iteration stride must be in [1, "
                               << maxStep << "] 32-bit words";
@@ -5370,6 +5606,32 @@ static LogicalResult verifyDMARepeatCount(Operation *op, int32_t repeatCount) {
            << repeatCount << " is out of range [0, " << maxRepeat
            << "] for this target";
   return success();
+}
+
+LogicalResult xilinx::AIE::verifyControlOrTraceDMAChannel(
+    Operation *op, const AIETargetModel &targetModel, int col, int row,
+    DMAChannelDir dir, int64_t channel) {
+  if (getDMAChannelBundle(dir) == WireBundle::DMA)
+    return success();
+  int64_t channels = targetModel.getNumDMAChannels(col, row, dir);
+  if (channel >= 0 && channel < channels)
+    return success();
+  return op->emitOpError() << stringifyDMAChannelDir(dir) << " channel "
+                           << channel << " is out of range: the tile has "
+                           << channels << " " << stringifyDMAChannelDir(dir)
+                           << " channels";
+}
+
+LogicalResult xilinx::AIE::verifyControlOrTraceDMAChannel(Operation *op,
+                                                          TileLike tile,
+                                                          DMAChannelDir dir,
+                                                          int64_t channel) {
+  std::optional<int> col = tile.tryGetCol();
+  std::optional<int> row = tile.tryGetRow();
+  if (!col || !row)
+    return success();
+  return verifyControlOrTraceDMAChannel(op, getTargetModel(op), *col, *row, dir,
+                                        channel);
 }
 
 LogicalResult
@@ -5439,6 +5701,12 @@ LogicalResult xilinx::AIE::verifyBdLockPair(Block &block, bool outOfOrder,
     return success();
   if (release && (acquire || outOfOrder))
     return success();
+  // A BD that acquires on the first BD of a transfer and releases on the
+  // last, or a zero-length BD that only synchronizes, uses one lock alone.
+  if (Operation *parent = block.getParentOp())
+    if (getTargetModel(parent).hasProperty(
+            AIETargetModel::SupportsOneSidedBdLocks))
+      return success();
   return reject(acquire ? acquire : release);
 }
 
@@ -5476,6 +5744,11 @@ LogicalResult DMAOp::verify() {
       return emitOpError("pad_value requires the CONSTANT_PAD_VALUE register, "
                          "unavailable on this target");
   }
+  if (auto program = dyn_cast<TileElement>(parentOp))
+    if (failed(verifyControlOrTraceDMAChannel(
+            getOperation(), program.getTileLike(), getChannelDir(),
+            getChannelIndex())))
+      return failure();
   if (failed(verifyDMARepeatCount(getOperation(), getRepeatCount())))
     return failure();
   SmallVector<DMABDOp> bds;
@@ -6123,11 +6396,16 @@ LogicalResult DMABDOp::verify() {
     // 2^S. Deriving the limits from the target model (instead of a single
     // hardcoded shim-sized constant) keeps this check correct for all tile
     // types, and computing the message from the same value it checks
-    // against means the two can never disagree again.
+    // against means the two can never disagree again. Unbiased (AIE4) steps
+    // admit up to 2^S - 1.
     uint32_t wrapBits = targetModel.getDmaBdWrapBits(parentTile.getTileType());
     uint32_t stepBits = targetModel.getDmaBdStepBits(parentTile.getTileType());
     uint64_t maxSize = wrapBits > 0 ? (1ULL << wrapBits) - 1 : 0;
-    uint64_t maxStride = stepBits > 0 ? (1ULL << stepBits) : 0;
+    uint64_t maxStride =
+        stepBits > 0
+            ? (1ULL << stepBits) - 1 +
+                  targetModel.getDmaBdStepBias(parentTile.getTileType())
+            : 0;
 
     for (BDDimLayoutAttr dim : *dims) {
       if (0 == dim.getStride() && dim.getSize() != 1)
@@ -6153,6 +6431,13 @@ LogicalResult DMABDOp::verify() {
     if (getBufferElementTypeWidthInBytes() > 4 && dims->back().getStride() != 1)
       return emitOpError(
           "For >32b width datatypes, inner-most dim stride must be 1");
+
+    // AIE4 BDs have no d0 step field, so a D0 stride would be dropped.
+    if (const DmaBdLayout *layout =
+            targetModel.getDmaBdLayout(parentTile.getTileType());
+        layout && !layout->d0Stride.exists() && dims->back().getSize() > 1 &&
+        dims->back().getStride() != 1)
+      return emitOpError("AIE4 D0 stride is fixed by hardware and must be 1.");
 
     // The hardware stepsize/wrap registers are denominated in 32-bit words.
     // lib/Targets/AIERT.cpp's static/CDO lowering converts element-
@@ -6647,6 +6932,12 @@ LogicalResult DMAStartOp::verify() {
       return emitOpError("pad_value requires the CONSTANT_PAD_VALUE register, "
                          "unavailable on this target");
   }
+  if (auto program = dyn_cast<TileElement>((*this)->getParentOp());
+      program && !getEndpoint())
+    if (failed(verifyControlOrTraceDMAChannel(
+            getOperation(), program.getTileLike(), getChannelDir(),
+            getChannelIndex())))
+      return failure();
   if (failed(verifyDMARepeatCount(getOperation(), getRepeatCount())))
     return failure();
   if (auto program = dyn_cast<DmaBody>((*this)->getParentOp());
@@ -7076,6 +7367,18 @@ WireBundle xilinx::AIE::getConnectingBundle(WireBundle dir) {
     return WireBundle::West;
   case WireBundle::West:
     return WireBundle::East;
+  case WireBundle::North32:
+    return WireBundle::South32;
+  case WireBundle::South32:
+    return WireBundle::North32;
+  case WireBundle::East32:
+    return WireBundle::West32;
+  case WireBundle::West32:
+    return WireBundle::East32;
+  case WireBundle::NorthControl:
+    return WireBundle::SouthControl;
+  case WireBundle::SouthControl:
+    return WireBundle::NorthControl;
   default:
     return dir;
   }
@@ -7085,17 +7388,26 @@ std::optional<std::pair<TileID, Port>>
 xilinx::AIE::getLinkedInput(TileID tile, Port output) {
   switch (output.bundle) {
   case WireBundle::North:
+  case WireBundle::North32:
+  case WireBundle::NorthControl:
     tile.row++;
     break;
   case WireBundle::South:
+  case WireBundle::South32:
     tile.row--;
     break;
   case WireBundle::East:
+  case WireBundle::East32:
     tile.col++;
     break;
   case WireBundle::West:
+  case WireBundle::West32:
     tile.col--;
     break;
+  case WireBundle::Switch512:
+    return std::pair(tile, Port{WireBundle::Switch32, output.channel});
+  case WireBundle::Switch32:
+    return std::pair(tile, Port{WireBundle::Switch512, output.channel});
   default:
     return std::nullopt;
   }
@@ -7196,6 +7508,15 @@ LogicalResult ShimDMAAllocationOp::verify() {
     return emitOpError("tile must be a shim tile");
   }
 
+  if (!getPlio()) {
+    // Refuse a missing channel here; AIE4 lowering cannot look up its regs.
+    if (failed(verifyDMAChannel(getOperation(), tileLike, getChannelDir(),
+                                getChannelIndex())))
+      return failure();
+  } else if (getDMAChannelBundle(getChannelDir()) != WireBundle::DMA) {
+    return emitOpError("a PLIO allocation must be MM2S or S2MM");
+  }
+
   if (ArrayAttr proofs = getConsumedByAttr()) {
     auto device = (*this)->getParentOfType<DeviceOp>();
     if (failed(verifyConsumedBy(
@@ -7209,11 +7530,30 @@ LogicalResult ShimDMAAllocationOp::verify() {
 
   if (failed(verifyAssignedPacket(*this, getPacketAttr())))
     return failure();
-  // A PLIO allocation names a stream port, not a DMA channel.
-  if (getPlio())
+  if (!getPlio())
     return success();
-  return verifyDMAChannel(getOperation(), tileLike, getChannelDir(),
-                          getChannelIndex());
+  std::optional<int> col = tileLike.tryGetCol();
+  std::optional<int> row = tileLike.tryGetRow();
+  if (!col || !row)
+    return success();
+  const AIETargetModel &targetModel = getTargetModel(getOperation());
+  // MM2S is a PLIO source of the shim mux, or the switchbox without one.
+  bool mm2s = getChannelDir() == DMAChannelDir::MM2S;
+  uint32_t ports = targetModel.hasShimMux(*col, *row)
+                       ? (mm2s ? targetModel.getNumSourceShimMuxConnections(
+                                     *col, *row, WireBundle::PLIO)
+                               : targetModel.getNumDestShimMuxConnections(
+                                     *col, *row, WireBundle::PLIO))
+                       : (mm2s ? targetModel.getNumSourceSwitchboxConnections(
+                                     *col, *row, WireBundle::PLIO)
+                               : targetModel.getNumDestSwitchboxConnections(
+                                     *col, *row, WireBundle::PLIO));
+  int64_t channel = getChannelIndex();
+  if (channel < 0 || channel >= static_cast<int64_t>(ports))
+    return emitOpError("PLIO channel ")
+           << channel << " is out of range: the tile has " << ports << " "
+           << stringifyDMAChannelDir(getChannelDir()) << " PLIO ports";
+  return success();
 }
 
 TileOp ShimDMAAllocationOp::getTileOp() {

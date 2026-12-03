@@ -13,6 +13,9 @@ from .compile.jit._dispatch_bridge import DispatchBridge
 from .hostruntime.hostruntime import HostRuntimeError
 from .trace import TraceConfig
 
+# The kernel_name a caller leaves out; an explicit None keeps its meaning.
+_DEFAULT_KERNEL_NAME: Any = object()
+
 
 class NPUKernel:
     """Represents a compiled NPU kernel."""
@@ -22,7 +25,7 @@ class NPUKernel:
         xclbin_path: str | Path | None = None,
         insts_path=None,
         device_index=0,
-        kernel_name="MLIR_AIE",
+        kernel_name: str | None = _DEFAULT_KERNEL_NAME,
         trace_config: TraceConfig | None = None,
         num_host_bos: int | None = None,
         elf_path=None,
@@ -42,9 +45,11 @@ class NPUKernel:
                 instruction stream some other way instead of reading a
                 static ``insts.bin``.
             device_index (int, optional): Device index. Defaults to 0.
-            kernel_name (str, optional): Name of the kernel. Defaults to
-                "MLIR_AIE". On the full-ELF path this is the
-                ``"<device>:<sequence>"`` XRT kernel name.
+            kernel_name (str | None, optional): Name of the kernel. On the
+                full-ELF path this is the ``"<device>:<sequence>"`` XRT kernel
+                name. Defaults to ``"main:sequence"``, IRON's device and
+                runtime sequence, with ``elf_path``, else to ``"MLIR_AIE"``.
+                ``None`` loads the xclbin's first kernel.
             trace_config (TraceConfig | None, optional): Trace configuration. Defaults to None.
             elf_path (str | Path | None, optional): Path to a single
                 self-contained full ELF (PDIs + TXN control code).  When set,
@@ -77,6 +82,8 @@ class NPUKernel:
         self._xclbin_path = xclbin_path
         self._insts_path = insts_path
         self._elf_path = elf_path
+        if kernel_name is _DEFAULT_KERNEL_NAME:
+            kernel_name = "main:sequence" if elf_path is not None else "MLIR_AIE"
         self._kernel_name = kernel_name
         self._trace_config = trace_config
         self._device_index = device_index
@@ -130,7 +137,7 @@ class NPUKernel:
         Returns:
             str | None: The ``"<device>:reconfig_init"`` entry.
         """
-        if not self._init_entry:
+        if not self._init_entry or self.kernel_name is None:
             return None
         return f"{self.kernel_name.partition(':')[0]}:reconfig_init"
 
@@ -144,11 +151,12 @@ class NPUKernel:
         return self._params_path
 
     @property
-    def kernel_name(self):
+    def kernel_name(self) -> str | None:
         """Get the kernel name.
 
         Returns:
-            str: The kernel name.
+            str | None: The kernel name, or ``None`` for the xclbin's first
+            kernel.
         """
         return self._kernel_name
 
