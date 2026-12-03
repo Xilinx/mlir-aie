@@ -3411,6 +3411,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#-aie-assign-task-complete-token-routes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        -aie-assign-task-complete-token-routes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#-aie-assign-tile-controller-ids" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4460,6 +4471,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#-aie-assign-task-complete-token-routes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        -aie-assign-task-complete-token-routes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#-aie-assign-tile-controller-ids" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5187,6 +5209,19 @@ packet header to be assigned by then.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>-packet-sw-objFifos            : Make every route packet-switched, whether or not it asked.
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>-reserve-controller-packet-ids : Reserve controller packet IDs for configuration traffic.
 </code></pre></div>
+<h3 id="-aie-assign-task-complete-token-routes"><code>-aie-assign-task-complete-token-routes</code><a class="headerlink" href="#-aie-assign-task-complete-token-routes" title="Permanent link">&para;</a></h3>
+<p><em>Route AIE4 task-complete tokens to the controller</em></p>
+<p>On AIE4, the microcontroller of the shim tile in column 0 runs the runtime
+sequence and waits on the task-complete tokens of its DMA tasks. A tile
+sends a token from its Control32 ports, as a packet with the tile's
+<code>controller_id</code> as its id.</p>
+<p>For every shim tile, and every tile a runtime task or queue push asks for
+a token, this pass adds a packet flow from each Control32 port of the tile
+that the design does not already route to a Controller32 port, to
+Controller32:0 of the shim tile in column 0. A tile without a
+<code>controller_id</code> is given the one <code>aie-assign-tile-controller-ids</code> would
+give it, or a free packet id if another flow uses that one. Devices of
+other targets, and control-packet overlays, are left alone.</p>
 <h3 id="-aie-assign-tile-controller-ids"><code>-aie-assign-tile-controller-ids</code><a class="headerlink" href="#-aie-assign-tile-controller-ids" title="Permanent link">&para;</a></h3>
 <p><em>Assign controller id per aie.tile_op</em></p>
 <p>For each aie.tile_op used in the design, assign a unique controller ID.</p>
