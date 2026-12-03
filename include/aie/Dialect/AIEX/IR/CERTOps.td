@@ -550,10 +550,15 @@ def AIE_CertLoadPdiOp : AIEX_Op<"cert.load_pdi", [HasParent<"CertJobOp">]> {
   let summary = "Load PDI (Platform Device Image)";
   let description = [{
     This operation loads a PDI (Platform Device Image), which is a piece of control code.
-    It can be loaded by other control code at any time. The `pdi_id` is an ELF-wide unique
-    identifier that specifies a unique PDI. Consecutive loading of the same PDI results in
-    subsequent loads being skipped by the microcontroller. The `symbol` operand refers to
+    It can be loaded by other control code at any time. The `symbol` operand refers to
     a cert.section containing the PDI jobs.
+
+    The microcontroller skips a load whose `pdi_id` equals that of the PDI it
+    loaded last, across every ELF on a hardware context, so equal ids must mean
+    the same PDI across compilations. `aie-npu-to-cert` assigns provisional ids;
+    `aie-cert-assign-pdi-ids` replaces them with content-derived ones. Ids 0 and
+    0xFFFFFFFF are reserved: a uC can hold them as its last id after a reset or
+    a restored preemption.
 
     This opcode should take one whole job which in turn should take one whole page.
 
