@@ -10,7 +10,7 @@
 import pytest
 
 from aie.ir import Context, Location, Module
-from aie.iron.device import NPU1, NPU1Col1, NPU2, NPU2Col1
+from aie.iron.device import NPU1, NPU1Col1, NPU2, NPU2Col1, NPU3, NPU3Col1
 from aie.passmanager import PassManager
 
 
@@ -54,10 +54,19 @@ def test_a_buffer_pinned_to_a_bank_lands_inside_it(device):
 
 
 @pytest.mark.parametrize(
-    "device, full_elf", [(NPU1, False), (NPU1Col1, False), (NPU2, True)]
+    "device, full_elf, full_elf_only",
+    [
+        (NPU1, False, False),
+        (NPU1Col1, False, False),
+        (NPU2, True, False),
+        (NPU2Col1, True, False),
+        (NPU3, True, True),
+        (NPU3Col1, True, True),
+    ],
 )
-def test_full_elf_dispatch(device, full_elf):
+def test_full_elf_dispatch(device, full_elf, full_elf_only):
     assert device().can_dispatch_full_elf is full_elf
+    assert device().requires_full_elf is full_elf_only
 
 
 class _EqualsEverything:

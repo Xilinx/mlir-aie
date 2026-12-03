@@ -49,9 +49,11 @@
 
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/LLVMContext.h"
@@ -59,6 +61,7 @@
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -112,6 +115,14 @@ inline std::string detectAIETarget(mlir::ModuleOp m,
     break;
   }
   return "aie2";
+}
+
+// True if a device of `m` targets AIE4.
+inline bool moduleHasAie4Device(mlir::ModuleOp m) {
+  return llvm::any_of(
+      m.getOps<xilinx::AIE::DeviceOp>(), [](xilinx::AIE::DeviceOp d) {
+        return llvm::isa<xilinx::AIE::AIE4TargetModel>(d.getTargetModel());
+      });
 }
 
 // Per-core key `"<devName>_core_<col>_<row>"` — shared across compiled-elfs /
@@ -585,6 +596,8 @@ inline mlir::LogicalResult checkBankPlacement(
   return result;
 }
 
+inline std::string upgradeIRFromPeano(llvm::StringRef ir);
+
 // Inspect both the optimized core IR (including merge-mode kernels) and the
 // embedded IR in separately compiled objects. Missing IR or unresolved table
 // placement is an error, not a successful verification.
@@ -716,8 +729,14 @@ inline mlir::LogicalResult checkLutBankSeparation(
       }
     };
 
+    // Peano's opt wrote the core IR.
     std::string coreIR = irForCore(coreOp);
-    checkPairs(coreIR, xilinx::aiecc::readLutPairsFromIR(coreIR), true);
+    std::optional<std::vector<LutPair>> corePairs;
+    if (auto buffer = llvm::MemoryBuffer::getFile(coreIR)) {
+      corePairs = xilinx::aiecc::readLutPairsFromIRText(
+          upgradeIRFromPeano((*buffer)->getBuffer()));
+    }
+    checkPairs(coreIR, corePairs, true);
     if (auto files = coreOp.getLinkFiles()) {
       for (auto f : files->getAsRange<mlir::StringAttr>()) {
         std::string object = resolvePath(f.getValue());
@@ -763,6 +782,110 @@ patchCoreElfFiles(mlir::ModuleOp src,
 //===----------------------------------------------------------------------===//
 // LLVM-IR text post-processing
 //===----------------------------------------------------------------------===//
+
+// Rewrite the operands of every alias scope domain in textual IR. Domains are
+// found through the scopes that `!alias.scope`/`!noalias` lists and
+// noalias.scope.decl calls name: a loop ID has the same shape as a scope.
+inline void rewriteAliasScopeDomains(
+    std::string &ir,
+    llvm::function_ref<void(std::vector<std::string> &)> rewrite) {
+  struct Node {
+    size_t begin, end, body;
+    std::vector<std::string> ops;
+  };
+  llvm::StringMap<Node> nodes;
+  for (size_t begin = 0; begin < ir.size();) {
+    size_t end = ir.find('\n', begin);
+    if (end == std::string::npos) {
+      end = ir.size();
+    }
+    llvm::StringRef line = llvm::StringRef(ir).slice(begin, end).rtrim();
+    size_t eq = line.find(" = ");
+    llvm::StringRef rest = eq == llvm::StringRef::npos
+                               ? llvm::StringRef()
+                               : line.drop_front(eq + 3);
+    rest.consume_front("distinct ");
+    if (line.starts_with("!") && rest.starts_with("!{") &&
+        rest.ends_with("}")) {
+      Node node{
+          begin, begin + line.size(), begin + (line.size() - rest.size()), {}};
+      llvm::StringRef body = rest.drop_front(2).drop_back();
+      size_t start = 0;
+      int depth = 0;
+      bool quoted = false;
+      for (size_t i = 0; i <= body.size(); ++i) {
+        char c = i < body.size() ? body[i] : ',';
+        if (c == '"') {
+          quoted = !quoted;
+        } else if (!quoted && c == '{') {
+          ++depth;
+        } else if (!quoted && c == '}') {
+          --depth;
+        } else if (!quoted && depth == 0 && c == ',') {
+          llvm::StringRef op = body.slice(start, i).trim();
+          if (!op.empty()) {
+            node.ops.push_back(op.str());
+          }
+          start = i + 1;
+        }
+      }
+      nodes[line.take_front(eq)] = std::move(node);
+    }
+    begin = end + 1;
+  }
+  auto idAt = [&](size_t p) {
+    size_t e = p + 1;
+    while (e < ir.size() && std::isdigit(static_cast<unsigned char>(ir[e]))) {
+      ++e;
+    }
+    return llvm::StringRef(ir).slice(p, e);
+  };
+  llvm::StringSet<> domains;
+  for (llvm::StringRef use :
+       {"!alias.scope !", "!noalias !",
+        "@llvm.experimental.noalias.scope.decl(metadata !"}) {
+    for (size_t p = 0; (p = ir.find(use.str(), p)) != std::string::npos;) {
+      p += use.size() - 1;
+      auto list = nodes.find(idAt(p));
+      if (list == nodes.end()) {
+        continue;
+      }
+      for (const std::string &scopeId : list->second.ops) {
+        auto scope = nodes.find(scopeId);
+        if (scope != nodes.end() && scope->second.ops.size() >= 2 &&
+            nodes.count(scope->second.ops[1])) {
+          domains.insert(scope->second.ops[1]);
+        }
+      }
+    }
+  }
+  std::vector<Node *> edits;
+  for (const auto &domain : domains) {
+    edits.push_back(&nodes[domain.getKey()]);
+  }
+  llvm::sort(edits, [](Node *a, Node *b) { return a->begin > b->begin; });
+  for (Node *node : edits) {
+    rewrite(node->ops);
+    ir.replace(node->body, node->end - node->body,
+               "!{" + llvm::join(node->ops, ", ") + "}");
+  }
+}
+
+// The reverse of downgradeIRForPeano, for Peano's text that aiecc's LLVM parses
+// back: aiecc's LLVM requires an alias scope domain's disjoint flag and does
+// not upgrade text. Bitcode is returned unchanged.
+inline std::string upgradeIRFromPeano(llvm::StringRef ir) {
+  std::string result = ir.str();
+  if (llvm::isBitcode(ir.bytes_begin(), ir.bytes_end())) {
+    return result;
+  }
+  rewriteAliasScopeDomains(result, [](std::vector<std::string> &ops) {
+    if (ops.size() < 2 || !llvm::StringRef(ops[1]).starts_with("i1 ")) {
+      ops.insert(ops.begin() + std::min<size_t>(1, ops.size()), "i1 false");
+    }
+  });
+  return result;
+}
 
 // Strip newer-LLVM features Peano's older opt/llc can't parse. aiecc's LLVM is
 // 24; Peano's is 21, so the text handed between them needs the gap patched.
@@ -847,6 +970,14 @@ inline std::string downgradeIRForPeano(llvm::StringRef ir,
       p = arg + sizeArg.size();
     }
   }
+  // LLVM 24 gives each alias scope domain a disjoint flag as its second
+  // operand, which Peano rejects. Drop it: `false` is the old meaning, and
+  // reading a disjoint domain as non-disjoint only loses noalias facts.
+  rewriteAliasScopeDomains(result, [](std::vector<std::string> &ops) {
+    if (ops.size() >= 2 && llvm::StringRef(ops[1]).starts_with("i1 ")) {
+      ops.erase(ops.begin() + 1);
+    }
+  });
   replaceTypedLiteral("half -inf", "half 0xHFC00");
   replaceTypedLiteral("half inf", "half 0xH7C00");
   replaceTypedLiteral("half nan", "half 0xH7E00");
@@ -1322,8 +1453,9 @@ struct CanonicalCoreIR {
 inline std::optional<CanonicalCoreIR> canonicalizeCoreIR(llvm::StringRef ir) {
   llvm::LLVMContext context;
   llvm::SMDiagnostic error;
+  std::string upgraded = upgradeIRFromPeano(ir);
   std::unique_ptr<llvm::Module> module =
-      llvm::parseIR(llvm::MemoryBufferRef(ir, "core"), error, context);
+      llvm::parseIR(llvm::MemoryBufferRef(upgraded, "core"), error, context);
   if (!module || !module->getModuleInlineAsm().empty() ||
       !module->getComdatSymbolTable().empty() || !module->alias_empty() ||
       !module->ifunc_empty())
@@ -1374,17 +1506,26 @@ inline std::optional<CanonicalCoreIR> canonicalizeCoreIR(llvm::StringRef ir) {
 // (e.g. `parsePassPipeline` rejected an option string).
 //===----------------------------------------------------------------------===//
 
-// Tile placement (`aie-place-tiles`), nested under DeviceOp.
-inline std::unique_ptr<mlir::PassManager>
-getPlacementPipeline(mlir::MLIRContext *ctx, int coresPerCol,
-                     xilinx::AIE::PlacerType placerType, int saSeed,
-                     double saEffort) {
+// Tile placement (`aie-place-tiles`), at module scope: it places every
+// `aie.device` in order so a later one sees earlier ones' placements.
+inline std::unique_ptr<mlir::PassManager> getPlacementPipeline(
+    mlir::MLIRContext *ctx, int coresPerCol, xilinx::AIE::PlacerType placerType,
+    int saSeed, double saEffort, int64_t placementBudget,
+    llvm::ArrayRef<std::string> walkedFifos,
+    llvm::ArrayRef<std::string> coreDataSizes, bool ctrlPktOverlay,
+    bool adaptiveOverlay, bool packetSwObjFifos) {
   auto pm = std::make_unique<mlir::PassManager>(ctx);
   xilinx::AIE::AIEPlaceTilesOptions opts;
   opts.clPlacerType = placerType;
   opts.clCoresPerCol = coresPerCol;
   opts.clSASeed = saSeed;
   opts.clSAEffort = saEffort;
+  opts.clPlacementBudget = placementBudget;
+  opts.clCtrlPktOverlay = ctrlPktOverlay;
+  opts.clCtrlPktOverlayAdaptive = adaptiveOverlay;
+  opts.clPacketSwObjectFifos = packetSwObjFifos;
+  opts.clSAWalkedFifos.assign(walkedFifos.begin(), walkedFifos.end());
+  opts.clSACoreDataSizes.assign(coreDataSizes.begin(), coreDataSizes.end());
   xilinx::AIEX::addPlacementStage(*pm, opts);
   return pm;
 }
@@ -1407,7 +1548,7 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
     unsigned optLevel, bool loadPdiToCtrlPkt = false,
     bool skipObjectFifoVerify = false, bool assignAddresses = true,
     llvm::ArrayRef<int> coverColumns = {}, bool adaptiveOverlay = true,
-    bool checkQueueSpace = true) {
+    bool checkQueueSpace = true, unsigned multicastSpan = 0) {
   using namespace xilinx::AIE;
   namespace X = xilinx::AIEX;
   auto pm = std::make_unique<mlir::PassManager>(ctx);
@@ -1430,7 +1571,7 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
   // lowering in this stage writes no `outputParamsFile`.
   X::addLoweringStage(*pm, dynamicObjFifos, packetSwObjFifos, ctrlPktOverlay,
                       loadPdiToCtrlPkt, skipObjectFifoVerify, coverColumns,
-                      adaptiveOverlay, checkQueueSpace);
+                      adaptiveOverlay, checkQueueSpace, multicastSpan);
 
   mlir::OpPassManager &dpm2 = pm->nest<DeviceOp>();
   if (assignAddresses) {
@@ -1995,6 +2136,7 @@ getNpuDmaLoweringPipeline(mlir::MLIRContext *ctx) {
   dpm.addPass(X::createAIELowerDynamicBDPoolPass(poolOpts));
   dpm.addPass(mlir::createCanonicalizerPass(canonicalize));
   X::AIEAssignRuntimeSequenceBDIDsOptions bdIdOpts;
+  bdIdOpts.chainTasks = cli::dmaChainBds;
   bdIdOpts.enforceQueueDepth = !cli::noEnforceDmaQueueDepth;
   bdIdOpts.reclaimBds = cli::reclaimRuntimeBds;
   bdIdOpts.warnUnsafeBdReuse = cli::warnUnsafeBdReuse;
@@ -2028,6 +2170,14 @@ getNpuDmaLoweringPipeline(mlir::MLIRContext *ctx) {
 inline std::unique_ptr<mlir::PassManager>
 getExpandLoadPdiPipeline(mlir::MLIRContext *ctx, bool ctrlPkt = false) {
   auto pm = std::make_unique<mlir::PassManager>(ctx);
+  if (ctrlPkt) {
+    auto &dpm = pm->nest<xilinx::AIE::DeviceOp>();
+    dpm.addPass(xilinx::AIEX::createAIEUnrollRuntimeSequenceLoopsPass());
+    mlir::GreedyRewriteConfig canonicalize;
+    canonicalize.setRegionSimplificationLevel(
+        mlir::GreedySimplifyRegionLevel::Disabled);
+    dpm.addPass(mlir::createCanonicalizerPass(canonicalize));
+  }
   auto flag = [](bool b) { return b ? "true" : "false"; };
   std::string expandPipeline =
       llvm::formatv("aie-expand-load-pdi{{ctrl-pkt={0} teardown={1} "
@@ -2041,6 +2191,15 @@ getExpandLoadPdiPipeline(mlir::MLIRContext *ctx, bool ctrlPkt = false) {
   if (ctrlPkt) {
     pm->nest<xilinx::AIE::DeviceOp>().addPass(
         xilinx::AIEX::createAIELegalizeControlPacketPass());
+    xilinx::AIEX::AIEReorderCtrlPacketsByTileOptions normalize;
+    normalize.addressOrder = cli::ctrlpktAddressOrder;
+    normalize.eliminateDeadWrites = cli::ctrlpktEliminateDeadWrites;
+    pm->addPass(xilinx::AIEX::createAIEReorderCtrlPacketsByTilePass(normalize));
+    if (cli::ctrlpktMulticastSpan)
+      pm->addPass(xilinx::AIEX::createAIEDedupCtrlPacketMulticastPass());
+    if (cli::ctrlpktCoalesce)
+      pm->nest<xilinx::AIE::DeviceOp>().addPass(
+          xilinx::AIEX::createAIECoalesceControlPacketsPass());
   }
   return pm;
 }
@@ -2057,24 +2216,30 @@ getMaterializeRuntimeSeqPipeline(mlir::MLIRContext *ctx) {
 // Per-device DMA→NPU lowering, for both user DMA ops and the DMA ops lowered
 // from control packets.
 inline std::unique_ptr<mlir::PassManager>
-getPerDeviceDmaLoweringPipeline(mlir::MLIRContext *ctx) {
+getPerDeviceDmaLoweringPipeline(mlir::MLIRContext *ctx,
+                                bool lowerControlPackets = false) {
   namespace X = xilinx::AIEX;
   auto pm = std::make_unique<mlir::PassManager>(ctx);
   auto &dpm = pm->nest<xilinx::AIE::DeviceOp>();
+  mlir::GreedyRewriteConfig canonicalize;
+  canonicalize.setRegionSimplificationLevel(
+      mlir::GreedySimplifyRegionLevel::Disabled);
+  if (lowerControlPackets) {
+    dpm.addPass(X::createAIEUnrollRuntimeSequenceLoopsPass());
+    dpm.addPass(mlir::createCanonicalizerPass(canonicalize));
+    dpm.addPass(X::createAIECtrlPacketToDmaPass());
+  }
   dpm.addPass(X::createAIEResolveAddressPatchBuffersPass());
   dpm.addPass(X::createAIEMaterializeBDChainsPass());
   dpm.addPass(X::createAIESubstituteShimDMAAllocationsPass());
   dpm.addPass(X::createAIESplitLongRepeatsPass());
   X::AIEAssignRuntimeSequenceBDIDsOptions bdIdOpts;
+  bdIdOpts.chainTasks = cli::dmaChainBds;
   bdIdOpts.enforceQueueDepth = !cli::noEnforceDmaQueueDepth;
   bdIdOpts.reclaimBds = cli::reclaimRuntimeBds;
   bdIdOpts.warnUnsafeBdReuse = cli::warnUnsafeBdReuse;
   bdIdOpts.warnUnreleasedTransfers = cli::warnUnreleasedTransfers;
   dpm.addPass(X::createAIEAssignRuntimeSequenceBDIDsPass(bdIdOpts));
-  // Without region simplification; see getNpuDmaLoweringPipeline.
-  mlir::GreedyRewriteConfig canonicalize;
-  canonicalize.setRegionSimplificationLevel(
-      mlir::GreedySimplifyRegionLevel::Disabled);
   dpm.addPass(mlir::createCanonicalizerPass(canonicalize));
   dpm.addPass(xilinx::AIE::createAIENormalizeDmaBdDimsPass());
   dpm.addPass(X::createAIEDMATasksToNPUPass());
@@ -2090,8 +2255,11 @@ getPerDeviceDmaLoweringPipeline(mlir::MLIRContext *ctx) {
 inline std::unique_ptr<mlir::PassManager>
 getCtrlPktToDmaPipeline(mlir::MLIRContext *ctx) {
   auto pm = std::make_unique<mlir::PassManager>(ctx);
+  xilinx::AIEX::AIECtrlPacketToDmaOptions opts;
+  opts.chainBds = cli::dmaChainBds;
+  opts.parallelShims = cli::ctrlpktParallelShims;
   pm->nest<xilinx::AIE::DeviceOp>().addPass(
-      xilinx::AIEX::createAIECtrlPacketToDmaPass());
+      xilinx::AIEX::createAIECtrlPacketToDmaPass(opts));
   return pm;
 }
 
@@ -2115,6 +2283,25 @@ getTransactionPipeline(mlir::MLIRContext *ctx, llvm::StringRef elfDir,
   return pm;
 }
 
+// The AIE4 full-ELF pipeline: lowers `entryDevice`'s runtime sequences to one
+// CERT program with a section per loaded device. Pages are filled because a
+// configuration is a long run of writes. Returns nullptr on a parse failure.
+inline std::unique_ptr<mlir::PassManager>
+getAie4CertPipeline(mlir::MLIRContext *ctx, llvm::StringRef entryDevice) {
+  auto pm = std::make_unique<mlir::PassManager>(ctx);
+  std::string pipeline =
+      ("aie.device(convert-aie-to-transaction), "
+       "aie-npu-to-cert{device-name=" +
+       entryDevice +
+       "}, aie.device(cert-legalize-pages{fill-pages=true}, "
+       "aie-cert-per-site-sections, aie-cert-assign-pdi-ids, "
+       "aie-cert-verify)")
+          .str();
+  if (mlir::failed(mlir::parsePassPipeline(pipeline, *pm)))
+    return nullptr;
+  return pm;
+}
+
 // Control-packet generation: transaction pipeline, then rewrite the
 // transaction ops into control packets and legalize them — all in one device
 // nest. Same `elfDir` / `devName` semantics as getTransactionPipeline. Returns
@@ -2135,22 +2322,9 @@ getControlPacketPipeline(mlir::MLIRContext *ctx, llvm::StringRef elfDir,
   return pm;
 }
 
-// Lower legalized control packets into a DMA sequence the host streams in:
-// `aie-ctrl-packet-to-dma` → `aie-dma-to-npu`.
 inline std::unique_ptr<mlir::PassManager>
 getControlPacketDmaPipeline(mlir::MLIRContext *ctx) {
-  auto pm = std::make_unique<mlir::PassManager>(ctx);
-  auto &dpm = pm->nest<xilinx::AIE::DeviceOp>();
-  dpm.addPass(xilinx::AIEX::createAIECtrlPacketToDmaPass());
-  // Not the user's queue-depth setting: this sequence is generated one push and
-  // one sync at a time, so the queue never fills. If that ever regresses, a
-  // warning against compiler-generated IR is the right diagnostic for a
-  // compiler bug -- a poll would paper over it, and a build failure would blame
-  // the user for IR they cannot edit.
-  xilinx::AIEX::AIEDmaToNpuOptions ctrlPktOpts;
-  ctrlPktOpts.enforceQueueDepth = false;
-  dpm.addPass(xilinx::AIEX::createAIEDmaToNpuPass(ctrlPktOpts));
-  return pm;
+  return getPerDeviceDmaLoweringPipeline(ctx, true);
 }
 
 } // namespace xilinx::aiecc

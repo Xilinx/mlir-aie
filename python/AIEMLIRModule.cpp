@@ -395,6 +395,14 @@ NB_MODULE(_aie, m) {
              return aieTargetModelGetNumSourceShimMuxConnections(
                  self.get(), col, row, bundle);
            })
+      .def(
+          "get_num_dma_channels",
+          [](PyAieTargetModel &self, int col, int row, uint32_t dir) {
+            return aieTargetModelGetNumDMAChannels(self.get(), col, row, dir);
+          },
+          "col"_a, "row"_a, "dir"_a,
+          "Number of DMA channels the tile has in direction `dir` (a "
+          "DMAChannelDir).")
       // .def("is_legal_memtile_connection")
       .def("is_npu",
            [](PyAieTargetModel &self) {
@@ -408,9 +416,35 @@ NB_MODULE(_aie, m) {
            [](PyAieTargetModel &self) {
              return aieTargetModelGetColumnShift(self.get());
            })
-      .def("get_row_shift", [](PyAieTargetModel &self) {
-        return aieTargetModelGetRowShift(self.get());
-      });
+      .def("get_row_shift",
+           [](PyAieTargetModel &self) {
+             return aieTargetModelGetRowShift(self.get());
+           })
+      .def(
+          "get_tile_address",
+          [](PyAieTargetModel &self, int col, int row) {
+            return aieTargetModelGetTileAddress(self.get(), col, row);
+          },
+          "col"_a, "row"_a, "Absolute address of offset 0 of tile (col, row).")
+      .def(
+          "get_column_from_address",
+          [](PyAieTargetModel &self, uint32_t address) {
+            return aieTargetModelGetColumnFromAddress(self.get(), address);
+          },
+          "address"_a, "Column of the tile whose window contains the address.")
+      .def(
+          "get_row_from_address",
+          [](PyAieTargetModel &self, uint32_t address) {
+            return aieTargetModelGetRowFromAddress(self.get(), address);
+          },
+          "address"_a, "Row of the tile whose window contains the address.")
+      .def(
+          "get_data_memory_offset",
+          [](PyAieTargetModel &self, int col, int row) {
+            return aieTargetModelGetDataMemoryOffset(self.get(), col, row);
+          },
+          "col"_a, "row"_a,
+          "Offset of tile (col, row)'s data memory within its window.");
 
   // TileLike interface bindings
   m.def(

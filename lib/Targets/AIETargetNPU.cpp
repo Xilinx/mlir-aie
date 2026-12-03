@@ -29,6 +29,7 @@
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/ADT/bit.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
@@ -275,18 +276,21 @@ LogicalResult appendUpdateRegFromScratchpad(std::vector<uint32_t> &instructions,
 
 namespace {
 
-// Lazy-loaded regdb for register-name decoration. Loaded once per process,
-// returns nullptr if the JSON files cannot be located (e.g. install dir not
-// set). Decoration is best-effort.
-static const xilinx::AIE::RegisterDatabase *getRegDB() {
-  static std::unique_ptr<xilinx::AIE::RegisterDatabase> db = []() {
-    return xilinx::AIE::RegisterDatabase::loadAIE2();
-  }();
+// Lazy-loaded regdb for register-name decoration, once per process and
+// architecture; nullptr if the JSON files cannot be located.
+static const xilinx::AIE::RegisterDatabase *getRegDB(const AIETargetModel &tm) {
+  if (tm.getTargetArch() == AIEArch::AIE4) {
+    static std::unique_ptr<xilinx::AIE::RegisterDatabase> db =
+        xilinx::AIE::RegisterDatabase::loadAIE4();
+    return db.get();
+  }
+  static std::unique_ptr<xilinx::AIE::RegisterDatabase> db =
+      xilinx::AIE::RegisterDatabase::loadAIE2();
   return db.get();
 }
 
 // Decompose an absolute device address into (col, row, offset) using the
-// target model's column/row shifts, then derive the regdb module name from
+// target model's tile address map, then derive the regdb module name from
 // the row's tile type. Looks the (module, offset) up in regdb. Returns the
 // register name on success and writes the module name to *outModule. On any
 // failure returns empty StringRef.
@@ -297,15 +301,14 @@ lookupRegisterByAddress(uint64_t address, const AIETargetModel &tm,
   outModule.clear();
   if (!regdb)
     return {};
-  uint32_t colShift = tm.getColumnShift();
-  uint32_t rowShift = tm.getRowShift();
-  uint8_t col = static_cast<uint8_t>((address >> colShift) & 0xFF);
-  uint8_t row = static_cast<uint8_t>((address >> rowShift) & 0xFF);
-  uint64_t baseMask = (uint64_t{1} << rowShift) - 1;
-  uint32_t offset = static_cast<uint32_t>(address & baseMask);
+  if (address > UINT32_MAX)
+    return {};
+  int col = tm.getColumnFromAddress(address);
+  int row = tm.getRowFromAddress(address);
+  uint32_t offset = address - tm.getTileAddress(col, row);
 
   // Determine module from tile type. Module names must match the JSON keys in
-  // aie_registers_aie2.json: "core", "memory", "memory_tile", "shim".
+  // aie_registers_<arch>.json: "core", "memory", "memory_tile", "shim".
   StringRef moduleName;
   if (tm.isShimNOCTile(col, row) || tm.isShimPLTile(col, row)) {
     moduleName = "shim";
@@ -346,8 +349,8 @@ static void pushLocEntry(std::vector<TxnLocEntry> *locmap,
   e.address = address;
   e.loc = op->getLoc();
   if (address) {
-    if (auto regName =
-            lookupRegisterByAddress(*address, tm, getRegDB(), e.registerModule);
+    if (auto regName = lookupRegisterByAddress(*address, tm, getRegDB(tm),
+                                               e.registerModule);
         !regName.empty()) {
       e.registerName = regName.str();
     }
@@ -366,9 +369,10 @@ struct TxnEncoder {
         foldDDRAddrOffset(foldDDRAddrOffset) {}
 
   void encode(Operation &o);
-  LogicalResult encodeConfig(DeviceOp configured, bool teardown,
+  LogicalResult encodeConfig(DeviceOp configured, NpuConfigCache::Kind kind,
                              NpuConfigCache::Config &config);
-  void appendConfig(Operation *op, FlatSymbolRefAttr deviceRef, bool teardown);
+  void appendConfig(Operation *op, FlatSymbolRefAttr deviceRef,
+                    NpuConfigCache::Kind kind);
 
   DeviceOp device;
   const AIETargetModel &tm;
@@ -390,10 +394,11 @@ struct TxnEncoder {
   LogicalResult result = success();
 };
 
-// Generates `configured`'s configuration ops, or with `teardown` its teardown
-// ops, as the expand-load-pdi pass would inline them, in a scratch device of
-// its own, and encodes them as a sequence's own ops are.
-LogicalResult TxnEncoder::encodeConfig(DeviceOp configured, bool teardown,
+// Generates `configured`'s configuration, teardown or partition reset ops
+// (`kind`), as the expand-load-pdi pass would inline them, in a scratch device
+// of its own, and encodes them as a sequence's own ops are.
+LogicalResult TxnEncoder::encodeConfig(DeviceOp configured,
+                                       NpuConfigCache::Kind kind,
                                        NpuConfigCache::Config &config) {
   MLIRContext *ctx = device.getContext();
   ctx->getOrLoadDialect<arith::ArithDialect>();
@@ -413,10 +418,15 @@ LogicalResult TxnEncoder::encodeConfig(DeviceOp configured, bool teardown,
   Block *body = new Block;
   seq.getBody().push_back(body);
   builder.setInsertionPointToStart(body);
-  BlockwriteData payloads(holder, teardown ? "teardown_" : "loadpdi_");
-  if (teardown
-          ? failed(generateAndInsertTeardownOps(builder, configured, payloads))
-          : failed(generateAndInsertConfigOps(builder, configured, payloads)))
+  static constexpr const char *prefixes[] = {"loadpdi_", "teardown_", "reset_"};
+  BlockwriteData payloads(holder, prefixes[kind]);
+  LogicalResult generated =
+      kind == NpuConfigCache::Teardown
+          ? generateAndInsertTeardownOps(builder, configured, payloads)
+      : kind == NpuConfigCache::Reset
+          ? generateAndInsertPartitionResetOps(builder, configured, payloads)
+          : generateAndInsertConfigOps(builder, configured, payloads);
+  if (failed(generated))
     return failure();
   // The locmap is kept whether or not this translation writes one: another
   // sharing the cache may.
@@ -428,21 +438,29 @@ LogicalResult TxnEncoder::encodeConfig(DeviceOp configured, bool teardown,
   return encoder.result;
 }
 
+// `deviceRef` names the configured device; a reset resets this sequence's.
 void TxnEncoder::appendConfig(Operation *op, FlatSymbolRefAttr deviceRef,
-                              bool teardown) {
-  auto configured = dyn_cast_or_null<DeviceOp>(
-      SymbolTable::lookupSymbolIn(device->getParentOp(), deviceRef));
+                              NpuConfigCache::Kind kind) {
+  DeviceOp configured =
+      kind == NpuConfigCache::Reset
+          ? device
+          : dyn_cast_or_null<DeviceOp>(
+                SymbolTable::lookupSymbolIn(device->getParentOp(), deviceRef));
   const NpuConfigCache::Config *config =
       configured
-          ? configs.getOrEncode(configured, teardown,
+          ? configs.getOrEncode(configured, kind,
                                 [&](NpuConfigCache::Config &c) {
-                                  return encodeConfig(configured, teardown, c);
+                                  return encodeConfig(configured, kind, c);
                                 })
           : nullptr;
   if (!config) {
-    op->emitOpError(teardown ? "cannot generate the teardown of "
-                             : "cannot generate the configuration of ")
-        << deviceRef;
+    if (kind == NpuConfigCache::Reset)
+      op->emitOpError("cannot generate the partition reset");
+    else
+      op->emitOpError(kind == NpuConfigCache::Teardown
+                          ? "cannot generate the teardown of "
+                          : "cannot generate the configuration of ")
+          << deviceRef;
     result = failure();
     return;
   }
@@ -570,17 +588,20 @@ void TxnEncoder::encode(Operation &o) {
                      op->getName().getStringRef(), std::nullopt, op, tm);
       })
       .Case<NpuWriteConfigOp>([&](auto op) {
-        appendConfig(op, op.getDeviceRefAttr(), /*teardown=*/false);
+        appendConfig(op, op.getDeviceRefAttr(), NpuConfigCache::Configuration);
       })
       .Case<NpuWriteTeardownOp>([&](auto op) {
-        appendConfig(op, op.getDeviceRefAttr(), /*teardown=*/true);
+        appendConfig(op, op.getDeviceRefAttr(), NpuConfigCache::Teardown);
+      })
+      .Case<NpuWriteResetOp>([&](auto op) {
+        appendConfig(op, /*deviceRef=*/nullptr, NpuConfigCache::Reset);
       })
       .Default([&](Operation *op) {
         // Pure values (constants, the operands above) need no encoding;
-        // control packets have their own translation. Anything else would
-        // be dropped from the binary without a trace.
+        // control packets have their own translation.
+        // Anything else would be dropped from the binary without a trace.
         if (isMemoryEffectFree(op) || op->hasTrait<OpTrait::IsTerminator>() ||
-            isa<NpuControlPacketOp>(op))
+            isa<NpuControlPacketOp, SetDeviceOp>(op))
           return;
         op->emitOpError("has no static TXN encoding");
         result = failure();
@@ -590,10 +611,10 @@ void TxnEncoder::encode(Operation &o) {
 } // namespace
 
 const NpuConfigCache::Config *xilinx::AIE::NpuConfigCache::getOrEncode(
-    Operation *device, bool teardown,
+    Operation *device, Kind kind,
     llvm::function_ref<LogicalResult(Config &)> encode) {
   std::lock_guard<std::mutex> lock(mutex);
-  auto [it, inserted] = configs[teardown].try_emplace(device);
+  auto [it, inserted] = configs[kind].try_emplace(device);
   if (inserted) {
     auto config = std::make_unique<Config>();
     if (succeeded(encode(*config)))
@@ -630,6 +651,23 @@ LogicalResult xilinx::AIE::AIETranslateNpuToBinary(
     return failure();
   }
 
+  SmallVector<AIEX::ConfigStep> steps;
+  for (Block &block : seq.getBody())
+    for (Operation &o : block) {
+      if (auto loadPdiOp = dyn_cast<NpuLoadPdiOp>(o)) {
+        FlatSymbolRefAttr ref = loadPdiOp.getDeviceRefAttr();
+        steps.push_back(
+            {&o, loadPdiOp, false,
+             ref ? moduleOp.lookupSymbol<AIE::DeviceOp>(ref) : nullptr});
+      } else if (auto writeConfigOp = dyn_cast<NpuWriteConfigOp>(o)) {
+        steps.push_back({&o, nullptr, false,
+                         moduleOp.lookupSymbol<AIE::DeviceOp>(
+                             writeConfigOp.getDeviceRefAttr())});
+      }
+    }
+  if (failed(AIEX::checkResidentsSurvive(seq, steps)))
+    return failure();
+
   NpuConfigCache ownConfigs;
   TxnEncoder encoder(deviceOp, instructions, locmap, foldDDRAddrOffset,
                      configs ? *configs : ownConfigs);
@@ -660,9 +698,21 @@ LogicalResult xilinx::AIE::AIETranslateControlPacketsToUI32Vec(
   }
 
   const AIETargetModel &tm = deviceOp.getTargetModel();
-  Block &entry = seq.getBody().front();
-  for (auto &o : entry) {
-    auto packetOp = dyn_cast<AIEX::NpuControlPacketOp>(o);
+  const ControlPacketLayout layout = tm.getControlPacketLayout();
+  llvm::DenseMap<TileID, AIE::PacketInfoAttr> controllerIds =
+      AIEX::controllerIdsOf(deviceOp);
+  SmallVector<AIEX::ControlPacketMulticast> multicasts;
+  for (Operation &operation : seq.getBody().getOps()) {
+    if (auto context = dyn_cast<AIEX::SetDeviceOp>(operation)) {
+      std::optional<SmallVector<AIEX::ControlPacketMulticast>> groups =
+          AIEX::controlPacketMulticasts(module, context.getDeviceRefAttr());
+      if (!groups)
+        return failure();
+      multicasts = std::move(*groups);
+    } else if (isa<AIEX::NpuLoadPdiOp>(operation)) {
+      multicasts.clear();
+    }
+    auto packetOp = dyn_cast<AIEX::NpuControlPacketOp>(operation);
     if (!packetOp)
       continue;
 
@@ -690,45 +740,60 @@ LogicalResult xilinx::AIE::AIETranslateControlPacketsToUI32Vec(
     if (!data && length)
       size = *length;
 
-    auto parity = [](uint32_t n) {
-      uint32_t p = 0;
-      while (n) {
-        p += n & 1;
-        n >>= 1;
-      }
-      return (p % 2) == 0;
+    // Bit 31 makes the word's parity odd, where the target has a parity bit.
+    auto withParity = [&](uint32_t word) {
+      if (layout.oddParity && llvm::popcount(word) % 2 == 0)
+        word |= 1u << 31;
+      return word;
     };
 
-    // stream header with routing pkt_id from target tile's controller_id
-    int col = packetOp.getColumnFromAddr();
-    int row = packetOp.getRowFromAddr();
-    DeviceOp deviceOp2 = packetOp->getParentOfType<AIE::DeviceOp>();
-    OpBuilder builder2 = OpBuilder::atBlockBegin(deviceOp2.getBody());
-    auto destTile = TileOp::getOrCreate(builder2, deviceOp2, col, row);
-    auto info = destTile->getAttrOfType<AIE::PacketInfoAttr>("controller_id");
-    uint32_t hdr = 0;
-    if (info)
-      hdr = (info.getPktType() & 0x7) << 12 | (info.assignedId() & 0xff);
-    words[0] = hdr | (0x1 & parity(hdr)) << 31;
-
-    // `beats` gets two bits, directly above the address, so an oversized
-    // payload corrupts the address instead of truncating. The verifier
-    // rejects empty payloads and long reads; a long write is legal until
-    // --aie-legalize-control-packet splits it, so it is caught here.
-    if (size > AIEX::NpuControlPacketOp::getMaxDataWords())
+    // The beat count field holds (words - 1), directly above the address, so
+    // an oversized payload would corrupt the address instead of truncating.
+    // The verifier rejects empty payloads and long reads; a long write is
+    // legal until --aie-legalize-control-packet splits it, so it is caught
+    // here.
+    if (size > layout.getMaxPayloadWords())
       return packetOp.emitOpError()
              << "payload is " << size
              << " words; a control packet carries at most "
-             << AIEX::NpuControlPacketOp::getMaxDataWords()
+             << layout.getMaxPayloadWords()
              << " on the wire. Run --aie-legalize-control-packet before "
                 "translating.";
 
-    uint32_t addr = packetOp.getAddress() & 0xFFFFF;
-    uint32_t beats = size - 1;
+    // A tile without a controller_id has no unicast route.
+    uint32_t hdr = 0;
+    if (std::optional<uint32_t> id = packetOp.getMulticastId()) {
+      if (*id >= multicasts.size())
+        return packetOp.emitOpError("multicast_id ")
+               << *id << " has no declaration in the active overlay";
+      hdr = multicasts[*id].packetId;
+    } else {
+      TileID tile = packetOp.getTileFromAddr();
+      AIE::PacketInfoAttr info = controllerIds.lookup(tile);
+      if (!info)
+        return packetOp.emitOpError("targets tile (")
+               << tile.col << ", " << tile.row
+               << "), which has no controller_id to route it by";
+      hdr = (info.getPktType() & 0x7) << 12 | (info.assignedId() & 0xff);
+    }
+    words[0] = withParity(hdr);
+
+    // The address in the control word's units (the verifier has checked the
+    // alignment): within the tile's window where the layout says so, which
+    // the field always fits, else the low bits of the absolute address.
+    uint32_t address = packetOp.getAddress();
+    if (layout.tileRelativeAddress) {
+      TileID tile = packetOp.getTileFromAddr();
+      address -= tm.getTileAddress(tile.col, tile.row);
+    }
     uint32_t opc = packetOp.getOpcode();
     uint32_t id = packetOp.getStreamId();
-    hdr = id << 24 | opc << 22 | beats << 20 | addr;
-    words[1] = hdr | (0x1 & parity(hdr)) << 31;
+    // The stream ID is shifted unmasked: where it is the top field (AIE4) the
+    // excess bits fall off; elsewhere a wider value keeps its old encoding.
+    hdr = layout.address.place(address / layout.addressGranuleBytes) |
+          layout.beats.place(size - 1) | layout.opcode.place(opc) |
+          id << layout.streamId.shift;
+    words[1] = withParity(hdr);
 
     // configuration data
     if (data && (opc == 0x0 || opc == 0x2)) {

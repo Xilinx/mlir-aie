@@ -356,6 +356,38 @@ makeFullElfConfigJson(const Node<OpInModule<xilinx::AIE::DeviceOp>> &devices,
   return O{{"xrt-kernels", std::move(xrtKernels)}};
 }
 
+// Full-ELF config.json for aiebu's aie4_config assembler: one xrt-kernel
+// named after `entry`, an instance per kept sequence, each running
+// `certAsmPath` (so every instance runs every kept sequence: aiecc keeps one).
+// Arguments are named by number; count as in makeFullElfConfigJson.
+inline llvm::json::Value makeAie4ConfigJson(
+    xilinx::AIE::DeviceOp entry,
+    llvm::function_ref<bool(xilinx::AIE::RuntimeSequenceOp)> keep,
+    llvm::StringRef certAsmPath) {
+  using O = llvm::json::Object;
+  int argCount = 3;
+  llvm::json::Array instances;
+  for (auto seq : entry.getOps<xilinx::AIE::RuntimeSequenceOp>()) {
+    if (!keep(seq))
+      continue;
+    if (!seq.getBody().empty())
+      argCount = std::max<int>(
+          argCount, xilinx::AIEX::getHostBufferCount(seq.getBody().front()));
+    instances.push_back(O{{"id", seq.getSymName().str()},
+                          {"ctrl_code_file", certAsmPath.str()}});
+  }
+  llvm::json::Array arguments;
+  for (int i = 0; i < argCount; ++i)
+    arguments.push_back(
+        O{{"name", i},
+          {"type", "char *"},
+          {"offset", llvm::formatv("0x{0}", llvm::utohexstr(i * 8)).str()}});
+  return O{{"xrt-kernels",
+            llvm::json::Array{O{{"name", entry.getSymName().str()},
+                                {"arguments", std::move(arguments)},
+                                {"instance", std::move(instances)}}}}};
+}
+
 // external_buffers.json patch fed to `aiebu-asm -t aie2txn -j` (or the
 // in-memory `aiebu_assembler_get_elf` patch argument) when assembling a
 // combined control-packet ELF. Describes the runtime control-packet buffer:

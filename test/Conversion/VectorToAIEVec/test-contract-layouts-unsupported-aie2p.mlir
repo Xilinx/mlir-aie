@@ -41,10 +41,21 @@ func.func @tile_16x8x8(%A: vector<16x8xbf16>, %B: vector<8x8xbf16>, %C: vector<1
 
 // -----
 
-// f32 operands that are not widened from bf16.
-func.func @f32_operands(%A: vector<8x8xf32>, %B: vector<8x8xf32>, %C: vector<8x8xf32>) -> vector<8x8xf32> {
-  // expected-error @+2 {{cannot lower to an AIE2P matrix multiply: no AIE2P matrix multiply takes 8x8 f32 times 8x8 f32 into f32}}
+// An f32 rhs stored [k, n] cannot be converted to bfp16 as [n, k].
+func.func @f32_rhs_kn(%A: vector<8x8xf32>, %B: vector<8x8xf32>, %C: vector<8x8xf32>) -> vector<8x8xf32> {
+  // expected-error @+2 {{cannot lower to an AIE2P matrix multiply: the AIE2P 8x8x8 multiply reads rhs as [n, k], and no shuffle transposes vector<8x8xf32>}}
   // expected-error @+1 {{failed to legalize operation 'vector.contract'}}
-  %0 = vector.contract {indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>], iterator_types = ["parallel", "parallel", "reduction"], kind = #vector.kind<add>} %A, %B, %C : vector<8x8xf32>, vector<8x8xf32> into vector<8x8xf32>
+  %0 = vector.contract {indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d2, d1)>, affine_map<(d0, d1, d2) -> (d0, d1)>], iterator_types = ["parallel", "parallel", "reduction"], kind = #vector.kind<add>} %A, %B, %C : vector<8x8xf32>, vector<8x8xf32> into vector<8x8xf32>
   return %0 : vector<8x8xf32>
+}
+
+// -----
+
+// f32 operands only go through bfp16: the elementwise bf16 multiplies do not
+// take them.
+func.func @f32_8x8x4(%A: vector<8x8xf32>, %B: vector<8x4xf32>, %C: vector<8x4xf32>) -> vector<8x4xf32> {
+  // expected-error @+2 {{cannot lower to an AIE2P matrix multiply: no AIE2P matrix multiply takes 8x8 f32 times 8x4 f32 into f32}}
+  // expected-error @+1 {{failed to legalize operation 'vector.contract'}}
+  %0 = vector.contract {indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d2, d1)>, affine_map<(d0, d1, d2) -> (d0, d1)>], iterator_types = ["parallel", "parallel", "reduction"], kind = #vector.kind<add>} %A, %B, %C : vector<8x8xf32>, vector<8x4xf32> into vector<8x4xf32>
+  return %0 : vector<8x4xf32>
 }

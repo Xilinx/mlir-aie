@@ -29,7 +29,9 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -111,24 +113,27 @@ inline mlir::LogicalResult assembleElf(llvm::ArrayRef<char> buffer1,
 #endif // AIECC_HAS_AIEBU_LIBRARY
 
 #ifdef AIECC_HAS_AIEBU_CONFIG_ELF
-// Assemble the full ELF in-memory from its aie2_config JSON via aiebu's
-// file_artifact API, avoiding the `aiebu-asm -t aie2_config` subprocess.
-// `files` supplies in-memory contents for files the config names, keyed by the
-// name used there; aiebu reads any other from disk. The ELF bytes are written
-// to `out.filePath`. Only compiled when the linked aiebu has that API;
-// otherwise a declarative `aiebu-asm` ShellCommand edge is used (see the
-// `fullElf` edge).
+// Assemble the full ELF in-memory from its aie2_config (or with `aie4`,
+// aie4_config) JSON via aiebu's file_artifact API, avoiding the `aiebu-asm`
+// subprocess. `files` supplies in-memory contents
+// for files the config names, keyed by the name used there; aiebu reads any
+// other from disk. The ELF bytes are written to `out.filePath`. Only compiled
+// when the linked aiebu has that API; otherwise a declarative `aiebu-asm`
+// ShellCommand edge is used (see the `fullElf` edge).
 inline mlir::LogicalResult
 assembleFullElf(const std::string &configJson,
                 std::vector<std::pair<std::string, std::vector<char>>> &&files,
-                Item<File> &out, bool verbose) {
+                Item<File> &out, bool verbose, bool aie4 = false) {
   std::vector<char> elf;
   std::string error;
   std::string captured;
   {
     // Same chatter capture as assembleElf.
     CaptureStdio cap(!verbose, captured);
-    error = assembleAie2ConfigElf(configJson, std::move(files), elf);
+    if (aie4)
+      error = assembleAie4ConfigElf(configJson, std::move(files), elf);
+    else
+      error = assembleAie2ConfigElf(configJson, std::move(files), elf);
   }
   if (error.empty() && elf.empty())
     error = "empty ELF";
@@ -229,14 +234,33 @@ inline std::string getChessIntrinsicWrapperPath(llvm::StringRef arch,
                        installDir, arch.upper());
 }
 
+// True, after printing an actionable message, if the Chess intrinsic wrapper is
+// not installed at `wrapper`. Without this check `chess-llvm-link` is handed a
+// path it cannot open and fails with an error that never mentions the missing
+// payload.
+inline bool reportMissingChessWrapper(llvm::StringRef wrapper,
+                                      llvm::StringRef arch) {
+  if (llvm::sys::fs::is_regular_file(wrapper))
+    return false;
+  std::string archName = arch.upper();
+  llvm::errs() << "aiecc: missing Chess intrinsic wrapper: " << wrapper << "\n"
+               << "aiecc: install a wheel built with AIETools and " << archName
+               << " enabled in AIE_VITIS_COMPONENTS, or rebuild with "
+                  "AIE_BUILD_CHESS_CLANG=ON, AIETools on PATH and "
+               << archName << " in AIE_VITIS_COMPONENTS\n";
+  return true;
+}
+
 // The `__AIEARCH__` define a host program is compiled with, keyed off the
-// device's AIE generation (AIE1=10, AIE2/AIEML=20, AIE2P=21).
+// device's AIE generation (AIE1=10, AIE2/AIEML=20, AIE2P=21, AIE4=42).
 inline std::string aieArchDefine(llvm::StringRef target) {
   std::string t = target.lower();
   if (t == "aie2" || t == "aieml")
     return "-D__AIEARCH__=20";
   if (t == "aie2p")
     return "-D__AIEARCH__=21";
+  if (t == "aie4")
+    return "-D__AIEARCH__=42";
   return "-D__AIEARCH__=10";
 }
 
@@ -244,9 +268,15 @@ inline std::string aieArchDefine(llvm::StringRef target) {
 // compilation outputs), resolved under `<installDir>/runtime_lib/<archTag>`.
 // `archTag` is the host arch (the target triple's first component).
 struct HostRuntimeLibs {
+  std::string archTag;
+  std::string base;
   std::string xaiengineInclude;
   std::string xaiengineLib;
   std::string memoryAllocator;
+  // The simulator links the simulation allocator and the test library headers
+  // instead.
+  std::string simMemoryAllocator;
+  std::string testLibInclude;
 };
 
 inline HostRuntimeLibs getHostRuntimeLibs(llvm::StringRef installDir,
@@ -254,9 +284,49 @@ inline HostRuntimeLibs getHostRuntimeLibs(llvm::StringRef installDir,
   std::string archTag = target.split('-').first.str();
   std::string base = llvm::formatv("{0}/runtime_lib/{1}", installDir, archTag);
   return {
+      archTag,
+      base,
       llvm::formatv("{0}/xaiengine/include", base),
       llvm::formatv("{0}/xaiengine/lib", base),
-      llvm::formatv("{0}/test_lib/lib/{1}", base, "libmemory_allocator_ion.a")};
+      llvm::formatv("{0}/test_lib/lib/{1}", base, "libmemory_allocator_ion.a"),
+      llvm::formatv("{0}/test_lib/lib/{1}", base,
+                    "libmemory_allocator_sim_aie.a"),
+      llvm::formatv("{0}/test_lib/include", base)};
+}
+
+// True, after printing an actionable message, if the host runtime that a host
+// program or the simulator model is compiled against is not installed. The
+// libraries are built per entry of AIE_RUNTIME_TARGETS, so an install made
+// without the host's architecture there lacks `runtime_lib/<arch>`, and the
+// compiler would otherwise fail on a missing allocator library or header.
+// A cross-compiled host program may take its xaiengine headers from the
+// sysroot, so only the directory and the allocator it links are required. The
+// simulator model is always built for the build machine and needs the headers;
+// its simulation allocator is optional and is not checked.
+inline bool reportMissingHostRuntimeLibs(const HostRuntimeLibs &rt,
+                                         bool aiesim) {
+  llvm::SmallVector<std::string, 3> missing;
+  auto requireDir = [&](const std::string &path) {
+    if (!llvm::sys::fs::is_directory(path))
+      missing.push_back(path);
+  };
+  if (aiesim) {
+    requireDir(rt.xaiengineInclude);
+    requireDir(rt.xaiengineLib);
+    requireDir(rt.testLibInclude);
+  } else if (!llvm::sys::fs::is_directory(rt.base)) {
+    missing.push_back(rt.base);
+  } else if (!llvm::sys::fs::is_regular_file(rt.memoryAllocator)) {
+    missing.push_back(rt.memoryAllocator);
+  }
+  if (missing.empty())
+    return false;
+  for (const std::string &path : missing)
+    llvm::errs() << "aiecc: missing host runtime library: " << path << "\n";
+  llvm::errs() << "aiecc: the host runtime is built per target; rebuild and "
+                  "install with "
+               << rt.archTag << " in AIE_RUNTIME_TARGETS\n";
+  return true;
 }
 
 } // namespace xilinx::aiecc

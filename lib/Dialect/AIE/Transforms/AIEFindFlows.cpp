@@ -115,9 +115,7 @@ public:
         }
       }
 
-      const int idMask = (1 << llvm::Log2_32_Ceil(
-                              device.getTargetModel().getMaxPacketId() + 1)) -
-                         1;
+      const int idMask = device.getTargetModel().getPacketIdMask();
       using MergeKey = std::pair<int, int>;
       std::map<MergeKey, SmallVector<Port, 4>> mergeIngresses;
       std::map<MergeKey, SmallVector<Operation *, 8>> mergeOps;
@@ -888,10 +886,15 @@ static void findFlowsFrom(TileOp op, ConnectivityAnalysis &analysis,
 
   std::vector bundles = {WireBundle::Core, WireBundle::DMA};
   for (WireBundle bundle : bundles) {
-    LLVM_DEBUG(llvm::dbgs()
-               << op << stringifyWireBundle(bundle) << " has "
-               << op.getNumSourceConnections(bundle) << " Connections\n");
-    for (size_t i = 0; i < op.getNumSourceConnections(bundle); i++) {
+    // The tile sends on one DMA port per MM2S channel; a target whose switch
+    // has more DMA inputs than outputs has more of those than S2MM channels.
+    size_t sources = bundle == WireBundle::DMA
+                         ? getTargetModel(op).getNumDMAChannels(
+                               op.getCol(), op.getRow(), DMAChannelDir::MM2S)
+                         : op.getNumSourceConnections(bundle);
+    LLVM_DEBUG(llvm::dbgs() << op << stringifyWireBundle(bundle) << " has "
+                            << sources << " Connections\n");
+    for (size_t i = 0; i < sources; i++) {
       Port port = {bundle, (int)i};
       std::vector<PacketConnection> tiles = exactPacketEndpoints(
           analysis.getConnectedTiles(op, port, keepPartialFlows), idMask,
@@ -947,6 +950,9 @@ static void findFlowsFromInterconnect(Operation *switchOp,
 
   for (Port p : sourcePorts) {
     Value srcTile;
+    // A flow entering the fabric here starts at this tile, so one that also
+    // ends here is no flow; one from a tile's own port may end on that tile.
+    bool fabricEntry = true;
     WireBundle srcBundle = p.bundle;
     int srcChannel = p.channel;
     if (auto up = analysis.upstreamOf(switchOp, p)) {
@@ -960,6 +966,7 @@ static void findFlowsFromInterconnect(Operation *switchOp,
           continue;
         }
         srcTile = resolveEndpointTile(upOp);
+        fabricEntry = false;
         srcBundle = upPort.bundle;
         srcChannel = upPort.channel;
       } else if (analysis.drivesPort(upOp, upPort)) {
@@ -985,7 +992,8 @@ static void findFlowsFromInterconnect(Operation *switchOp,
         },
         emitVias);
     emitFlows(rewriter, switchOp->getLoc(), srcTile, srcBundle, srcChannel,
-              tiles, emitVias, /*dropIntraTile=*/true, idMask, seen, lifted);
+              tiles, emitVias, /*dropIntraTile=*/fabricEntry, idMask, seen,
+              lifted);
   }
 }
 
@@ -1021,8 +1029,7 @@ struct AIEFindFlowsPass
     }
 
     // Widest mask the target's packet ids can carry.
-    const int idMask =
-        (1 << llvm::Log2_32_Ceil(d.getTargetModel().getMaxPacketId() + 1)) - 1;
+    const int idMask = d.getTargetModel().getPacketIdMask();
 
     LiftedOps lifted;
     if (auto ref = d.getOverlayAttr()) {

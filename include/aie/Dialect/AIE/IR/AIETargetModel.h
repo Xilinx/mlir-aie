@@ -11,7 +11,11 @@
 #include "aie/Dialect/AIE/IR/AIEEnums.h"
 #include "aie/Dialect/AIE/Util/AIERegisterDatabase.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <iostream>
 #include <memory>
@@ -71,15 +75,54 @@ struct DmaBdField {
 /// and runtime BD lowerings both pack through it, so the two cannot disagree.
 struct DmaBdLayout {
   uint8_t numWords = 0;
+  /// Step fields hold (step in granules - stepBias).
+  uint8_t stepBias = 1;
   DmaBdField bufferLength, bufferOffset;
   DmaBdField enablePacket, packetType, packetId, outOfOrderId;
+  /// Without a d0Stride field the innermost dimension is contiguous.
   DmaBdField d0Size, d0Stride, d1Size, d1Stride, d2Stride;
+  /// Fourth-dimension fields; not programmed yet (buffer_length carries d2).
+  DmaBdField d2Size, d3Stride;
   DmaBdField iterationCurrent, iterationSize, iterationStride;
   DmaBdField d0ZeroBefore, d1ZeroBefore, d2ZeroBefore;
   DmaBdField d0ZeroAfter, d1ZeroAfter, d2ZeroAfter;
   DmaBdField burstLength, axcache;
   DmaBdField nextBd, useNextBd, validBd;
   DmaBdField lockRelValue, lockRelId, lockAcqEnable, lockAcqValue, lockAcqId;
+
+  /// The (before, after) zero-padding fields, innermost dimension first.
+  llvm::SmallVector<std::pair<DmaBdField, DmaBdField>, 3> padFields() const {
+    llvm::SmallVector<std::pair<DmaBdField, DmaBdField>, 3> fields;
+    for (std::pair<DmaBdField, DmaBdField> field :
+         {std::pair(d0ZeroBefore, d0ZeroAfter),
+          std::pair(d1ZeroBefore, d1ZeroAfter),
+          std::pair(d2ZeroBefore, d2ZeroAfter)}) {
+      if (!field.first.exists())
+        break;
+      fields.push_back(field);
+    }
+    return fields;
+  }
+};
+
+/// The fields of a control packet's control word (the word after the stream
+/// header); every field's `word` is 0.
+struct ControlPacketLayout {
+  /// In units of addressGranuleBytes; tile-relative if tileRelativeAddress,
+  /// else the low bits of the absolute address.
+  DmaBdField address;
+  uint32_t addressGranuleBytes = 1;
+  bool tileRelativeAddress = false;
+  /// The payload length in 32-bit words, less one.
+  DmaBdField beats;
+  DmaBdField opcode;
+  /// The response packet's stream ID. On AIE2 a wider value is not masked but
+  /// spills into the bits above.
+  DmaBdField streamId;
+  /// Bit 31 of the stream header and control word is odd parity over the rest.
+  bool oddParity = false;
+
+  uint32_t getMaxPayloadWords() const { return beats.mask() + 1; }
 };
 
 class AIETargetModel {
@@ -107,6 +150,11 @@ public:
     TK_AIE2PS_VE3858 = TK_AIE2_NPU2_Last,
     TK_AIE2PS_Last,
     TK_AIE2_Last = TK_AIE2PS_Last,
+    TK_AIE4_NPU3,
+    TK_AIE4_NPU3_1Col,
+    TK_AIE4_NPU3_2Col,
+    TK_AIE4_NPU3_Last,
+    TK_AIE4_Last = TK_AIE4_NPU3_Last,
   };
 
   // One-hot encoded list of target model properties.
@@ -125,6 +173,11 @@ public:
     UsesBDIteration = 1U << 4,
     // Device supports out-of-order S2MM DMA.
     SupportsOutOfOrderDMA = 1U << 5,
+    // Device tiles can be configured by control packets.
+    SupportsControlPackets = 1U << 6,
+    // A BD may acquire a lock without releasing one, or vice versa: acquire
+    // has its own enable bit and a release value of 0 releases nothing.
+    SupportsOneSidedBdLocks = 1U << 7,
   };
 
 private:
@@ -273,6 +326,18 @@ public:
     return srcCol == dstCol && srcRow == dstRow + 1;
   }
 
+  /// The steps (destination column - source column, destination row - source
+  /// row) from one core's cascade output to the next core's input.
+  virtual llvm::ArrayRef<std::pair<int, int>> getCascadeSteps() const {
+    return {};
+  }
+
+  /// Return true if a cascade can run from src to dst.
+  bool isLegalCascade(int srcCol, int srcRow, int dstCol, int dstRow) const {
+    return llvm::is_contained(getCascadeSteps(),
+                              std::pair{dstCol - srcCol, dstRow - srcRow});
+  }
+
   /// Return true if src has a memory tile which is West of dst
   virtual bool isMemWest(int srcCol, int srcRow, int dstCol,
                          int dstRow) const = 0;
@@ -338,15 +403,19 @@ public:
   /// Return the lock base index (or offset) in the local tile when accessing a
   /// neighbor's lock or an empty optional if an invalid neighbor is given
   /// Takes into account differences between Memory and Core tiles
-  std::optional<uint32_t> getLockLocalBaseIndex(int localCol, int localRow,
-                                                int lockCol, int lockRow) const;
+  virtual std::optional<uint32_t> getLockLocalBaseIndex(int localCol,
+                                                        int localRow,
+                                                        int lockCol,
+                                                        int lockRow) const;
 
   /// Return the memory base address (or offset) in the local tile when
   /// accessing a neighbor's memory or an empty optional if an invalid neighbor
   /// is given
   /// Takes into account differences between Memory and Core tiles
-  std::optional<uint32_t> getMemLocalBaseAddress(int localCol, int localRow,
-                                                 int memCol, int memRow) const;
+  virtual std::optional<uint32_t> getMemLocalBaseAddress(int localCol,
+                                                         int localRow,
+                                                         int memCol,
+                                                         int memRow) const;
 
   /// Return the size (in bytes) of the local data memory of a core.
   virtual uint32_t getLocalMemorySize() const = 0;
@@ -424,7 +493,7 @@ public:
   virtual std::optional<uint32_t> getLocalLockAddress(uint32_t lockId,
                                                       TileID tile) const = 0;
 
-  /// Return the number of buffer descriptors for a given tile type.
+  /// Return the size of the BD id space of a tile type (see getTotalNumBDs()).
   virtual uint32_t getNumBDs(AIETileType tileType) const = 0;
 
   /// Return the maximum number of addressing dimensions (wraps/strides) a
@@ -489,9 +558,75 @@ public:
     return getDmaBdIterBits(getTileType(col, row));
   }
 
-  /// Return the number of buffer descriptors accessible on channel `channel`
-  /// for the tile at (`col`, `row`). For tiles with no per-channel BD
-  /// partitioning this equals getNumBDs(col, row).
+  // BD pools: each channel and direction draws from one pool of ids
+  // [start, start + size) within [0, getNumBDs()). BDs in different pools are
+  // distinct even if their ids coincide. Default: one pool holding every BD.
+
+  /// Return the pool `channel` in direction `dir` draws its BDs from.
+  virtual uint32_t getBdPoolId(int col, int row, int channel,
+                               DMAChannelDir dir) const {
+    return 0;
+  }
+
+  virtual uint32_t getBdPoolStartId(int col, int row, uint32_t poolId) const {
+    return 0;
+  }
+
+  virtual uint32_t getNumBDsInPool(int col, int row, uint32_t poolId) const {
+    return getNumBDs(col, row);
+  }
+
+  /// Physical BDs over all pools; exceeds getNumBDs() where pools reuse ids.
+  virtual uint32_t getTotalNumBDs(AIETileType tileType) const {
+    return getNumBDs(tileType);
+  }
+
+  uint32_t getTotalNumBDs(int col, int row) const {
+    return getTotalNumBDs(getTileType(col, row));
+  }
+
+  /// Return the half-open range of BD ids `channel` in `dir` can submit.
+  std::pair<uint32_t, uint32_t>
+  getBdIdRangeForChannel(int col, int row, int channel,
+                         DMAChannelDir dir) const {
+    uint32_t pool = getBdPoolId(col, row, channel, dir);
+    uint32_t first = getBdPoolStartId(col, row, pool);
+    return {first, first + getNumBDsInPool(col, row, pool)};
+  }
+
+  uint32_t getNumBDsForChannel(int col, int row, int channel,
+                               DMAChannelDir dir) const {
+    return getNumBDsInPool(col, row, getBdPoolId(col, row, channel, dir));
+  }
+
+  /// True iff `bd_id` is in the channel's pool, whether or not it exists.
+  bool isBdInChannelPool(int col, int row, uint32_t bd_id, int channel,
+                         DMAChannelDir dir) const {
+    auto [first, last] = getBdIdRangeForChannel(col, row, channel, dir);
+    return bd_id >= first && bd_id < last;
+  }
+
+  bool isBdChannelAccessible(int col, int row, uint32_t bd_id, int channel,
+                             DMAChannelDir dir) const {
+    return isDmaChannelSupported({col, row}, dir, channel) &&
+           isBdInChannelPool(col, row, bd_id, channel, dir);
+  }
+
+  /// True iff the channel exists and can submit `bd_id` in every direction it
+  /// has. Conservative on AIE4, where pools depend on direction.
+  bool isBdChannelAccessible(int col, int row, uint32_t bd_id,
+                             int channel) const {
+    bool exists = false;
+    for (DMAChannelDir dir : {DMAChannelDir::MM2S, DMAChannelDir::S2MM}) {
+      if (!isDmaChannelSupported({col, row}, dir, channel))
+        continue;
+      if (!isBdChannelAccessible(col, row, bd_id, channel, dir))
+        return false;
+      exists = true;
+    }
+    return exists;
+  }
+
   uint32_t getNumBDsForChannel(int col, int row, int channel) const {
     uint32_t count = 0;
     for (uint32_t bd = 0; bd < getNumBDs(col, row); ++bd)
@@ -499,25 +634,6 @@ public:
         ++count;
     return count;
   }
-
-  /// Return the half-open range [first, last) of buffer descriptor ids that
-  /// channel `channel` of the tile at (`col`, `row`) can submit.
-  std::pair<uint32_t, uint32_t> getBdIdRangeForChannel(int col, int row,
-                                                       int channel) const {
-    uint32_t numBds = getNumBDs(col, row);
-    uint32_t first = 0;
-    while (first < numBds && !isBdChannelAccessible(col, row, first, channel))
-      ++first;
-    uint32_t last = first;
-    while (last < numBds && isBdChannelAccessible(col, row, last, channel))
-      ++last;
-    return {first, last};
-  }
-
-  /// Return true iff buffer descriptor `bd_id` on tile (`col`, `row`) can be
-  /// submitted on channel `channel`.
-  virtual bool isBdChannelAccessible(int col, int row, uint32_t bd_id,
-                                     int channel) const = 0;
 
   /// Return the register layout of a buffer descriptor on the given tile
   /// type, or null if the target has none modeled for it.
@@ -527,6 +643,44 @@ public:
 
   const DmaBdLayout *getDmaBdLayout(int col, int row) const {
     return getDmaBdLayout(getTileType(col, row));
+  }
+
+  /// Return the BD layout for `direction`; control and trace BDs may differ.
+  virtual const DmaBdLayout *getDmaBdLayout(AIETileType tileType,
+                                            DMAChannelDir direction) const {
+    return getDMAChannelBundle(direction) == WireBundle::DMA
+               ? getDmaBdLayout(tileType)
+               : nullptr;
+  }
+
+  const DmaBdLayout *getDmaBdLayout(int col, int row,
+                                    DMAChannelDir direction) const {
+    return getDmaBdLayout(getTileType(col, row), direction);
+  }
+
+  /// DmaBdLayout::stepBias, or 1 without a layout.
+  uint32_t getDmaBdStepBias(AIETileType tileType) const {
+    const DmaBdLayout *layout = getDmaBdLayout(tileType);
+    return layout ? layout->stepBias : 1;
+  }
+  uint32_t getDmaBdStepBias(int col, int row) const {
+    return getDmaBdStepBias(getTileType(col, row));
+  }
+
+  /// True if the tile's data BDs have a d3 step (with d2 wrapping).
+  bool hasBdD3AddressDim(int col, int row) const {
+    const DmaBdLayout *layout = getDmaBdLayout(col, row);
+    return layout && layout->d3Stride.exists();
+  }
+
+  /// True if data BD ids are channel-local, so a BD's address depends on its
+  /// channel and direction.
+  virtual bool hasChannelLocalBdIds(int col, int row) const { return false; }
+
+  /// Control and trace channels always have private, channel-local pools.
+  bool usesChannelLocalBdIds(int col, int row, DMAChannelDir direction) const {
+    return hasChannelLocalBdIds(col, row) ||
+           getDMAChannelBundle(direction) != WireBundle::DMA;
   }
 
   /// Return the array address of the dma buffer descriptor for the given
@@ -567,11 +721,24 @@ public:
   /// queued, nothing running, nothing stalled (0 when unsupported).
   virtual uint32_t getDmaChannelIdleMask() const { return 0; }
 
+  /// Return the array address of the task queue register a push writes, the
+  /// word after the channel's control register.
+  uint32_t getDmaQueueAddress(int col, int row, int channel,
+                              AIE::DMAChannelDir direction) const {
+    return getDmaControlAddress(col, row, channel, direction) + 0x4;
+  }
+
+  /// The actor id the channel carries in its task-completion tokens, as named
+  /// by cert.wait_tcts; nullopt if it sends none a controller can wait on.
+  virtual std::optional<uint32_t> getDmaTctActorId(int col, int row,
+                                                   AIE::DMAChannelDir dir,
+                                                   uint32_t channel) const;
+
   /// Return the DMA task-queue register address relative to its tile.
   uint32_t getLocalDmaControlAddress(int col, int row, int channel,
                                      AIE::DMAChannelDir direction) const {
-    return getDmaControlAddress(col, row, channel, direction) &
-           ((1u << getRowShift()) - 1);
+    return getDmaControlAddress(col, row, channel, direction) -
+           getTileAddress(col, row);
   }
 
   virtual uint32_t getNumMemTileRows() const = 0;
@@ -600,12 +767,24 @@ public:
   /// the origins of connect operations in the switchbox.
   virtual uint32_t getNumSourceShimMuxConnections(int col, int row,
                                                   WireBundle bundle) const = 0;
+  /// True if the tile's DMA/NOC/PLIO ports sit behind an `aie.shim_mux`;
+  /// otherwise its DMA is routed in the switchbox like any other tile's.
+  virtual bool hasShimMux(int col, int row) const {
+    return isShimNOCorPLTile(col, row);
+  }
   /// Return the number of DMA channels a tile has in one direction. An MM2S
-  /// channel feeds the stream switch, or the shim mux on a shim tile, so it is
-  /// counted by that switch's DMA sources; an S2MM channel by its DMA
+  /// channel feeds the stream switch, or the shim mux if the tile has one, so
+  /// it is counted by that switch's DMA sources; an S2MM channel by its DMA
   /// destinations. Prefer this to the TileOp connection accessors, which are
-  /// named from the switch's side and so read the other way round.
+  /// named from the switch's side and so read the other way round. Control
+  /// and trace DMAs are counted on their own bundles.
   uint32_t getNumDMAChannels(int col, int row, AIE::DMAChannelDir dir) const;
+
+  bool isDmaChannelSupported(TileID tile, AIE::DMAChannelDir dir,
+                             int channel) const {
+    return channel >= 0 && static_cast<uint32_t>(channel) <
+                               getNumDMAChannels(tile.col, tile.row, dir);
+  }
 
   /// Return the number of packet-rule slots per stream-switch slave port.
   virtual uint32_t getNumSlaveSlots() const = 0;
@@ -615,6 +794,12 @@ public:
   virtual uint32_t getNumMselsPerArbiter() const = 0;
   /// Return the largest packet id the stream switch can route.
   virtual uint32_t getMaxPacketId() const = 0;
+
+  /// Bits a packet id spans, and the mask a switch's id match uses.
+  int getPacketIdBits() const {
+    return llvm::Log2_32_Ceil(getMaxPacketId() + 1);
+  }
+  int getPacketIdMask() const { return (1 << getPacketIdBits()) - 1; }
   /// Return the largest out-of-order BD id (unsupported = 0).
   virtual uint32_t getMaxOutOfOrderId() const = 0;
   /// Return the largest DMA task repeat count (unsupported = 0).
@@ -662,6 +847,32 @@ public:
   // location.
   virtual uint32_t getRowShift() const = 0;
 
+  /// Return the base address of the tile's window. Override together with
+  /// getRowFromAddress() if tiles span more than one address row.
+  virtual uint32_t getTileAddress(int col, int row) const {
+    return (static_cast<uint32_t>(col & 0xff) << getColumnShift()) |
+           (static_cast<uint32_t>(row & 0xff) << getRowShift());
+  }
+
+  uint32_t getRowFieldMask() const {
+    return (1u << (getColumnShift() - getRowShift())) - 1;
+  }
+
+  uint32_t getColumnFromAddress(uint32_t address) const {
+    return (address >> getColumnShift()) & 0xff;
+  }
+
+  /// Inverse of getTileAddress() for any address in the tile's window.
+  virtual uint32_t getRowFromAddress(uint32_t address) const {
+    return (address >> getRowShift()) & getRowFieldMask();
+  }
+
+  /// Offset of data memory in the tile's window; buffer addresses are
+  /// relative to it.
+  virtual uint32_t getDataMemoryOffset(int /*col*/, int /*row*/) const {
+    return 0;
+  }
+
   // Returns the list of possible burst encodings (first) and
   // their corresponding lengths in bytes (second).
   virtual std::vector<std::pair<uint32_t, uint32_t>>
@@ -669,10 +880,16 @@ public:
 
   // Returns the default 4-bit AxCACHE value used for shim NOC DMA AXI-MM
   // transfers when a `dma_bd`/`npu.writebd`'s `axcache` attribute is unset.
-  // Tuned to 2 to enable upsizing in the NoC. No target currently needs
-  // a different value, so this is a single non-pure-virtual default rather
-  // than a per-architecture override.
+  // Tuned to 2 to enable upsizing in the NoC; a target may override it.
   virtual uint32_t getDefaultAxCache() const { return 2; }
+
+  /// The control packet control-word layout; the default is AIE2's.
+  virtual ControlPacketLayout getControlPacketLayout() const;
+
+  /// Max 32-bit words per control packet, as payload or read length.
+  uint32_t getCtrlPktMaxPayloadWords() const {
+    return getControlPacketLayout().getMaxPayloadWords();
+  }
 
   // Returns true if the target model supports the given block format.
   virtual bool isSupportedBlockFormat(std::string const &format) const;
@@ -688,6 +905,12 @@ public:
   /// Return pointer to register info, or nullptr if not found
   const RegisterInfo *lookupRegister(llvm::StringRef name, TileID tile,
                                      bool isMem = false) const;
+
+  bool isOrdinaryWriteAddress(TileID tile, uint32_t offset) const;
+
+  /// The `Stream_Switch_*` registers of `tile`, sorted by offset, excluding
+  /// parity and event port selection. Empty without a register database.
+  std::vector<const RegisterInfo *> getStreamSwitchRegisters(TileID tile) const;
 
   /// Lookup event number by name and tile.
   /// Return Event number if found, nullopt otherwise
@@ -799,11 +1022,6 @@ public:
     // AIE1 core and shim tiles both have a 6-bit Iteration_Wrap field.
     return 6;
   }
-  bool isBdChannelAccessible(int col, int row, uint32_t bd_id,
-                             int channel) const override {
-    return true;
-  }
-
   uint64_t getDmaBdAddress(int col, int row, uint32_t bd_id, int channel,
                            AIE::DMAChannelDir direction) const override;
 
@@ -860,9 +1078,16 @@ public:
     addModelProperty(AIETargetModel::UsesMultiDimensionalBDs);
     addModelProperty(AIETargetModel::UsesBDIteration);
     addModelProperty(AIETargetModel::SupportsOutOfOrderDMA);
+    addModelProperty(AIETargetModel::SupportsControlPackets);
   }
 
   AIEArch getTargetArch() const override;
+
+  // Cascade input comes from the North or West, output goes South or East.
+  llvm::ArrayRef<std::pair<int, int>> getCascadeSteps() const override {
+    static constexpr std::pair<int, int> steps[] = {{0, -1}, {1, 0}};
+    return steps;
+  }
 
   uint32_t getAddressGenGranularity() const override { return 32; }
 
@@ -940,17 +1165,16 @@ public:
     return getDmaBdLimits(tileType).iterationSize.width;
   }
 
-  bool isBdChannelAccessible(int col, int row, uint32_t bd_id,
-                             int channel) const override {
-    if (getTileType(col, row) != AIETileType::MemTile) {
-      return true;
-    } else {
-      if ((channel & 1) == 0) { // even channel number
-        return bd_id < 24;
-      } else {
-        return bd_id >= 24;
-      }
-    }
+  /// Memtile: even channels use BDs 0-23, odd channels 24-47.
+  uint32_t getBdPoolId(int col, int row, int channel,
+                       DMAChannelDir dir) const override {
+    return isMemTile(col, row) ? channel & 1 : 0;
+  }
+  uint32_t getBdPoolStartId(int col, int row, uint32_t poolId) const override {
+    return isMemTile(col, row) && poolId == 1 ? 24 : 0;
+  }
+  uint32_t getNumBDsInPool(int col, int row, uint32_t poolId) const override {
+    return isMemTile(col, row) ? 24 : getNumBDs(getTileType(col, row));
   }
 
   using AIETargetModel::getDmaBdLayout;
@@ -1307,10 +1531,281 @@ public:
   }
 };
 
+/// AIE4 (npu3) base model. Reports "unsupported" where the API cannot yet
+/// describe AIE4 rather than an AIE2-shaped answer.
+class AIE4TargetModel : public AIETargetModel {
+protected:
+  std::unique_ptr<RegisterDatabase> loadRegisterDatabase() const override;
+
+public:
+  AIE4TargetModel(TargetModelKind k) : AIETargetModel(k) {
+    addModelProperty(AIETargetModel::UsesSemaphoreLocks);
+    addModelProperty(AIETargetModel::UsesMultiDimensionalBDs);
+    addModelProperty(AIETargetModel::UsesBDIteration);
+    addModelProperty(AIETargetModel::SupportsOutOfOrderDMA);
+    addModelProperty(AIETargetModel::SupportsControlPackets);
+    addModelProperty(AIETargetModel::SupportsOneSidedBdLocks);
+  }
+
+  AIEArch getTargetArch() const override;
+
+  llvm::ArrayRef<std::pair<int, int>> getCascadeSteps() const override {
+    static constexpr std::pair<int, int> steps[] = {{0, -1}, {1, 0}};
+    return steps;
+  }
+
+  uint32_t getAddressGenGranularity() const override { return 32; }
+
+  uint32_t getNumSlaveSlots() const override { return 4; }
+  uint32_t getNumArbiters() const override { return 6; }
+  uint32_t getNumMselsPerArbiter() const override { return 4; }
+  uint32_t getMaxPacketId() const override { return 31; }
+  /// 4-bit index into the receiving channel's 16-BD bank.
+  uint32_t getMaxOutOfOrderId() const override { return 15; }
+  uint32_t getMaxRepeatCount() const override { return 4095; }
+  /// Not modelled yet.
+  uint32_t getDmaTaskQueueDepth() const override { return 0; }
+
+  uint32_t getNumControllersPerColumn() const override { return 2; }
+
+  /// A core reaches only its own data memory, through the east window.
+  std::optional<TileID> getMemWest(TileID) const override {
+    return std::nullopt;
+  }
+  std::optional<TileID> getMemEast(TileID src) const override;
+  std::optional<TileID> getMemNorth(TileID) const override {
+    return std::nullopt;
+  }
+  std::optional<TileID> getMemSouth(TileID) const override {
+    return std::nullopt;
+  }
+
+  bool isMemWest(int srcCol, int srcRow, int dstCol, int dstRow) const override;
+  bool isMemEast(int srcCol, int srcRow, int dstCol, int dstRow) const override;
+  bool isMemNorth(int srcCol, int srcRow, int dstCol,
+                  int dstRow) const override;
+  bool isMemSouth(int srcCol, int srcRow, int dstCol,
+                  int dstRow) const override;
+
+  bool isLegalMemAffinity(int coreCol, int coreRow, int memCol,
+                          int memRow) const override;
+
+  uint32_t getMemInternalBaseAddress(TileID src) const override {
+    return getMemEastBaseAddress();
+  }
+  uint32_t getMemSouthBaseAddress() const override { return 0x00080000; }
+  uint32_t getMemWestBaseAddress() const override { return 0x000A0000; }
+  uint32_t getMemNorthBaseAddress() const override { return 0x000C0000; }
+  uint32_t getMemEastBaseAddress() const override { return 0x000E0000; }
+  uint32_t getLocalMemorySize() const override { return 0x00020000; }
+  uint32_t getProgramMemorySize() const override { return 0x00008000; }
+  uint32_t getCoreDataAddressSpaceSize() const override { return 0x00100000; }
+  uint32_t getComputeTileLoadStoreBusWidth() const override { return 1024; }
+  uint32_t getAccumulatorCascadeSize() const override { return 512; }
+
+  using AIETargetModel::getNumLocks;
+  uint32_t getNumLocks(AIETileType tileType) const override {
+    if (tileType == AIETileType::MemTile)
+      return 64;
+    if (tileType == AIETileType::ShimNOCTile)
+      return 32;
+    return 16;
+  }
+  uint32_t getMaxLockValue() const override { return 0x3F; }
+  std::optional<uint32_t> getLocalLockAddress(uint32_t lockId,
+                                              TileID tile) const override;
+
+  /// A memtile DMA reaches the locks and memory of the 15 memtiles within
+  /// seven columns, westmost first; data windows start at 0xB00000.
+  std::optional<uint32_t> getLockLocalBaseIndex(int localCol, int localRow,
+                                                int lockCol,
+                                                int lockRow) const override;
+  std::optional<uint32_t> getMemLocalBaseAddress(int localCol, int localRow,
+                                                 int memCol,
+                                                 int memRow) const override;
+
+  /// 16 ids per core tile or memtile channel pool; 32 across two shim banks.
+  uint32_t getNumBDs(AIETileType tileType) const override {
+    return tileType == AIETileType::ShimNOCTile ? 32 : 16;
+  }
+  /// Memtile: 16 BDs per each of 10 MM2S + 8 S2MM channels. Shim: 32 data,
+  /// 8 per ControlMM2S channel and 4 for TraceS2MM.
+  uint32_t getTotalNumBDs(AIETileType tileType) const override {
+    if (tileType == AIETileType::MemTile)
+      return 16 * (10 + 8);
+    if (tileType == AIETileType::ShimNOCTile)
+      return 32 + 2 * 8 + 4;
+    return getNumBDs(tileType);
+  }
+
+  /// Shim: MM2S 0-1 and S2MM 0 use BDs 0-15, MM2S 2-3 and S2MM 1 BDs 16-31;
+  /// ControlMM2S (8) and TraceS2MM (4) have private pools. Memtile: a private
+  /// 16-BD pool per channel and direction.
+  uint32_t getBdPoolId(int col, int row, int channel,
+                       DMAChannelDir dir) const override;
+  uint32_t getBdPoolStartId(int col, int row, uint32_t poolId) const override;
+  uint32_t getNumBDsInPool(int col, int row, uint32_t poolId) const override;
+  bool hasChannelLocalBdIds(int col, int row) const override {
+    return isMemTile(col, row);
+  }
+  uint32_t getBDMaxDims(AIETileType tileType) const override {
+    return tileType == AIETileType::CoreTile ? 3 : 4;
+  }
+  /// Core BDs are 6 words, memtile 11, shim 9. Steps are unbiased and there is
+  /// no d0 step. Control/trace BDs are shim BDs without dimensions or locks.
+  using AIETargetModel::getDmaBdLayout;
+  const DmaBdLayout *getDmaBdLayout(AIETileType tileType) const override;
+  const DmaBdLayout *getDmaBdLayout(AIETileType tileType,
+                                    DMAChannelDir direction) const override;
+  /// Field limits from the BD layout; the shim's for tiles without one.
+  const DmaBdLayout &getDmaBdLimits(AIETileType tileType) const {
+    const DmaBdLayout *layout = getDmaBdLayout(tileType);
+    return layout ? *layout : *getDmaBdLayout(AIETileType::ShimNOCTile);
+  }
+  uint64_t getDmaBdMaxLen(AIETileType tileType) const override {
+    return getDmaBdLimits(tileType).bufferLength.mask();
+  }
+  uint32_t getDmaBdWrapBits(AIETileType tileType) const override {
+    return getDmaBdLimits(tileType).d0Size.width;
+  }
+  uint32_t getDmaBdStepBits(AIETileType tileType) const override {
+    return getDmaBdLimits(tileType).d1Stride.width;
+  }
+  uint32_t getDmaBdIterBits(AIETileType tileType) const override {
+    return getDmaBdLimits(tileType).iterationSize.width;
+  }
+
+  /// Shim data BDs need no channel; control, trace and memtile BDs do (fatal
+  /// error without one).
+  uint64_t getDmaBdAddress(int col, int row, uint32_t bd_id, int channel,
+                           AIE::DMAChannelDir direction) const override;
+  uint32_t getDmaBdAddressOffset(int col, int row) const override;
+  uint32_t getDmaControlAddress(int col, int row, int channel,
+                                AIE::DMAChannelDir direction) const override;
+  /// Memtile S2MM 0-7 are actors 0-7; shim ControlMM2S 0/1 are 16/17 and
+  /// TraceS2MM is 1. Others number as on earlier targets.
+  std::optional<uint32_t> getDmaTctActorId(int col, int row,
+                                           AIE::DMAChannelDir dir,
+                                           uint32_t channel) const override;
+
+  uint32_t getMemTileSize() const override { return 0x00300000; }
+  uint32_t getNumBanks(int col, int row) const override {
+    return isMemTile(col, row) ? 24 : 4;
+  }
+  uint32_t getMaxChannelNumForAdjacentMemTile(int col, int row) const override {
+    return 10;
+  }
+
+  uint32_t getNumDestSwitchboxConnections(int col, int row,
+                                          WireBundle bundle) const override;
+  uint32_t getNumSourceSwitchboxConnections(int col, int row,
+                                            WireBundle bundle) const override;
+  uint32_t getNumDestShimMuxConnections(int col, int row,
+                                        WireBundle bundle) const override;
+  uint32_t getNumSourceShimMuxConnections(int col, int row,
+                                          WireBundle bundle) const override;
+  bool hasShimMux(int col, int row) const override { return false; }
+  bool isLegalTileConnection(int col, int row, WireBundle srcBundle,
+                             int srcChan, WireBundle dstBundle,
+                             int dstChan) const override;
+
+  /// Not modelled yet.
+  std::optional<uint32_t> getStreamSwitchPortIndex(int col, int row,
+                                                   WireBundle bundle,
+                                                   uint32_t channel,
+                                                   bool master) const override {
+    return std::nullopt;
+  }
+
+  uint32_t getColumnShift() const override { return 25; }
+  uint32_t getRowShift() const override { return 20; }
+
+  std::vector<std::pair<uint32_t, uint32_t>>
+  getShimBurstEncodingsAndLengths() const override;
+  /// AxCACHE 0 is the hardware-proven value on AIE4.
+  uint32_t getDefaultAxCache() const override { return 0; }
+
+  /// 21-bit tile-relative word address, up to 16 words, no parity.
+  ControlPacketLayout getControlPacketLayout() const override;
+
+  /// A memtile spans five address rows (registers, then 4 MiB of data), so
+  /// memtile row m starts at address row 5m-4 and core row r at r + 4 * the
+  /// number of memtile rows.
+  uint32_t getTileAddress(int col, int row) const override;
+  uint32_t getRowFromAddress(uint32_t address) const override;
+  /// A memtile's data memory starts 1 MiB into its window.
+  uint32_t getDataMemoryOffset(int col, int row) const override;
+
+  static bool classof(const AIETargetModel *model) {
+    return model->getKind() >= TK_AIE4_NPU3 && model->getKind() < TK_AIE4_Last;
+  }
+};
+
+class BaseNPU3TargetModel : public AIE4TargetModel {
+public:
+  BaseNPU3TargetModel(TargetModelKind k) : AIE4TargetModel(k) {
+    addModelProperty(AIETargetModel::IsNPU);
+  }
+
+  int rows() const override {
+    return 6; /* 1 Shim row, 1 memtile row, and 4 Core rows. */
+  }
+
+  AIETileType getTileType(int col, int row) const override {
+    if (row == 0)
+      return AIETileType::ShimNOCTile;
+    if (row <= static_cast<int>(getNumMemTileRows()))
+      return AIETileType::MemTile;
+    return AIETileType::CoreTile;
+  }
+
+  uint32_t getNumMemTileRows() const override { return 1; }
+
+  static bool classof(const AIETargetModel *model) {
+    return model->getKind() >= TK_AIE4_NPU3 &&
+           model->getKind() < TK_AIE4_NPU3_Last;
+  }
+};
+
+// The full npu3 array.
+class NPU3TargetModel : public BaseNPU3TargetModel {
+public:
+  NPU3TargetModel() : BaseNPU3TargetModel(TK_AIE4_NPU3) {}
+
+  int columns() const override { return 3; }
+
+  static bool classof(const AIETargetModel *model) {
+    return model->getKind() == TK_AIE4_NPU3;
+  }
+};
+
+// A sub-portion of the npu3 array.
+class VirtualizedNPU3TargetModel : public BaseNPU3TargetModel {
+  int cols;
+
+public:
+  VirtualizedNPU3TargetModel(int _cols)
+      : BaseNPU3TargetModel(static_cast<TargetModelKind>(
+            static_cast<std::underlying_type_t<TargetModelKind>>(TK_AIE4_NPU3) +
+            _cols)),
+        cols(_cols) {
+    addModelProperty(AIETargetModel::IsVirtualized);
+  }
+
+  int columns() const override { return cols; }
+
+  static bool classof(const AIETargetModel *model) {
+    return model->getKind() >= TK_AIE4_NPU3_1Col &&
+           model->getKind() < TK_AIE4_NPU3_Last;
+  }
+};
+
 /// \brief Device generation ID written into the TXN header
 /// (aie_runtime::TxnDeviceInfo::devGen). Both the static binary emitter and the
 /// generated-C++ builder read it from here, so a new device family is one edit.
 inline uint8_t txnDeviceGen(const AIETargetModel &tm) {
+  if (llvm::isa<AIE4TargetModel>(tm))
+    return 42; // XAIE_DEV_GEN_AIE4
   return llvm::isa<BaseNPU2TargetModel>(tm) ? 4 : 3;
 }
 

@@ -39,6 +39,21 @@ using namespace xilinx::AIEX;
 
 namespace {
 
+// The assembler `.target` directive, or empty for none. Required on AIE4,
+// where it selects the control-code ELF layout.
+StringRef certTargetName(const AIETargetModel &tm) {
+  switch (tm.getTargetArch()) {
+  case AIEArch::AIE4:
+    return "aie4";
+  case AIEArch::AIE1:
+  case AIEArch::AIE2:
+  case AIEArch::AIE2p:
+  case AIEArch::AIE2ps:
+    return "";
+  }
+  return "";
+}
+
 // NOP
 void emitNop(CertNopOp op, std::string &text) { text += "  NOP\n"; }
 
@@ -290,10 +305,12 @@ LogicalResult emitPage(CertPageOp pageOp, std::string &text,
 // The section content is emitted to a separate file
 LogicalResult emitUcDmaChain(CertUcDmaChainOp op, std::string &chains,
                              std::string &data,
-                             llvm::StringSet<> &emittedGlobals);
+                             llvm::StringSet<> &emittedGlobals,
+                             const SymbolTable &symbolTable);
 LogicalResult emitGlobalData(Operation *op, StringRef dataSymbol,
                              std::string &data,
-                             llvm::StringSet<> &emittedGlobals);
+                             llvm::StringSet<> &emittedGlobals,
+                             const SymbolTable &symbolTable);
 
 StringRef referencedChain(Operation *op) {
   if (auto write = dyn_cast<CertUcDmaWriteDesSyncOp>(op))
@@ -303,8 +320,8 @@ StringRef referencedChain(Operation *op) {
   return {};
 }
 
-LogicalResult emitSection(CertSectionOp sectionOp, std::string &text,
-                          llvm::StringRef outputPath) {
+LogicalResult emitSection(CertSectionOp sectionOp, llvm::StringRef outputPath,
+                          const SymbolTable &symbolTable) {
   LogicalResult result = success();
   std::string sectionName = sectionOp.getSymName().str();
   std::string sectionFileName = sectionName + ".asm";
@@ -315,27 +332,25 @@ LogicalResult emitSection(CertSectionOp sectionOp, std::string &text,
   std::string sectionChains;
   llvm::StringSet<> emittedChains;
   llvm::StringSet<> emittedGlobals;
-  auto device = sectionOp->getParentOfType<DeviceOp>();
   // AIEBU resolves labels within the including file's scope. Each section
   // needs its own chain and payload copies, even when another section shares
   // them.
   sectionOp.walk([&](Operation *op) {
     if (auto patch = dyn_cast<CertApplyOffset57Op>(op)) {
       if (failed(emitGlobalData(op, patch.getSymbol(), sectionData,
-                                emittedGlobals)))
+                                emittedGlobals, symbolTable)))
         result = failure();
       return;
     }
     StringRef name = referencedChain(op);
     if (name.empty() || !emittedChains.insert(name).second)
       return;
-    auto chain =
-        dyn_cast_if_present<CertUcDmaChainOp>(device.lookupSymbol(name));
+    auto chain = symbolTable.lookup<CertUcDmaChainOp>(name);
     if (!chain) {
       op->emitError("uC DMA chain symbol not found: ") << name;
       result = failure();
     } else if (failed(emitUcDmaChain(chain, sectionChains, sectionData,
-                                     emittedGlobals))) {
+                                     emittedGlobals, symbolTable))) {
       result = failure();
     }
   });
@@ -400,20 +415,25 @@ LogicalResult emitSection(CertSectionOp sectionOp, std::string &text,
     return sectionOp.emitError("failed to write section file '")
            << sectionFilePath << "': " << writeEC.message();
   }
-
-  // In main file, emit label with .include directive
-  text += sectionName + ":\n";
-  text += ".include " + sectionFileName + "\n";
-  text += ".endl " + sectionName + "\n\n";
   return result;
 }
 
+// The label that a LOAD_PDI names, defined by including the section's file.
+void emitSectionStub(CertSectionOp sectionOp, std::string &text) {
+  std::string sectionName = sectionOp.getSymName().str();
+  text += sectionName + ":\n";
+  text += ".include " + sectionName + ".asm\n";
+  text += ".endl " + sectionName + "\n\n";
+}
+
 LogicalResult emitAttachToGroupOp(CertAttachToGroupOp groupOp,
-                                  std::string &text, std::string &data) {
+                                  std::string &text, std::string &data,
+                                  StringRef sectionStubs) {
   LogicalResult result = success();
 
   if (groupOp.getGroupId())
     text += ".attach_to_group " + std::to_string(groupOp.getGroupId()) + "\n\n";
+  text += sectionStubs;
 
   // Process pages (if any)
   for (auto page : groupOp.getBody().getOps<CertPageOp>()) {
@@ -431,12 +451,12 @@ LogicalResult emitAttachToGroupOp(CertAttachToGroupOp groupOp,
 
 LogicalResult emitGlobalData(Operation *op, StringRef dataSymbol,
                              std::string &data,
-                             llvm::StringSet<> &emittedGlobals) {
+                             llvm::StringSet<> &emittedGlobals,
+                             const SymbolTable &symbolTable) {
   if (emittedGlobals.contains(dataSymbol))
     return success();
 
-  auto global = dyn_cast_if_present<memref::GlobalOp>(
-      op->getParentOfType<AIE::DeviceOp>().lookupSymbol(dataSymbol));
+  auto global = symbolTable.lookup<memref::GlobalOp>(dataSymbol);
   if (!global) {
     return op->emitError("Global symbol not found");
   }
@@ -467,8 +487,8 @@ LogicalResult emitGlobalData(Operation *op, StringRef dataSymbol,
 
 // UC_DMA_BD       0, 0x001A05C0, @data, 8, 0, 1
 LogicalResult emitUcDmaBd(CertUcDmaBdOp op, std::string &chains,
-                          std::string &data,
-                          llvm::StringSet<> &emittedGlobals) {
+                          std::string &data, llvm::StringSet<> &emittedGlobals,
+                          const SymbolTable &symbolTable) {
   std::string s;
   llvm::raw_string_ostream ss(s);
   ss << "  UC_DMA_BD       0, ";
@@ -478,7 +498,8 @@ LogicalResult emitUcDmaBd(CertUcDmaBdOp op, std::string &chains,
   ss << "0, ";
   ss << (op.getNextBd() ? "1\n" : "0\n");
   chains += ss.str();
-  return emitGlobalData(op, op.getRemoteAddress(), data, emittedGlobals);
+  return emitGlobalData(op, op.getRemoteAddress(), data, emittedGlobals,
+                        symbolTable);
 }
 
 // .align           16
@@ -486,12 +507,13 @@ LogicalResult emitUcDmaBd(CertUcDmaBdOp op, std::string &chains,
 //   UC_DMA_BD       0, 0x001A05C0, @data0, 8, 0, 1
 LogicalResult emitUcDmaChain(CertUcDmaChainOp op, std::string &chains,
                              std::string &data,
-                             llvm::StringSet<> &emittedGlobals) {
+                             llvm::StringSet<> &emittedGlobals,
+                             const SymbolTable &symbolTable) {
   chains += "  .align 16\n";
   chains += op.getName().str() + ":\n";
   for (auto &o : op.getBody().front()) {
     if (auto bd = dyn_cast<CertUcDmaBdOp>(&o))
-      if (failed(emitUcDmaBd(bd, chains, data, emittedGlobals)))
+      if (failed(emitUcDmaBd(bd, chains, data, emittedGlobals, symbolTable)))
         return failure();
   }
   return success();
@@ -504,6 +526,9 @@ LogicalResult xilinx::AIE::AIETranslateToUcDma(ModuleOp module,
                                                llvm::StringRef outputPath) {
 
   DeviceOp deviceOp = *module.getOps<DeviceOp>().begin();
+  // Every chain and payload resolves against this device; a cached table
+  // avoids a linear scan of its symbols per BD.
+  SymbolTable symbolTable(deviceOp);
 
   std::vector<std::string> text;
   std::vector<std::string> data;
@@ -515,6 +540,9 @@ LogicalResult xilinx::AIE::AIETranslateToUcDma(ModuleOp module,
   chains.emplace_back("\n;\n; Data (chains)\n;\n\n");
 
   auto &tm = deviceOp.getTargetModel();
+  StringRef target = certTargetName(tm);
+  if (!target.empty())
+    text[0] += ".target " + target.str() + "\n";
   text[0] += ".partition " + std::to_string(tm.columns()) + "column\n";
 
   // Process sections first
@@ -559,11 +587,11 @@ LogicalResult xilinx::AIE::AIETranslateToUcDma(ModuleOp module,
     if (patch) {
       size_t block = blockFor(groupId);
       if (failed(emitGlobalData(op, patch.getSymbol(), data[block],
-                                emittedGlobals[groupId])))
+                                emittedGlobals[groupId], symbolTable)))
         result = failure();
       return;
     }
-    if (!deviceOp.lookupSymbol<CertUcDmaChainOp>(name)) {
+    if (!symbolTable.lookup<CertUcDmaChainOp>(name)) {
       op->emitError("uC DMA chain symbol not found: ") << name;
       result = failure();
       return;
@@ -571,13 +599,58 @@ LogicalResult xilinx::AIE::AIETranslateToUcDma(ModuleOp module,
     chainUsers[name.str()].insert(groupId);
   });
 
+  // AIEBU resolves labels within each controller's block, so every group that
+  // references a section (LOAD_PDI, or PREEMPT's save/restore) needs the
+  // section's stub too. A reference inside a section runs in every group that
+  // includes that section.
+  llvm::StringMap<std::set<uint32_t>> sectionUsers;
+  llvm::StringMap<llvm::SmallVector<StringRef>> nestedLoads;
+  auto addSectionReference = [&](Operation *op, StringRef symbol) {
+    if (auto outer = op->getParentOfType<CertSectionOp>()) {
+      nestedLoads[outer.getSymName()].push_back(symbol);
+      return;
+    }
+    auto group = op->getParentOfType<CertAttachToGroupOp>();
+    sectionUsers[symbol].insert(group ? group.getGroupId() : 0);
+  };
+  deviceOp.walk([&](Operation *op) {
+    if (auto load = dyn_cast<CertLoadPdiOp>(op)) {
+      addSectionReference(op, load.getSymbol());
+    } else if (auto preempt = dyn_cast<CertPreemptOp>(op)) {
+      addSectionReference(op, preempt.getSaveSection());
+      addSectionReference(op, preempt.getRestoreSection());
+    }
+  });
+  llvm::SmallVector<StringRef> worklist;
+  for (auto &entry : sectionUsers)
+    worklist.push_back(entry.getKey());
+  while (!worklist.empty()) {
+    StringRef outer = worklist.pop_back_val();
+    std::set<uint32_t> groups = sectionUsers.lookup(outer);
+    for (StringRef inner : nestedLoads.lookup(outer)) {
+      std::set<uint32_t> &innerGroups = sectionUsers[inner];
+      size_t before = innerGroups.size();
+      innerGroups.insert(groups.begin(), groups.end());
+      if (innerGroups.size() != before)
+        worklist.push_back(inner);
+    }
+  }
+
   // Sections are hoisted ahead of the executable stream: they are labeled
   // `.include` blocks, not pages, and the code below them may reference them
   // (e.g. `LOAD_PDI 1, @config_device`), so their labels must already be
-  // defined. Sections only appear at device level.
+  // defined. Sections only appear at device level. Block 0 has every stub;
+  // another group's stubs follow its `.attach_to_group` header.
+  std::map<uint32_t, std::string> groupSectionStubs;
   for (auto section : deviceOp.getBody()->getOps<CertSectionOp>()) {
-    if (failed(emitSection(section, text[0], outputPath)))
+    if (failed(emitSection(section, outputPath, symbolTable))) {
       result = failure();
+      continue;
+    }
+    emitSectionStub(section, text[0]);
+    for (uint32_t groupId : sectionUsers.lookup(section.getSymName()))
+      if (groupId != 0)
+        emitSectionStub(section, groupSectionStubs[groupId]);
   }
 
   // Preserve encounter order: emitting all bare pages first could put a release
@@ -591,7 +664,14 @@ LogicalResult xilinx::AIE::AIETranslateToUcDma(ModuleOp module,
         result = failure();
     } else if (auto grp = dyn_cast<CertAttachToGroupOp>(&op)) {
       size_t block = blockFor(grp.getGroupId());
-      if (failed(emitAttachToGroupOp(grp, text[block], data[block])))
+      // A group's stubs go in its first attach_to_group only.
+      std::string stubs;
+      auto it = groupSectionStubs.find(grp.getGroupId());
+      if (it != groupSectionStubs.end()) {
+        stubs = std::move(it->second);
+        groupSectionStubs.erase(it);
+      }
+      if (failed(emitAttachToGroupOp(grp, text[block], data[block], stubs)))
         result = failure();
     } else if (auto chain = dyn_cast<CertUcDmaChainOp>(&op)) {
       std::set<uint32_t> users = {0};
@@ -603,7 +683,7 @@ LogicalResult xilinx::AIE::AIETranslateToUcDma(ModuleOp module,
       for (uint32_t groupId : users) {
         size_t block = blockFor(groupId);
         if (failed(emitUcDmaChain(chain, chains[block], data[block],
-                                  emittedGlobals[groupId])))
+                                  emittedGlobals[groupId], symbolTable)))
           result = failure();
       }
     }
