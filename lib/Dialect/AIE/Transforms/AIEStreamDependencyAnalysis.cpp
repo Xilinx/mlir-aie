@@ -814,6 +814,8 @@ StreamVolumeAnalysis::releasesOver(const DmaChannelProgram &p,
       if (!smallest || !released)
         continue;
       uint64_t packets = p.passes;
+      // The S2MM consumes a kept header without writing it into the BD, whose
+      // length is the object's, as the objectfifo lowering emits.
       uint64_t perPacket =
           *smallest + (s.keepsPktHeader ? pktHeaderBytes : 0);
       if (std::optional<uint64_t> sent = sendVolume(s); sent && perPacket)
