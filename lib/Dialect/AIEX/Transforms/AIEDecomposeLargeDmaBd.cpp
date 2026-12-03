@@ -61,6 +61,49 @@ static std::optional<NdDmaPattern> constantPattern(NpuDmaMemcpyNdOp op) {
   return pattern;
 }
 
+// Whether one BD with a d3 holds constant, unpadded `op` as it is.
+// NdDmaPattern has no d3 slot, so decomposing would make d3 the iteration.
+static bool fitsWithD3(AIE::DMABDOp op, const AIE::AIETargetModel &tm, int col,
+                       int row) {
+  std::optional<AIE::BDIterationAttr> iter = op.getIteration();
+  size_t numDims = op.getMixedSizes().size();
+  if (!tm.hasBdD3AddressDim(col, row) ||
+      (numDims != kNdDmaDims + 1 && (!iter || numDims != kNdDmaDims)) ||
+      op.getPadDimensions().has_value() ||
+      (op.getOffset() && !op.getConstantOffset()))
+    return false;
+  std::optional<SmallVector<int64_t>> outerSizes =
+      getConstantIntValues(op.getMixedSizes());
+  std::optional<SmallVector<int64_t>> outerStrides =
+      getConstantIntValues(op.getMixedStrides());
+  if (!outerSizes || !outerStrides)
+    return false;
+  // Innermost first: [d0, d1, d2, d3, iteration].
+  SmallVector<int64_t, 4> sizes(outerSizes->rbegin(), outerSizes->rend());
+  SmallVector<int64_t, 4> strides(outerStrides->rbegin(), outerStrides->rend());
+  if (iter) {
+    sizes.push_back(iter->getSize());
+    strides.push_back(iter->getStride());
+  }
+  auto bufferType = cast<BaseMemRefType>(op.getBuffer().getType());
+  std::optional<int64_t> len;
+  if (op.hasLen())
+    len = op.getConstantLen();
+  else if (bufferType.hasStaticShape())
+    len = bufferType.getNumElements();
+  if (!len || *len != sizes[0] * sizes[1] * sizes[2] * sizes[3])
+    return false;
+  SmallVector<int64_t, 4> hwSizes(5), hwStrides(5);
+  getHardwareStridesWraps(tm, op, col, row, bufferType, sizes, strides, hwSizes,
+                          hwStrides);
+  ScopedDiagnosticHandler quiet(op->getContext(),
+                                [](Diagnostic &) { return success(); });
+  return succeeded(verifyStridesWraps(
+      op, [&] { return mlir::emitError(op->getLoc()); }, bufferType, col, row,
+      sizes, strides, hwSizes, hwStrides,
+      isLinearModeD3Transfer(tm, col, row, sizes, strides)));
+}
+
 static SmallVector<int64_t, 4> toOuter(ArrayRef<int64_t> inner) {
   return llvm::map_to_vector(llvm::reverse(inner), [](int64_t v) { return v; });
 }
@@ -176,9 +219,9 @@ static bool isUnderRuntimeControlFlow(AIE::DMABDOp op) {
   return false;
 }
 
-// The task a runtime descriptor belongs to, with the tile and channel it runs
-// on.
-static std::optional<std::tuple<AIE::TileOp, DMAConfigureTaskLike, int>>
+// The task, tile, channel and direction a runtime descriptor runs on.
+static std::optional<
+    std::tuple<AIE::TileOp, DMAConfigureTaskLike, int, AIE::DMAChannelDir>>
 resolveTaskAndTile(AIE::DMABDOp op) {
   if (auto cfg = op->getParentOfType<DMAConfigureTaskOp>()) {
     // Decomposition is a shape rewrite, so an unplaced tile is not an error
@@ -187,7 +230,8 @@ resolveTaskAndTile(AIE::DMABDOp op) {
     if (!tile)
       return std::nullopt;
     return std::make_tuple(tile, cast<DMAConfigureTaskLike>(*cfg),
-                           static_cast<int>(cfg.getChannel()));
+                           static_cast<int>(cfg.getChannel()),
+                           cfg.getDirection());
   }
   if (auto cfgFor = op->getParentOfType<DMAConfigureTaskForOp>()) {
     AIE::DeviceOp dev = op->getParentOfType<AIE::DeviceOp>();
@@ -201,7 +245,8 @@ resolveTaskAndTile(AIE::DMABDOp op) {
     if (!tile)
       return std::nullopt;
     return std::make_tuple(tile, cast<DMAConfigureTaskLike>(*cfgFor),
-                           static_cast<int>(allocOp.getChannelIndex()));
+                           static_cast<int>(allocOp.getChannelIndex()),
+                           allocOp.getChannelDir());
   }
   return std::nullopt;
 }
@@ -580,6 +625,7 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
   AIE::TileOp tile = std::get<0>(*taskAndTile);
   DMAConfigureTaskLike taskOp = std::get<1>(*taskAndTile);
   int channel = std::get<2>(*taskAndTile);
+  AIE::DMAChannelDir dir = std::get<3>(*taskAndTile);
 
   // A descriptor with more dimensions than a BD has cannot be lowered as it
   // is, so where this pass cannot reduce it, it says why.
@@ -593,6 +639,8 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
   int col = tile.getCol();
   int row = tile.getRow();
   const AIE::AIETargetModel &targetModel = AIE::getTargetModel(op);
+  if (fitsWithD3(op, targetModel, col, row))
+    return success();
   FailureOr<TaskBdDecomposition> plan =
       decomposeTaskBdPattern(op, targetModel, col, row);
   if (failed(plan)) {
@@ -748,7 +796,7 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
   });
   bool chainFits =
       sharedRepeat &&
-      bds.size() <= targetModel.getNumBDsForChannel(col, row, channel);
+      bds.size() <= targetModel.getNumBDsForChannel(col, row, channel, dir);
   uint32_t depth = targetModel.getDmaTaskQueueDepth();
   if (!chainFits || (depth > 0 && bds.size() > depth)) {
     // The dynamic BD pool allocates a chain under runtime control flow, but
@@ -779,7 +827,7 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
       return op.emitOpError()
              << "cannot split this buffer descriptor: its " << bds.size()
              << " slices outnumber the "
-             << targetModel.getNumBDsForChannel(col, row, channel)
+             << targetModel.getNumBDsForChannel(col, row, channel, dir)
              << " buffer descriptors its channel reaches, and they cannot be "
                 "separate tasks "
                 "because "

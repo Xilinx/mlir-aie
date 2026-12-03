@@ -23,6 +23,15 @@ func.func @two_rows(%a: vector<8x2xbf16>) {
 
 // -----
 
+// No shuffle transposes an 8x8 f32 tile.
+func.func @transposed_f32(%a: vector<8x8xf32>) {
+  // expected-error @+1 {{cannot transpose a 8x8 'f32' tile}}
+  %m, %e = aievec.to_bfp16 %a transpose : vector<8x8xf32> -> vector<64xi8>, vector<8xi8>
+  return
+}
+
+// -----
+
 func.func @matmul_tensor_acc(%m: vector<64xi8>, %e: vector<8xi8>, %acc: tensor<8x8xf32>) -> tensor<8x8xf32> {
   // expected-error @+1 {{must be vector of shape <8x8> of 32-bit float or vector of shape <4x8> of 32-bit float}}
   %r = aievec.matmul_aie2p_bfp16 %m, %e, %m, %e, %acc : vector<64xi8>, vector<8xi8>, vector<64xi8>, vector<8xi8> into tensor<8x8xf32>
