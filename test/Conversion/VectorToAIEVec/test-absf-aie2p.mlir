@@ -1,7 +1,7 @@
 //===- test-absf-aie2p.mlir ------------------------------------*- MLIR -*-===//
 //
-// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
-// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
 
