@@ -1736,77 +1736,75 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
           .map<Directory>(
               "elfs_{0}.elf",
               ExpandedLink{
-                  peanoLinkDriver().explainFailure(
-                      [dataRegionBytes](llvm::StringRef log,
-                                        llvm::StringRef key) {
-                        // Bank sections can shrink the default data region at
-                        // link time, so the original region plus overflow is an
-                        // upper bound on the reservation needed, not an exact
-                        // measure.
-                        std::optional<int64_t> over =
-                            parseLinkOverflowBytes(log, "data");
-                        if (over) {
-                          int64_t granted = 0;
-                          {
-                            std::lock_guard<std::mutex> guard(
-                                dataRegionBytes->mutex);
-                            auto it = dataRegionBytes->size.find(key);
-                            if (it != dataRegionBytes->size.end()) {
-                              granted = it->second;
-                            }
-                          }
-                          int64_t need = granted + *over;
-                          llvm::errs()
-                              << "aiecc: core " << key
-                              << " needs space for up to " << need
-                              << " bytes of static data (constant arrays such "
-                                 "as lookup tables and strings). That does not "
-                                 "fit in the space left after buffer "
-                                 "allocation, but it may fit if you reserve it "
-                                 "explicitly. Set data_size on the core: "
-                                 "aie.core(%tile) { ... } { data_size = "
-                              << need
-                              << " : i32 }, or Worker(..., data_size=" << need
-                              << ") in IRON.\n";
+                  peanoLinkDriver().explainFailure([dataRegionBytes](
+                                                       llvm::StringRef log,
+                                                       llvm::StringRef key) {
+                    // Bank sections can shrink the default data region at
+                    // link time, so the original region plus overflow is an
+                    // upper bound on the reservation needed, not an exact
+                    // measure.
+                    std::optional<int64_t> over =
+                        parseLinkOverflowBytes(log, "data");
+                    if (over) {
+                      int64_t granted = 0;
+                      {
+                        std::lock_guard<std::mutex> guard(
+                            dataRegionBytes->mutex);
+                        auto it = dataRegionBytes->size.find(key);
+                        if (it != dataRegionBytes->size.end()) {
+                          granted = it->second;
                         }
-                        if (size_t at =
-                                log.find("will not fit in region 'bank");
-                            at != llvm::StringRef::npos) {
-                          llvm::StringRef bank =
-                              log.substr(at +
-                                         strlen("will not fit in region '"))
-                                  .take_while([](char c) { return c != '\''; });
-                          std::optional<int64_t> bankOver =
-                              parseLinkOverflowBytes(log, bank);
-                          llvm::errs() << "aiecc: core " << key
-                                       << ": a static pinned to " << bank
-                                       << " does not fit there";
-                          if (bankOver) {
-                            llvm::errs() << ", by " << *bankOver << " bytes";
-                          }
-                          // Reaching here means the reservation was wrong
-                          // rather than absent: placement measures each core's
-                          // objects and holds room for them, so the usual
-                          // causes are a probe that could not run and a Chess
-                          // build, which has no reservations to make.
-                          llvm::errs()
-                              << ". Placement reserves what a core's objects "
-                                 "measure, so either that measurement was "
-                                 "unavailable for this core, or something "
-                                 "outside it grew afterwards.\n";
-                        }
-                        if (log.contains("will not fit in region 'program'")) {
-                          llvm::errs()
-                              << "aiecc: core " << key
-                              << ": its code exceeds the tile's program "
-                                 "memory. That region covers all of the "
-                                 "program memory, so only the code itself can "
-                                 "shrink. Split the work across more cores, "
-                                 "remove unused kernels from link_files, or "
-                                 "build the core at a lower optimization "
-                                 "level.\n";
-                        }
-                      }),
+                      }
+                      int64_t need = granted + *over;
+                      llvm::errs()
+                          << "aiecc: core " << key << " needs space for up to "
+                          << need
+                          << " bytes of static data (constant arrays such "
+                             "as lookup tables and strings). That does not "
+                             "fit in the space left after buffer "
+                             "allocation, but it may fit if you reserve it "
+                             "explicitly. Set data_size on the core: "
+                             "aie.core(%tile) { ... } { data_size = "
+                          << need
+                          << " : i32 }, or Worker(..., data_size=" << need
+                          << ") in IRON.\n";
+                    }
+                    if (size_t at = log.find("will not fit in region 'bank");
+                        at != llvm::StringRef::npos) {
+                      llvm::StringRef bank =
+                          log.substr(at + strlen("will not fit in region '"))
+                              .take_while([](char c) { return c != '\''; });
+                      std::optional<int64_t> bankOver =
+                          parseLinkOverflowBytes(log, bank);
+                      llvm::errs()
+                          << "aiecc: core " << key << ": a static pinned to "
+                          << bank << " does not fit there";
+                      if (bankOver) {
+                        llvm::errs() << ", by " << *bankOver << " bytes";
+                      }
+                      // Reaching here means the reservation was wrong
+                      // rather than absent: placement measures each core's
+                      // objects and holds room for them, so the usual
+                      // causes are a probe that could not run and a Chess
+                      // build, which has no reservations to make.
+                      llvm::errs()
+                          << ". Placement reserves what a core's objects "
+                             "measure, so either that measurement was "
+                             "unavailable for this core, or something "
+                             "outside it grew afterwards.\n";
+                    }
+                    if (log.contains("will not fit in region 'program'")) {
+                      llvm::errs()
+                          << "aiecc: core " << key
+                          << ": its code exceeds the tile's program "
+                             "memory. That region covers all of the "
+                             "program memory, so only the code itself can "
+                             "shrink. Split the work across more cores, "
+                             "remove unused kernels from link_files, or "
+                             "build the core at a lower optimization "
+                             "level.\n";
+                    }
+                  }),
                   {},
                   linkExpansions})
           .threadSafe();
