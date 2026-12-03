@@ -120,6 +120,31 @@ def round_trip():
     # CHECK: round trip ok
 
 
+# CHECK-LABEL: walk_indices
+@construct_test
+def walk_indices():
+    # indices() is the flat tensor index of each stream element, in walk
+    # order: what gather reads from a tensor of its positions.
+    tap = TensorAccessPattern.full((6, 8)).tile((3, 4))
+    assert (tap.indices() == tap.gather(np.arange(6 * 8))).all()
+    # It is built from the walk alone: one row of a 2^32-element table costs
+    # the row, and gathering over an arange of the table would not fit.
+    rows, row = 1 << 20, 4096
+    one = TensorAccessPattern((rows, row), offset=7 * row, sizes=[row], strides=[1])
+    assert one.indices().tolist() == list(range(7 * row, 8 * row))
+    # Padded positions hold -1.
+    padded = TensorAccessPattern.full((4,)).pad([(1, 2)])
+    assert padded.indices().tolist() == [-1, 0, 1, 2, 3, -1, -1]
+    # A walk past its tensor is refused, as gather refuses it.
+    try:
+        TensorAccessPattern((4,), offset=2, sizes=[4], strides=[1]).indices()
+        assert False
+    except ValueError:
+        pass
+    print("indices: the walk's own offsets")
+    # CHECK: indices: the walk's own offsets
+
+
 # CHECK-LABEL: padded_gather
 @construct_test
 def padded_gather():
