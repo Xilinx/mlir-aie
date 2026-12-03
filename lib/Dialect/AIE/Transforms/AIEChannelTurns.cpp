@@ -16,6 +16,7 @@
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -67,6 +68,8 @@ LogicalResult CoreTurns::read(CoreOp core, ArrayRef<StringAttr> names,
   loop = nullptr;
   idle = false;
   wholeRun.clear();
+  variants.clear();
+  unit.clear();
   DenseMap<StringAttr, unsigned> index;
   for (auto [i, name] : llvm::enumerate(names))
     index[name] = i;
@@ -159,6 +162,12 @@ LogicalResult CoreTurns::read(CoreOp core, ArrayRef<StringAttr> names,
     return evaluate(cast<Value>(folded.front()));
   };
 
+  // Loops whose trip count depends on data, in the order unroll meets them,
+  // with the trips each is given (one where unset), and the events of the
+  // first trip of each as unroll took them.
+  llvm::SetVector<Operation *> variableLoops;
+  DenseMap<Operation *, int64_t> variableTrips;
+  SmallVector<std::pair<size_t, size_t>> variableSpans;
   std::function<LogicalResult(Block &)> unroll = [&](Block &block) {
     for (Operation &op : block) {
       if (std::optional<unsigned> end = endOf(&op)) {
@@ -187,11 +196,22 @@ LogicalResult CoreTurns::read(CoreOp core, ArrayRef<StringAttr> names,
         }
       }
       auto forOp = dyn_cast<scf::ForOp>(op);
-      std::optional<APInt> trips =
-          forOp ? forOp.getStaticTripCount() : std::nullopt;
-      if (!trips) {
+      if (!forOp) {
         reason = "the core uses them under control flow that depends on data";
         return failure();
+      }
+      std::optional<APInt> trips = forOp.getStaticTripCount();
+      if (!trips) {
+        variableLoops.insert(forOp);
+        int64_t times = variableTrips.lookup_or(forOp, 1);
+        for (int64_t trip = 0; trip < times; trip++) {
+          size_t first = period.size();
+          if (failed(unroll(*forOp.getBody())))
+            return failure();
+          if (!trip)
+            variableSpans.push_back({first, period.size()});
+        }
+        continue;
       }
       if (trips->getSExtValue() > static_cast<int64_t>(maxPeriodEvents)) {
         reason = "the core's period uses them too many times";
@@ -211,15 +231,21 @@ LogicalResult CoreTurns::read(CoreOp core, ArrayRef<StringAttr> names,
   };
   // The innermost loop whose body unrolls, branches folded, is the period. An
   // scf.while's condition region holds no uses.
-  for (Operation *candidate : candidates) {
+  auto unrollPeriod = [&](Operation *candidate) {
     period.clear();
     counters.clear();
-    if (llvm::all_of(cast<LoopLikeOpInterface>(candidate).getLoopRegions(),
-                     [&](Region *region) {
-                       return llvm::all_of(*region, [&](Block &block) {
-                         return succeeded(unroll(block));
-                       });
-                     })) {
+    variableSpans.clear();
+    return llvm::all_of(
+        cast<LoopLikeOpInterface>(candidate).getLoopRegions(),
+        [&](Region *region) {
+          return llvm::all_of(*region, [&](Block &block) {
+            return succeeded(unroll(block));
+          });
+        });
+  };
+  for (Operation *candidate : candidates) {
+    variableLoops.clear();
+    if (unrollPeriod(candidate)) {
       loop = candidate;
       reason.clear();
       break;
@@ -237,6 +263,82 @@ LogicalResult CoreTurns::read(CoreOp core, ArrayRef<StringAttr> names,
     llvm::dbgs() << "\n";
   });
 
+  SmallVector<int64_t> start;
+  if (failed(settle(period, order, start, reason)))
+    return failure();
+  if (order.empty()) {
+    idle = true;
+    reason = "the core's period moves none of their objects";
+    return failure();
+  }
+
+  if (!variableLoops.empty()) {
+    // Each trip of a loop whose count depends on data must leave the core
+    // holding what it held, and the order, with that loop run no times or
+    // twice, must be whole repeats of the one run its order with one trip
+    // repeats: then any count of trips, in any period, keeps the channel's
+    // turns in step.
+    SmallVector<int64_t> held(start);
+    SmallVector<SmallVector<int64_t>> heldBefore;
+    for (const Event &event : period) {
+      heldBefore.push_back(held);
+      int64_t &h = held[event.end];
+      h = event.acquire ? std::max(h, event.count) : h - event.count;
+    }
+    heldBefore.push_back(held);
+    if (llvm::any_of(variableSpans, [&](std::pair<size_t, size_t> span) {
+          return heldBefore[span.first] != heldBefore[span.second];
+        })) {
+      reason = "the core holds more or fewer of them after a trip of a loop "
+               "whose trip count depends on data";
+      return failure();
+    }
+    auto repeats = [](ArrayRef<unsigned> moved, ArrayRef<unsigned> run) {
+      if (moved.size() % run.size())
+        return false;
+      for (size_t at = 0; at < moved.size(); at += run.size())
+        if (moved.slice(at, run.size()) != run)
+          return false;
+      return true;
+    };
+    for (size_t length = 1; unit.empty(); length++)
+      if (repeats(order, ArrayRef(order).take_front(length)))
+        unit.assign(order.begin(), order.begin() + length);
+    SmallVector<Event> once = std::move(period);
+    for (Operation *variable : variableLoops.takeVector()) {
+      for (int64_t times : {0, 2}) {
+        variableTrips[variable] = times;
+        SmallVector<unsigned> moved;
+        SmallVector<int64_t> settled;
+        if (!unrollPeriod(loop) ||
+            failed(settle(period, moved, settled, reason)))
+          return failure();
+        if (!repeats(moved, unit)) {
+          reason = "the core's order through them changes with the trip count "
+                   "of a loop that depends on data";
+          return failure();
+        }
+        variants.push_back(std::move(period));
+      }
+      variableTrips[variable] = 1;
+    }
+    period = std::move(once);
+  }
+
+  if (tails.empty())
+    return success();
+  SmallVector<std::pair<ObjectFifoReleaseOp, unsigned>> releases;
+  for (Operation *op : llvm::concat<Operation *const>(uses, tails))
+    if (auto release = dyn_cast<ObjectFifoReleaseOp>(op))
+      if (std::optional<unsigned> end = endOf(op))
+        releases.push_back({release, *end});
+  return readWholeRun(core, releases, reason);
+}
+
+LogicalResult CoreTurns::settle(ArrayRef<Event> events,
+                                SmallVectorImpl<unsigned> &moved,
+                                SmallVectorImpl<int64_t> &start,
+                                std::string &reason) const {
   // Objects the channel moves in a period: those each acquire takes beyond the
   // ones held, where the channel fills; those released, where it drains. The
   // first periods may differ while the core builds up what it holds, so the
@@ -244,13 +346,13 @@ LogicalResult CoreTurns::read(CoreOp core, ArrayRef<StringAttr> names,
   SmallVector<int64_t> held(ends, 0);
   std::map<SmallVector<int64_t>, int> seen;
   for (int round = 0; round < maxPeriods; round++) {
-    order.clear();
-    SmallVector<int64_t> start = held;
-    for (const Event &event : period) {
+    moved.clear();
+    start.assign(held.begin(), held.end());
+    for (const Event &event : events) {
       int64_t &h = held[event.end];
       if (event.acquire) {
         if (coreDrains)
-          order.append(std::max<int64_t>(0, event.count - h), event.end);
+          moved.append(std::max<int64_t>(0, event.count - h), event.end);
         h = std::max(h, event.count);
       } else {
         if (event.count > h) {
@@ -259,24 +361,12 @@ LogicalResult CoreTurns::read(CoreOp core, ArrayRef<StringAttr> names,
         }
         h -= event.count;
         if (!coreDrains)
-          order.append(event.count, event.end);
+          moved.append(event.count, event.end);
       }
     }
-    if (!seen.emplace(start, round).second) {
-      if (order.empty()) {
-        idle = true;
-        reason = "the core's period moves none of their objects";
-        return failure();
-      }
-      if (tails.empty())
-        return success();
-      SmallVector<std::pair<ObjectFifoReleaseOp, unsigned>> releases;
-      for (Operation *op : llvm::concat<Operation *const>(uses, tails))
-        if (auto release = dyn_cast<ObjectFifoReleaseOp>(op))
-          if (std::optional<unsigned> end = endOf(op))
-            releases.push_back({release, *end});
-      return readWholeRun(core, releases, reason);
-    }
+    if (!seen.emplace(SmallVector<int64_t>(start.begin(), start.end()), round)
+             .second)
+      return success();
   }
   reason = "the core never settles into a steady order";
   return failure();
@@ -335,6 +425,15 @@ bool CoreTurns::wholeRunFits(ArrayRef<int64_t> counts) const {
 
 bool CoreTurns::keepsUp(ArrayRef<int64_t> depths) {
   assert(depths.size() == ends && "one depth per endpoint");
+  // A loop whose trip count depends on data moves whole runs of `unit` in
+  // step with the period's start, so the channel repeats that run from there.
+  if (!unit.empty()) {
+    order = unit;
+    SmallVector<int64_t> counts(ends, 0);
+    for (unsigned end : order)
+      counts[end]++;
+    return wholeRunFits(counts) && keepsUp(order, depths);
+  }
   // The shortest run of the period's order, in the same proportions, that the
   // channel can repeat, as a loop's steps do; the core's first and last steps
   // may move them in another order, which the pools' depths then absorb.
@@ -392,6 +491,14 @@ Operation *CoreTurns::periodAcquire() const {
 
 bool CoreTurns::keepsUp(ArrayRef<unsigned> order,
                         ArrayRef<int64_t> depths) const {
+  return keepsUp(order, depths, period) &&
+         llvm::all_of(variants, [&](ArrayRef<Event> events) {
+           return keepsUp(order, depths, events);
+         });
+}
+
+bool CoreTurns::keepsUp(ArrayRef<unsigned> order, ArrayRef<int64_t> depths,
+                        ArrayRef<Event> events) const {
   // Objects ready for the core (full where it drains, free where it fills)
   // and for the channel (the other kind); the core holds what it acquired.
   SmallVector<int64_t> forCore(ends, 0), forChannel(ends, 0), held(ends, 0);
@@ -408,7 +515,7 @@ bool CoreTurns::keepsUp(ArrayRef<unsigned> order,
       moved = true;
     }
     while (true) {
-      const Event &e = period[event];
+      const Event &e = events[event];
       if (e.acquire) {
         int64_t take = std::max<int64_t>(0, e.count - held[e.end]);
         if (forCore[e.end] < take)
@@ -420,7 +527,7 @@ bool CoreTurns::keepsUp(ArrayRef<unsigned> order,
         forChannel[e.end] += e.count;
       }
       moved = true;
-      if (++event == period.size()) {
+      if (++event == events.size()) {
         event = 0;
         round++;
         SmallVector<int64_t> state{static_cast<int64_t>(turn)};

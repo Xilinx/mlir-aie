@@ -1656,7 +1656,7 @@ struct AIEObjectFifoVerifyPass
 
       CoreTurns turns;
       std::string reason;
-      if (failed(turns.read({endpoint}, reason)))
+      if (failed(turns.read({endpoint}, reason)) || turns.tripsVary())
         continue;
       Operation *loop = turns.periodLoop();
       std::optional<int64_t> periods = 1;

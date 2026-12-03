@@ -24,7 +24,10 @@ namespace xilinx::AIE {
 /// pools, with the loops of static trip count inside it unrolled and the
 /// branches on their counters folded; where a branch depends on that loop's
 /// own counter, the next loop out. Its order through them must not depend on
-/// data.
+/// data. A loop inside the period whose trip count does depend on data is
+/// taken where each of its trips moves whole runs of the period's order, in
+/// step with it, and leaves the core holding what it held before, so that
+/// any count of trips keeps the order.
 class CoreTurns {
 public:
   /// Reads the order off the program of the core working through `ends`, all
@@ -44,6 +47,10 @@ public:
 
   /// The loop `read` took as the core's period, once it found one.
   mlir::Operation *periodLoop() const { return loop; }
+
+  /// Whether the period holds a loop whose trip count depends on data, so
+  /// the objects a period moves are not a static count.
+  bool tripsVary() const { return !variants.empty(); }
 
   /// Whether `read` found a steady state in which the period moves none of
   /// the objects: the core keeps what it holds and never takes or hands over
@@ -66,12 +73,6 @@ public:
                llvm::ArrayRef<int64_t> depths) const;
 
 private:
-  mlir::LogicalResult readWholeRun(
-      CoreOp core,
-      llvm::ArrayRef<std::pair<ObjectFifoReleaseOp, unsigned>> releases,
-      std::string &reason);
-  bool wholeRunFits(llvm::ArrayRef<int64_t> counts) const;
-
   struct Event {
     unsigned end;
     int64_t count;
@@ -79,8 +80,28 @@ private:
     mlir::Operation *op;
   };
 
+  /// The objects a channel moves in a period of `events` once the core's
+  /// holdings settle, and what the core holds as such a period starts.
+  mlir::LogicalResult settle(llvm::ArrayRef<Event> events,
+                             llvm::SmallVectorImpl<unsigned> &moved,
+                             llvm::SmallVectorImpl<int64_t> &start,
+                             std::string &reason) const;
+  bool keepsUp(llvm::ArrayRef<unsigned> order, llvm::ArrayRef<int64_t> depths,
+               llvm::ArrayRef<Event> events) const;
+  mlir::LogicalResult readWholeRun(
+      CoreOp core,
+      llvm::ArrayRef<std::pair<ObjectFifoReleaseOp, unsigned>> releases,
+      std::string &reason);
+  bool wholeRunFits(llvm::ArrayRef<int64_t> counts) const;
+
   llvm::SmallVector<Event> period;
+  /// The period with one of its loops whose trip count depends on data run
+  /// no times, then twice, for each such loop; `period` runs each once.
+  llvm::SmallVector<llvm::SmallVector<Event>> variants;
   llvm::SmallVector<unsigned> order;
+  /// With `variants`, the shortest run whose repeats make up `order` and each
+  /// variant's order alike.
+  llvm::SmallVector<unsigned> unit;
   /// Objects of each end a finite core moves over its whole run; empty when
   /// the run never ends or has no release after its loops.
   llvm::SmallVector<int64_t> wholeRun;
