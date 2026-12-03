@@ -1592,6 +1592,34 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer",
+   "id": "47053566134",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47053566134",
+   "date": "2026-12-03T06:53:52+00:00",
+   "commit": {
+    "id": "78f56f0cbd752fa56509b9d641b1f7d0c07d2129",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/78f56f0cbd752fa56509b9d641b1f7d0c07d2129",
+    "message": "[AIEVec] AIE2P bfp16 matmul operands: f32 tiles, called kernels, stored blocks, streams (#4128)",
+    "timestamp": "2026-12-03T05:01:16Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V74 80-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "78f56f0cbd",
+    "fixtures": "9b6b41d42657",
+    "cpu": "AMD EPYC 9V74 80-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 12,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }

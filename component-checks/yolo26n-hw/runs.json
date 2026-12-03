@@ -1517,6 +1517,40 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "yolo26n-hw",
+   "id": "47053566134",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47053566134",
+   "date": "2026-12-03T06:53:52+00:00",
+   "commit": {
+    "id": "78f56f0cbd752fa56509b9d641b1f7d0c07d2129",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/78f56f0cbd752fa56509b9d641b1f7d0c07d2129",
+    "message": "[AIEVec] AIE2P bfp16 matmul operands: f32 tiles, called kernels, stored blocks, streams (#4128)",
+    "timestamp": "2026-12-03T05:01:16Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "78f56f0cbd",
+    "peano": "22.0.0+4f5df13d",
+    "kernels": "9735b0db428a",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 68,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
