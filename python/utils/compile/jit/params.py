@@ -60,9 +60,13 @@ class OperatorParam(Flag):
         tunable: A tuner may choose it.
         domain: A tunable's search space, or None.
         exact: Every value of it computes bit-identical results.
+        optional: A tunable whose resolved value may be None, which its
+            operator's repr and keys leave out.
     """
 
-    def __init__(self, *, default, derive, array, repr, init, tunable, domain, exact):
+    def __init__(
+        self, *, default, derive, array, repr, init, tunable, domain, exact, optional
+    ):
         self.default = default
         self.derive = derive
         self.array = array
@@ -71,6 +75,7 @@ class OperatorParam(Flag):
         self.tunable = tunable
         self.domain = domain
         self.exact = exact
+        self.optional = optional
         self.name = ""
         self.owner: type | None = None
 
@@ -177,6 +182,7 @@ def param(
         tunable=False,
         domain=None,
         exact=True,
+        optional=False,
     )
 
 
@@ -187,11 +193,17 @@ def tunable(
     repr: bool = True,
     init: bool = True,
     exact: bool = True,
+    optional: bool = False,
 ) -> Any:
     """Declare a compile-time parameter a tuner may search.
 
     ``resolve`` fills it for the device when the caller does not. The cores
     always read it.
+
+    With ``optional=True`` None is a value of its own, the one an operator
+    built before the tunable existed has: resolving may leave it None, and
+    the operator's repr and keys leave a None out, so such an operator keeps
+    its name and key. A tuple ``domain`` may list None to search it.
 
     With ``init=False`` it is no constructor argument: a value ``resolve``
     computes, or a subclass's fixed value of an inherited tunable.
@@ -207,12 +219,15 @@ def tunable(
             value regroups or rounds the arithmetic (a vector width that
             splits a sum, a reduction's tiling), so a tuner holds a moved
             value to no input worse than before rather than to bit identity.
+        optional: None is a legal resolved value, left out of the
+            operator's repr and keys.
 
     Returns:
         The ``OperatorParam`` the class body binds to the parameter's name.
 
     Raises:
-        TypeError: `domain` is none of those.
+        TypeError: `domain` is none of those, or a tuple listing None for a
+            tunable that is not optional.
     """
     if not (
         domain is None
@@ -224,6 +239,11 @@ def tunable(
             f"tunable(domain={domain!r}): give a tuple, an Enum or a function "
             f"(op, dev, start) -> tuple"
         )
+    if isinstance(domain, tuple) and None in domain and not optional:
+        raise TypeError(
+            f"tunable(domain={domain!r}) lists None, which only an "
+            f"optional=True tunable may resolve to"
+        )
     return OperatorParam(
         default=default,
         derive=None,
@@ -233,6 +253,7 @@ def tunable(
         tunable=True,
         domain=domain,
         exact=exact,
+        optional=optional,
     )
 
 
