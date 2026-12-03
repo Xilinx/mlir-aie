@@ -772,6 +772,57 @@ StreamVolumeAnalysis::releasesOver(const DmaChannelProgram &p,
   if (!isa<DMAStartOp, DMAOp>(p.op))
     return std::nullopt;
   SmallVector<Block *> sequence = chainBlocks(p);
+  // An out-of-order receiver fills one BD per packet, the one the packet
+  // names, until its task has taken `passes` packets: a BD completes as often
+  // as packets for it arrive, not once a pass of the chain.
+  auto start = dyn_cast<DMAStartOp>(p.op);
+  auto dmaOp = dyn_cast<DMAOp>(p.op);
+  if (!p.loops && p.dma.dir == DMAChannelDir::S2MM &&
+      ((start && start.getOutOfOrder()) || (dmaOp && dmaOp.getOutOfOrder()))) {
+    constexpr uint64_t pktHeaderBytes = 4;
+    StreamEndpoint endpoint{p.dma.tile, {WireBundle::DMA, p.dma.channel}};
+    uint64_t tokens = 0, most = 0;
+    for (const RoutedStream &s : streams) {
+      if (s.dst != endpoint)
+        continue;
+      // The BDs its packets land in: the fewest bytes one takes, and the
+      // most tokens one releases to `lock`.
+      std::optional<uint64_t> smallest;
+      uint64_t released = 0;
+      for (Block *b : sequence) {
+        uint64_t bytes = 0, tokensHere = 0;
+        bool lands = false;
+        for (Operation &bdOp : *b) {
+          if (auto bd = dyn_cast<DMABDOp>(bdOp)) {
+            lands |= s.carries(bd.getPacket());
+            bytes += bd.getLenInBytes();
+          } else if (auto use = dyn_cast<UseLockOp>(bdOp);
+                     use && use.release() &&
+                     use.getLock().getDefiningOp() == lock) {
+            std::optional<uint64_t> n = lockTokens(use);
+            if (!n)
+              return std::nullopt;
+            tokensHere += *n;
+          }
+        }
+        most = std::max(most, tokensHere);
+        if (!lands)
+          continue;
+        smallest = std::min(bytes, smallest.value_or(bytes));
+        released = std::max(released, tokensHere);
+      }
+      if (!smallest || !released)
+        continue;
+      uint64_t packets = p.passes;
+      uint64_t perPacket =
+          *smallest + (s.keepsPktHeader ? pktHeaderBytes : 0);
+      if (std::optional<uint64_t> sent = sendVolume(s); sent && perPacket)
+        packets = std::min<uint64_t>(packets,
+                                     llvm::divideCeil(*sent, perPacket));
+      tokens += packets * released;
+    }
+    return std::min(tokens, p.passes * most);
+  }
   if (!p.loops) {
     uint64_t perPass = 0;
     for (Block *b : sequence)
