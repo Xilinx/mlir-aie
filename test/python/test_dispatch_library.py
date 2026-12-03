@@ -162,7 +162,9 @@ def test_a_bridge_build_replaces_an_earlier_build_s_seconds(tmp_path, npu2_devic
     design = CompilableDesign(_patch_bar_then_baz)
     _generate_cpp(tmp_path, str(design.generate_mlir()), fold=False)
     stale = 1e6
-    (tmp_path / KERNEL_PROFILE_NAME).write_text(json.dumps({"dispatch_bridge_s": stale}))
+    (tmp_path / KERNEL_PROFILE_NAME).write_text(
+        json.dumps({"dispatch_bridge_s": stale})
+    )
     compile_dispatch_bridge(
         tmp_path, design.dispatch_params, design.dispatch_param_types, add=add
     )

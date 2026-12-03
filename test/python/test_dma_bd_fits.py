@@ -221,9 +221,7 @@ DEBLOCK = ([4, 8, 4, 8], [256, 8, 64, 1])
 DEBLOCK_3D = ([4, 32, 8], [8, 32, 1])
 
 
-def fifo_bds(
-    dev, tile_type, sizes, strides, length=None, in_order=False, dtype="bf16"
-):
+def fifo_bds(dev, tile_type, sizes, strides, length=None, in_order=False, dtype="bf16"):
     """The descriptors an objectfifo from a tile of `tile_type` moving each object (`length` `dtype` elements, else the walk's) by the pattern, or in order where `sizes` is empty, takes on that tile, as aie-objectFifo-stateful-transform lowers it one object deep; None where it does not lower. With `in_order`, a walk the lowering moves in order counts too."""
     col, row = tile_of(dev, tile_type)
     core = tile_of(dev, AIETileType.CoreTile)
@@ -369,7 +367,9 @@ def test_a_walk_of_unit_dimensions_moves_its_object_as_the_lowering_does(device)
     sizes, strides = [1, 1, 1, 1], [2, 0, 0, 0]
     for dtype in ("bf16", "i32"):
         with Context(), Location.unknown():
-            element = BF16Type.get() if dtype == "bf16" else IntegerType.get_signless(32)
+            element = (
+                BF16Type.get() if dtype == "bf16" else IntegerType.get_signless(32)
+            )
             assert (
                 objectfifo_walk_bds(
                     dev.resolve().value, col, row, element, sizes, strides, 16
@@ -398,7 +398,9 @@ def test_a_walk_whose_pieces_pass_a_descriptor_s_wrap_splits_the_dimension(devic
 
 
 @pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
-def test_a_unit_dimension_leaves_the_outermost_of_the_walk_it_normalizes_to_wrapped(device):
+def test_a_unit_dimension_leaves_the_outermost_of_the_walk_it_normalizes_to_wrapped(
+    device,
+):
     """A core walk [2046, 5, 1] of i32 fills the core's three fields only by its unit dimension, which aie-normalize-dma-bd-dims strips, wrapping the 2046: it splits as [11, 186, 5] does without it, one descriptor, as the lowering builds it."""
     dev = device()
     col, row = tile_of(dev, AIETileType.CoreTile)
@@ -406,6 +408,7 @@ def test_a_unit_dimension_leaves_the_outermost_of_the_walk_it_normalizes_to_wrap
         tap = TensorAccessPattern((10230,), 0, sizes, strides)
         assert dev.objectfifo_walk_bds(col, row, tap, np.int32, length=10230) == 1
         assert fifo_bds(dev, AIETileType.CoreTile, sizes, strides, dtype="i32") == 1
+
 
 def test_a_pattern_of_five_dimensions_does_not_fit():
     dev = NPU2Col1()

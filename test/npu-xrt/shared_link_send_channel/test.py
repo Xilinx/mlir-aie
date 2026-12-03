@@ -98,9 +98,7 @@ def shared_link_send_channel(in_tensor: In, out0: Out, out1: Out, out2: Out):
         sequence,
         [in_ty, out_ty, out_ty, out_ty, of_in.prod(), *(o.cons() for o in outs)],
     )
-    return Program(
-        iron.get_current_device(), rt, workers=workers
-    ).resolve_program()
+    return Program(iron.get_current_device(), rt, workers=workers).resolve_program()
 
 
 def main():
