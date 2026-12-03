@@ -1587,6 +1587,12 @@ struct ConvertMulFToAIEVecMulElemOpPattern
     auto rval = adaptor.getRhs();
     lval = getSourceOfWideningOp(lval).value_or(lval);
     rval = getSourceOfWideningOp(rval).value_or(rval);
+    // A widened operand times an f32 one: multiply both as f32.
+    if (resultElWidth == 32 && isa<FloatType>(resultType.getElementType()) &&
+        lval.getType() != rval.getType()) {
+      lval = adaptor.getLhs();
+      rval = adaptor.getRhs();
+    }
     auto lSrcType = cast<VectorType>(lval.getType());
     auto rSrcType = cast<VectorType>(rval.getType());
     unsigned lBitWidth = lSrcType.getElementType().getIntOrFloatBitWidth();
