@@ -200,3 +200,16 @@ func.func @math_fma_16(%a: vector<16xbf16>, %b: vector<16xbf16>, %c: vector<16xf
   %2 = math.fma %0, %1, %c : vector<16xf32>
   return %2 : vector<16xf32>
 }
+
+// -----
+
+// Scalable vectors: left alone.
+// CHECK-LABEL: func @math_fma_scalable
+// CHECK-NOT: aievec.mac_elem
+// CHECK: math.fma {{.*}} : vector<[32]xf32>
+func.func @math_fma_scalable(%a: vector<[32]xbf16>, %b: vector<[32]xbf16>, %c: vector<[32]xf32>) -> vector<[32]xf32> {
+  %0 = arith.extf %a : vector<[32]xbf16> to vector<[32]xf32>
+  %1 = arith.extf %b : vector<[32]xbf16> to vector<[32]xf32>
+  %2 = math.fma %0, %1, %c : vector<[32]xf32>
+  return %2 : vector<[32]xf32>
+}

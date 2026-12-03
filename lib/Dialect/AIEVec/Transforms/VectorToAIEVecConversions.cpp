@@ -1363,8 +1363,9 @@ struct ConvertVectorFMAOpToAIEVecFMAElemOpPattern
 // inputs to it.
 static bool isAIE2PFMAElem(Type type, Value lhs, Value rhs) {
   auto vecTy = dyn_cast<VectorType>(type);
-  return vecTy && vecTy.getElementType().isF32() && vecTy.getRank() == 1 &&
-         vecTy.getNumElements() == 32 && holdsBF16(lhs) && holdsBF16(rhs);
+  return vecTy && !vecTy.isScalable() && vecTy.getElementType().isF32() &&
+         vecTy.getRank() == 1 && vecTy.getNumElements() == 32 &&
+         holdsBF16(lhs) && holdsBF16(rhs);
 }
 
 template <typename FMAOpTy>
@@ -1414,6 +1415,13 @@ struct ConvertMulFToAIEVecMulElemOpAIE2PPattern
 
 // A 32-lane f32 multiply whose operands are not both bf16: one f32
 // mul_elem, which AIEVecToLLVM emulates with bf16 multiplies.
+static bool isAIE2PF32MulF(arith::MulFOp op) {
+  auto vecTy = dyn_cast<VectorType>(op.getType());
+  return vecTy && !vecTy.isScalable() && vecTy.getElementType().isF32() &&
+         vecTy.getRank() == 1 && vecTy.getNumElements() == 32 &&
+         !(holdsBF16(op.getLhs()) && holdsBF16(op.getRhs()));
+}
+
 struct ConvertF32MulFToAIEVecMulElemOpAIE2PPattern
     : OpConversionPattern<arith::MulFOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -1421,11 +1429,9 @@ struct ConvertF32MulFToAIEVecMulElemOpAIE2PPattern
   LogicalResult
   matchAndRewrite(arith::MulFOp mulOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto resVecTy = dyn_cast<VectorType>(mulOp.getType());
-    if (!resVecTy || !resVecTy.getElementType().isF32() ||
-        resVecTy.getRank() != 1 || resVecTy.getNumElements() != 32 ||
-        (holdsBF16(adaptor.getLhs()) && holdsBF16(adaptor.getRhs())))
+    if (!isAIE2PF32MulF(mulOp))
       return failure();
+    auto resVecTy = cast<VectorType>(mulOp.getType());
     auto mulElemOp = aievec::MulElemOp::create(
         rewriter, mulOp.getLoc(), resVecTy, adaptor.getLhs(), adaptor.getRhs());
     rewriter.replaceOpWithNewOp<aievec::CastOp>(mulOp, resVecTy, mulElemOp,
@@ -1446,8 +1452,9 @@ struct ConvertBF16MulFToAIEVecMulElemOpAIE2PPattern
   matchAndRewrite(arith::MulFOp mulOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto resVecTy = dyn_cast<VectorType>(mulOp.getType());
-    if (!resVecTy || !resVecTy.getElementType().isBF16() ||
-        resVecTy.getRank() != 1 || resVecTy.getNumElements() != 32)
+    if (!resVecTy || resVecTy.isScalable() ||
+        !resVecTy.getElementType().isBF16() || resVecTy.getRank() != 1 ||
+        resVecTy.getNumElements() != 32)
       return failure();
     Location loc = mulOp.getLoc();
     auto accTy = VectorType::get({32}, rewriter.getF32Type());
@@ -6628,6 +6635,10 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
     if (!resultType)
       return true;
 
+    // No AIE2P pattern fuses a 32-lane f32 multiply into its add.
+    if (isAIE2PF32MulF(op))
+      return false; // illegal - f32 inputs, emulated
+
     auto isAddOp = [](Operation *user) { return isa<arith::AddFOp>(user); };
     if (resultType.getRank() == 1 && op->hasOneUse() &&
         llvm::any_of(op->getUsers(), isAddOp) &&
@@ -6645,8 +6656,6 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
         resultType.getRank() == 1 && holdsBF16(op.getLhs()) &&
         holdsBF16(op.getRhs()))
       return false; // illegal - bf16 inputs, f32 product
-    if (laneSize == 32 && resultElWidth == 32 && resultType.getRank() == 1)
-      return false; // illegal - f32 inputs, emulated
 
     return true; // legal - not supported
   });

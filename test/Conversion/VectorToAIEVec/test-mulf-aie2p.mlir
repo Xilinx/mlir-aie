@@ -43,3 +43,28 @@ func.func @mulf_bf16(%a: vector<32xbf16>, %b: vector<32xbf16>) -> vector<32xbf16
   %0 = arith.mulf %a, %b : vector<32xbf16>
   return %0 : vector<32xbf16>
 }
+
+// -----
+
+// An f32 multiply feeding an add is not fused into it: still the f32
+// multiply, then the add.
+// CHECK-LABEL: func.func @mulf_f32_into_add
+// CHECK-NOT: arith.mulf
+// CHECK: aievec.mul_elem {{.*}} : vector<32xf32>, vector<32xf32>, vector<32xf32>
+// CHECK: aievec.add_elem
+func.func @mulf_f32_into_add(%a: vector<32xf32>, %b: vector<32xf32>, %c: vector<32xf32>) -> vector<32xf32> {
+  %0 = arith.mulf %a, %b : vector<32xf32>
+  %1 = arith.addf %0, %c : vector<32xf32>
+  return %1 : vector<32xf32>
+}
+
+// -----
+
+// Scalable vectors: left alone.
+// CHECK-LABEL: func.func @mulf_f32_scalable
+// CHECK-NOT: aievec.mul_elem
+// CHECK: arith.mulf {{.*}} : vector<[32]xf32>
+func.func @mulf_f32_scalable(%a: vector<[32]xf32>, %b: vector<[32]xf32>) -> vector<[32]xf32> {
+  %0 = arith.mulf %a, %b : vector<[32]xf32>
+  return %0 : vector<[32]xf32>
+}

@@ -126,3 +126,11 @@ func.func @exp2_shape(%a: vector<32xf32>) -> vector<16xbf16> {
   %r = aievec.exp2 %a : vector<32xf32> -> vector<16xbf16>
   return %r : vector<16xbf16>
 }
+
+// -----
+
+func.func @tanh_scalable(%a: vector<[32]xf32>) -> vector<32xbf16> {
+  // expected-error @+1 {{result shape must match the source's}}
+  %r = aievec.tanh %a : vector<[32]xf32> -> vector<32xbf16>
+  return %r : vector<32xbf16>
+}

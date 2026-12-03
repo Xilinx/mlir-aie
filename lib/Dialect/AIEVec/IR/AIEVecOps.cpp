@@ -1885,7 +1885,8 @@ static void printAccFloatUnaryOp(OpAsmPrinter &p, Operation *op) {
 static LogicalResult verifyAccFloatUnaryOp(Operation *op) {
   auto srcTy = cast<VectorType>(op->getOperand(0).getType());
   auto resTy = cast<VectorType>(op->getResult(0).getType());
-  if (srcTy.getShape() != resTy.getShape())
+  if (srcTy.getShape() != resTy.getShape() ||
+      srcTy.getScalableDims() != resTy.getScalableDims())
     return op->emitOpError("result shape must match the source's");
   Type srcElem = srcTy.getElementType(), resElem = resTy.getElementType();
   if (srcElem != resElem && !(srcElem.isF32() && resElem.isBF16()))

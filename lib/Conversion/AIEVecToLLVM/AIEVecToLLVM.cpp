@@ -1374,8 +1374,8 @@ public:
   // products, each a multiply of its own, added up by accumulator adds, the
   // smallest first: c f, c e, b f, a f, b e, d c, b d, a e, a d. A
   // multiply-accumulate would round differently. This is not IEEE
-  // multiplication: an infinite operand gives NaN, since its rest is
-  // inf - inf.
+  // multiplication: an operand that is infinite, or rounds to infinity in
+  // bf16, gives NaN, since its rest is inf - inf.
   static Value emulateFP32Mul32(ConversionPatternRewriter &rewriter,
                                 Location loc, Value x, Value y, Value conf) {
     auto bf16Ty = VectorType::get({32}, rewriter.getBF16Type());
