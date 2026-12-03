@@ -58,10 +58,12 @@ class LintDependencySyncTests(unittest.TestCase):
             self.workflow,
         )
         self.assertIn(
-            'git fetch --depth=1 origin "refs/heads/${CLANG_FORMAT_BASE_REF}:$BASE_REF"',
+            'git fetch --no-recurse-submodules --depth=1 origin "refs/heads/${CLANG_FORMAT_BASE_REF}:$BASE_REF"',
             self.workflow,
         )
-        self.assertIn('git fetch --deepen="$depth" origin', self.workflow)
+        self.assertIn(
+            'git fetch --no-recurse-submodules --deepen="$depth" origin', self.workflow
+        )
         self.assertIn('BASE_SHA="$(git merge-base HEAD "$BASE_REF")"', self.workflow)
         self.assertIn('--from-ref "$BASE_SHA"', self.workflow)
         self.assertIn("--to-ref HEAD", self.workflow)
