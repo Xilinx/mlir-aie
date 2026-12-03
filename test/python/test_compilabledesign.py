@@ -968,6 +968,58 @@ def test_reading_a_memo_keeps_a_designs_key():
     assert _compute_recipe_hash(ns["gen"], {}, (), ()) == before
 
 
+class _Owned:
+    """A memo that refers back to the instance holding it."""
+
+    def __init__(self, owner):
+        self.owner = owner
+
+
+class _Owner:
+    """A design input whose memo, derived afresh, is a new object each time."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    @functools.cached_property
+    def part(self):
+        return _Owned(self)
+
+
+def _memo_key(held):
+    ns = {"__name__": "memo_read_mod", "held": held}
+    exec("def gen(a, b, N=None):\n    return held.doubled\n", ns)
+    return _compute_recipe_hash(ns["gen"], {}, (), ())
+
+
+def test_an_assigned_or_stale_memo_keys_the_design():
+    """A cached_property value that is not what its property derives is keyed.
+
+    Two designs differing only by a value assigned under a cached_property's
+    name, or by a memo read before its field changed, read different values,
+    so they must not share a compile key. A memo equal to its derivation stays
+    out, as test_reading_a_memo_keeps_a_designs_key requires.
+    """
+    small, large = _Memoized(4), _Memoized(4)
+    small.doubled = 32
+    large.doubled = 64
+    assert _memo_key(small) != _memo_key(large)
+    assert _memo_key(small) != _memo_key(_Memoized(4))
+    stale, fresh = _Memoized(4), _Memoized(5)
+    assert stale.doubled == 8
+    stale.rows = 5
+    assert stale.doubled == 8 and fresh.doubled == 10
+    assert _memo_key(stale) != _memo_key(fresh)
+    # A memo leading back to its owner is derived afresh as a new object
+    # without walking around that cycle for ever.
+    owner = _Owner(3)
+    ns = {"__name__": "memo_owner_mod", "owner": owner}
+    exec("def gen(a, b, N=None):\n    return owner.part.owner.rows\n", ns)
+    before = _compute_recipe_hash(ns["gen"], {}, (), ())
+    assert owner.part.owner is owner and "part" in vars(owner)
+    assert _compute_recipe_hash(ns["gen"], {}, (), ()) == before
+
+
 def test_cache_key_covers_state_of_modules_reached_through_containers(tmp_path):
     """A module held in a container is more than its file stamp.
 

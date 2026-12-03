@@ -375,6 +375,11 @@ def _python_identity(
     # The descent currently being digested: a reference back up it is a
     # cycle and contributes a marker instead of recursing.
     active: set[int] = set()
+    # Per file-backed instance, the state its digest takes (cached_property
+    # memos sorted out); and what the walk recomputed to sort them, kept alive
+    # so that no other object takes an id `digests` holds for them.
+    kept_states: dict[int, dict] = {}
+    derived_values: list = []
     todo: list = []
     modules: list[ModuleType] = []
 
@@ -521,16 +526,37 @@ def _python_identity(
                 state = object.__getattribute__(value, "__dict__")
             except AttributeError:
                 state = None
-            # A cached_property's memo is derived from the rest and is there
-            # only once read, so keying it would key the access history. An
-            # explicit `self.x = ...` on a cached_property name is left out too.
-            state = {
-                attr: member
-                for attr, member in (state or {}).items()
-                if not isinstance(
-                    inspect.getattr_static(type(value), attr, None), cached_property
-                )
-            }
+            # A cached_property's memo is there only once read, so keying it
+            # would key the access history: a memo equal to what its property
+            # derives now is left out. A value assigned under its name, or a
+            # memo its inputs have since moved past, differs, and the design
+            # reads it, so it is keyed.
+            if id(value) in active:
+                return f"{binding}=<cycle>"
+            if id(value) not in kept_states:
+                active.add(id(value))
+                try:
+                    kept = {}
+                    for attr, member in list((state or {}).items()):
+                        prop = inspect.getattr_static(type(value), attr, None)
+                        if isinstance(prop, cached_property):
+                            try:
+                                derived = prop.func(value)
+                            except Exception:
+                                # Underivable now: the design reads the memo.
+                                kept[attr] = member
+                                continue
+                            derived_values.append(derived)
+                            at = f"{where}.{attr}"
+                            if describe(derived, at, depth + 1) == describe(
+                                member, at, depth + 1
+                            ):
+                                continue
+                        kept[attr] = member
+                    kept_states[id(value)] = kept
+                finally:
+                    active.discard(id(value))
+            state = kept_states[id(value)]
             if not state:
                 return binding
             if id(value) in frozen:
