@@ -32,6 +32,7 @@ add_mlir_dialect_library(
   AIEHoistVectorTransferPointers.cpp
   AIEDMAChannelAnalysis.cpp
   AIEAssignPacketIds.cpp
+  AIELockPlan.cpp
   AIEObjectFifoAllocate.cpp
   AIECheckAgainstImage.cpp
   AIEObjectFifoLowerDMAs.cpp
@@ -43,6 +44,7 @@ add_mlir_dialect_library(
   AIEObjectFifoVerify.cpp
   AIEObjectFifoUnroll.cpp
   AIELowerCascadeFlows.cpp
+  AIEAssignTaskCompleteTokenRoutes.cpp
   AIEGenerateColumnControlOverlay.cpp
   AIEImportOverlay.cpp
   AIETraceToConfig.cpp
@@ -66,9 +68,11 @@ add_mlir_dialect_library(
 
   LINK_LIBS PUBLIC
   AIEX
+  AIEXUtils
   MLIRAnalysis
   MLIRArithTransforms
   MLIRIR
+  MLIRParser
   MLIRPass
   MLIRSupport
   MLIRSCFTransforms

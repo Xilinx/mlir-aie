@@ -23,8 +23,10 @@
 #include "mlir/Transforms/InliningUtils.h"
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/CheckedArithmetic.h"
 #include "llvm/Support/MathExtras.h"
@@ -107,17 +109,23 @@ using xilinx::AIE::printTypedDynamicIndexList;
 
   Note: strides are expressed offset by one from user input strides, because the
   hardware does not support a 0 stride (repeat).
+
+  On a tile whose BDs have a fourth addressing dimension, the lists may have
+  five entries, [d0, d1, d2, d3, iteration]: d2 then has a wrap of its own and
+  d3 is encoded like d1 and d2.
   */
 void AIEX::getHardwareStridesWraps(const AIE::AIETargetModel &targetModel,
-                                   mlir::Operation *op,
+                                   mlir::Operation *op, int tileCol,
+                                   int tileRow,
                                    mlir::BaseMemRefType referencedBufType,
                                    llvm::SmallVector<int64_t, 4> inputSizes,
                                    llvm::SmallVector<int64_t, 4> inputStrides,
                                    llvm::SmallVector<int64_t, 4> &sizes,
                                    llvm::SmallVector<int64_t, 4> &strides) {
-  assert(inputSizes.size() == inputStrides.size());
-  assert(sizes.size() == 4);
-  assert(strides.size() == 4);
+  size_t n = inputSizes.size();
+  assert((n == 4 || n == 5) && inputStrides.size() == n);
+  assert(sizes.size() == n);
+  assert(strides.size() == n);
 
   DataLayout dataLayout = DataLayout::closest(op);
   auto elemWidth =
@@ -135,15 +143,28 @@ void AIEX::getHardwareStridesWraps(const AIE::AIETargetModel &targetModel,
   }
 
   ConstStridePolicy policy;
-  int64_t inS[4] = {inputSizes[0], inputSizes[1], inputSizes[2], inputSizes[3]};
+  int64_t stepBias = targetModel.getDmaBdStepBias(tileCol, tileRow);
+  int64_t inS[4] = {inputSizes[0], inputSizes[1], inputSizes[2],
+                    inputSizes[n - 1]};
   int64_t inT[4] = {inputStrides[0], inputStrides[1], inputStrides[2],
-                    inputStrides[3]};
+                    inputStrides[n - 1]};
   int64_t outS[4], outT[4];
-  encodeHardwareStridesWraps(policy, elemWidth, addressGranularity, inS, inT,
-                             outS, outT);
-  for (int i = 0; i < 4; i++) {
+  encodeHardwareStridesWraps(policy, elemWidth, addressGranularity, stepBias,
+                             inS, inT, outS, outT);
+  for (int i = 0; i < 3; i++) {
     sizes[i] = outS[i];
     strides[i] = outT[i];
+  }
+  sizes[n - 1] = outS[3];
+  strides[n - 1] = outT[3];
+  if (n == 5) {
+    // d3 is encoded like d2: put it in d2's place.
+    inS[2] = inputSizes[3];
+    inT[2] = inputStrides[3];
+    encodeHardwareStridesWraps(policy, elemWidth, addressGranularity, stepBias,
+                               inS, inT, outS, outT);
+    sizes[3] = outS[2];
+    strides[3] = outT[2];
   }
 }
 
@@ -172,7 +193,13 @@ mlir::LogicalResult AIEX::verifyStridesWraps(
   uint32_t wrap_bits = targetModel.getDmaBdWrapBits(tileCol, tileRow);
   uint32_t step_bits = targetModel.getDmaBdStepBits(tileCol, tileRow);
 
-  for (int i = 0; i < 4; i++) {
+  int n = inputSizes.size();
+  assert((n == 4 || n == 5) && inputStrides.size() == (size_t)n &&
+         hardwareSizes.size() == (size_t)n &&
+         hardwareStrides.size() == (size_t)n);
+  int iter = n - 1;
+
+  for (int i = 0; i < n; i++) {
     if (inputSizes[i] <= 0) {
       return emitError() << "Size " << i << " must be a positive integer.";
     }
@@ -188,7 +215,7 @@ mlir::LogicalResult AIEX::verifyStridesWraps(
     return emitError() << msg.str();
   }
 
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < iter; i++) {
     if (inputSizes[i] > 1 && inputStrides[i] < 1) {
       // If inputSize[i] == 1, anything is allowable in the stride, since that
       // stride will never be applied. For any larger size, we must verify that
@@ -196,13 +223,14 @@ mlir::LogicalResult AIEX::verifyStridesWraps(
       return emitError() << "Stride " << i << " must be a positive integer.";
     }
   }
-  // A value of zero is allowable for the fourth-dimension stride
+  // A value of zero is allowable for the iteration stride
   // (this indicates an interation stride for the repeat of 0)
-  if (inputSizes[3] > 1 && inputStrides[3] < 0) {
-    return emitError() << "Stride 3 must be a non-negative integer.";
+  if (inputSizes[iter] > 1 && inputStrides[iter] < 0) {
+    return emitError() << "Stride " << iter
+                       << " must be a non-negative integer.";
   }
 
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < n; i++) {
     // strides[0] == 1 is ok iff the transfer size is a multiple of
     // addressGranularity, which is checked below
     if (i == 0 && inputStrides[i] == 1)
@@ -225,6 +253,14 @@ mlir::LogicalResult AIEX::verifyStridesWraps(
                        << " elements, but must be 1 for " << (elemWidth / 8)
                        << "-byte elements: the DMA moves whole "
                        << (addressGranularity / 8) << "-byte words.";
+  // BDs without a d0 step field always step d0 by one granule.
+  const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(tileCol, tileRow);
+  if (layout && !layout->d0Stride.exists() && inputSizes[0] > 1 &&
+      inputStrides[0] != 1)
+    return emitError() << "Stride 0 is " << inputStrides[0]
+                       << ", but must be 1: this tile's buffer descriptors "
+                          "have no d0 stride, the innermost dimension is "
+                          "always contiguous.";
 
   auto outOfRange = [&](const char *what, int dim, int64_t written,
                         int64_t encoded, int64_t lo, int64_t hi) {
@@ -235,32 +271,44 @@ mlir::LogicalResult AIEX::verifyStridesWraps(
 
   int64_t maxWrap = (1 << wrap_bits) - 1;
   int64_t maxStep = 1 << step_bits;
+  // The largest stride, in granules, a step field holds.
+  int64_t maxStride =
+      maxStep - 1 + targetModel.getDmaBdStepBias(tileCol, tileRow);
 
   for (int dim : {0, 1}) {
     if (!skipTransformationChecks && hardwareSizes[dim] > maxWrap)
       return outOfRange("Size", dim, inputSizes[dim], hardwareSizes[dim], 0,
                         maxWrap);
   }
-  // A zero d3 stride is a pure repeat: the lowerings leave the iteration fields
-  // 0 and carry the count on the queue push, so the repeat limit applies.
-  bool pureRepeat = inputStrides[3] == 0;
+  // With a fourth addressing dimension, d2 wraps too.
+  if (n == 5 && !skipTransformationChecks) {
+    int64_t maxD2Wrap =
+        layout && layout->d2Size.exists() ? layout->d2Size.mask() : maxWrap;
+    if (hardwareSizes[2] > maxD2Wrap)
+      return outOfRange("Size", 2, inputSizes[2], hardwareSizes[2], 0,
+                        maxD2Wrap);
+  }
+  // A zero iteration stride is a pure repeat: the lowerings leave the
+  // iteration fields 0 and carry the count on the queue push, so the repeat
+  // limit applies.
+  bool pureRepeat = inputStrides[iter] == 0;
   int64_t maxCount =
       pureRepeat ? targetModel.getMaxRepeatCount() + 1
                  : 1LL << targetModel.getDmaBdIterBits(tileCol, tileRow);
-  if (inputSizes[3] > maxCount)
+  if (inputSizes[iter] > maxCount)
     return emitError() << (pureRepeat ? "repeat count " : "iteration count ")
-                       << inputSizes[3] << " exceeds the [1:" << maxCount
+                       << inputSizes[iter] << " exceeds the [1:" << maxCount
                        << "] range.";
-  for (int dim : {0, 1, 2}) {
+  for (int dim = 0; dim < iter; dim++) {
     if (hardwareStrides[dim] > maxStep - 1)
       return outOfRange("Stride", dim, inputStrides[dim], hardwareStrides[dim],
-                        1, maxStep);
+                        1, maxStride);
   }
-  // strides[3] exceeding the range is ok iff the sizes[3] is one, which is
-  // checked below
-  if (hardwareStrides[3] > maxStep - 1 && hardwareSizes[3] > 0)
-    return outOfRange("Stride", 3, inputStrides[3], hardwareStrides[3], 1,
-                      maxStep);
+  // The iteration stride exceeding the range is ok iff the iteration size is
+  // one, which is checked below
+  if (hardwareStrides[iter] > maxStep - 1 && hardwareSizes[iter] > 0)
+    return outOfRange("Stride", iter, inputStrides[iter], hardwareStrides[iter],
+                      1, maxStride);
 
   return success();
 }
@@ -387,6 +435,22 @@ bool AIEX::isContiguousTransfer(llvm::ArrayRef<int64_t> sizes,
     return false;
   if (sizes[2] > 1 && strides[2] != sizes[0] * sizes[1])
     return false;
+  return true;
+}
+
+bool AIEX::isLinearModeD3Transfer(const AIE::AIETargetModel &targetModel,
+                                  int col, int row,
+                                  llvm::ArrayRef<int64_t> sizes,
+                                  llvm::ArrayRef<int64_t> strides) {
+  assert(sizes.size() == 5 && strides.size() == 5);
+  if (!targetModel.isShimNOCTile(col, row) || strides[0] != 1)
+    return false;
+  int64_t inner = sizes[0];
+  for (int i = 1; i < 4; i++) {
+    if (sizes[i] > 1 && strides[i] != inner)
+      return false;
+    inner *= sizes[i];
+  }
   return true;
 }
 
@@ -728,6 +792,10 @@ LogicalResult AIEX::NpuDmaMemcpyNdOp::verify() {
   return success();
 }
 
+static LogicalResult verifyTransferCoversWholeObjects(
+    Operation *transfer, SymbolRefAttr alloc, std::optional<int64_t> moved,
+    AIE::ObjectFifoCreateOp fifo, SymbolTableCollection &symbols);
+
 // The verifier-owned collection shares the device symbol table across memcpy
 // checks without retaining allocation pointers between verification calls.
 LogicalResult
@@ -752,8 +820,35 @@ AIEX::NpuDmaMemcpyNdOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   AIE::DeviceOp dev = getOperation()->getParentOfType<AIE::DeviceOp>();
   if (!dev && isAIE1 && !isDynamic && !hasLengthParameter)
     return success();
+  if (dev)
+    if (auto fifo = symbolTable.lookupSymbolIn<AIE::ObjectFifoCreateOp>(
+            dev, getMetadata().getRootReference());
+        fifo &&
+        failed(verifyTransferCoversWholeObjects(
+            *this, getMetadata(), getStaticBytesStreamed(), fifo, symbolTable)))
+      return failure();
   auto allocOp = symbolTable.lookupSymbolIn<AIE::ShimDMAAllocationOp>(
       dev, getMetadata().getRootReference());
+  if (AIE::TileOp tile = allocOp ? allocOp.getTileOp() : nullptr) {
+    uint32_t numBds = targetModel.getNumBDs(tile.getCol(), tile.getRow());
+    if (getId() >= numBds)
+      return emitOpError("programs buffer descriptor ID ")
+             << getId() << ", but tile (" << tile.getCol() << ", "
+             << tile.getRow() << ") has " << numBds << " buffer descriptors";
+    // The id must also be in the channel's BD pool (AIE4 shims have two).
+    int channel = allocOp.getChannelIndex();
+    AIE::DMAChannelDir dir = allocOp.getChannelDir();
+    if (!targetModel.isBdInChannelPool(tile.getCol(), tile.getRow(), getId(),
+                                       channel, dir)) {
+      auto [first, last] = targetModel.getBdIdRangeForChannel(
+          tile.getCol(), tile.getRow(), channel, dir);
+      return emitOpError("programs buffer descriptor ID ")
+             << getId() << ", which is not in the BD pool of "
+             << AIE::stringifyDMAChannelDir(dir) << " channel " << channel
+             << " of tile (" << tile.getCol() << ", " << tile.getRow()
+             << "): ids " << first << " to " << last - 1;
+    }
+  }
   if (isDynamic)
     return verifyDynamicSizesStrides(targetModel, buffer, allocOp);
 
@@ -785,8 +880,9 @@ AIEX::NpuDmaMemcpyNdOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       });
   llvm::SmallVector<int64_t, 4> hardwareSizes(4);
   llvm::SmallVector<int64_t, 4> hardwareStrides(4);
-  getHardwareStridesWraps(targetModel, getOperation(), buffer, inputSizes,
-                          inputStrides, hardwareSizes, hardwareStrides);
+  getHardwareStridesWraps(targetModel, getOperation(), col, row, buffer,
+                          inputSizes, inputStrides, hardwareSizes,
+                          hardwareStrides);
 
   // dma_memcpy_nd transfers of the form [1, 1, 1, len][0, 0, 0, 1] do not
   // specify any data layout transformation, but simply express a contiguous
@@ -847,6 +943,9 @@ LogicalResult AIEX::NpuDmaWaitOp::verify() {
 
 LogicalResult AIEX::NpuPushQueueOp::verify() {
   const auto &targetModel = AIE::getTargetModel(*this);
+  if (failed(AIE::verifyDMAChannel(getOperation(), targetModel, getColumn(),
+                                   getRow(), getDirection(), getChannel())))
+    return failure();
   auto numBds = targetModel.getNumBDs(getColumn(), getRow());
   // bd_id and repeat_count are SSA operands; range-check them only when they
   // are compile-time constants. A runtime repeat_count is checked on the host
@@ -854,12 +953,24 @@ LogicalResult AIEX::NpuPushQueueOp::verify() {
   if (std::optional<uint32_t> bdId = getConstantIntOperand(getBdId());
       bdId && *bdId >= numBds)
     return emitOpError("BD ID exceeds the maximum ID.");
+  // Stream DMA channels queue only BDs from their own (directed) pool.
   if (std::optional<uint32_t> bdId = getConstantIntOperand(getBdId());
-      bdId && !targetModel.isBdChannelAccessible(getColumn(), getRow(), *bdId,
-                                                 getChannel()))
+      bdId &&
+      AIE::getDMAChannelBundle(getDirection()) == AIE::WireBundle::DMA &&
+      !targetModel.isBdInChannelPool(getColumn(), getRow(), *bdId, getChannel(),
+                                     getDirection()))
     return emitOpError("BD ID ") << *bdId << " is not accessible from channel ("
                                  << AIE::stringifyDMAChannelDir(getDirection())
                                  << ", " << getChannel() << ")";
+  // Control and trace DMA channels have a smaller private pool.
+  if (std::optional<uint32_t> bdId = getConstantIntOperand(getBdId());
+      bdId &&
+      AIE::getDMAChannelBundle(getDirection()) != AIE::WireBundle::DMA &&
+      !targetModel.isBdChannelAccessible(getColumn(), getRow(), *bdId,
+                                         getChannel(), getDirection()))
+    return emitOpError() << "bd_id " << *bdId << " is not in the BD pool of "
+                         << AIE::stringifyDMAChannelDir(getDirection())
+                         << " channel " << getChannel();
   uint32_t maxRepeat = targetModel.getMaxRepeatCount();
   if (std::optional<uint64_t> repeatCount =
           getConstantInt64Operand(getRepeatCount());
@@ -896,6 +1007,16 @@ LogicalResult AIEX::NpuPushQueueOp::verify() {
 // NpuWriteBdOp
 //===----------------------------------------------------------------------===//
 
+LogicalResult AIEX::NpuSyncOp::verify() {
+  for (auto [name, count] : {std::pair{"column_num", getColumnNum()},
+                             std::pair{"row_num", getRowNum()}})
+    if (std::optional<int64_t> value = getConstantIntValue(count);
+        value && *value < 1)
+      return emitOpError() << name << " must cover at least one, got "
+                           << *value;
+  return success();
+}
+
 LogicalResult AIEX::NpuWriteBdOp::verify() {
   const auto &targetModel = AIE::getTargetModel(*this);
   auto numBds = targetModel.getNumBDs(getColumn(), getRow());
@@ -903,6 +1024,83 @@ LogicalResult AIEX::NpuWriteBdOp::verify() {
       (getD0Size() >= 1) && (getD1Size() == 1) && (getIterationSize() == 0);
   if (getBdId() >= numBds)
     return emitOpError("BD ID exceeds the maximum ID.");
+  std::optional<uint32_t> channel = getChannel();
+  std::optional<AIE::DMAChannelDir> direction = getDirection();
+  if (channel.has_value() != direction.has_value())
+    return emitOpError("channel and direction must be given together");
+  if (channel && direction) {
+    if (*channel >=
+        targetModel.getNumDMAChannels(getColumn(), getRow(), *direction))
+      return emitOpError() << stringifyDMAChannelDir(*direction) << " channel "
+                           << *channel << " does not exist on this tile";
+    if (!targetModel.isBdChannelAccessible(getColumn(), getRow(), getBdId(),
+                                           *channel, *direction))
+      return emitOpError() << "BD ID " << getBdId()
+                           << " is not in the BD pool of "
+                           << stringifyDMAChannelDir(*direction) << " channel "
+                           << *channel;
+  } else if (targetModel.hasChannelLocalBdIds(getColumn(), getRow())) {
+    return emitOpError("needs a channel and direction: a BD id on this tile "
+                       "names a slot of its channel's BD pool");
+  }
+  // A ControlMM2S or TraceS2MM BD has a layout of its own, without the
+  // fields of the tile's data BDs that it lacks: every field the op sets must
+  // exist there and fit.
+  if (direction &&
+      AIE::getDMAChannelBundle(*direction) != AIE::WireBundle::DMA) {
+    const AIE::DmaBdLayout *layout =
+        targetModel.getDmaBdLayout(getColumn(), getRow(), *direction);
+    if (!layout)
+      return emitOpError() << "this tile has no buffer descriptor layout for "
+                           << stringifyDMAChannelDir(*direction) << " channels";
+    struct {
+      StringRef name;
+      const AIE::DmaBdField &field;
+      int64_t value;
+    } fields[] = {
+        {"buffer_length", layout->bufferLength, getBufferLength()},
+        {"enable_packet", layout->enablePacket, getEnablePacket()},
+        {"packet_id", layout->packetId, getPacketId()},
+        {"packet_type", layout->packetType, getPacketType()},
+        {"out_of_order_id", layout->outOfOrderId, getOutOfOrderId()},
+        {"d0_size", layout->d0Size, getD0Size()},
+        {"d0_stride", layout->d0Stride, getD0Stride()},
+        {"d1_size", layout->d1Size, getD1Size()},
+        {"d1_stride", layout->d1Stride, getD1Stride()},
+        {"d2_size", layout->d2Size, getD2Size()},
+        {"d2_stride", layout->d2Stride, getD2Stride()},
+        {"d3_stride", layout->d3Stride, getD3Stride().value_or(0)},
+        {"iteration_current", layout->iterationCurrent, getIterationCurrent()},
+        {"iteration_size", layout->iterationSize, getIterationSize()},
+        {"iteration_stride", layout->iterationStride, getIterationStride()},
+        {"next_bd", layout->nextBd, getNextBd()},
+        {"use_next_bd", layout->useNextBd, getUseNextBd()},
+        {"lock_rel_val", layout->lockRelValue, getLockRelVal()},
+        {"lock_rel_id", layout->lockRelId, getLockRelId()},
+        {"lock_acq_enable", layout->lockAcqEnable, getLockAcqEnable()},
+        {"lock_acq_val", layout->lockAcqValue, getLockAcqVal()},
+        {"lock_acq_id", layout->lockAcqId, getLockAcqId()},
+        {"d0_zero_before", layout->d0ZeroBefore, getD0ZeroBefore()},
+        {"d1_zero_before", layout->d1ZeroBefore, getD1ZeroBefore()},
+        {"d2_zero_before", layout->d2ZeroBefore, getD2ZeroBefore()},
+        {"d0_zero_after", layout->d0ZeroAfter, getD0ZeroAfter()},
+        {"d1_zero_after", layout->d1ZeroAfter, getD1ZeroAfter()},
+        {"d2_zero_after", layout->d2ZeroAfter, getD2ZeroAfter()},
+    };
+    for (const auto &f : fields) {
+      if (f.value == 0)
+        continue;
+      if (!f.field.exists())
+        return emitOpError()
+               << stringifyDMAChannelDir(*direction)
+               << " buffer descriptors have no " << f.name << " field";
+      if (f.value < 0 || static_cast<uint64_t>(f.value) > f.field.mask())
+        return emitOpError()
+               << f.name << " exceeds the [0:" << f.field.mask()
+               << "] range of " << stringifyDMAChannelDir(*direction)
+               << " buffer descriptors";
+    }
+  }
   if (getPacketId() > 31)
     return emitOpError("Packet ID exceeds the maximum supported by 5 bits.");
   if (getPacketType() > 7)
@@ -916,8 +1114,8 @@ LogicalResult AIEX::NpuWriteBdOp::verify() {
     return emitOpError("out_of_order_id requires a packet-enabled BD");
 
   // Every value on this op is already the hardware-encoded field value (wrap
-  // fields unbiased, stepsize/iteration fields biased actual-1), so the
-  // legal encoded range for a B-bit field is simply [0, 2^B - 1].
+  // fields unbiased, stepsize fields less the step bias, iteration fields
+  // biased actual-1), so a B-bit field's legal range is [0, 2^B - 1].
   AIE::AIETileType tileType = targetModel.getTileType(getColumn(), getRow());
   uint32_t wrapBits = targetModel.getDmaBdWrapBits(tileType);
   uint32_t stepBits = targetModel.getDmaBdStepBits(tileType);
@@ -931,6 +1129,13 @@ LogicalResult AIEX::NpuWriteBdOp::verify() {
   if (getD0Stride() > maxStep)
     return emitOpError() << "D0 Stride exceeds the [0:" << maxStep
                          << "] range.";
+  // BDs without a d0 step field (all AIE4 BDs) always step d0 by one
+  // granule, encoded as 0 or as one granule less the bias.
+  const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(tileType);
+  if (layout && !layout->d0Stride.exists() && getD0Size() > 1 &&
+      getD0Stride() > 1u - layout->stepBias)
+    return emitOpError("D0 Stride must encode a unit step: the BDs of this "
+                       "tile have no d0 stride field.");
   if (getD1Size() > maxWrap)
     return emitOpError() << "D1 Size exceeds the [0:" << maxWrap << "] range.";
   if (getD1Stride() > maxStep)
@@ -951,36 +1156,47 @@ LogicalResult AIEX::NpuWriteBdOp::verify() {
   if (getBufferLength() > maxLen)
     return emitOpError() << "Buffer length exceeds the [0:" << maxLen
                          << "] range.";
-  if (targetModel.isShimNOCTile(getColumn(), getRow()) && getD2Size() != 0)
+  bool hasD3 = getD3Size() || getD3Stride();
+  if (hasD3) {
+    const AIE::DmaBdLayout *d3Layout =
+        targetModel.getDmaBdLayout(getColumn(), getRow());
+    if (!d3Layout || !d3Layout->d2Size.exists() || !d3Layout->d3Stride.exists())
+      return emitOpError("d3_size/d3_stride need a fourth addressing "
+                         "dimension, which this tile's buffer descriptors do "
+                         "not have");
+    if (getD2Size() > d3Layout->d2Size.mask())
+      return emitOpError() << "D2 Size exceeds the [0:"
+                           << d3Layout->d2Size.mask() << "] range.";
+    if (getD3Stride().value_or(0) > d3Layout->d3Stride.mask())
+      return emitOpError() << "D3 Stride exceeds the [0:"
+                           << d3Layout->d3Stride.mask() << "] range.";
+  }
+  if (targetModel.isShimNOCTile(getColumn(), getRow()) && getD2Size() != 0 &&
+      !hasD3)
     return emitOpError("ShimTile only supports 3 dimensions of sizes.");
-  if (targetModel.isShimNOCTile(getColumn(), getRow()) &&
-      (getD0ZeroBefore() != 0 || getD0ZeroAfter() != 0 ||
-       getD1ZeroBefore() != 0 || getD1ZeroAfter() != 0 ||
-       getD2ZeroBefore() != 0 || getD2ZeroAfter() != 0))
-    return emitOpError("ShimTile doesn't support zero padding.");
-
-  // Pad field widths (AIE2P ArchSpec Table 3-34, in 32-bit words): D0 is a
-  // 6-bit field (max 63), D1 a 5-bit field (max 31), D2 a 4-bit field (max
-  // 15).
-  //
-  // Placement is a deliberate compromise. DMABDOp::verify() would be the
-  // better home for this check, since its diagnostic would point at the
-  // user's own `aie.dma_bd`. But DMABDOp::verify() early-returns for BDs
-  // nested inside `aiex.dma_configure_task`, and the only case with
-  // hardware evidence for this defect is on that task path -- a check
-  // placed only in DMABDOp::verify() would miss it. NpuWriteBdOp is where
-  // both the static and task runtime paths converge, so putting it here
-  // covers both, at the cost of the diagnostic pointing at this
-  // compiler-generated op rather than the user-written BD.
-  //
-  // TODO: migrate this check to DMABDOp::verify() once BD iteration becomes
-  // an explicit `aie.dma_bd` field and that early-return can be removed.
-  if (getD0ZeroBefore() > 0x3F || getD0ZeroAfter() > 0x3F)
-    return emitOpError("D0 pad_before/pad_after exceeds the [0:63] range.");
-  if (getD1ZeroBefore() > 0x1F || getD1ZeroAfter() > 0x1F)
-    return emitOpError("D1 pad_before/pad_after exceeds the [0:31] range.");
-  if (getD2ZeroBefore() > 0xF || getD2ZeroAfter() > 0xF)
-    return emitOpError("D2 pad_before/pad_after exceeds the [0:15] range.");
+  // DMABDOp::verify() skips BDs inside aiex.dma_configure_task, so their pads
+  // are first checked here.
+  llvm::SmallVector<std::pair<AIE::DmaBdField, AIE::DmaBdField>, 3> padFields;
+  if (layout)
+    padFields = layout->padFields();
+  uint64_t pads[3][2] = {{getD0ZeroBefore(), getD0ZeroAfter()},
+                         {getD1ZeroBefore(), getD1ZeroAfter()},
+                         {getD2ZeroBefore(), getD2ZeroAfter()}};
+  for (auto [d, pad] : llvm::enumerate(pads)) {
+    if (d >= padFields.size()) {
+      if (pad[0] || pad[1])
+        return emitOpError()
+               << "D" << d << " zero padding is not supported on this tile.";
+      continue;
+    }
+    uint32_t maxBefore = padFields[d].first.mask();
+    uint32_t maxAfter = padFields[d].second.mask();
+    if (pad[0] > maxBefore || pad[1] > maxAfter)
+      return emitOpError() << "D" << d
+                           << " pad_before/pad_after exceeds the [0:"
+                           << (pad[0] > maxBefore ? maxBefore : maxAfter)
+                           << "] range.";
+  }
 
   if (!targetModel.isShimNOCTile(getColumn(), getRow()) &&
       getBurstLength() != 0)
@@ -1208,21 +1424,21 @@ getAbsoluteAddress(T *op, uint32_t addressOffset,
       return std::nullopt;
     }
 
-    uint32_t col = buffer.getTileOp().getCol();
-    uint32_t row = buffer.getTileOp().getRow();
-    address = static_cast<uint32_t>(*bufferAddress) +
+    int col = buffer.getTileOp().getCol();
+    int row = buffer.getTileOp().getRow();
+    address = tm.getTileAddress(col, row) + tm.getDataMemoryOffset(col, row) +
+              static_cast<uint32_t>(*bufferAddress) +
               addressOffset * sizeof(uint32_t);
-    address = ((col & 0xff) << tm.getColumnShift()) |
-              ((row & 0xff) << tm.getRowShift()) | (address & 0xfffff);
   } else { // otherwise, the given address is absolute
     address = addressOffset;
     std::optional<uint32_t> col = op->getColumn();
     std::optional<uint32_t> row = op->getRow();
     if (col && row) {
       // If col and row are set, only the lower 20 bits of the address are
-      // used, and col and row dictate the upper bits (ignored)
-      address = ((*col & 0xff) << tm.getColumnShift()) |
-                ((*row & 0xff) << tm.getRowShift()) | (address & 0xfffff);
+      // used, and col and row dictate the upper bits (ignored). The offset thus
+      // reaches only the first 1 MiB of the tile; AIE4 memtile data memory
+      // (above 1 MiB of its 5 MiB window) needs a buffer or absolute address.
+      address = tm.getTileAddress(*col, *row) | (address & 0xfffff);
     }
   }
 
@@ -1534,8 +1750,11 @@ static LogicalResult
 verifyTaskBDDimensions(const AIE::AIETargetModel &targetModel, int col, int row,
                        Region &body) {
   size_t maxNDims = targetModel.getBDMaxDims(col, row);
-  if (!targetModel.isMemTile(col, row))
-    ++maxNDims; // leading dim is hoisted into the iteration/repeat register
+  // The leading dim is hoisted into the iteration/repeat register, on top of a
+  // d3 where the BD has one.
+  if (!targetModel.isMemTile(col, row) ||
+      targetModel.hasBdD3AddressDim(col, row))
+    ++maxNDims;
   LogicalResult result = success();
   body.walk([&](AIE::DMABDOp bd) {
     // The BD's own verifier skips it here, so nothing has yet established that
@@ -1579,6 +1798,9 @@ verifyTaskBDDimensions(const AIE::AIETargetModel &targetModel, int col, int row,
 }
 
 LogicalResult AIEX::DMAConfigureTaskOp::verify() {
+  if (failed(AIE::verifyDMAChannel(getOperation(), getTileLike(),
+                                   getDirection(), getChannel())))
+    return failure();
   const AIE::AIETargetModel &targetModel = AIE::getTargetModel(getOperation());
   // Skip the per-BD dimension check on an unplaced (logical) tile: the ND limit
   // is a function of the tile's placed coordinates, which are not yet known.
@@ -1724,36 +1946,9 @@ LogicalResult AIEX::DMAStartTaskOp::verify() {
   return success();
 }
 
-// A BD's static length in bytes: the explicit or implicit (whole-buffer)
-// length, scaled by the element width. Nullopt for a runtime length, or one a
-// scratchpad parameter lengthens at run time (AIEOps.td's "Runtime length").
-static std::optional<int64_t> staticBdLenBytes(AIE::DMABDOp bd) {
-  if (bd.getLengthParameterAttr() || bd.getLengthStateTableIdxAttr())
-    return std::nullopt;
-  int64_t elems;
-  if (std::optional<int32_t> len = bd.getConstantLen()) {
-    // Zero-extended, as DMABDOp::getLenInBytes() reads the length.
-    elems = static_cast<uint32_t>(*len);
-  } else {
-    // With runtime sizes/strides, an omitted len is their inner extent
-    // (AIEDMATasksToNPU), not the whole buffer.
-    if (bd.hasLen() || !bd.getSizes().empty() || !bd.getStrides().empty())
-      return std::nullopt;
-    auto buffer = dyn_cast<MemRefType>(bd.getBuffer().getType());
-    if (!buffer || !buffer.hasStaticShape())
-      return std::nullopt;
-    elems = buffer.getNumElements();
-  }
-  return llvm::checkedMul(
-      elems, static_cast<int64_t>(bd.getBufferElementTypeWidthInBytes()));
-}
-
-// Bytes a task streams per dispatch, or nullopt when any extent, repeat or
-// start count is not static, or the total overflows.
-static std::optional<int64_t>
-staticBytesStreamed(AIEX::DMAConfigureTaskForOp task) {
+std::optional<int64_t> AIEX::DMAConfigureTaskForOp::getStaticBytesStreamed() {
   int64_t starts = 0;
-  for (Operation *user : task.getResult().getUsers()) {
+  for (Operation *user : getResult().getUsers()) {
     auto start = dyn_cast<AIEX::DMAStartTaskOp>(user);
     if (!start) {
       if (isa<AIEX::DMAAwaitTaskOp, AIEX::DMAFreeTaskOp>(user))
@@ -1764,19 +1959,19 @@ staticBytesStreamed(AIEX::DMAConfigureTaskForOp task) {
     }
     // A start outside the task's own block may run under a loop or a
     // mutually-exclusive branch, either of which this static count can't see.
-    if (start->getBlock() != task->getBlock() || start.getRepeatCountAttr() ||
-        start.getRepeatCountVal() || start.hasRepeatParameter())
+    if (start->getBlock() != (*this)->getBlock() ||
+        start.getRepeatCountAttr() || start.getRepeatCountVal() ||
+        start.hasRepeatParameter())
       return std::nullopt;
     ++starts;
   }
   if (starts == 0)
     return 0;
-  std::optional<int64_t> repeat =
-      getConstantIntValue(task.getRepeatCountValue());
+  std::optional<int64_t> repeat = getConstantIntValue(getRepeatCountValue());
   if (!repeat || *repeat < 0)
     return std::nullopt;
 
-  Region &body = task.getBody();
+  Region &body = getBody();
   if (body.empty())
     return std::nullopt;
   // The queue starts the chain at the entry block, so only blocks reachable
@@ -1787,7 +1982,12 @@ staticBytesStreamed(AIEX::DMAConfigureTaskForOp task) {
     if (scc.hasCycle())
       return std::nullopt;
     for (AIE::DMABDOp bd : scc->front()->getOps<AIE::DMABDOp>()) {
-      std::optional<int64_t> len = staticBdLenBytes(bd);
+      // A scratchpad parameter lengthens the BD at run time (AIEOps.td's
+      // "Runtime length").
+      std::optional<int64_t> len =
+          bd.getLengthParameterAttr() || bd.getLengthStateTableIdxAttr()
+              ? std::nullopt
+              : bd.getStaticLenInBytes();
       if (!len || bd.getIteration() || bd.getNextBdId())
         return std::nullopt;
       moved = llvm::checkedAdd(*moved, *len);
@@ -1846,21 +2046,34 @@ struct BdChain {
 };
 } // namespace
 
+std::optional<int64_t> AIEX::NpuDmaMemcpyNdOp::getStaticBytesStreamed() {
+  if (getLengthParameterAttr() || getLengthStateTableIdxAttr())
+    return std::nullopt;
+  uint64_t bits = getElementTypeBitwidth();
+  if (bits % 8)
+    return std::nullopt;
+  std::optional<int64_t> bytes = static_cast<int64_t>(bits / 8);
+  for (OpFoldResult size : getMixedSizes()) {
+    std::optional<int64_t> extent = getConstantIntValue(size);
+    bytes = bytes && extent ? llvm::checkedMul(*bytes, *extent) : std::nullopt;
+  }
+  return bytes;
+}
+
 // The far end of a shim transfer on an objectFIFO receives (or sends) whole
 // objects through BDs sized by the object type, or by its link pool's
 // segments, so transfers ending mid-BD never complete it and the fifo hangs.
 // Several transfers may share an object (concatenating host buffers into it, or
 // splitting it across them), so it is the runtime sequence's static total
 // through the fifo that must stop at a BD boundary.
-static LogicalResult
-verifyTaskCoversWholeObjects(AIEX::DMAConfigureTaskForOp task,
-                             AIE::ObjectFifoCreateOp fifo) {
+static LogicalResult verifyTransferCoversWholeObjects(
+    Operation *transfer, SymbolRefAttr alloc, std::optional<int64_t> moved,
+    AIE::ObjectFifoCreateOp fifo, SymbolTableCollection &symbols) {
   if (fifo.getPadDimensions() || fifo.usesStream())
     return success();
-  std::optional<int64_t> moved = staticBytesStreamed(task);
   if (!moved || *moved == 0)
     return success();
-  DataLayout layout = DataLayout::closest(task);
+  DataLayout layout = DataLayout::closest(transfer);
   // Bytes an object holds, or nullopt when that overflows.
   auto objectBytesOf = [&](Type fifoType) -> std::optional<int64_t> {
     MemRefType elem = cast<AIE::AIEObjectFifoType>(fifoType).getElementType();
@@ -1878,12 +2091,24 @@ verifyTaskCoversWholeObjects(AIEX::DMAConfigureTaskForOp task,
   // one per tile when links on several tiles read a broadcast.
   SmallVector<Value> linkTiles;
   SmallVector<BdChain> chains;
-  if (AIE::DeviceOp device = fifo->getParentOfType<AIE::DeviceOp>())
+  auto device = fifo->getParentOfType<AIE::DeviceOp>();
+  auto resolve = [&](ArrayAttr refs) {
+    std::vector<AIE::ObjectFifoCreateOp> fifos;
+    for (Attribute ref : refs)
+      if (auto name = dyn_cast<FlatSymbolRefAttr>(ref))
+        if (auto linked = symbols.lookupSymbolIn<AIE::ObjectFifoCreateOp>(
+                device, name.getAttr()))
+          fifos.push_back(linked);
+    return fifos;
+  };
+  auto self = FlatSymbolRefAttr::get(fifo.getSymNameAttr());
+  if (device)
     for (AIE::ObjectFifoLinkOp link : device.getOps<AIE::ObjectFifoLinkOp>()) {
-      std::vector<AIE::ObjectFifoCreateOp> ins = link.getInputObjectFifos();
-      std::vector<AIE::ObjectFifoCreateOp> outs = link.getOutputObjectFifos();
-      if (!llvm::is_contained(ins, fifo) && !llvm::is_contained(outs, fifo))
+      if (!llvm::is_contained(link.getFifoIns(), self) &&
+          !llvm::is_contained(link.getFifoOuts(), self))
         continue;
+      std::vector<AIE::ObjectFifoCreateOp> ins = resolve(link.getFifoIns());
+      std::vector<AIE::ObjectFifoCreateOp> outs = resolve(link.getFifoOuts());
       std::optional<Value> sharedTile = link.getOptionalSharedTile();
       if (ins.empty() || outs.empty() || !sharedTile)
         return success();
@@ -1944,44 +2169,45 @@ verifyTaskCoversWholeObjects(AIEX::DMAConfigureTaskForOp task,
     return success();
 
   // Transfers in a loop or branch have no static count to sum.
-  auto sequence = task->getParentOfType<AIE::RuntimeSequenceOp>();
-  if (!sequence || task->getBlock() != &sequence.getBody().front())
+  auto sequence = transfer->getParentOfType<AIE::RuntimeSequenceOp>();
+  if (!sequence || transfer->getBlock() != &sequence.getBody().front())
     return success();
   // A dma_channel_reset_for re-arms the fifo's far ends and drops a partly
   // filled object. It doesn't block, so which bytes land before it isn't
   // static, and the transfers around it can't be summed.
-  if (llvm::any_of(task->getBlock()->getOps<AIEX::DmaChannelResetForOp>(),
+  if (llvm::any_of(transfer->getBlock()->getOps<AIEX::DmaChannelResetForOp>(),
                    [&](AIEX::DmaChannelResetForOp reset) {
-                     return reset.getObjfifoAttr() == task.getAlloc();
+                     return reset.getObjfifoAttr() == alloc;
                    }))
     return success();
+  // Bytes `op` moves through the fifo: zero when it moves none or names
+  // another, nullopt when its count isn't static.
+  auto through = [&](Operation *op) -> std::optional<int64_t> {
+    if (auto memcpy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op))
+      return memcpy.getMetadata() == alloc ? memcpy.getStaticBytesStreamed()
+                                           : 0;
+    if (auto task = dyn_cast<AIEX::DMAConfigureTaskForOp>(op))
+      return task.getAlloc() == alloc ? task.getStaticBytesStreamed() : 0;
+    if (auto chain = dyn_cast<AIEX::DMAStartBdChainForOp>(op))
+      return chain.getAllocAttr() == alloc ? std::nullopt
+                                           : std::optional<int64_t>(0);
+    return 0;
+  };
   // Segment boundaries don't add up the way whole objects do, so the
   // sequence's total is checked whatever this transfer moves, once: by the
   // first transfer through the fifo.
-  for (Operation *prev = task->getPrevNode(); prev; prev = prev->getPrevNode())
-    if (auto other = dyn_cast<AIEX::DMAConfigureTaskForOp>(prev);
-        other && other.getAlloc() == task.getAlloc() &&
-        staticBytesStreamed(other) != 0)
+  for (Operation *prev = transfer->getPrevNode(); prev;
+       prev = prev->getPrevNode())
+    if (through(prev) != 0)
       return success();
   std::optional<int64_t> total = 0;
   int64_t sharing = 0;
   WalkResult walk = sequence.walk([&](Operation *op) {
-    // A dma_memcpy_nd or BD chain through the fifo also shares its objects;
-    // its extent is not summed here, so the sequence's total is unknown.
-    if (auto memcpy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op))
-      return memcpy.getMetadata() == task.getAlloc() ? WalkResult::interrupt()
-                                                     : WalkResult::advance();
-    if (auto chain = dyn_cast<AIEX::DMAStartBdChainForOp>(op))
-      return chain.getAllocAttr() == task.getAlloc() ? WalkResult::interrupt()
-                                                     : WalkResult::advance();
-    auto other = dyn_cast<AIEX::DMAConfigureTaskForOp>(op);
-    if (!other || other.getAlloc() != task.getAlloc())
-      return WalkResult::advance();
-    std::optional<int64_t> bytes = staticBytesStreamed(other);
-    // A task that is never started streams nothing, wherever it is.
+    std::optional<int64_t> bytes = through(op);
+    // A transfer that moves nothing, or is never started, shares no object.
     if (bytes == 0)
       return WalkResult::advance();
-    if (!bytes || other->getBlock() != task->getBlock())
+    if (!bytes || op->getBlock() != transfer->getBlock())
       return WalkResult::interrupt();
     total = llvm::checkedAdd(*total, *bytes);
     if (!total)
@@ -1996,9 +2222,10 @@ verifyTaskCoversWholeObjects(AIEX::DMAConfigureTaskForOp task,
   if (partial == chains.end())
     return success();
 
-  InFlightDiagnostic error =
-      task.emitOpError() << "moves " << *moved << " bytes through objectFIFO @"
-                         << fifo.getSymName() << ", which";
+  InFlightDiagnostic error = transfer->emitOpError()
+                             << "moves " << *moved
+                             << " bytes through objectFIFO @"
+                             << fifo.getSymName() << ", which";
   if (sharing > 1)
     error << ", with this runtime sequence's other transfers through it ("
           << *total << " bytes in all),";
@@ -2016,6 +2243,24 @@ verifyTaskCoversWholeObjects(AIEX::DMAConfigureTaskForOp task,
     error << ", each sent " << partial->copies << " times in a row";
   return error << "); the far end's buffer descriptors are sized by the "
                   "segments, so a partial one never completes";
+}
+
+LogicalResult
+AIEX::DMAConfigureTaskOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  FlatSymbolRefAttr alloc = getAllocAttr();
+  AIE::DeviceOp dev = getOperation()->getParentOfType<AIE::DeviceOp>();
+  if (!alloc || !dev)
+    return success();
+  auto allocation = dyn_cast_or_null<AIE::ShimDMAAllocationOp>(
+      symbolTable.lookupSymbolIn(dev, alloc.getAttr()));
+  if (!allocation)
+    return emitOpError("alloc ")
+           << alloc << " names no aie.shim_dma_allocation";
+  if (allocation.getTile() != getTile() ||
+      allocation.getChannelDir() != getDirection() ||
+      allocation.getChannelIndex() != static_cast<int>(getChannel()))
+    return emitOpError("runs on another channel than its alloc ") << alloc;
+  return success();
 }
 
 // Resolving the allocation symbol through the collection keeps the lookup off
@@ -2050,7 +2295,8 @@ LogicalResult AIEX::DMAConfigureTaskForOp::verifySymbolUses(
                                  << " port, not a DMA channel";
           })
           .Case([&](AIE::ObjectFifoCreateOp fifo) {
-            return verifyTaskCoversWholeObjects(*this, fifo);
+            return verifyTransferCoversWholeObjects(
+                *this, getAlloc(), getStaticBytesStreamed(), fifo, symbolTable);
           })
           .Default([&](Operation *) -> LogicalResult {
             return emitOpError() << getAlloc()
@@ -2080,6 +2326,9 @@ AIE::BDChainOp AIEX::DMAStartBdChainOp::getBDChainOp() {
 }
 
 LogicalResult AIEX::DMAStartBdChainOp::verify() {
+  if (failed(AIE::verifyDMAChannel(getOperation(), getTileLike(),
+                                   getDirection(), getChannel())))
+    return failure();
   AIE::BDChainOp chain = getBDChainOp();
   if (!chain) {
     return emitOpError("symbol does not reference valid BD chain");
@@ -2106,16 +2355,44 @@ LogicalResult AIEX::DMAStartBdChainOp::verify() {
 
 uint32_t AIEX::NpuControlPacketOp::getRowFromAddr() {
   const auto &targetModel = AIE::getTargetModel(*this);
-  uint32_t addr = getAddress();
-  uint32_t rowInt = (addr >> targetModel.getRowShift()) & 0x1f;
-  return rowInt;
+  return targetModel.getRowFromAddress(getAddress());
 }
 
 uint32_t AIEX::NpuControlPacketOp::getColumnFromAddr() {
   const auto &targetModel = AIE::getTargetModel(*this);
-  uint32_t addr = getAddress();
-  uint32_t colInt = (addr >> targetModel.getColumnShift()) & 0x1f;
-  return colInt;
+  return targetModel.getColumnFromAddress(getAddress());
+}
+
+// The offset of `address` within its tile's window, which on AIE4 spans
+// several address rows for a memtile. The column mask only drops address bits
+// above the 8-bit column field, as the row-mask form always has.
+static uint32_t localAddress(const AIE::AIETargetModel &target,
+                             uint32_t address) {
+  uint32_t tile = target.getTileAddress(target.getColumnFromAddress(address),
+                                        target.getRowFromAddress(address));
+  return (address - tile) & ((1u << target.getColumnShift()) - 1);
+}
+
+bool AIEX::NpuControlPacketOp::isOrdinaryWrite() {
+  return isOrdinaryWrite(AIE::getTargetModel(*this));
+}
+
+bool AIEX::NpuControlPacketOp::isOrdinaryWrite(
+    const AIE::AIETargetModel &target) {
+  auto data = getData();
+  if (getOpcode() != 0 || !data)
+    return false;
+  AIE::TileID tile{static_cast<int>(target.getColumnFromAddress(getAddress())),
+                   static_cast<int>(target.getRowFromAddress(getAddress()))};
+  uint32_t offset = localAddress(target, getAddress());
+  for (size_t index = 0; index < data->size(); ++index)
+    if (!target.isOrdinaryWriteAddress(tile, offset + 4 * index))
+      return false;
+  return true;
+}
+
+unsigned AIEX::NpuControlPacketOp::getMaxDataWords() {
+  return AIE::getTargetModel(*this).getCtrlPktMaxPayloadWords();
 }
 
 LogicalResult AIEX::NpuControlPacketOp::verify() {
@@ -2153,7 +2430,33 @@ LogicalResult AIEX::NpuControlPacketOp::verify() {
            << *words << " exceeds the maximum of " << getMaxDataWords()
            << " 32-bit words";
 
+  AIE::ControlPacketLayout layout =
+      AIE::getTargetModel(*this).getControlPacketLayout();
+  uint32_t granule = layout.addressGranuleBytes;
+  if (getAddress() % granule)
+    return emitOpError("address 0x")
+           << llvm::utohexstr(getAddress()) << " is not aligned to the "
+           << granule << "-byte unit the target's control word addresses";
+
+  // Where the stream ID is the top field of the control word (AIE4), a wider
+  // value would be truncated and alias a smaller one.
+  if (layout.streamId.shift + layout.streamId.width >= 32 &&
+      getStreamId() > layout.streamId.mask())
+    return emitOpError("stream_id ")
+           << getStreamIdAttr().getInt() << " does not fit the "
+           << layout.streamId.width << "-bit stream ID field; expected 0 to "
+           << layout.streamId.mask();
+
   return success();
+}
+
+AIE::TileID AIEX::NpuControlPacketOp::getTileFromAddr() {
+  return {static_cast<int>(getColumnFromAddr()),
+          static_cast<int>(getRowFromAddr())};
+}
+
+uint32_t AIEX::NpuControlPacketOp::getLocalAddress() {
+  return localAddress(AIE::getTargetModel(*this), getAddress());
 }
 
 //===----------------------------------------------------------------------===//
@@ -2165,6 +2468,9 @@ LogicalResult AIEX::SetLockOp::verify() {
 
   if (targetModel.getTargetArch() == AIE::AIEArch::AIE1)
     return emitOpError("SetLockOp is not supported on AIE1.");
+
+  if (!getLock().getDefiningOp<AIE::LockOp>())
+    return emitOpError("lock operand is not an aie.lock");
 
   if (std::optional<int64_t> value = getConstantIntValue(getValue())) {
     if (*value < 0)
@@ -2220,8 +2526,15 @@ static LogicalResult verifyBdPoolPartition(Operation *op, int col, int row,
 }
 
 LogicalResult AIEX::DMABdPoolPopOp::verify() {
-  return verifyBdPoolPartition(*this, getColumn(), getRow(), getBdBegin(),
-                               getBdEnd());
+  if (failed(verifyBdPoolPartition(*this, getColumn(), getRow(), getBdBegin(),
+                                   getBdEnd())))
+    return failure();
+  std::optional<uint32_t> id = getId();
+  if (id && (*id < getBdBegin() || *id >= getBdEnd()))
+    return emitOpError() << "takes buffer descriptor ID " << *id
+                         << ", which is outside its partition [" << getBdBegin()
+                         << ", " << getBdEnd() << ")";
+  return success();
 }
 
 LogicalResult AIEX::DMABdPoolPushOp::verify() {
@@ -2251,14 +2564,8 @@ LogicalResult AIEX::DmaChannelResetOp::verify() {
                          << ") has no DMA channel reset (only core and mem "
                             "tiles do; shim NOC DMA has no reset bit)";
 
-  // Number of DMA channels on this tile in this direction. Mirrors
-  // TileOp::getNumSource/DestConnections(WireBundle::DMA): the switchbox
-  // direction is reversed relative to the DMA direction.
-  uint32_t numChannels = getDirection() == AIE::DMAChannelDir::S2MM
-                             ? targetModel.getNumDestSwitchboxConnections(
-                                   col, row, AIE::WireBundle::DMA)
-                             : targetModel.getNumSourceSwitchboxConnections(
-                                   col, row, AIE::WireBundle::DMA);
+  uint32_t numChannels =
+      targetModel.getNumDMAChannels(col, row, getDirection());
   if (getChannel() >= numChannels)
     return emitOpError() << "channel " << getChannel()
                          << " out of range for this tile and direction (tile "
@@ -2518,13 +2825,13 @@ LogicalResult AIEX::NpuLoadPdiOp::canonicalize(AIEX::NpuLoadPdiOp op,
 
 static bool writesConfig(Operation *op) {
   return isa<AIEX::NpuLoadPdiOp, AIEX::NpuWriteConfigOp,
-             AIEX::NpuWriteTeardownOp>(op);
+             AIEX::NpuWriteTeardownOp, AIEX::NpuWriteResetOp>(op);
 }
 
-// Visits the load_pdi, write_config and write_teardown ops before `op` in its
-// block, nearest first, then those after it from the block's end, as the host
-// runs the sequence again on each dispatch, then `op` itself. Returns the first
-// for which `visit` returns true.
+// Visits the load_pdi, write_config, write_teardown and write_reset ops before
+// `op` in its block, nearest first, then those after it from the block's end,
+// as the host runs the sequence again on each dispatch, then `op` itself.
+// Returns the first for which `visit` returns true.
 static Operation *findConfigOpBefore(Operation *op,
                                      function_ref<bool(Operation *)> visit) {
   for (Operation *prev = op->getPrevNode(); prev; prev = prev->getPrevNode())
@@ -2539,25 +2846,36 @@ static Operation *findConfigOpBefore(Operation *op,
   return visit(op) ? op : nullptr;
 }
 
-// The load_pdi that resets the array for `op`, or the write_teardown that
-// leaves it so, or null.
+static bool inAie4Device(Operation *op) {
+  auto device = op->getParentOfType<AIE::DeviceOp>();
+  return device && isa<AIE::AIE4TargetModel>(device.getTargetModel());
+}
+
+// The write_reset or (except on AIE4) load_pdi that resets the array for `op`,
+// or the write_teardown that leaves it so, or null.
 static Operation *precedingReset(Operation *op) {
+  bool aie4 = inAie4Device(op);
   return findConfigOpBefore(op, [&](Operation *prev) {
-    return prev != op &&
-           isa<AIEX::NpuLoadPdiOp, AIEX::NpuWriteTeardownOp>(prev);
+    if (prev == op)
+      return false;
+    if (isa<AIEX::NpuWriteTeardownOp, AIEX::NpuWriteResetOp>(prev))
+      return true;
+    return !aie4 && isa<AIEX::NpuLoadPdiOp>(prev);
   });
 }
 
-static bool loadsSamePdi(AIEX::NpuLoadPdiOp a, AIEX::NpuLoadPdiOp b) {
-  return a.getDeviceRefAttr() == b.getDeviceRefAttr() &&
-         a.getId() == b.getId() && a.getSize() == b.getSize() &&
-         a.getAddress() == b.getAddress();
+bool AIEX::NpuLoadPdiOp::loadsSamePdi(NpuLoadPdiOp other) {
+  return getDeviceRefAttr() == other.getDeviceRefAttr() &&
+         getId() == other.getId() && getSize() == other.getSize() &&
+         getAddress() == other.getAddress();
 }
 
 LogicalResult AIEX::NpuWriteConfigOp::verify() {
   Operation *found = precedingReset(*this);
   if (!found)
-    return emitOpError("must follow the load_pdi that resets the array");
+    return emitOpError(inAie4Device(*this)
+                           ? "must follow the write_reset that resets the array"
+                           : "must follow the load_pdi that resets the array");
   auto reset = dyn_cast<AIEX::NpuLoadPdiOp>(found);
   if (!reset)
     return success();
@@ -2573,7 +2891,7 @@ LogicalResult AIEX::NpuWriteConfigOp::verify() {
         later = op;
         return isa<AIEX::NpuLoadPdiOp>(op);
       }));
-  if (!loadsSamePdi(before, reset) || tornDown)
+  if (!before.loadsSamePdi(reset) || tornDown)
     return success();
   InFlightDiagnostic diag = emitOpError(
       "follows a load_pdi the firmware skips, as it loads the PDI loaded "
@@ -2601,6 +2919,8 @@ AIEX::NpuWriteConfigOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   if (!isa_and_present<AIE::DeviceOp>(
           symbolTable.lookupSymbolIn(scope, getDeviceRefAttr())))
     return emitOpError() << getDeviceRefAttr() << " is not a device";
+  if (inAie4Device(*this))
+    return success();
   auto reset = dyn_cast_or_null<AIEX::NpuLoadPdiOp>(precedingReset(*this));
   FlatSymbolRefAttr resetRef = reset ? reset.getDeviceRefAttr() : nullptr;
   auto empty = resetRef ? dyn_cast_or_null<AIE::DeviceOp>(
@@ -2650,6 +2970,137 @@ AIEX::NpuWriteTeardownOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
                     << " starts a shim DMA channel, which teardown cannot stop";
   diag.attachNote(shimStart->getLoc()) << "started here";
   return diag;
+}
+
+LogicalResult AIEX::SetDeviceOp::verify() {
+  auto sequence = cast<AIE::RuntimeSequenceOp>((*this)->getParentOp());
+  if (!llvm::hasSingleElement(sequence.getBody()))
+    return emitOpError("requires a single-block runtime sequence");
+  return success();
+}
+
+LogicalResult
+AIEX::SetDeviceOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  Operation *scope = (*this)->getParentOfType<AIE::DeviceOp>()->getParentOp();
+  if (!isa_and_present<AIE::DeviceOp>(
+          symbolTable.lookupSymbolIn(scope, getDeviceRefAttr())))
+    return emitOpError() << getDeviceRefAttr() << " is not a device";
+  return success();
+}
+
+llvm::DenseMap<AIE::TileID, AIE::PacketInfoAttr>
+AIEX::controllerIdsOf(AIE::DeviceOp device) {
+  llvm::DenseMap<AIE::TileID, AIE::PacketInfoAttr> ids;
+  for (auto tile : device.getOps<AIE::TileOp>())
+    if (auto id = tile->getAttrOfType<AIE::PacketInfoAttr>("controller_id");
+        id && id.isAssigned())
+      ids[tile.getTileID()] = id;
+  return ids;
+}
+
+// Append the BD ids `program` takes, each with the channel that submits it.
+static void collectStaticBds(AIE::DmaBody program,
+                             SmallVectorImpl<AIEX::StaticBd> &bds) {
+  using Channel = std::optional<std::pair<int, AIE::DMAChannelDir>>;
+  llvm::SmallPtrSet<Operation *, 16> reached;
+  auto add = [&](AIE::DMABDOp bd, Channel channel) {
+    reached.insert(bd);
+    if (std::optional<uint32_t> id = bd.getBdId())
+      bds.push_back({channel, *id});
+  };
+  Region &body = program.getDmaBody();
+  // A block-form program's channel submits every BD its chain reaches.
+  for (Block &block : body)
+    for (AIE::DMAStartOp start : block.getOps<AIE::DMAStartOp>()) {
+      Channel channel;
+      if (!start.getEndpoint())
+        channel = {start.getChannelIndex(), start.getChannelDir()};
+      llvm::SmallPtrSet<Block *, 16> visited;
+      SmallVector<Block *, 16> worklist;
+      if (Block *dest = start.getDest(); dest && visited.insert(dest).second)
+        worklist.push_back(dest);
+      while (!worklist.empty()) {
+        Block *bdBlock = worklist.pop_back_val();
+        for (AIE::DMABDOp bd : bdBlock->getOps<AIE::DMABDOp>())
+          add(bd, channel);
+        for (Block *successor : bdBlock->getSuccessors())
+          if (visited.insert(successor).second)
+            worklist.push_back(successor);
+      }
+    }
+  // A region-form program names its channel on the aie.dma.
+  for (Block &block : body)
+    for (AIE::DMAOp dma : block.getOps<AIE::DMAOp>())
+      for (Region &bdRegion : dma.getBds())
+        bdRegion.walk([&](AIE::DMABDOp bd) {
+          add(bd, std::make_pair(dma.getChannelIndex(), dma.getChannelDir()));
+        });
+  body.walk([&](AIE::DMABDOp bd) {
+    if (std::optional<uint32_t> id = bd.getBdId(); id && !reached.contains(bd))
+      bds.push_back({std::nullopt, *id});
+  });
+}
+
+SmallVector<AIEX::StaticBd> AIEX::staticBdIds(ArrayRef<AIE::DeviceOp> devices,
+                                              AIE::TileID tile) {
+  SmallVector<StaticBd> bds;
+  for (AIE::DeviceOp device : devices)
+    for (AIE::DmaBody program : device.getOps<AIE::DmaBody>())
+      if (program.getTileID() == tile)
+        collectStaticBds(program, bds);
+  return bds;
+}
+
+FailureOr<SmallVector<AIEX::ControlPacketMulticast>>
+AIEX::controlPacketMulticasts(ModuleOp module, FlatSymbolRefAttr reference) {
+  SmallVector<ControlPacketMulticast> routes;
+  auto device = reference ? module.lookupSymbol<AIE::DeviceOp>(reference)
+                          : AIE::DeviceOp{};
+  auto overlay =
+      device && device.getOverlayAttr()
+          ? module.lookupSymbol<AIE::DeviceOp>(device.getOverlayAttr())
+          : AIE::DeviceOp{};
+  auto groups =
+      overlay ? AIE::AIEDialect::CtrlPktMulticastAttrHelper(module.getContext())
+                    .getAttr(overlay)
+              : ArrayAttr{};
+  if (!groups)
+    return routes;
+  SymbolTable symbols(overlay);
+  for (auto [index, attribute] : llvm::enumerate(groups)) {
+    auto group = dyn_cast<DictionaryAttr>(attribute);
+    auto allocation = group ? group.getAs<FlatSymbolRefAttr>("allocation")
+                            : FlatSymbolRefAttr{};
+    auto packetId =
+        group ? group.getAs<IntegerAttr>("packet_id") : IntegerAttr{};
+    auto tiles = group ? group.getAs<ArrayAttr>("tiles") : ArrayAttr{};
+    if (!allocation || !packetId || !tiles || tiles.empty() ||
+        packetId.getInt() < 0 ||
+        packetId.getInt() > overlay.getTargetModel().getMaxPacketId() ||
+        !llvm::all_of(
+            tiles, [](Attribute tile) { return isa<AIE::TileAttr>(tile); })) {
+      overlay.emitOpError("aie.ctrl_pkt_multicast entry ")
+          << index << " requires allocation, a valid packet_id, and tiles";
+      return failure();
+    }
+    llvm::SmallDenseSet<Attribute> destinations;
+    for (Attribute tile : tiles)
+      if (!destinations.insert(tile).second) {
+        overlay.emitOpError("aie.ctrl_pkt_multicast entry ")
+            << index << " repeats destination " << tile;
+        return failure();
+      }
+    auto alloc =
+        symbols.lookup<AIE::ShimDMAAllocationOp>(allocation.getValue());
+    if (!alloc || !AIE::isMM2S(alloc.getChannelDir())) {
+      overlay.emitOpError("aie.ctrl_pkt_multicast entry ")
+          << index << " allocation " << allocation
+          << " must reference an MM2S shim DMA allocation in this overlay";
+      return failure();
+    }
+    routes.push_back({alloc, static_cast<uint32_t>(packetId.getInt()), tiles});
+  }
+  return routes;
 }
 
 Operation *AIEX::findShimDmaStart(AIE::DeviceOp device) {

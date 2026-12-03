@@ -419,23 +419,6 @@ std::optional<int> xilinx::AIE::parseTransactionBinary(
   return num_cols;
 }
 
-static LogicalResult generateTransactions(AIERTControl &ctl,
-                                          const StringRef workDirPath,
-                                          DeviceOp &targetOp, bool aieSim,
-                                          bool enableElfs, bool enableInit,
-                                          bool enableCores,
-                                          bool skipCtrlPktOverlay = false) {
-  if (enableElfs && !targetOp.getOps<CoreOp>().empty() &&
-      failed(ctl.addAieElfs(targetOp, workDirPath, aieSim)))
-    return failure();
-  if (enableInit && failed(ctl.addInitConfig(targetOp, skipCtrlPktOverlay)))
-    return failure();
-  if (enableCores && !targetOp.getOps<CoreOp>().empty() &&
-      failed(ctl.addCoreEnable(targetOp)))
-    return failure();
-  return success();
-}
-
 // Translate vector of TransactionBinaryOperation to a sequence of transaction
 // ops (npu.write32, npu.maskwrite32, npu.maskpoll, npu.blockwrite). Each
 // emitted op gets the per-op `sourceLoc` from AIERT's instruction-range
@@ -575,12 +558,13 @@ registersWrittenSinceLoad(OpBuilder &builder) {
 // Translate vector of TransactionBinaryOperation to a sequence of control
 // packet ops. Each emitted op gets the per-op `sourceLoc` from AIERT's
 // instruction-range bracketing if available; otherwise it falls back to
-// `fallbackLoc`.
-static LogicalResult emitControlPacketOps(
-    OpBuilder &builder, Location fallbackLoc,
-    std::vector<TransactionBinaryOperation> &operations,
-    std::vector<memref::GlobalOp> &global_data,
-    const llvm::DenseMap<uint32_t, uint32_t> &initialRegisters) {
+// `fallbackLoc`. A block write becomes packets of at most `maxWords` words.
+static LogicalResult
+emitControlPacketOps(OpBuilder &builder, Location fallbackLoc,
+                     std::vector<TransactionBinaryOperation> &operations,
+                     std::vector<memref::GlobalOp> &global_data,
+                     const llvm::DenseMap<uint32_t, uint32_t> &initialRegisters,
+                     size_t maxWords) {
 
   auto *ctx = builder.getContext();
 
@@ -613,10 +597,10 @@ static LogicalResult emitControlPacketOps(
         break;
       }
       auto blockWriteDataValues = blockWriteData.getValues<int32_t>();
-      // Split block write data into beats of 4 or less, in int32_t.
+      // Split block write data into packets of at most maxWords words.
       int currAddr = op.cmd.RegOff;
-      for (size_t i = 0; i < blockWriteDataValues.size(); i += 4) {
-        auto last = std::min(blockWriteDataValues.size(), i + 4);
+      for (size_t i = 0; i < blockWriteDataValues.size(); i += maxWords) {
+        auto last = std::min(blockWriteDataValues.size(), i + maxWords);
         SmallVector<int32_t> splitData =
             SmallVector<int32_t>(blockWriteDataValues.begin() + i,
                                  blockWriteDataValues.begin() + last);
@@ -683,8 +667,9 @@ static LogicalResult convertTransactionOpsToMLIR(
     if (failed(emitTransactionOps(builder, loc, operations, global_data)))
       return failure();
   } else if (outputType == AIE::AIEToConfigurationOutputType::ControlPacket) {
-    if (failed(emitControlPacketOps(builder, loc, operations, global_data,
-                                    initialRegisters)))
+    if (failed(emitControlPacketOps(
+            builder, loc, operations, global_data, initialRegisters,
+            device.getTargetModel().getCtrlPktMaxPayloadWords())))
       return failure();
   } else {
     llvm_unreachable("bad output type");
@@ -817,6 +802,8 @@ LogicalResult xilinx::AIE::generateAndInsertConfigOps(
 
   if (!targetModel.hasProperty(AIETargetModel::IsNPU))
     return failure();
+  if (failed(AIERTControl::isSupported(device, targetModel)))
+    return failure();
 
   bool aieSim = false;
   bool xaieDebug = false;
@@ -825,16 +812,44 @@ LogicalResult xilinx::AIE::generateAndInsertConfigOps(
   if (failed(ctl.setIOBackend(aieSim, xaieDebug)))
     return failure();
 
+  // On AIE4 an uninitialized lock starts at zero, as after the reset the
+  // configuration starts with, not at what an earlier dispatch left.
+  ctl.zeroUninitializedLocks = isa<AIE4TargetModel>(targetModel);
+
   // start collecting transactions
   ctl.startTransaction();
 
-  bool generateElfs = true;
-  if (failed(generateTransactions(ctl, clElfDir, device, aieSim, generateElfs,
-                                  true, true, skipCtrlPktOverlay)))
+  DeviceOp configured = skipCtrlPktOverlay ? device : DeviceOp{};
+  bool controlPackets =
+      outputType == AIEToConfigurationOutputType::ControlPacket;
+  if (controlPackets) {
+    auto boundary =
+        AIEX::ControlPacketBarrierOp::create(builder, device.getLoc());
+    boundary.setIndependent(true);
+  }
+  if ((!device.getOps<CoreOp>().empty() &&
+       failed(ctl.addAieElfs(device, clElfDir, aieSim))) ||
+      failed(ctl.addInitConfig(device, skipCtrlPktOverlay)))
     return failure();
-
-  return insertRecordedTransaction(ctl, builder, outputType, blockwriteData,
-                                   skipCtrlPktOverlay ? device : DeviceOp{});
+  if (controlPackets) {
+    if (failed(insertRecordedTransaction(ctl, builder, outputType,
+                                         blockwriteData, configured)))
+      return failure();
+    auto boundary =
+        AIEX::ControlPacketBarrierOp::create(builder, device.getLoc());
+    boundary.setIndependent(true);
+    ctl.clearTransaction();
+    ctl.startTransaction();
+  }
+  if (failed(ctl.addDmaActivation(device)) ||
+      (!device.getOps<CoreOp>().empty() && failed(ctl.addCoreEnable(device))))
+    return failure();
+  if (failed(insertRecordedTransaction(ctl, builder, outputType, blockwriteData,
+                                       configured)))
+    return failure();
+  if (controlPackets)
+    AIEX::ControlPacketBarrierOp::create(builder, device.getLoc());
+  return success();
 }
 
 namespace {
@@ -890,7 +905,8 @@ static CoreLockAcquiresAttr collectCoreLockAcquires(CoreOp core) {
           call, call.getCalleeAttr());
       if (callee && !callee.isExternal())
         pending.push_back(callee);
-      else
+      else if (!callee ||
+               !callee->getAttrOfType<UnitAttr>("aie.no_lock_acquires"))
         unknown = true;
     });
     operation->walk([&](Operation *nested) {
@@ -1020,8 +1036,7 @@ insertCoreLockDrain(OpBuilder &builder, DeviceOp device,
     cores.push_back(core);
   }
   auto tileAddress = [&](int32_t column, int32_t row) {
-    return (static_cast<uint32_t>(column) << model.getColumnShift()) |
-           (static_cast<uint32_t>(row) << model.getRowShift());
+    return model.getTileAddress(column, row);
   };
   auto pollCoreStatus = [&](CoreOp core, uint32_t maskValue) {
     auto tile = core.getTileOp();
@@ -1055,6 +1070,12 @@ insertCoreLockDrain(OpBuilder &builder, DeviceOp device,
   if (!writes.empty())
     for (auto core : device.getOps<CoreOp>())
       pollCoreStatus(core, 0x1);
+  if (!writes.empty() &&
+      outputType == AIEToConfigurationOutputType::ControlPacket) {
+    auto boundary =
+        AIEX::ControlPacketBarrierOp::create(builder, device.getLoc());
+    boundary.setIndependent(true);
+  }
   if (failed(convertTransactionOpsToMLIR(builder, outputType, writes,
                                          blockwriteData, {})))
     return failure();
@@ -1089,6 +1110,11 @@ LogicalResult xilinx::AIE::generateAndInsertTeardownOps(
       (const AIETargetModel &)device.getTargetModel();
   if (!targetModel.hasProperty(AIETargetModel::IsNPU))
     return failure();
+  if (isa<AIE4TargetModel>(targetModel))
+    return device.emitOpError(
+        "cannot be torn down through aie-codegen on the AIE4 architecture yet");
+  if (failed(AIERTControl::isSupported(device, targetModel)))
+    return failure();
 
   AIERTControl ctl(targetModel);
   if (failed(ctl.setIOBackend(/*aieSim=*/false, /*xaieDebug=*/false)))
@@ -1097,6 +1123,11 @@ LogicalResult xilinx::AIE::generateAndInsertTeardownOps(
   if (failed(ctl.teardownSwitches(device, skipCtrlPktOverlay)) ||
       failed(ctl.disableCores(device)) || failed(ctl.resetDmaChannels(device)))
     return failure();
+  if (outputType == AIEToConfigurationOutputType::ControlPacket) {
+    auto boundary =
+        AIEX::ControlPacketBarrierOp::create(builder, device.getLoc());
+    boundary.setIndependent(true);
+  }
   if (failed(
           insertRecordedTransaction(ctl, builder, outputType, blockwriteData,
                                     skipCtrlPktOverlay ? device : DeviceOp{})))
@@ -1104,15 +1135,39 @@ LogicalResult xilinx::AIE::generateAndInsertTeardownOps(
   return insertCoreLockDrain(builder, device, blockwriteData, outputType);
 }
 
+LogicalResult xilinx::AIE::generateAndInsertPartitionResetOps(
+    OpBuilder &builder, xilinx::AIE::DeviceOp device,
+    AIEX::BlockwriteData &blockwriteData,
+    AIE::AIEToConfigurationOutputType outputType, Operation *incoming) {
+  const AIETargetModel &targetModel =
+      (const AIETargetModel &)device.getTargetModel();
+  // Checked first: an AIERTControl cannot be made for every target.
+  if (!isa<AIE4TargetModel>(targetModel))
+    return device.emitOpError(
+        "the partition reset is only written as registers on AIE4; elsewhere "
+        "aie-expand-load-pdi lowers aiex.npu.write_reset to the load of an "
+        "empty device");
+
+  AIERTControl ctl(targetModel);
+  if (failed(ctl.setIOBackend(/*aieSim=*/false, /*xaieDebug=*/false)))
+    return failure();
+  ctl.startTransaction();
+  if (failed(
+          ctl.addPartitionReset(device, dyn_cast_or_null<DeviceOp>(incoming))))
+    return failure();
+  return insertRecordedTransaction(ctl, builder, outputType, blockwriteData);
+}
+
 LogicalResult
 xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
                              AIE::AIEToConfigurationOutputType outputType) {
   bool ctrlPkt = outputType == AIE::AIEToConfigurationOutputType::ControlPacket;
-  // Indexed by whether the site is a teardown.
-  std::array<llvm::DenseMap<DeviceOp, AIEX::BlockwriteData>, 2> blockwriteData;
+  // Indexed by what the site writes: a configuration, a teardown or a reset.
+  enum Kind { Config, Teardown, Reset };
+  std::array<llvm::DenseMap<DeviceOp, AIEX::BlockwriteData>, 3> blockwriteData;
   std::array<llvm::DenseMap<std::pair<Operation *, Operation *>,
                             std::unique_ptr<Block>>,
-             2>
+             3>
       configs;
   struct ConstantPool {
     Operation *last = nullptr;
@@ -1123,25 +1178,37 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
     auto device = at->getParentOfType<DeviceOp>();
     if (!device)
       return at->emitError("expected to be nested under an aie.device op");
-    bool teardown = isa<AIEX::NpuWriteTeardownOp>(at);
-    std::unique_ptr<Block> &config = configs[teardown][{configured, device}];
+    Kind kind = isa<AIEX::NpuWriteTeardownOp>(at) ? Teardown
+                : isa<AIEX::NpuWriteResetOp>(at)  ? Reset
+                                                  : Config;
+    std::unique_ptr<Block> &config = configs[kind][{configured, device}];
     if (!config) {
+      static constexpr const char *prefixes[] = {"loadpdi_", "teardown_",
+                                                 "reset_"};
       AIEX::BlockwriteData &payloads =
-          blockwriteData[teardown]
-              .try_emplace(device, device, teardown ? "teardown_" : "loadpdi_")
+          blockwriteData[kind]
+              .try_emplace(device, device, prefixes[kind])
               .first->second;
       auto generated = std::make_unique<Block>();
       OpBuilder configBuilder(at->getContext());
       configBuilder.setInsertionPointToEnd(generated.get());
-      if (teardown ? failed(generateAndInsertTeardownOps(
-                         configBuilder, configured, payloads, outputType))
-                   : failed(generateAndInsertConfigOps(
-                         configBuilder, configured, payloads,
-                         /*clElfDir=*/"", outputType,
-                         /*skipCtrlPktOverlay=*/ctrlPkt)))
-        return at->emitError(teardown ? "Failed to generate teardown operations"
-                                      : "Failed to generate configuration "
-                                        "operations");
+      LogicalResult result =
+          kind == Teardown
+              ? generateAndInsertTeardownOps(configBuilder, configured,
+                                             payloads, outputType)
+          : kind == Reset
+              ? generateAndInsertPartitionResetOps(configBuilder, configured,
+                                                   payloads, outputType)
+              : generateAndInsertConfigOps(configBuilder, configured, payloads,
+                                           /*clElfDir=*/"", outputType,
+                                           /*skipCtrlPktOverlay=*/ctrlPkt);
+      if (failed(result))
+        return at->emitError(kind == Teardown ? "Failed to generate teardown "
+                                                "operations"
+                             : kind == Reset  ? "Failed to generate reset "
+                                                "operations"
+                                              : "Failed to generate "
+                                                "configuration operations");
       config = std::move(generated);
     }
     auto seq = at->getParentOfType<RuntimeSequenceOp>();
@@ -1177,6 +1244,11 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
 LogicalResult xilinx::AIE::inlineWriteConfigs(ModuleOp module) {
   SmallVector<std::pair<Operation *, DeviceOp>> sites;
   WalkResult walk = module.walk([&](Operation *write) {
+    // A reset writes the partition of the device that holds the sequence.
+    if (isa<AIEX::NpuWriteResetOp>(write)) {
+      sites.emplace_back(write, write->getParentOfType<DeviceOp>());
+      return WalkResult::advance();
+    }
     FlatSymbolRefAttr ref;
     if (auto config = dyn_cast<AIEX::NpuWriteConfigOp>(write))
       ref = config.getDeviceRefAttr();
@@ -1198,6 +1270,43 @@ LogicalResult xilinx::AIE::inlineWriteConfigs(ModuleOp module) {
   for (auto [write, configured] : sites)
     write->erase();
   return success();
+}
+
+// Whether `device`'s program configures, loads or writes another device.
+static bool configuresOtherDevices(AIE::DeviceOp device) {
+  StringRef self = device.getSymName();
+  return device
+      .walk([&](Operation *op) {
+        std::optional<StringRef> other;
+        if (auto configure = dyn_cast<AIEX::ConfigureOp>(op))
+          other = configure.getSymbol();
+        else if (auto load = dyn_cast<AIEX::NpuLoadPdiOp>(op))
+          other = load.getDeviceRef();
+        else if (auto load = dyn_cast<AIEX::CertLoadPdiOp>(op))
+          other = load.getSymbol();
+        else if (auto write = dyn_cast<AIEX::NpuWriteConfigOp>(op))
+          other = write.getDeviceRef();
+        return other && *other != self ? WalkResult::interrupt()
+                                       : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// Whether `device` configures nothing beyond its stream switch routing. Any
+// op not listed (a core, buffer, lock, DMA, ...) is configuration of its own.
+static bool configuresOnlyRouting(AIE::DeviceOp device) {
+  return llvm::all_of(
+      device.getBody()->without_terminator(), [](Operation &op) {
+        return isa<AIE::TileOp, AIE::SwitchboxOp, AIE::ShimMuxOp, AIE::FlowOp,
+                   AIE::PacketFlowOp, AIE::WireOp, AIE::ShimDMAAllocationOp,
+                   AIE::RuntimeSequenceOp, memref::GlobalOp>(op) ||
+               isa_and_nonnull<AIEX::AIEXDialect>(op.getDialect());
+      });
+}
+
+bool xilinx::AIE::isPureDispatcher(DeviceOp device) {
+  return isa<AIE4TargetModel>(device.getTargetModel()) &&
+         configuresOtherDevices(device) && configuresOnlyRouting(device);
 }
 
 static LogicalResult
@@ -1233,9 +1342,12 @@ convertAIEToConfiguration(AIE::DeviceOp device, StringRef clElfDir,
     builder.setInsertionPoint(configureOps.front());
   }
 
-  // convert the parsed ops to MLIR
+  // A pure dispatcher gets no configuration: otherwise it would have to be
+  // loaded too, alternating with its targets', so no load is skipped on a
+  // repeated dispatch.
   AIEX::BlockwriteData blockwriteData(device, "config_blockwrite_data_");
-  if (failed(generateAndInsertConfigOps(builder, device, blockwriteData,
+  if (!isPureDispatcher(device) &&
+      failed(generateAndInsertConfigOps(builder, device, blockwriteData,
                                         clElfDir, outputType)))
     return failure();
 

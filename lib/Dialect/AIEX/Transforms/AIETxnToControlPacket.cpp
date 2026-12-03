@@ -9,6 +9,8 @@
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 #include "aie/Dialect/AIEX/Transforms/AIEXPasses.h"
 
+#include "CtrlPacketRuns.h"
+
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
@@ -17,6 +19,7 @@
 
 namespace xilinx::AIEX {
 #define GEN_PASS_DEF_AIELEGALIZECONTROLPACKET
+#define GEN_PASS_DEF_AIECOALESCECONTROLPACKETS
 #define GEN_PASS_DEF_AIETXNTOCONTROLPACKET
 #include "aie/Dialect/AIEX/Transforms/AIEXPasses.h.inc"
 } // namespace xilinx::AIEX
@@ -103,11 +106,11 @@ struct ControlPacketSplitPattern
       uint32_t wordInLine = (address / sizeof(uint32_t)) % max_payload_size;
       uint32_t count =
           std::min<uint32_t>(max_payload_size - wordInLine, data->end() - it);
-      SmallVector<int32_t, 4> chunkData(it, it + count);
+      SmallVector<int32_t, 16> chunkData(it, it + count);
       AIEX::NpuControlPacketOp::create(
           rewriter, loc, rewriter.getUI32IntegerAttr(address), nullptr,
           op.getOpcodeAttr(), op.getStreamIdAttr(),
-          DenseI32ArrayAttr::get(context, chunkData));
+          DenseI32ArrayAttr::get(context, chunkData), op.getMulticastIdAttr());
       address += count * sizeof(uint32_t);
       it += count;
     }
@@ -144,19 +147,59 @@ struct AIELegalizeControlPacketPass
           AIELegalizeControlPacketPass> {
   void runOnOperation() override {
     AIE::DeviceOp device = getOperation();
+    // A line is as many words as one packet carries.
+    uint32_t lineWords = device.getTargetModel().getCtrlPktMaxPayloadWords();
 
     ConversionTarget target(getContext());
-    target.addDynamicallyLegalOp<AIEX::NpuControlPacketOp>([](Operation *op) {
-      auto packetOp = cast<AIEX::NpuControlPacketOp>(op);
-      return !packetOp.getData() || fitsInLine(packetOp, 4);
-    });
+    target.addDynamicallyLegalOp<AIEX::NpuControlPacketOp>(
+        [lineWords](Operation *op) {
+          auto packetOp = cast<AIEX::NpuControlPacketOp>(op);
+          return !packetOp.getData() || fitsInLine(packetOp, lineWords);
+        });
 
     RewritePatternSet patterns(&getContext());
-    patterns.add<ControlPacketSplitPattern>(&getContext(), 4);
+    patterns.add<ControlPacketSplitPattern>(&getContext(), lineWords);
 
     if (failed(applyPartialConversion(device, target, std::move(patterns)))) {
       signalPassFailure();
     }
+  }
+};
+
+struct AIECoalesceControlPacketsPass
+    : xilinx::AIEX::impl::AIECoalesceControlPacketsBase<
+          AIECoalesceControlPacketsPass> {
+  void runOnOperation() override {
+    getOperation().walk([&](AIE::RuntimeSequenceOp sequence) {
+      sequence.walk([&](Block *block) {
+        for (const AIEX::PacketInterval &interval :
+             AIEX::packetIntervals(*block)) {
+          if (!interval.ordinary)
+            continue;
+          AIEX::NpuControlPacketOp previous;
+          for (auto packet : interval.packets) {
+            auto data = packet.getData().value();
+            if (previous && previous.getStreamId() == packet.getStreamId() &&
+                previous.getMulticastId() == packet.getMulticastId() &&
+                previous.getTileFromAddr() == packet.getTileFromAddr() &&
+                previous.getAddress() + 4 * previous.getData()->size() ==
+                    packet.getAddress() &&
+                previous.getAddress() / 16 ==
+                    (packet.getAddress() + 4 * data.size() - 1) / 16) {
+              SmallVector<int32_t, 4> merged(previous.getData()->begin(),
+                                             previous.getData()->end());
+              llvm::append_range(merged, data);
+              previous.setDataAttr(
+                  DenseI32ArrayAttr::get(&getContext(), merged));
+              previous.removeLengthAttr();
+              packet.erase();
+            } else {
+              previous = packet;
+            }
+          }
+        }
+      });
+    });
   }
 };
 
@@ -170,4 +213,9 @@ xilinx::AIEX::createAIETxnToControlPacketPass() {
 std::unique_ptr<OperationPass<AIE::DeviceOp>>
 xilinx::AIEX::createAIELegalizeControlPacketPass() {
   return std::make_unique<AIELegalizeControlPacketPass>();
+}
+
+std::unique_ptr<OperationPass<AIE::DeviceOp>>
+xilinx::AIEX::createAIECoalesceControlPacketsPass() {
+  return std::make_unique<AIECoalesceControlPacketsPass>();
 }

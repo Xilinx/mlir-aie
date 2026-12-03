@@ -87,11 +87,14 @@ static LogicalResult generateCDOBinariesSeparately(AIERTControl &ctl,
     return failure();
 
   LLVM_DEBUG(llvm::dbgs() << "Generating aie_cdo_init.bin");
-  if (failed(generateCDOBinary(
-          (llvm::Twine(workDirPath) + std::string(1, ps) +
-           targetOp.getSymName() + "_aie_cdo_init.bin")
-              .str(),
-          [&ctl, &targetOp] { return ctl.addInitConfig(targetOp); })))
+  if (failed(generateCDOBinary((llvm::Twine(workDirPath) + std::string(1, ps) +
+                                targetOp.getSymName() + "_aie_cdo_init.bin")
+                                   .str(),
+                               [&ctl, &targetOp] {
+                                 if (failed(ctl.addInitConfig(targetOp)))
+                                   return failure();
+                                 return ctl.addDmaActivation(targetOp);
+                               })))
     return failure();
 
   LLVM_DEBUG(llvm::dbgs() << "Generating aie_cdo_enable.bin");
@@ -120,7 +123,8 @@ static LogicalResult generateCDOUnified(AIERTControl &ctl,
         if (!targetOp.getOps<CoreOp>().empty() &&
             failed(ctl.addAieElfs(targetOp, workDirPath, aieSim)))
           return failure();
-        if (failed(ctl.addInitConfig(targetOp)))
+        if (failed(ctl.addInitConfig(targetOp)) ||
+            failed(ctl.addDmaActivation(targetOp)))
           return failure();
         if (enableCores && !targetOp.getOps<CoreOp>().empty() &&
             failed(ctl.addCoreEnable(targetOp)))
@@ -142,10 +146,16 @@ translateToCDODirect(ModuleOp m, llvm::StringRef workDirPath,
   const AIETargetModel &targetModel =
       (const AIETargetModel &)targetOp.getTargetModel();
 
-  // things like XAIE_MEM_TILE_ROW_START and the missing
-  // shim dma on tile (0,0) are hard-coded assumptions about NPU...
-  assert(targetModel.hasProperty(AIETargetModel::IsNPU) &&
-         "Only NPU currently supported");
+  // Things like XAIE_MEM_TILE_ROW_START and the missing shim DMA on tile
+  // (0,0) are hard-coded assumptions about NPU devices. AIE-ML (AIE2) Versal
+  // devices share them (shim row 0, memory tiles from row 1, shim PL tile in
+  // column 0); AIERTControl selects their device generation and array base
+  // address.
+  assert((targetModel.hasProperty(AIETargetModel::IsNPU) ||
+          targetModel.getTargetArch() == AIEArch::AIE2) &&
+         "Only NPU and AIE-ML (AIE2) devices currently supported");
+  if (failed(AIERTControl::isSupported(targetOp, targetModel)))
+    return failure();
 
   AIERTControl ctl(targetModel);
   if (failed(ctl.setIOBackend(aieSim, xaieDebug)))

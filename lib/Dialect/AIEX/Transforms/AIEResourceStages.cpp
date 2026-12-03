@@ -18,7 +18,8 @@ using namespace xilinx::AIE;
 
 void AIEX::addPlacementStage(OpPassManager &pm,
                              const AIEPlaceTilesOptions &options) {
-  pm.nest<DeviceOp>().addPass(createAIEPlaceTilesPass(options));
+  pm.nest<DeviceOp>().addPass(createAIENormalizeDMATaskGroupsPass());
+  pm.addPass(createAIEPlaceTilesPass(options));
 }
 
 void AIEX::addTraceStage(OpPassManager &pm) {
@@ -35,23 +36,35 @@ void AIEX::addLoweringStage(OpPassManager &pm, bool dynamicObjFifos,
                             bool packetSwObjFifos, bool ctrlPktOverlay,
                             bool loadPdiToCtrlPkt, bool skipObjectFifoVerify,
                             llvm::ArrayRef<int> coverColumns,
-                            bool adaptiveOverlay, bool checkQueueSpace) {
+                            bool adaptiveOverlay, bool checkQueueSpace,
+                            unsigned multicastSpan) {
   pm.addPass(createLowerAffinePass());
   pm.addPass(createAIECanonicalizeDevicePass());
+  // The verifier checks a parameter-waiting Worker's fifo volume per dispatch
+  // from the aiex.wait_scratchpad_parameters and parameter syncs that the
+  // scratchpad lowering below replaces. Split is idempotent, so the lowering
+  // after it splits again and does not verify twice.
+  if (!skipObjectFifoVerify) {
+    OpPassManager &verify = pm.nest<DeviceOp>();
+    verify.addPass(createAIEObjectFifoSplitPass());
+    verify.addPass(createAIEObjectFifoVerifyPass());
+  }
   // Before lock IDs and buffer addresses, which its new locks and buffers need.
   pm.addPass(createAIELowerScratchpadParametersPass());
 
   pm.nest<DeviceOp>().addPass(createAIEObjectFifoSplitPass());
-  if (!skipObjectFifoVerify)
-    pm.nest<DeviceOp>().addPass(createAIEObjectFifoVerifyPass());
   AIEGenerateColumnControlOverlayOptions overlay;
   overlay.configuration = ctrlPktOverlay || loadPdiToCtrlPkt;
   overlay.adaptive = adaptiveOverlay;
+  overlay.multicastSpan = loadPdiToCtrlPkt ? multicastSpan : 0;
   overlay.coverColumns = llvm::to_vector(coverColumns);
+  overlay.packetSwitched = packetSwObjFifos;
   pm.addPass(createAIEGenerateColumnControlOverlayPass(overlay));
   pm.addPass(createAIEImportOverlayPass());
   pm.addPass(createAIEAnnotateShimSharingPass());
   OpPassManager &dpm = pm.nest<DeviceOp>();
+  // Before packet ids, which must avoid the ids of the token routes.
+  dpm.addPass(createAIEAssignTaskCompleteTokenRoutesPass());
   dpm.addPass(createAIEAssignPacketIdsPass(packetSwObjFifos, ctrlPktOverlay));
   dpm.addPass(createAIEObjectFifoAllocatePass());
   AIEObjectFifoInsertCoreQueuePushesOptions pushOptions;
@@ -101,12 +114,18 @@ void AIEX::registerAIEResourceStagesPipeline() {
         place.clCoresPerCol = options.coresPerCol;
         place.clSASeed = options.saSeed;
         place.clSAEffort = options.saEffort;
+        place.clPlacementBudget = options.placementBudget;
+        place.clCtrlPktOverlay =
+            options.ctrlPktOverlay || options.loadPdiToCtrlPkt;
+        place.clCtrlPktOverlayAdaptive = options.adaptiveOverlay;
+        place.clPacketSwObjectFifos = options.packetSwObjFifos;
         addPlacementStage(pm, place);
         addTraceStage(pm);
         addLoweringStage(pm, options.dynamicObjFifos, options.packetSwObjFifos,
                          options.ctrlPktOverlay || options.loadPdiToCtrlPkt,
                          options.loadPdiToCtrlPkt, options.skipObjectFifoVerify,
-                         {}, options.adaptiveOverlay);
+                         {}, options.adaptiveOverlay, /*checkQueueSpace=*/true,
+                         options.multicastSpan);
         addBufferAddressStage(pm, options.placementBudget);
         addRoutingStage(pm, options.allowDeadlockProneRouting);
       });

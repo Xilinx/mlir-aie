@@ -8,6 +8,8 @@
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIE/Transforms/AIEPacketIdSpace.h"
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h"
+#include "aie/Dialect/AIE/Transforms/AIEPlacer.h"
+#include "aie/Dialect/AIE/Transforms/AIEShimSharing.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -45,7 +47,7 @@ struct TraceInfo {
 
 /// Per-channel DMA resource allocation.
 struct ChannelDescriptor {
-  int channel; // S2MM channel number
+  int channel; // Trace DMA channel number
   int bdId;    // Buffer descriptor ID
 };
 
@@ -105,21 +107,63 @@ struct AIEInsertTraceFlowsPass
     if (traces.empty())
       return;
 
-    // The trace DMA program below targets one of the two shim S2MM channels
-    // and a shim BD; reject options it cannot encode.
-    int shimChannel = clShimChannel;
-    if (shimChannel < 0 || shimChannel > 1) {
-      device.emitError() << "shim-channel " << shimChannel
-                         << " is not a shim S2MM channel; expected 0 or 1";
-      return signalPassFailure();
+    // Trace data leaves through the shim trace DMA (TraceS2MM) where the shims
+    // have one, else one of the two data S2MM channels.
+    traceDir = DMAChannelDir::S2MM;
+    numTraceChannels = 2;
+    for (int col = 0; col < targetModel.columns(); ++col) {
+      if (!targetModel.isShimNOCTile(col, 0))
+        continue;
+      if (uint32_t n =
+              targetModel.getNumDMAChannels(col, 0, DMAChannelDir::TraceS2MM);
+          n > 0) {
+        traceDir = DMAChannelDir::TraceS2MM;
+        numTraceChannels = n;
+        refShimCol = col;
+      }
+      break;
     }
-    uint32_t numShimBds = targetModel.getNumBDs(AIETileType::ShimNOCTile);
+
+    // The trace DMA program below targets one shim trace channel and one BD of
+    // its pool; reject options it cannot encode.
+    int shimChannel = clShimChannel;
     int bdId = clDefaultBdId;
-    if (bdId < 0 || static_cast<uint32_t>(bdId) >= numShimBds) {
-      device.emitError() << "default-bd-id " << bdId
-                         << " is not a shim BD; expected [0, " << numShimBds
-                         << ")";
-      return signalPassFailure();
+    if (traceDir == DMAChannelDir::TraceS2MM) {
+      // The defaults name a data S2MM channel and BD. The trace DMA's own
+      // defaults are its channel 0 and the last BD of that channel's pool.
+      if (!clShimChannel.hasValue())
+        shimChannel = 0;
+      if (shimChannel < 0 || shimChannel >= numTraceChannels) {
+        device.emitError() << "shim-channel " << shimChannel
+                           << " is not a shim TraceS2MM channel; expected [0, "
+                           << numTraceChannels << ")";
+        return signalPassFailure();
+      }
+      auto [first, last] = targetModel.getBdIdRangeForChannel(
+          refShimCol, 0, shimChannel, traceDir);
+      if (!clDefaultBdId.hasValue())
+        bdId = last - 1;
+      if (bdId < static_cast<int>(first) || bdId >= static_cast<int>(last)) {
+        device.emitError() << "default-bd-id " << bdId
+                           << " is not in the BD pool of shim TraceS2MM "
+                              "channel "
+                           << shimChannel << "; expected [" << first << ", "
+                           << last << ")";
+        return signalPassFailure();
+      }
+    } else {
+      if (shimChannel < 0 || shimChannel > 1) {
+        device.emitError() << "shim-channel " << shimChannel
+                           << " is not a shim S2MM channel; expected 0 or 1";
+        return signalPassFailure();
+      }
+      uint32_t numShimBds = targetModel.getNumBDs(AIETileType::ShimNOCTile);
+      if (bdId < 0 || static_cast<uint32_t>(bdId) >= numShimBds) {
+        device.emitError() << "default-bd-id " << bdId
+                           << " is not a shim BD; expected [0, " << numShimBds
+                           << ")";
+        return signalPassFailure();
+      }
     }
 
     // Phase 1b: Collect every runtime_sequence with an aie.trace.host_config.
@@ -369,8 +413,14 @@ struct AIEInsertTraceFlowsPass
             OpBuilder(existingPacketOp).getI32IntegerAttr(*packetId));
       }
 
-      // Determine trace port based on packet type
+      // Determine trace port based on packet type. AIE4 trace units feed the
+      // 32-bit stream switch (Trace32) instead of Trace.
       WireBundle tracePort = WireBundle::Trace;
+      if (targetModel.getNumSourceSwitchboxConnections(
+              tile.getCol(), tile.getRow(), WireBundle::Trace) == 0 &&
+          targetModel.getNumSourceSwitchboxConnections(
+              tile.getCol(), tile.getRow(), WireBundle::Trace32) > 0)
+        tracePort = WireBundle::Trace32;
       int traceChannel = 0;
       if (*packetType == TracePacketType::Mem) {
         traceChannel = 1; // Mem trace uses port 1
@@ -445,8 +495,8 @@ struct AIEInsertTraceFlowsPass
 
       ShimInfo shimInfo;
       shimInfo.shimTile = shimTile;
-      shimInfo.channel = clShimChannel;
-      shimInfo.bdId = clDefaultBdId;
+      shimInfo.channel = shimChannel;
+      shimInfo.bdId = bdId;
       shimInfo.traceSources = traceInfos;
       // Collect broadcast channels from traces that use them
       for (auto &trace : traceInfos) {
@@ -527,10 +577,13 @@ struct AIEInsertTraceFlowsPass
       }
     }
 
-    // Phase 2b-conflict: Check S2MM channel availability on target shims.
+    // Phase 2b-conflict: Check trace channel availability on target shims.
     // If channels are occupied, adjust: use free channel, redirect lateral,
     // or error.
     auto usedChannels = scanUsedS2MMChannels(device);
+    auto traceChannels = [&](int col) {
+      return static_cast<int>(targetModel.getNumDMAChannels(col, 0, traceDir));
+    };
 
     for (auto &[col, shimInfo] : shimInfos) {
       int shimCol = shimInfo.shimTile.getCol();
@@ -539,7 +592,7 @@ struct AIEInsertTraceFlowsPass
         continue; // No conflicts on this shim
 
       const auto &usedSet = usedIt->second;
-      int freeCount = 2 - static_cast<int>(usedSet.size());
+      int freeCount = traceChannels(shimCol) - static_cast<int>(usedSet.size());
 
       if (freeCount <= 0) {
         // No channels free -- try lateral redirect
@@ -551,7 +604,7 @@ struct AIEInsertTraceFlowsPass
           });
           // Also treat columns with full shims as "active" for spare search
           for (auto &[fullCol, channels] : usedChannels) {
-            if (static_cast<int>(channels.size()) >= 2)
+            if (static_cast<int>(channels.size()) >= traceChannels(fullCol))
               activeColumns.insert(fullCol);
           }
           int spare =
@@ -560,25 +613,33 @@ struct AIEInsertTraceFlowsPass
             shimInfo.shimTile = getOrCreateShim(device, builder, spare);
             // A spare has no core but can still carry one flow; it is not
             // full, so its other channel is free.
-            shimInfo.channel = usedChannels[spare].count(clShimChannel)
-                                   ? 1 - clShimChannel
-                                   : clShimChannel;
+            shimInfo.channel = usedChannels[spare].count(shimChannel)
+                                   ? 1 - shimChannel
+                                   : shimChannel;
             continue;
           }
         }
         // No lateral available -- emit error
-        device.emitError()
-            << "no S2MM channels available on shim tile at column " << shimCol
-            << " (both channels in use by existing flows or objectFifos); "
-               "set egress_shim_col to a column with a free channel, or "
-               "enable lateral-routing to redirect to a spare column";
+        if (traceDir == DMAChannelDir::TraceS2MM)
+          device.emitError()
+              << "no TraceS2MM channels available on shim tile at column "
+              << shimCol
+              << " (all channels in use by existing flows or allocations); "
+                 "set egress_shim_col to a column with a free channel, or "
+                 "enable lateral-routing to redirect to a spare column";
+        else
+          device.emitError()
+              << "no S2MM channels available on shim tile at column " << shimCol
+              << " (both channels in use by existing flows or objectFifos); "
+                 "set egress_shim_col to a column with a free channel, or "
+                 "enable lateral-routing to redirect to a spare column";
         return signalPassFailure();
       }
 
       if (freeCount == 1) {
         // One channel free -- use it
         int freeChannel = -1;
-        for (int ch = 0; ch < 2; ch++) {
+        for (int ch = 0; ch < traceChannels(shimCol); ch++) {
           if (usedSet.count(ch) == 0) {
             freeChannel = ch;
             break;
@@ -591,7 +652,9 @@ struct AIEInsertTraceFlowsPass
     // Build channel descriptors and trace-to-channel assignments
     for (auto &[col, shimInfo] : shimInfos) {
       int shimCol = shimInfo.shimTile.getCol();
-      std::set<int> available = {0, 1};
+      std::set<int> available;
+      for (int ch = 0; ch < traceChannels(shimCol); ch++)
+        available.insert(ch);
       auto usedIt = usedChannels.find(shimCol);
       if (usedIt != usedChannels.end()) {
         for (int ch : usedIt->second)
@@ -683,7 +746,7 @@ struct AIEInsertTraceFlowsPass
 
       PacketDestOp::create(flowBuilder, device.getLoc(),
                            Value(shimInfo.shimTile.getResult()),
-                           WireBundle::DMA, chanDesc.channel);
+                           getDMAChannelBundle(traceDir), chanDesc.channel);
 
       EndOp::create(flowBuilder, device.getLoc());
 
@@ -757,7 +820,9 @@ struct AIEInsertTraceFlowsPass
     }
 
     // 4b. Configure timer sync for tiles using broadcast-based start
-    std::set<std::tuple<int, int, bool>> processedTiles;
+    // Both trace units of an AIE4 compute tile share one timer, so a tile's
+    // timer is identified by its register address.
+    std::set<std::tuple<int, int, uint32_t>> processedTimers;
     for (auto &info : traceInfos) {
       if (!info.startBroadcast)
         continue;
@@ -765,10 +830,6 @@ struct AIEInsertTraceFlowsPass
       int col = info.tile.getCol();
       int row = info.tile.getRow();
       bool isMemTrace = info.packetType == TracePacketType::Mem;
-
-      if (processedTiles.count({col, row, isMemTrace}))
-        continue;
-      processedTiles.insert({col, row, isMemTrace});
 
       // Skip destination shim tiles (handled in 4f)
       if (info.tile.isShimTile()) {
@@ -779,47 +840,40 @@ struct AIEInsertTraceFlowsPass
         }
       }
 
-      // Compute timer control address
-      uint32_t timerCtrlAddr =
-          computeTimerCtrlAddress(info.tile, targetModel, isMemTrace);
+      const RegisterInfo *timerReg =
+          lookupTimerControl(info.tile, targetModel, isMemTrace);
+      if (!timerReg)
+        return info.traceOp.emitError(
+            "Failed to lookup Timer_Control register");
+      if (!processedTimers.insert({col, row, timerReg->offset}).second)
+        continue;
 
       std::string broadcastEventName;
-      if (info.tile.isShimTile()) {
-        broadcastEventName =
-            "BROADCAST_A_" + std::to_string(*info.startBroadcast);
-      } else {
-        broadcastEventName =
-            "BROADCAST_" + std::to_string(*info.startBroadcast);
-      }
-
-      auto broadcastEvent = targetModel.lookupEvent(
-          broadcastEventName, info.tile.getTileID(), isMemTrace);
+      auto broadcastEvent =
+          lookupBroadcastEvent(targetModel, info.tile, isMemTrace,
+                               *info.startBroadcast, broadcastEventName);
       if (!broadcastEvent) {
         info.traceOp.emitError() << "Failed to lookup broadcast event '"
                                  << broadcastEventName << "'";
         return failure();
       }
-      const RegisterInfo *timerReg = targetModel.lookupRegister(
-          "Timer_Control", info.tile.getTileID(), isMemTrace);
-      if (!timerReg)
-        llvm::report_fatal_error("Failed to lookup Timer_Control register");
       const BitFieldInfo *resetField = timerReg->getField("Reset_Event");
       if (!resetField)
-        llvm::report_fatal_error(
+        return info.traceOp.emitError(
             "Failed to lookup Reset_Event field in Timer_Control");
       auto timerCtrlValue =
           targetModel.encodeFieldValue(*resetField, *broadcastEvent);
       if (!timerCtrlValue)
-        llvm::report_fatal_error("Broadcast event does not fit in "
-                                 "Timer_Control's Reset_Event field");
+        return info.traceOp.emitError("Broadcast event does not fit in "
+                                      "Timer_Control's Reset_Event field");
 
+      Value timerAddrCst = AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
+                                                   timerReg->offset);
+      Value timerValueCst = AIEX::createConstantI32(
+          builder, runtimeSeq.getLoc(), *timerCtrlValue);
       xilinx::AIEX::NpuWrite32Op::create(
-          builder, runtimeSeq.getLoc(),
-          AIEX::createConstantI32(builder, runtimeSeq.getLoc(), timerCtrlAddr),
-          AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                  *timerCtrlValue),
-          nullptr, builder.getI32IntegerAttr(col),
-          builder.getI32IntegerAttr(row));
+          builder, runtimeSeq.getLoc(), timerAddrCst, timerValueCst, nullptr,
+          builder.getI32IntegerAttr(col), builder.getI32IntegerAttr(row));
     }
 
     // 4c-4f. Insert per-shim configurations
@@ -833,14 +887,16 @@ struct AIEInsertTraceFlowsPass
         // Convert buffer size (bytes) to 32-bit words for buffer_length
         int bufferLengthWords = bufferSizeBytes / 4;
 
-        // 4c. Write buffer descriptor
+        // 4c. Write buffer descriptor. Trace DMA BDs are in a per-channel pool,
+        // so they name the channel, and have no packet-enable bit.
+        bool dedicated = traceDir == DMAChannelDir::TraceS2MM;
         xilinx::AIEX::NpuWriteBdOp::create(
             builder, runtimeSeq.getLoc(),
             shimCol,           // column
             chanDesc.bdId,     // bd_id
             bufferLengthWords, // buffer_length (in 32-bit words)
             0,                 // buffer_offset
-            1,                 // enable_packet
+            dedicated ? 0 : 1, // enable_packet
             0,                 // out_of_order_id
             0,                 // packet_id (not used for reception)
             0,                 // packet_type (not used for reception)
@@ -858,12 +914,21 @@ struct AIEInsertTraceFlowsPass
             clTraceBurstLength, // burst_length
             // axcache left unset: the blockwrite lowering resolves the
             // target default, so baking it here would only duplicate it.
-            mlir::IntegerAttr());
+            mlir::IntegerAttr(),
+            /*channel=*/
+            dedicated ? builder.getI32IntegerAttr(chanDesc.channel)
+                      : mlir::IntegerAttr(),
+            /*direction=*/
+            dedicated ? DMAChannelDirAttr::get(builder.getContext(), traceDir)
+                      : DMAChannelDirAttr(),
+            /*d3_size=*/mlir::IntegerAttr(),
+            /*d3_stride=*/mlir::IntegerAttr());
 
         // 4d. Address patch -- the channels split the buffer between them, so
         // channel i starts bufferSizeBytes past channel i-1.
-        uint32_t bdAddress = computeBDAddress(shimCol, chanDesc.bdId,
-                                              shimInfo.shimTile, targetModel);
+        uint32_t bdAddress =
+            computeBDAddress(shimCol, chanDesc.bdId, chanDesc.channel,
+                             shimInfo.shimTile, targetModel);
         int chanOffset =
             cfg.bufferOffset + static_cast<int>(chanIdx) * bufferSizeBytes;
         xilinx::AIEX::NpuAddressPatchOp::create(
@@ -872,74 +937,85 @@ struct AIEInsertTraceFlowsPass
             AIEX::createConstantI32(builder, runtimeSeq.getLoc(), chanOffset));
 
         // 4e. DMA channel configuration — set Controller_ID from tile attribute
-        uint32_t ctrlAddr =
-            computeCtrlAddress(DMAChannelDir::S2MM, chanDesc.channel,
-                               shimInfo.shimTile, targetModel);
+        std::optional<uint32_t> ctrlAddr = computeCtrlAddress(
+            traceDir, chanDesc.channel, shimInfo.shimTile, targetModel);
+        if (!ctrlAddr)
+          return shimInfo.shimTile.emitError()
+                 << "Failed to lookup the " << stringifyDMAChannelDir(traceDir)
+                 << " control register";
         ensureControllerIdAttr(shimInfo.shimTile, targetModel);
         auto ctrlIdAttr =
             shimInfo.shimTile->getAttrOfType<PacketInfoAttr>("controller_id");
         std::string ctrlRegName =
-            (chanDesc.channel == 0) ? "DMA_S2MM_0_Ctrl" : "DMA_S2MM_1_Ctrl";
+            getDmaRegisterPrefix(traceDir, chanDesc.channel) + "_Ctrl";
         const RegisterInfo *ctrlReg = targetModel.lookupRegister(
             ctrlRegName, shimInfo.shimTile.getTileID());
         if (!ctrlReg)
-          llvm::report_fatal_error(llvm::Twine("Failed to lookup ") +
-                                   ctrlRegName);
+          return shimInfo.shimTile.emitError(llvm::Twine("Failed to lookup ") +
+                                             ctrlRegName);
         const BitFieldInfo *ctrlIdField = ctrlReg->getField("Controller_ID");
         if (!ctrlIdField)
-          llvm::report_fatal_error("Failed to lookup Controller_ID field in " +
-                                   llvm::Twine(ctrlRegName));
+          return shimInfo.shimTile.emitError(
+              "Failed to lookup Controller_ID field in " +
+              llvm::Twine(ctrlRegName));
         auto ctrlIdValue =
             targetModel.encodeFieldValue(*ctrlIdField, ctrlIdAttr.assignedId());
         if (!ctrlIdValue)
-          llvm::report_fatal_error("Controller ID does not fit in the "
-                                   "Controller_ID field");
+          return shimInfo.shimTile.emitError(
+              "Controller ID does not fit in the Controller_ID field");
         auto ctrlIdMask = targetModel.getFieldMask(*ctrlIdField);
         if (!ctrlIdMask)
-          llvm::report_fatal_error(
+          return shimInfo.shimTile.emitError(
               "Controller_ID field does not fit in 32-bit register");
+        Value ctrlAddrCst =
+            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *ctrlAddr);
+        Value ctrlValueCst =
+            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *ctrlIdValue);
+        Value ctrlMaskCst =
+            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *ctrlIdMask);
         xilinx::AIEX::NpuMaskWrite32Op::create(
-            builder, runtimeSeq.getLoc(),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), ctrlAddr),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *ctrlIdValue),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *ctrlIdMask),
-            nullptr, builder.getI32IntegerAttr(shimCol),
+            builder, runtimeSeq.getLoc(), ctrlAddrCst, ctrlValueCst,
+            ctrlMaskCst, nullptr, builder.getI32IntegerAttr(shimCol),
             builder.getI32IntegerAttr(0));
 
         // Push BD to task queue
-        std::string taskQueueRegName = (chanDesc.channel == 0)
-                                           ? "DMA_S2MM_0_Task_Queue"
-                                           : "DMA_S2MM_1_Task_Queue";
+        std::string taskQueueRegName =
+            getDmaRegisterPrefix(traceDir, chanDesc.channel) + "_Task_Queue";
         const RegisterInfo *queueReg = targetModel.lookupRegister(
             taskQueueRegName, shimInfo.shimTile.getTileID());
         if (!queueReg)
-          llvm::report_fatal_error(llvm::Twine("Failed to lookup ") +
-                                   taskQueueRegName);
+          return shimInfo.shimTile.emitError(llvm::Twine("Failed to lookup ") +
+                                             taskQueueRegName);
         const BitFieldInfo *tokenField =
             queueReg->getField("Enable_Token_Issue");
         const BitFieldInfo *bdIdField = queueReg->getField("Start_BD_ID");
         if (!tokenField || !bdIdField)
-          llvm::report_fatal_error(
+          return shimInfo.shimTile.emitError(
               "Failed to lookup Enable_Token_Issue or Start_BD_ID fields");
+        // The task queue names a BD by its index in the channel's pool.
+        uint32_t poolStart =
+            targetModel
+                .getBdIdRangeForChannel(shimCol, 0, chanDesc.channel, traceDir)
+                .first;
         auto tokenValue = targetModel.encodeFieldValue(*tokenField, 1);
         auto bdIdValue =
-            targetModel.encodeFieldValue(*bdIdField, chanDesc.bdId);
+            targetModel.encodeFieldValue(*bdIdField, chanDesc.bdId - poolStart);
         if (!tokenValue)
-          llvm::report_fatal_error("Enable_Token_Issue does not fit in the "
-                                   "field of " +
-                                   llvm::Twine(taskQueueRegName));
+          return shimInfo.shimTile.emitError(
+              "Enable_Token_Issue does not fit in the field of " +
+              llvm::Twine(taskQueueRegName));
         if (!bdIdValue)
-          llvm::report_fatal_error("BD ID does not fit in the Start_BD_ID "
-                                   "field of " +
-                                   llvm::Twine(taskQueueRegName));
+          return shimInfo.shimTile.emitError(
+              "BD ID does not fit in the Start_BD_ID field of " +
+              llvm::Twine(taskQueueRegName));
         uint32_t queueValue = *tokenValue | *bdIdValue;
+        Value queueAddrCst = AIEX::createConstantI32(
+            builder, runtimeSeq.getLoc(), queueReg->offset);
+        Value queueValueCst =
+            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), queueValue);
         xilinx::AIEX::NpuWrite32Op::create(
-            builder, runtimeSeq.getLoc(),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                    queueReg->offset),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), queueValue),
-            nullptr, builder.getI32IntegerAttr(shimCol),
-            builder.getI32IntegerAttr(0));
+            builder, runtimeSeq.getLoc(), queueAddrCst, queueValueCst, nullptr,
+            builder.getI32IntegerAttr(shimCol), builder.getI32IntegerAttr(0));
       }
 
       // 4f. Shim timer and broadcast control (only if start broadcast is used)
@@ -948,59 +1024,63 @@ struct AIEInsertTraceFlowsPass
         auto userEvent1 = targetModel.lookupEvent(
             "USER_EVENT_1", shimInfo.shimTile.getTileID(), false);
         if (!userEvent1)
-          llvm::report_fatal_error("Failed to lookup USER_EVENT_1 event");
+          return shimInfo.shimTile.emitError(
+              "Failed to lookup USER_EVENT_1 event");
 
-        uint32_t shimTimerCtrlAddr =
-            computeTimerCtrlAddress(shimInfo.shimTile, targetModel, false);
-        const RegisterInfo *shimTimerReg = targetModel.lookupRegister(
-            "Timer_Control", shimInfo.shimTile.getTileID(), false);
+        const RegisterInfo *shimTimerReg =
+            lookupTimerControl(shimInfo.shimTile, targetModel, false);
         if (!shimTimerReg)
-          llvm::report_fatal_error("Failed to lookup shim Timer_Control");
+          return shimInfo.shimTile.emitError(
+              "Failed to lookup shim Timer_Control");
         const BitFieldInfo *shimResetField =
             shimTimerReg->getField("Reset_Event");
         if (!shimResetField)
-          llvm::report_fatal_error(
+          return shimInfo.shimTile.emitError(
               "Failed to lookup Reset_Event in shim Timer_Control");
         auto shimTimerCtrlValue =
             targetModel.encodeFieldValue(*shimResetField, *userEvent1);
         if (!shimTimerCtrlValue)
-          llvm::report_fatal_error("USER_EVENT_1 does not fit in shim "
-                                   "Timer_Control's Reset_Event field");
+          return shimInfo.shimTile.emitError(
+              "USER_EVENT_1 does not fit in shim "
+              "Timer_Control's Reset_Event field");
+        Value shimTimerAddrCst = AIEX::createConstantI32(
+            builder, runtimeSeq.getLoc(), shimTimerReg->offset);
+        Value shimTimerValueCst = AIEX::createConstantI32(
+            builder, runtimeSeq.getLoc(), *shimTimerCtrlValue);
         xilinx::AIEX::NpuWrite32Op::create(
-            builder, runtimeSeq.getLoc(),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                    shimTimerCtrlAddr),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                    *shimTimerCtrlValue),
+            builder, runtimeSeq.getLoc(), shimTimerAddrCst, shimTimerValueCst,
             nullptr, builder.getI32IntegerAttr(shimCol),
             builder.getI32IntegerAttr(0));
 
         // Configure broadcast register with USER_EVENT_1
-        std::string broadcastRegName =
-            "Event_Broadcast" + std::to_string(*shimInfo.startBroadcast) + "_A";
-        const RegisterInfo *broadcastReg = targetModel.lookupRegister(
-            broadcastRegName, shimInfo.shimTile.getTileID());
+        std::string broadcastRegName;
+        const RegisterInfo *broadcastReg =
+            lookupShimBroadcast(shimInfo.shimTile, targetModel,
+                                *shimInfo.startBroadcast, broadcastRegName);
         if (!broadcastReg)
-          llvm::report_fatal_error(llvm::Twine("Failed to lookup ") +
-                                   broadcastRegName);
+          return shimInfo.shimTile.emitError(llvm::Twine("Failed to lookup ") +
+                                             broadcastRegName);
+        Value broadcastAddrCst = AIEX::createConstantI32(
+            builder, runtimeSeq.getLoc(), broadcastReg->offset);
+        Value broadcastValueCst =
+            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent1);
         xilinx::AIEX::NpuWrite32Op::create(
-            builder, runtimeSeq.getLoc(),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                    broadcastReg->offset),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent1),
+            builder, runtimeSeq.getLoc(), broadcastAddrCst, broadcastValueCst,
             nullptr, builder.getI32IntegerAttr(shimCol),
             builder.getI32IntegerAttr(0));
 
         // Generate USER_EVENT_1 to trigger the broadcast
-        const RegisterInfo *eventGenReg = targetModel.lookupRegister(
-            "Event_Generate", shimInfo.shimTile.getTileID());
+        const RegisterInfo *eventGenReg =
+            lookupEventGenerate(shimInfo.shimTile, targetModel);
         if (!eventGenReg)
-          llvm::report_fatal_error("Failed to lookup Event_Generate register");
+          return shimInfo.shimTile.emitError(
+              "Failed to lookup Event_Generate register");
+        Value eventGenAddrCst = AIEX::createConstantI32(
+            builder, runtimeSeq.getLoc(), eventGenReg->offset);
+        Value eventGenValueCst =
+            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent1);
         xilinx::AIEX::NpuWrite32Op::create(
-            builder, runtimeSeq.getLoc(),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                    eventGenReg->offset),
-            AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent1),
+            builder, runtimeSeq.getLoc(), eventGenAddrCst, eventGenValueCst,
             nullptr, builder.getI32IntegerAttr(shimCol),
             builder.getI32IntegerAttr(0));
       }
@@ -1021,33 +1101,37 @@ struct AIEInsertTraceFlowsPass
       auto userEvent0 = targetModel.lookupEvent(
           "USER_EVENT_0", shimInfo.shimTile.getTileID(), false);
       if (!userEvent0)
-        llvm::report_fatal_error("Failed to lookup USER_EVENT_0 event");
+        return shimInfo.shimTile.emitError(
+            "Failed to lookup USER_EVENT_0 event");
 
-      std::string broadcastRegName =
-          "Event_Broadcast" + std::to_string(*shimInfo.stopBroadcast) + "_A";
-      const RegisterInfo *broadcastReg = targetModel.lookupRegister(
-          broadcastRegName, shimInfo.shimTile.getTileID());
+      std::string broadcastRegName;
+      const RegisterInfo *broadcastReg =
+          lookupShimBroadcast(shimInfo.shimTile, targetModel,
+                              *shimInfo.stopBroadcast, broadcastRegName);
       if (!broadcastReg)
-        llvm::report_fatal_error(llvm::Twine("Failed to lookup ") +
-                                 broadcastRegName);
+        return shimInfo.shimTile.emitError(llvm::Twine("Failed to lookup ") +
+                                           broadcastRegName);
+      Value startBroadcastAddrCst = AIEX::createConstantI32(
+          builder, runtimeSeq.getLoc(), broadcastReg->offset);
+      Value startBroadcastValueCst =
+          AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent0);
       xilinx::AIEX::NpuWrite32Op::create(
-          builder, runtimeSeq.getLoc(),
-          AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                  broadcastReg->offset),
-          AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent0),
-          nullptr, builder.getI32IntegerAttr(shimCol),
+          builder, runtimeSeq.getLoc(), startBroadcastAddrCst,
+          startBroadcastValueCst, nullptr, builder.getI32IntegerAttr(shimCol),
           builder.getI32IntegerAttr(0));
 
-      const RegisterInfo *stopEventGenReg = targetModel.lookupRegister(
-          "Event_Generate", shimInfo.shimTile.getTileID());
+      const RegisterInfo *stopEventGenReg =
+          lookupEventGenerate(shimInfo.shimTile, targetModel);
       if (!stopEventGenReg)
-        llvm::report_fatal_error("Failed to lookup Event_Generate register");
+        return shimInfo.shimTile.emitError(
+            "Failed to lookup Event_Generate register");
+      Value stopEventGenAddrCst = AIEX::createConstantI32(
+          builder, runtimeSeq.getLoc(), stopEventGenReg->offset);
+      Value stopEventGenValueCst =
+          AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent0);
       xilinx::AIEX::NpuWrite32Op::create(
-          builder, runtimeSeq.getLoc(),
-          AIEX::createConstantI32(builder, runtimeSeq.getLoc(),
-                                  stopEventGenReg->offset),
-          AIEX::createConstantI32(builder, runtimeSeq.getLoc(), *userEvent0),
-          nullptr, builder.getI32IntegerAttr(shimCol),
+          builder, runtimeSeq.getLoc(), stopEventGenAddrCst,
+          stopEventGenValueCst, nullptr, builder.getI32IntegerAttr(shimCol),
           builder.getI32IntegerAttr(0));
     }
 
@@ -1055,6 +1139,73 @@ struct AIEInsertTraceFlowsPass
   }
 
 private:
+  // The shim DMA that drains the trace streams.
+  DMAChannelDir traceDir = DMAChannelDir::S2MM;
+  int numTraceChannels = 2;
+  // A shim NOC column with the trace DMA, for its (per tile type) BD pool.
+  int refShimCol = 0;
+
+  /// Register name prefix of shim DMA `channel` in `dir`.
+  static std::string getDmaRegisterPrefix(DMAChannelDir dir, int channel) {
+    if (dir == DMAChannelDir::TraceS2MM)
+      return "DMA_Trace_S2MM";
+    return (dir == DMAChannelDir::MM2S ? "DMA_MM2S_" : "DMA_S2MM_") +
+           std::to_string(channel);
+  }
+
+  /// Event the tile sees when broadcast `channel` fires. A shim names it
+  /// BROADCAST_A_<n> except on AIE4; on failure `eventName` is that name.
+  static std::optional<uint32_t> lookupBroadcastEvent(const AIETargetModel &tm,
+                                                      TileOp tile, bool isMem,
+                                                      int channel,
+                                                      std::string &eventName) {
+    std::string plain = "BROADCAST_" + std::to_string(channel);
+    eventName =
+        tile.isShimTile() ? "BROADCAST_A_" + std::to_string(channel) : plain;
+    std::optional<uint32_t> event =
+        tm.lookupEvent(eventName, tile.getTileID(), isMem);
+    if (!event && tile.isShimTile())
+      event = tm.lookupEvent(plain, tile.getTileID(), isMem);
+    return event;
+  }
+
+  /// The tile's timer control register: Timer_Control, or Timer_A_Control on
+  /// an AIE4 memtile or shim.
+  static const RegisterInfo *
+  lookupTimerControl(TileOp tile, const AIETargetModel &tm, bool isMem) {
+    const RegisterInfo *reg =
+        tm.lookupRegister("Timer_Control", tile.getTileID(), isMem);
+    if (!reg)
+      reg = tm.lookupRegister("Timer_A_Control", tile.getTileID(), isMem);
+    return reg;
+  }
+
+  /// The shim's event broadcast register for `channel`:
+  /// Event_Broadcast<n>_A, or Event_Broadcast_A_<n> on AIE4. On failure
+  /// `regName` is the first name.
+  static const RegisterInfo *lookupShimBroadcast(TileOp shim,
+                                                 const AIETargetModel &tm,
+                                                 int channel,
+                                                 std::string &regName) {
+    regName = "Event_Broadcast" + std::to_string(channel) + "_A";
+    const RegisterInfo *reg = tm.lookupRegister(regName, shim.getTileID());
+    if (!reg)
+      reg = tm.lookupRegister("Event_Broadcast_A_" + std::to_string(channel),
+                              shim.getTileID());
+    return reg;
+  }
+
+  /// The shim's event generate register: Event_Generate, or Event_Generate_A
+  /// on AIE4.
+  static const RegisterInfo *lookupEventGenerate(TileOp shim,
+                                                 const AIETargetModel &tm) {
+    const RegisterInfo *reg =
+        tm.lookupRegister("Event_Generate", shim.getTileID());
+    if (!reg)
+      reg = tm.lookupRegister("Event_Generate_A", shim.getTileID());
+    return reg;
+  }
+
   /// Ensure a tile has a controller_id attribute. If missing, assign one
   /// using the target model's mapping.
   void ensureControllerIdAttr(TileOp tile, const AIETargetModel &tm) {
@@ -1066,53 +1217,24 @@ private:
     tile->setAttr("controller_id", pktInfoAttr);
   }
 
-  uint32_t computeBDAddress(int col, int bdId, TileOp shimTile,
+  uint32_t computeBDAddress(int col, int bdId, int channel, TileOp shimTile,
                             const AIETargetModel &tm) {
     int row = shimTile.getRow();
-    return tm.getDmaBdAddress(col, row, bdId) +
-           tm.getDmaBdAddressOffset(col, row);
-  }
-
-  // Compute DMA task queue address
-  uint32_t computeTaskQueueAddress(DMAChannelDir dir, int channel,
-                                   TileOp shimTile, const AIETargetModel &tm) {
-    std::string regName;
-    if (dir == DMAChannelDir::S2MM) {
-      regName =
-          (channel == 0) ? "DMA_S2MM_0_Task_Queue" : "DMA_S2MM_1_Task_Queue";
-    } else { // MM2S
-      regName =
-          (channel == 0) ? "DMA_MM2S_0_Task_Queue" : "DMA_MM2S_1_Task_Queue";
-    }
-    const RegisterInfo *reg = tm.lookupRegister(regName, shimTile.getTileID());
-    if (!reg)
-      llvm::report_fatal_error(llvm::Twine("Failed to lookup ") + regName);
-    return reg->offset;
+    uint64_t bdAddress =
+        traceDir == DMAChannelDir::TraceS2MM
+            ? tm.getDmaBdAddress(col, row, bdId, channel, traceDir)
+            : tm.getDmaBdAddress(col, row, bdId);
+    return bdAddress + tm.getDmaBdAddressOffset(col, row);
   }
 
   // Compute DMA control register address
-  uint32_t computeCtrlAddress(DMAChannelDir dir, int channel, TileOp shimTile,
-                              const AIETargetModel &tm) {
-    std::string regName;
-    if (dir == DMAChannelDir::S2MM) {
-      regName = (channel == 0) ? "DMA_S2MM_0_Ctrl" : "DMA_S2MM_1_Ctrl";
-    } else { // MM2S
-      regName = (channel == 0) ? "DMA_MM2S_0_Ctrl" : "DMA_MM2S_1_Ctrl";
-    }
+  std::optional<uint32_t> computeCtrlAddress(DMAChannelDir dir, int channel,
+                                             TileOp shimTile,
+                                             const AIETargetModel &tm) {
+    std::string regName = getDmaRegisterPrefix(dir, channel) + "_Ctrl";
     const RegisterInfo *reg = tm.lookupRegister(regName, shimTile.getTileID());
     if (!reg)
-      llvm::report_fatal_error(llvm::Twine("Failed to lookup ") + regName);
-    return reg->offset;
-  }
-
-  // Compute timer control address based on tile type
-  uint32_t computeTimerCtrlAddress(TileOp tile, const AIETargetModel &tm,
-                                   bool isMemTrace) {
-    // Use register database to lookup Timer_Control for the appropriate module
-    const RegisterInfo *reg =
-        tm.lookupRegister("Timer_Control", tile.getTileID(), isMemTrace);
-    if (!reg)
-      llvm::report_fatal_error("Failed to lookup Timer_Control register");
+      return std::nullopt;
     return reg->offset;
   }
 
@@ -1146,15 +1268,17 @@ private:
     return TileOp::create(builder, device.getLoc(), col, 0);
   }
 
-  /// Scan the device for existing S2MM channel claims on shim tiles.
+  /// Scan the device for existing claims on the shim trace DMA channels.
   /// Checks aie.flow destinations, aie.packet_flow destinations,
-  /// ShimDMAAllocationOp declarations, and objectFifos that end at a shim.
+  /// ShimDMAAllocationOp declarations, aie.route DMA ends, and objectFifos
+  /// that end at a shim.
   std::map<int, std::set<int>> scanUsedS2MMChannels(DeviceOp device) {
-    std::map<int, std::set<int>> used; // shimCol -> set of used S2MM channels
+    std::map<int, std::set<int>> used; // shimCol -> set of used channels
+    WireBundle traceBundle = getDMAChannelBundle(traceDir);
 
     device.walk([&](FlowOp flow) {
       auto destTile = cast<TileOp>(flow.getDest().getDefiningOp());
-      if (destTile.isShimTile() && flow.getDestBundle() == WireBundle::DMA) {
+      if (destTile.isShimTile() && flow.getDestBundle() == traceBundle) {
         used[destTile.getCol()].insert(flow.getDestChannel());
       }
     });
@@ -1163,7 +1287,7 @@ private:
       for (auto &op : pktFlow.getPorts().front()) {
         if (auto dest = dyn_cast<PacketDestOp>(op)) {
           auto destTile = cast<TileOp>(dest.getTile().getDefiningOp());
-          if (destTile.isShimTile() && dest.getBundle() == WireBundle::DMA) {
+          if (destTile.isShimTile() && dest.getBundle() == traceBundle) {
             used[destTile.getCol()].insert(dest.getChannel());
           }
         }
@@ -1171,17 +1295,34 @@ private:
     });
 
     device.walk([&](ShimDMAAllocationOp alloc) {
-      if (alloc.getChannelDir() == DMAChannelDir::S2MM) {
+      if (alloc.getChannelDir() == traceDir) {
         auto tile = alloc.getTileOp();
         used[tile.getCol()].insert(alloc.getChannelIndex());
       }
     });
 
-    // This pass runs before objectFifo lowering, so an objectFifo that ends
-    // at a shim has no flow yet. Claim what its lowering will: every
-    // consumer pin first, then the lowest free S2MM channel for each
-    // unpinned consumer.
-    SmallVector<TileOp> unpinned;
+    // Object FIFOs and routes use the data S2MM channels, never the trace DMA.
+    if (traceDir != DMAChannelDir::S2MM)
+      return used;
+
+    // This pass runs before objectFifo lowering, so an objectFifo or route
+    // that ends at a shim has no flow yet. Claim what its lowering will:
+    // every pin first, then the lowest free S2MM channel for each unpinned
+    // end, except that unpinned fifo ends take one per group allocation
+    // shares, by the turns the design's #aie.consumed_by proofs give.
+    SmallVector<int> unpinned;
+    std::map<int, SmallVector<StringAttr>> unpinnedFifos;
+    device.walk([&](RouteEndpoint endpoint) {
+      auto tile = dyn_cast_or_null<TileOp>(endpoint.getTile().getDefiningOp());
+      if (!tile || !tile.isShimTile() ||
+          endpoint.getRouteBundle() != WireBundle::DMA ||
+          endpoint.getRouteDirection() != DMAChannelDir::S2MM)
+        return;
+      if (std::optional<int> pin = endpoint.getRouteChannel())
+        used[tile.getCol()].insert(*pin);
+      else
+        unpinned.push_back(tile.getCol());
+    });
     device.walk([&](ObjectFifoCreateOp fifo) {
       if (fifo.getPlio())
         return;
@@ -1193,11 +1334,26 @@ private:
         if (std::optional<int> pin = port ? port.channelIndex() : std::nullopt)
           used[tile.getCol()].insert(*pin);
         else
-          unpinned.push_back(tile);
+          unpinnedFifos[tile.getCol()].push_back(fifo.getSymNameAttr());
       }
     });
-    for (TileOp tile : unpinned) {
-      auto &channels = used[tile.getCol()];
+    std::optional<ShimTransferSpans> spans;
+    for (auto &[col, fifos] : unpinnedFifos) {
+      size_t groups = fifos.size();
+      if (groups > 1) {
+        if (!spans)
+          spans.emplace(
+              device,
+              [&](StringAttr symbol) {
+                return ShimTransferSpans::endOf(device, symbol);
+              },
+              Placer::provenShimGates(device));
+        groups = spans->plan(fifos, fifos, {}).groups.size();
+      }
+      unpinned.append(groups, col);
+    }
+    for (int col : unpinned) {
+      auto &channels = used[col];
       int ch = 0;
       while (channels.count(ch))
         ++ch;

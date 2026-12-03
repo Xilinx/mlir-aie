@@ -17,6 +17,8 @@ add_mlir_dialect_library(AIEXTransforms
   AIEDecomposeLargeDmaBd.cpp
   AIENpuToCert.cpp
   AIECertVerify.cpp
+  AIECertAssignPdiIds.cpp
+  AIECertPerSiteSections.cpp
   AIEMaterializeBDChains.cpp
   AIEMaterializeRuntimeSequences.cpp
   AIEAssignRuntimeSequenceBDIDs.cpp
@@ -27,6 +29,7 @@ add_mlir_dialect_library(AIEXTransforms
   AIEDMATasksToNPU.cpp
   AIESubstituteShimDMAAllocations.cpp
   AIECtrlPacketToDma.cpp
+  AIEDedupCtrlPacketMulticast.cpp
   AIELowerSetLock.cpp
   AIELowerDmaChannelReset.cpp
   AIELowerCoreReset.cpp
@@ -35,6 +38,8 @@ add_mlir_dialect_library(AIEXTransforms
   AIETransformBfpTypes.cpp
   AIETxnToControlPacket.cpp
   AIEExpandLoadPdi.cpp
+  AIEReorderCtrlPacketsByTile.cpp
+  CtrlPacketAnalysis.cpp
   AIEInlineTraceConfig.cpp
   AIEFuseTraceBuffers.cpp
   AIEResolveAddressPatchBuffers.cpp

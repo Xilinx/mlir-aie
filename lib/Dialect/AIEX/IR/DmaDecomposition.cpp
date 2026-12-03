@@ -16,6 +16,8 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Operation.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
 
@@ -53,16 +55,15 @@ int64_t maxLegalInputSizeForDim(const AIE::AIETargetModel &tm, int col, int row,
 }
 
 /// Whether dimension `d`'s stride fits the BD's step field. The hardware
-/// stride is in address granules, biased by one as the field encodes it
-/// (getHardwareStridesWraps); the iteration slot (d == 3) shares the field
-/// width and additionally admits a zero stride, a re-read.
+/// stride is in granules less the step bias (getHardwareStridesWraps); the
+/// iteration slot (d == 3) also admits a zero stride (a re-read).
 bool strideFitsStepField(const AIE::AIETargetModel &tm, Operation *forOp,
                          BaseMemRefType bufType, int col, int row,
                          const NdDmaPattern &pattern, unsigned d) {
   SmallVector<int64_t, kNdDmaDims> hwSizes(kNdDmaDims);
   SmallVector<int64_t, kNdDmaDims> hwStrides(kNdDmaDims);
-  getHardwareStridesWraps(tm, forOp, bufType, pattern.sizes, pattern.strides,
-                          hwSizes, hwStrides);
+  getHardwareStridesWraps(tm, forOp, col, row, bufType, pattern.sizes,
+                          pattern.strides, hwSizes, hwStrides);
   uint32_t stepBits = tm.getDmaBdStepBits(col, row);
   return hwStrides[d] <= (1LL << stepBits) - 1;
 }
@@ -179,10 +180,23 @@ factorToLegal(Operation *forOp, BaseMemRefType bufType,
   return std::nullopt;
 }
 
+/// Memoized results of decomposeRecursive, keyed on the pattern's content
+/// (the remaining arguments are invariant within one decomposition).  Without
+/// it, the factoring/slicing recursion below revisits the same subpatterns
+/// exponentially often -- measured 43,281,700,161 nodes over 1,721 distinct
+/// subpatterns for one shim-DMA pattern with a non-contiguous re-read
+/// dimension, so aiecc never terminated on such a design.
+using DecompMemo = llvm::StringMap<std::optional<SmallVector<NdDmaPattern>>>;
+
 FailureOr<SmallVector<NdDmaPattern>>
 decomposeRecursive(Operation *forOp, BaseMemRefType bufType,
                    const AIE::AIETargetModel &tm, int col, int row,
-                   const NdDmaPattern &pattern) {
+                   const NdDmaPattern &pattern, DecompMemo *memo = nullptr);
+
+FailureOr<SmallVector<NdDmaPattern>>
+decomposeRecursiveUncached(Operation *forOp, BaseMemRefType bufType,
+                           const AIE::AIETargetModel &tm, int col, int row,
+                           const NdDmaPattern &pattern, DecompMemo &memo) {
   if (patternPassesVerification(forOp, bufType, tm, col, row, pattern))
     return SmallVector<NdDmaPattern>{pattern};
 
@@ -214,7 +228,8 @@ decomposeRecursive(Operation *forOp, BaseMemRefType bufType,
           factorToLegal(forOp, bufType, tm, col, row, pattern, elemWidth, gran))
     return SmallVector<NdDmaPattern>{*legal};
   for (const NdDmaPattern &factored : factorings(pattern, elemWidth, gran)) {
-    auto sub = decomposeRecursive(forOp, bufType, tm, col, row, factored);
+    auto sub =
+        decomposeRecursive(forOp, bufType, tm, col, row, factored, &memo);
     if (succeeded(sub))
       return sub;
   }
@@ -269,7 +284,8 @@ decomposeRecursive(Operation *forOp, BaseMemRefType bufType,
           slice.strides[d] = stride; // keep the singleton granule-aligned
         }
 
-        auto sub = decomposeRecursive(forOp, bufType, tm, col, row, slice);
+        auto sub =
+            decomposeRecursive(forOp, bufType, tm, col, row, slice, &memo);
         // failed() above already guards this deref; the checker just doesn't
         // associate FailureOr's failed()/succeeded() with its optional base.
         if (failed(sub))
@@ -285,6 +301,35 @@ decomposeRecursive(Operation *forOp, BaseMemRefType bufType,
   }
 
   return failure();
+}
+
+FailureOr<SmallVector<NdDmaPattern>>
+decomposeRecursive(Operation *forOp, BaseMemRefType bufType,
+                   const AIE::AIETargetModel &tm, int col, int row,
+                   const NdDmaPattern &pattern, DecompMemo *memo) {
+  DecompMemo local;
+  DecompMemo &M = memo ? *memo : local;
+  std::string key;
+  {
+    llvm::raw_string_ostream os(key);
+    for (unsigned i = 0; i < kNdDmaDims; ++i)
+      os << pattern.sizes[i] << ',' << pattern.strides[i] << ','
+         << pattern.offsets[i] << ';';
+    os << pattern.baseOffset;
+  }
+  auto it = M.find(key);
+  if (it != M.end()) {
+    if (it->second)
+      return SmallVector<NdDmaPattern>(*it->second);
+    return failure();
+  }
+  FailureOr<SmallVector<NdDmaPattern>> result =
+      decomposeRecursiveUncached(forOp, bufType, tm, col, row, pattern, M);
+  // FailureOr derives from std::optional: store the base-class value
+  // directly, no dereference.
+  M[key] = succeeded(result) ? std::optional<SmallVector<NdDmaPattern>>(result)
+                             : std::nullopt;
+  return result;
 }
 
 // The kNdDmaDims-dimension patterns a longer pattern reduces to, in order (see
@@ -428,8 +473,8 @@ bool AIEX::patternPassesVerification(Operation *forOp,
     return false;
   SmallVector<int64_t, kNdDmaDims> hwSizes(kNdDmaDims);
   SmallVector<int64_t, kNdDmaDims> hwStrides(kNdDmaDims);
-  getHardwareStridesWraps(tm, forOp, referencedBufType, pattern.sizes,
-                          pattern.strides, hwSizes, hwStrides);
+  getHardwareStridesWraps(tm, forOp, tileCol, tileRow, referencedBufType,
+                          pattern.sizes, pattern.strides, hwSizes, hwStrides);
 
   // Location-only: an op diagnostic prints the whole enclosing sequence.
   ScopedDiagnosticHandler handler(forOp->getContext(),

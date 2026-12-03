@@ -10,16 +10,19 @@
 
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Support/LogicalResult.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
 
-#include <algorithm>
-
 extern "C" {
 #include "aie_codegen.h"
+#include "aie_codegen_inc/xaie_helper.h"
 }
 
+#include <algorithm>
+#include <array>
 #include <filesystem>
+#include <set>
 
 #define AIERC_STR(x) x, #x
 static const std::map<AieRC, std::string> AIERCTOSTR = {
@@ -49,6 +52,9 @@ static const std::map<AieRC, std::string> AIERCTOSTR = {
     {AIERC_STR(XAIE_INVALID_BURST_LENGTH)},
     {AIERC_STR(XAIE_INVALID_BACKEND)},
     {AIERC_STR(XAIE_INSUFFICIENT_BUFFER_SIZE)},
+    {AIERC_STR(XAIE_INVALID_API_POINTER)},
+    {AIERC_STR(XAIE_NOT_SUPPORTED)},
+    {AIERC_STR(XAIE_INVALID_APP_MODE)},
     {AIERC_STR(XAIE_ERR_MAX)}};
 #undef AIERC_STR
 
@@ -65,7 +71,37 @@ static const std::map<xilinx::AIE::WireBundle, StrmSwPortType>
         // missing PLIO from WireBundle
         // missing NOC from WireBundle
         {xilinx::AIE::WireBundle::Trace, StrmSwPortType::TRACE},
+        // AIE4 ports of the 512-bit switch.
+        {xilinx::AIE::WireBundle::DMATrace, StrmSwPortType::DMA_Trace},
+        {xilinx::AIE::WireBundle::DMAControl, StrmSwPortType::DMA_CTRL},
+        {xilinx::AIE::WireBundle::NorthControl, StrmSwPortType::NORTH_CTRL},
+        {xilinx::AIE::WireBundle::SouthControl, StrmSwPortType::SOUTH_CTRL},
+        {xilinx::AIE::WireBundle::Switch32, StrmSwPortType::SWITCH_32b},
+        // AIE4 ports of the 32-bit switch.
+        {xilinx::AIE::WireBundle::Control32, StrmSwPortType::_32B_CTRL},
+        {xilinx::AIE::WireBundle::Trace32, StrmSwPortType::_32B_TRACE},
+        {xilinx::AIE::WireBundle::South32, StrmSwPortType::_32B_SOUTH},
+        {xilinx::AIE::WireBundle::West32, StrmSwPortType::_32B_WEST},
+        {xilinx::AIE::WireBundle::North32, StrmSwPortType::_32B_NORTH},
+        {xilinx::AIE::WireBundle::East32, StrmSwPortType::_32B_EAST},
+        {xilinx::AIE::WireBundle::Switch512, StrmSwPortType::_32B_SWITCH_512b},
+        {xilinx::AIE::WireBundle::Controller32, StrmSwPortType::_32B_UCTRLR},
+        {xilinx::AIE::WireBundle::PLIO32, StrmSwPortType::_32B_PL},
 };
+
+static XAie_DmaDirection toXAieDmaDirection(xilinx::AIE::DMAChannelDir dir) {
+  switch (dir) {
+  case xilinx::AIE::DMAChannelDir::S2MM:
+    return DMA_S2MM;
+  case xilinx::AIE::DMAChannelDir::MM2S:
+    return DMA_MM2S;
+  case xilinx::AIE::DMAChannelDir::ControlMM2S:
+    return DMA_MM2S_CTRL;
+  case xilinx::AIE::DMAChannelDir::TraceS2MM:
+    return DMA_S2MM_TRACE;
+  }
+  llvm_unreachable("unknown DMAChannelDir");
+}
 
 #ifndef NDEBUG
 
@@ -184,11 +220,17 @@ llvm::raw_ostream &operator<<(llvm::raw_ostream &os,
 #define XAIE_SHIM_ROW 0
 #define XAIE_MEM_TILE_ROW_START 1
 #define XAIE_PARTITION_BASE_ADDR 0x0
+// Base address of the AIE array on Versal devices, as used by
+// AIETargetXAIEV2.cpp. CDO addresses for these devices are absolute.
+#define XAIE_VERSAL_BASE_ADDR 0x20000000000ULL
 
 #define NPI_ADDR 0x0
-#define NUM_LOCKS 16
 #define EVEN_BD_NUM_START 0
 #define ODD_BD_NUM_START 24
+
+// Per-channel packet type where it is a channel setting, keyed by
+// (col, row, channel).
+using ChannelPacketTypes = llvm::DenseMap<std::tuple<int, int, int>, int>;
 
 struct xilinx::AIE::AIERTControl::AIERtImpl {
   XAie_Config configPtr;
@@ -201,6 +243,8 @@ struct xilinx::AIE::AIERTControl::AIERtImpl {
   // One Location per operation in the exported transaction binary. Derived
   // from txnCmdLocs by exportSerializedTransaction().
   std::vector<mlir::Location> txnOpLocs;
+
+  ChannelPacketTypes channelPacketTypes;
 };
 
 // Walk DevInst->TxnList to find the active XAie_TxnInst (single-threaded
@@ -237,6 +281,33 @@ xilinx::AIE::TxnLocBracket::~TxnLocBracket() {
 
 xilinx::AIE::AIERTControl::~AIERTControl() { XAie_Finish(&aiert->devInst); }
 
+LogicalResult xilinx::AIE::AIERTControl::isSupported(Operation *op,
+                                                     const AIETargetModel &tm) {
+  if (!isa<AIE4TargetModel>(tm))
+    return success();
+  // Refuse what cannot be configured on AIE4 yet rather than drop it.
+  WalkResult result = op->walk<WalkOrder::PreOrder>([&](Operation *inner) {
+    if (isa<RuntimeSequenceOp>(inner))
+      return WalkResult::skip();
+    if (auto buffer = dyn_cast<BufferOp>(inner)) {
+      // aie-codegen writes data memory at its offset from the tile base,
+      // without the data memory's own offset within the tile window.
+      TileOp tile = buffer.getTileOp();
+      if (buffer.getInitialValue() &&
+          tm.getDataMemoryOffset(tile.colIndex(), tile.rowIndex()) != 0) {
+        buffer.emitOpError("initial values of buffers on tile (")
+            << tile.colIndex() << ", " << tile.rowIndex()
+            << ") cannot be written through aie-codegen on the AIE4 "
+               "architecture yet: aie-codegen does not offset them by the "
+               "tile's data memory base";
+        return WalkResult::interrupt();
+      }
+    }
+    return WalkResult::advance();
+  });
+  return failure(result.wasInterrupted());
+}
+
 xilinx::AIE::AIERTControl::AIERTControl(const AIE::AIETargetModel &tm)
     : targetModel(tm), aiert(std::make_unique<AIERtImpl>()) {
   // The first column in the NPU lacks a shim tile.  AIE-RT exposes some of
@@ -246,6 +317,10 @@ xilinx::AIE::AIERTControl::AIERTControl(const AIE::AIETargetModel &tm)
   size_t partitionNumCols = tm.columns();
   size_t deviceRows = tm.rows();
   size_t deviceCols = tm.columns() + partitionStartCol;
+  bool isNPU = tm.hasProperty(AIE::AIETargetModel::IsNPU);
+  uint64_t baseAddr = isNPU ? XAIE_BASE_ADDR : XAIE_VERSAL_BASE_ADDR;
+  uint64_t partBaseAddr =
+      isNPU ? XAIE_PARTITION_BASE_ADDR : XAIE_VERSAL_BASE_ADDR;
 
   // Don't put this in the target model, because it's XAIE specific.
   unsigned char devGen = XAIE_DEV_GEN_AIE;
@@ -254,9 +329,9 @@ xilinx::AIE::AIERTControl::AIERTControl(const AIE::AIETargetModel &tm)
     devGen = XAIE_DEV_GEN_AIE;
     break;
   case AIEArch::AIE2:
-    // FIXME: What if we don't have an IPU?  aie-codegen
-    // models non-IPU devices differently.
-    devGen = XAIE_DEV_GEN_AIE2IPU;
+    // aie-codegen models non-NPU (Versal AIE-ML) devices as AIEML, as
+    // AIETargetXAIEV2.cpp does.
+    devGen = isNPU ? XAIE_DEV_GEN_AIE2IPU : XAIE_DEV_GEN_AIEML;
     break;
   case AIEArch::AIE2p:
     devGen = XAIE_DEV_GEN_AIE2P_STRIX_B0;
@@ -268,10 +343,14 @@ xilinx::AIE::AIERTControl::AIERTControl(const AIE::AIETargetModel &tm)
     llvm::report_fatal_error(
         "aie-codegen configuration is not supported for the "
         "AIE2PS architecture");
+  case AIEArch::AIE4:
+    // Callers diagnose what is not supported yet (see isSupported()).
+    devGen = XAIE_DEV_GEN_AIE4;
+    break;
   }
   aiert->configPtr = XAie_Config{
       /*AieGen*/ devGen,
-      /*BaseAddr*/ XAIE_BASE_ADDR,
+      /*BaseAddr*/ baseAddr,
       /*ColShift*/ static_cast<uint8_t>(tm.getColumnShift()),
       /*RowShift*/ static_cast<uint8_t>(tm.getRowShift()),
       /*NumRows*/ static_cast<uint8_t>(deviceRows),
@@ -289,8 +368,7 @@ xilinx::AIE::AIERTControl::AIERTControl(const AIE::AIETargetModel &tm)
   XAie_InstDeclare(_devInst, &aiert->configPtr);
   aiert->devInst = _devInst;
   TRY_XAIE_API_FATAL_ERROR(XAie_SetupPartitionConfig, &aiert->devInst,
-                           XAIE_PARTITION_BASE_ADDR, partitionStartCol,
-                           partitionNumCols);
+                           partBaseAddr, partitionStartCol, partitionNumCols);
   TRY_XAIE_API_FATAL_ERROR(XAie_CfgInitialize, &aiert->devInst,
                            &aiert->configPtr);
   TRY_XAIE_API_FATAL_ERROR(XAie_UpdateNpiAddr, &aiert->devInst, NPI_ADDR);
@@ -364,11 +442,16 @@ configureLocksInBdBlock(const AIE::AIETargetModel &targetModel,
 
   // no RelEn in the arch spec even though the API requires you to set it?
   bool relEn = false;
-  if (outOfOrder && !acqLockId) {
-    // Release-only out-of-order BD: point the disabled acquire lock at the
-    // release lock so XAie_LockInit gets a valid id.
+  if (!acqLockId) {
+    // Release-only BD: point the disabled acquire lock at the release lock
+    // so XAie_LockInit gets a valid id.
     acqLockId = relLockId;
     acqValue = 0;
+  }
+  if (!relLockId) {
+    // Acquire-only BD: a release value of 0 releases nothing.
+    relLockId = acqLockId;
+    relValue = 0;
   }
   assert(acqLockId && acqValue && relLockId && relValue &&
          "lock values must be resolved before init");
@@ -380,11 +463,33 @@ configureLocksInBdBlock(const AIE::AIETargetModel &targetModel,
   return success();
 }
 
-static LogicalResult configureBdInBlock(const AIE::AIETargetModel &targetModel,
-                                        XAie_DevInst *devInst,
-                                        XAie_DmaDesc &dmaTileBd, Block &block,
-                                        int col, int row, int bdId,
-                                        std::optional<int> nextBdId) {
+// aie-codegen takes a shim BD's burst length in beats of the shim's AXI data
+// bus rather than in bytes: 16-byte beats before AIE4, 64-byte beats on AIE4.
+static uint32_t getXAieBurstBeatBytes(const AIE::AIETargetModel &targetModel) {
+  return isa<AIE::AIE4TargetModel>(targetModel) ? 64 : 16;
+}
+
+// Whether the channel's BDs come from a private pool
+// (XAie_DmaWriteBdPvtBuffPool).
+static bool usesPrivateBdPool(const AIE::AIETargetModel &targetModel, int col,
+                              int row, AIE::DMAChannelDir dir) {
+  return targetModel.hasChannelLocalBdIds(col, row) ||
+         AIE::getDMAChannelBundle(dir) != AIE::WireBundle::DMA;
+}
+
+// Whether the packet type is a channel setting rather than a BD field.
+static bool hasChannelPacketType(const AIE::AIETargetModel &targetModel,
+                                 int col, int row, AIE::DMAChannelDir dir) {
+  const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(col, row, dir);
+  return layout && !layout->packetType.exists();
+}
+
+static LogicalResult
+configureBdInBlock(const AIE::AIETargetModel &targetModel,
+                   XAie_DevInst *devInst, XAie_DmaDesc &dmaTileBd, Block &block,
+                   int col, int row, int channel, AIE::DMAChannelDir dir,
+                   int bdId, std::optional<int> nextBdId,
+                   ChannelPacketTypes &channelPacketTypes, bool writeBd) {
   std::optional<int> packetType;
   std::optional<int> packetID;
 
@@ -409,7 +514,8 @@ static LogicalResult configureBdInBlock(const AIE::AIETargetModel &targetModel,
     uint8_t cache = static_cast<uint8_t>(bdOp.getAxcacheOrDefault());
     uint8_t secure = 0;
     TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaSetAxi, &dmaTileBd, smid,
-                            burstLen / 16, qOs, cache, secure);
+                            burstLen / getXAieBurstBeatBytes(targetModel), qOs,
+                            cache, secure);
   }
 
   // get address from BufferOp (core,mem) or ExternalBufferOp (shim)
@@ -508,7 +614,7 @@ static LogicalResult configureBdInBlock(const AIE::AIETargetModel &targetModel,
           static_cast<double>(bdOp.getBufferElementTypeWidthInBytes()) / 4.0;
       uint32_t stepInWords =
           static_cast<uint32_t>(iter->getStride() * elementWidthIn32bWords);
-      uint8_t wrap = static_cast<uint8_t>(iter->getSize());
+      uint16_t wrap = static_cast<uint16_t>(iter->getSize());
       uint8_t iterCurr = static_cast<uint8_t>(iter->getCurrent());
       TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaSetBdIteration, &dmaTileBd,
                               stepInWords, wrap, iterCurr);
@@ -520,11 +626,10 @@ static LogicalResult configureBdInBlock(const AIE::AIETargetModel &targetModel,
       bdOp.getPadDimensions();
 
   if (padDims) {
-    // XAie_DmaDesc holds padding for d0 to d2 only, so a four-dimensional
-    // walk passes its three inner dimensions (the verifier keeps d3
-    // unpadded).
+    // The verifier leaves the dims past the tile's pad fields unpadded.
     llvm::SmallVector<XAie_PadDesc, 3> padDescs(
-        std::min<size_t>(padDims->size(), 3));
+        std::min(padDims->size(),
+                 targetModel.getDmaBdLayout(col, row)->padFields().size()));
     XAie_DmaPadTensor dmaPadTensor = {};
     dmaPadTensor.NumDim = padDescs.size();
     dmaPadTensor.PadDesc = padDescs.data();
@@ -563,9 +668,17 @@ static LogicalResult configureBdInBlock(const AIE::AIETargetModel &targetModel,
     packetID = packetInfo->assignedId();
   }
 
+  const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(col, row, dir);
+  bool channelPacketType = hasChannelPacketType(targetModel, col, row, dir);
   if (packetID) {
     if (!packetType)
       return bdOp.emitError("must have packetType with packetID");
+    if (channelPacketType && dir != AIE::DMAChannelDir::MM2S && *packetType)
+      return bdOp.emitOpError("packet type ")
+             << *packetType << " on " << AIE::stringifyDMAChannelDir(dir)
+             << " channel " << channel << " of tile (" << col << ", " << row
+             << "): the packet type is a setting of the MM2S channels that "
+                "send the packets on this tile";
     // getConstantLen() is nullopt for a runtime len operand, so this guard only
     // catches a compile-time-zero length. A runtime len that happens to be 0 is
     // not diagnosed here (runtime len is not yet reachable on this static
@@ -580,10 +693,34 @@ static LogicalResult configureBdInBlock(const AIE::AIETargetModel &targetModel,
   if (std::optional<int32_t> oooId = bdOp.getOutOfOrderId())
     TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaSetOutofOrderBdId, &dmaTileBd,
                             static_cast<uint8_t>(*oooId));
-  TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaEnableBd, &dmaTileBd);
+  // A BD without a Valid_BD field is always valid.
+  if (!layout || layout->validBd.exists())
+    TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaEnableBd, &dmaTileBd);
   auto tileLoc = XAie_TileLoc(col, row);
-  TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaWriteBd, devInst, &dmaTileBd, tileLoc,
-                          bdId);
+  if (writeBd) {
+    if (usesPrivateBdPool(targetModel, col, row, dir))
+      TRY_XAIE_API_EMIT_ERROR(
+          bdOp, XAie_DmaWriteBdPvtBuffPool, devInst, &dmaTileBd, tileLoc,
+          static_cast<uint8_t>(channel), toXAieDmaDirection(dir), bdId);
+    else
+      TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaWriteBd, devInst, &dmaTileBd,
+                              tileLoc, bdId);
+  }
+  // Written with the channel's first packet BD; later ones must match.
+  if (packetID && channelPacketType && dir == AIE::DMAChannelDir::MM2S) {
+    auto [it, inserted] =
+        channelPacketTypes.try_emplace({col, row, channel}, *packetType);
+    if (!inserted && it->second != *packetType)
+      return bdOp.emitOpError("has packet type ")
+             << *packetType << ", but another BD of MM2S channel " << channel
+             << " has " << it->second
+             << ": the packet type is a setting of the channel on tile (" << col
+             << ", " << row << ")";
+    if (inserted)
+      TRY_XAIE_API_EMIT_ERROR(bdOp, XAie_DmaChannelWritePktType, devInst,
+                              &dmaTileBd, tileLoc,
+                              static_cast<uint8_t>(channel), DMA_MM2S);
+  }
   LLVM_DEBUG(llvm::dbgs() << "\nend configuring bds\n");
   return success();
 };
@@ -593,8 +730,7 @@ LogicalResult xilinx::AIE::AIERTControl::pushToBdQueueAndEnable(
     int bdId, int repeatCount, uint32_t padValue, bool outOfOrder,
     bool configureChannel, bool pushTask) {
   TxnLocBracket bracket(*this, op.getLoc());
-  XAie_DmaDirection direction =
-      channelDir == DMAChannelDir::S2MM ? DMA_S2MM : DMA_MM2S;
+  XAie_DmaDirection direction = toXAieDmaDirection(channelDir);
   auto tileLoc = XAie_TileLoc(col, row);
   if (configureChannel && padValue != 0 && direction == DMA_MM2S &&
       targetModel.isMemTile(col, row)) {
@@ -625,20 +761,28 @@ LogicalResult xilinx::AIE::AIERTControl::pushToBdQueueAndEnable(
                               &aiert->devInst, tileLoc, chNum, direction,
                               &startQueueCfg);
   } else if (pushTask) {
-    bool enTokenIssue = tileLoc.Row == 0 && direction == DMA_S2MM;
+    bool enTokenIssue = tileLoc.Row == 0 && isS2MM(channelDir);
     TRY_XAIE_API_EMIT_ERROR(op, XAie_DmaChannelSetStartQueue, &aiert->devInst,
                             tileLoc, chNum, direction, bdId, repeatCount,
                             enTokenIssue);
   }
-  if (configureChannel)
-    TRY_XAIE_API_EMIT_ERROR(op, XAie_DmaChannelEnable, &aiert->devInst, tileLoc,
-                            chNum, direction);
+  if (configureChannel) {
+    // AIE4 channels have no enable bit: aie-codegen reports
+    // XAIE_NOT_SUPPORTED and the channel runs whatever is queued.
+    LLVM_DEBUG(llvm::dbgs() << "trying XAIE API: XAie_DmaChannelEnable\n");
+    AieRC rc =
+        XAie_DmaChannelEnable(&aiert->devInst, tileLoc, chNum, direction);
+    if (rc != XAIE_OK && rc != XAIE_NOT_SUPPORTED)
+      return op.emitOpError()
+             << "XAie_DmaChannelEnable failed with " << AIERCTOSTR.at(rc);
+  }
   return success();
 };
 
-LogicalResult xilinx::AIE::AIERTControl::configureLocksAndBd(Block &block,
-                                                             int col, int row,
-                                                             bool outOfOrder) {
+LogicalResult
+xilinx::AIE::AIERTControl::configureLocksAndBd(Block &block, int col, int row,
+                                               int channel, DMAChannelDir dir,
+                                               bool outOfOrder, bool writeBd) {
   DMABDOp bd = *block.getOps<DMABDOp>().begin();
   auto bdId = bd.getBdId();
   assert(bdId.has_value() &&
@@ -659,9 +803,9 @@ LogicalResult xilinx::AIE::AIERTControl::configureLocksAndBd(Block &block,
       outOfOrder ? std::optional<int>() : bd.getNextBdId();
   if (!block.getOps<DMABDOp>().empty() &&
       failed(configureBdInBlock(
-          targetModel, &aiert->devInst, dmaTileBd, block, col, row,
-          *bdId, // NOLINT(bugprone-unchecked-optional-access)
-          nextBdId)))
+          targetModel, &aiert->devInst, dmaTileBd, block, col, row, channel,
+          dir, *bdId, // NOLINT(bugprone-unchecked-optional-access)
+          nextBdId, aiert->channelPacketTypes, writeBd)))
     return failure();
   return success();
 }
@@ -675,7 +819,9 @@ LogicalResult xilinx::AIE::AIERTControl::initLocks(DeviceOp &targetOp) {
       TRY_XAIE_API_EMIT_ERROR(tileOp, XAie_CoreUnreset, &aiert->devInst,
                               tileLoc);
       // Set locks to zero
-      for (uint8_t l = 0; l < NUM_LOCKS; l++) {
+      uint32_t numLocks =
+          targetModel.getNumLocks(tileOp.colIndex(), tileOp.rowIndex());
+      for (uint8_t l = 0; l < numLocks; l++) {
         auto locInit = XAie_LockInit(l, 0);
         TRY_XAIE_API_EMIT_ERROR(tileOp, XAie_LockSetValue, &aiert->devInst,
                                 tileLoc, locInit);
@@ -685,11 +831,19 @@ LogicalResult xilinx::AIE::AIERTControl::initLocks(DeviceOp &targetOp) {
 
   // Set locks with explicit initializers
   targetOp.walkOutsideRuntimeSequences<LockOp>([&](LockOp lockOp) {
+    TileOp tileOp = lockOp.getTileOp();
     if (lockOp.getLockID() && lockOp.getInit()) {
       TxnLocBracket bracket(*this, lockOp.getLoc());
-      auto tileLoc = XAie_TileLoc(lockOp.getTileOp().colIndex(),
-                                  lockOp.getTileOp().rowIndex());
+      auto tileLoc = XAie_TileLoc(tileOp.colIndex(), tileOp.rowIndex());
       auto locInit = XAie_LockInit(*lockOp.getLockID(), *lockOp.getInit());
+      TRY_XAIE_API_FATAL_ERROR(XAie_LockSetValue, &aiert->devInst, tileLoc,
+                               locInit);
+    } else if (zeroUninitializedLocks && lockOp.getLockID() &&
+               !tileOp.isShimTile() && !tileOp.getCoreOp()) {
+      // Tiles with a core already zeroed all their locks above.
+      TxnLocBracket bracket(*this, lockOp.getLoc());
+      auto tileLoc = XAie_TileLoc(tileOp.colIndex(), tileOp.rowIndex());
+      auto locInit = XAie_LockInit(*lockOp.getLockID(), 0);
       TRY_XAIE_API_FATAL_ERROR(XAie_LockSetValue, &aiert->devInst, tileLoc,
                                locInit);
     } else
@@ -735,8 +889,9 @@ xilinx::AIE::AIERTControl::configureSwitches(DeviceOp &targetOp,
     int32_t col = switchboxOp.colIndex();
     int32_t row = switchboxOp.rowIndex();
     XAie_LocType tileLoc = XAie_TileLoc(col, row);
-    assert(targetModel.hasProperty(AIETargetModel::IsNPU) &&
-           "Only NPU currently supported");
+    assert((targetModel.hasProperty(AIETargetModel::IsNPU) ||
+            targetModel.getTargetArch() == AIEArch::AIE2) &&
+           "Only NPU and AIE-ML (AIE2) devices currently supported");
 
     Block &b = switchboxOp.getConnections().front();
     for (auto connectOp : b.getOps<ConnectOp>()) {
@@ -816,6 +971,7 @@ xilinx::AIE::AIERTControl::configureSwitches(DeviceOp &targetOp,
     }
   }
 
+  bool isNPU = targetModel.hasProperty(AIETargetModel::IsNPU);
   for (auto muxOp : targetOp.getOps<ShimMuxOp>()) {
     // NOTE ShimMux always connects from the south as directions are
     // defined relative to the tile stream switch.
@@ -825,6 +981,22 @@ xilinx::AIE::AIERTControl::configureSwitches(DeviceOp &targetOp,
     for (auto connectOp : b.getOps<ConnectOp>()) {
       if (skipCtrlPktOverlay && overlay.isAttrPresent(connectOp))
         continue;
+      // Only shim DMA ports are configured below. PLIO and NOC connections
+      // need the PL interface API, which this path does not emit, so reject
+      // them rather than configure them as DMA ports.
+      if (!isNPU) {
+        WireBundle src = connectOp.getSourceBundle();
+        WireBundle dst = connectOp.getDestBundle();
+        bool isDma = (src == WireBundle::DMA && dst == WireBundle::North) ||
+                     (src == WireBundle::North && dst == WireBundle::DMA);
+        if (!isDma)
+          return connectOp.emitOpError()
+                 << "shim_mux connection " << stringifyWireBundle(src) << ":"
+                 << connectOp.sourceIndex() << " -> "
+                 << stringifyWireBundle(dst) << ":" << connectOp.destIndex()
+                 << " is not supported by CDO generation for this device; "
+                    "only DMA connections are";
+      }
       TxnLocBracket bracket(*this, connectOp.getLoc());
       // demux!
       if (connectOp.getSourceBundle() == WireBundle::North)
@@ -840,7 +1012,7 @@ xilinx::AIE::AIERTControl::configureSwitches(DeviceOp &targetOp,
   }
 
   // Cascade configuration
-  if (isa<AIE2TargetModel>(targetModel)) {
+  if (isa<AIE2TargetModel, AIE4TargetModel>(targetModel)) {
     for (auto configOp : targetOp.getOps<ConfigureCascadeOp>()) {
       TxnLocBracket bracket(*this, configOp.getLoc());
       TileOp tile = cast<TileOp>(configOp.getTile().getDefiningOp());
@@ -932,8 +1104,7 @@ LogicalResult xilinx::AIE::AIERTControl::resetDmaChannels(DeviceOp &targetOp) {
       if (!reset.insert({dir, channel}).second)
         return success();
       TxnLocBracket bracket(*this, op->getLoc());
-      XAie_DmaDirection direction =
-          dir == DMAChannelDir::S2MM ? DMA_S2MM : DMA_MM2S;
+      XAie_DmaDirection direction = toXAieDmaDirection(dir);
       TRY_XAIE_API_EMIT_ERROR((*op), XAie_DmaChannelReset, &aiert->devInst,
                               tileLoc, channel, direction,
                               XAie_DmaChReset::DMA_CHANNEL_RESET);
@@ -1003,52 +1174,104 @@ xilinx::AIE::AIERTControl::addInitConfig(DeviceOp &targetOp,
       for (auto dmaOp : dmaOps)
         for (auto &bdRegion : dmaOp.getBds()) {
           Block &block = bdRegion.getBlocks().front();
-          if (failed(
-                  configureLocksAndBd(block, col, row, dmaOp.getOutOfOrder())))
+          if (failed(configureLocksAndBd(
+                  block, col, row, dmaOp.getChannelIndex(),
+                  dmaOp.getChannelDir(), dmaOp.getOutOfOrder())))
             return failure();
         }
     } else {
+      // The channels whose chains reach each BD block. A private-pool BD is
+      // written into every such channel's pool; otherwise it is written once.
+      llvm::MapVector<Block *, SmallVector<std::pair<int, DMAChannelDir>, 1>>
+          blockChannels;
+      for (Block *block : blockVector)
+        for (auto startOp : block->getOps<DMAStartOp>()) {
+          std::pair<int, DMAChannelDir> channel = {startOp.getChannelIndex(),
+                                                   startOp.getChannelDir()};
+          llvm::SmallPtrSet<Block *, 8> visited;
+          Block *bd = startOp.getDest();
+          while (bd && !bd->getOps<DMABDOp>().empty() &&
+                 visited.insert(bd).second) {
+            auto &channels = blockChannels[bd];
+            if (!llvm::is_contained(channels, channel))
+              channels.push_back(channel);
+            auto next = dyn_cast<NextBDOp>(bd->getTerminator());
+            bd = next ? next.getDest() : nullptr;
+          }
+        }
       for (Block *block : blockVector) {
         if (block->getOps<DMABDOp>().empty())
           continue;
-        if (failed(configureLocksAndBd(*block, col, row,
-                                       unchainedBlocks.contains(block))))
-          return failure();
+        bool outOfOrder = unchainedBlocks.contains(block);
+        auto *it = blockChannels.find(block);
+        if (it == blockChannels.end()) {
+          // Unreached BDs are only addressable where BD ids are tile-wide.
+          if (targetModel.hasChannelLocalBdIds(col, row))
+            return (*block->getOps<DMABDOp>().begin())
+                .emitOpError("is not reached from any dma_start, so it names "
+                             "no channel's buffer descriptor pool");
+          if (failed(configureLocksAndBd(*block, col, row, /*channel=*/0,
+                                         DMAChannelDir::MM2S, outOfOrder)))
+            return failure();
+          continue;
+        }
+        // Each channel still gets its packet type where that is a channel
+        // setting.
+        bool tileBdWritten = false;
+        for (auto [channel, dir] : it->second) {
+          bool privatePool = usesPrivateBdPool(targetModel, col, row, dir);
+          bool writeBd = privatePool || !tileBdWritten;
+          if (!writeBd && !hasChannelPacketType(targetModel, col, row, dir))
+            continue;
+          if (failed(configureLocksAndBd(*block, col, row, channel, dir,
+                                         outOfOrder, writeBd)))
+            return failure();
+          tileBdWritten |= !privatePool;
+        }
       }
     }
+  }
+  return success();
+}
 
-    if (!dmaOps.empty())
+LogicalResult xilinx::AIE::AIERTControl::addDmaActivation(DeviceOp &targetOp) {
+  auto memOps = llvm::to_vector_of<TileElement>(targetOp.getOps<MemOp>());
+  llvm::append_range(memOps, targetOp.getOps<MemTileDMAOp>());
+  llvm::append_range(memOps, targetOp.getOps<ShimDMAOp>());
+  for (TileElement memOp : memOps) {
+    int col = memOp.getTileID().col;
+    int row = memOp.getTileID().row;
+    auto dmaOps = memOp.getOperation()->getRegion(0).getOps<DMAOp>();
+    if (!dmaOps.empty()) {
       for (auto dmaOp : dmaOps) {
-        auto &block = dmaOp.getBds().front().getBlocks().front();
-        DMABDOp bd = *block.getOps<DMABDOp>().begin();
+        DMABDOp bd = *dmaOp.getBds().front().front().getOps<DMABDOp>().begin();
         auto bdId = bd.getBdId();
-        assert(bdId.has_value() &&
-               "bd_id assigned by configureLocksAndBd above");
+        if (!bdId)
+          return bd.emitOpError("requires a BD ID before DMA activation");
         if (failed(pushToBdQueueAndEnable(
                 *dmaOp.getOperation(), col, row, dmaOp.getChannelIndex(),
-                dmaOp.getChannelDir(), bdId.value(), dmaOp.getRepeatCount(),
+                dmaOp.getChannelDir(), *bdId, dmaOp.getRepeatCount(),
                 dmaOp.getPadValue(), dmaOp.getOutOfOrder())))
           return failure();
       }
-    else
-      for (Block *block : blockVector) {
+    } else {
+      for (Block *block :
+           getOrderedChainOfBlocks(&memOp.getOperation()->getRegion(0))) {
         for (auto op : block->getOps<DMAStartOp>()) {
           DMABDOp bd = *op.getDest()->getOps<DMABDOp>().begin();
-          int chNum = op.getChannelIndex();
-          auto channelDir = op.getChannelDir();
           auto bdId = bd.getBdId();
-          assert(bdId.has_value() &&
-                 "bd_id assigned by configureLocksAndBd above");
+          if (!bdId)
+            return bd.emitOpError("requires a BD ID before DMA activation");
           if (failed(pushToBdQueueAndEnable(
-                  *bd.getOperation(), col, row, chNum, channelDir, bdId.value(),
-                  op.getRepeatCount(), op.getPadValue(), op.getOutOfOrder(),
-                  /*configureChannel=*/true,
-                  /*pushTask=*/!op.getCorePushes())))
+                  *bd.getOperation(), col, row, op.getChannelIndex(),
+                  op.getChannelDir(), *bdId, op.getRepeatCount(),
+                  op.getPadValue(), op.getOutOfOrder(),
+                  /*configureChannel=*/true, /*pushTask=*/!op.getCorePushes())))
             return failure();
         }
       }
+    }
   }
-
   return success();
 }
 
@@ -1058,6 +1281,10 @@ LogicalResult xilinx::AIE::AIERTControl::addCoreEnable(DeviceOp &targetOp) {
     auto tileLoc = XAie_TileLoc(tileOp.colIndex(), tileOp.rowIndex());
     if (!tileOp.isShimTile() && tileOp.getCoreOp()) {
       CoreOp coreOp = tileOp.getCoreOp();
+      // The AIE4 partition reset keeps program memory: a core not loaded
+      // here would run an earlier design's program.
+      if (isa<AIE4TargetModel>(targetModel) && !coreOp.getElfFile())
+        continue;
       TxnLocBracket bracket(*this, coreOp.getLoc());
       // A core reaching its own tile's registers goes through the processor
       // bus, which starts disabled: an access made before this stalls the
@@ -1075,22 +1302,272 @@ LogicalResult xilinx::AIE::AIERTControl::addCoreEnable(DeviceOp &targetOp) {
 LogicalResult xilinx::AIE::AIERTControl::addAieElf(uint8_t col, uint8_t row,
                                                    const StringRef elfPath,
                                                    bool aieSim) {
-  TRY_XAIE_API_LOGICAL_RESULT(XAie_CoreDisable, &aiert->devInst,
-                              XAie_TileLoc(col, row));
-  TRY_XAIE_API_LOGICAL_RESULT(XAie_DmaChannelResetAll, &aiert->devInst,
-                              XAie_TileLoc(col, row),
-                              XAie_DmaChReset::DMA_CHANNEL_RESET);
-
   // loadSym: Load symbols from .map file. This argument is not used when
   // __AIESIM__ is not defined.
   TRY_XAIE_API_LOGICAL_RESULT(XAie_LoadElf, &aiert->devInst,
                               XAie_TileLoc(col, row), elfPath.str().c_str(),
                               /*loadSym*/ aieSim);
 
-  TRY_XAIE_API_LOGICAL_RESULT(XAie_DmaChannelResetAll, &aiert->devInst,
-                              XAie_TileLoc(col, row),
-                              XAie_DmaChReset::DMA_CHANNEL_UNRESET);
+  return success();
+}
 
+// Upper bound for each core reset readback. aie-codegen does not serialize it:
+// aiex.npu.maskpoll and cert MASK_POLL_32 carry no timeout.
+static constexpr uint32_t kResetPollTimeoutUs = 1000;
+
+// Every tile in the partition is reset, not only declared ones: a previous
+// design may have left cores running or channels armed on unused tiles. Each
+// phase completes over all tiles before the next starts.
+LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
+                                                           DeviceOp incoming) {
+  if (!isa<AIE4TargetModel>(targetModel))
+    return targetOp.emitOpError(
+        "the partition reset is only written as registers on AIE4; elsewhere "
+        "aie-expand-load-pdi lowers aiex.npu.write_reset to the load of an "
+        "empty device");
+  TxnLocBracket bracket(*this, targetOp.getLoc());
+
+  int numCols = targetModel.columns();
+  int numRows = targetModel.rows();
+  // Register offsets are identical in every column; resolve them on column 0.
+  auto firstRow = [&](auto isKind) -> std::optional<TileID> {
+    for (int row = 0; row < numRows; row++)
+      if (isKind(0, row))
+        return TileID{0, row};
+    return std::nullopt;
+  };
+  std::optional<TileID> coreTile = firstRow(
+      [&](int col, int row) { return targetModel.isCoreTile(col, row); });
+  std::optional<TileID> memTile = firstRow(
+      [&](int col, int row) { return targetModel.isMemTile(col, row); });
+  std::optional<TileID> shimTile = firstRow(
+      [&](int col, int row) { return targetModel.isShimNOCTile(col, row); });
+  if (!coreTile || !memTile || !shimTile)
+    return targetOp.emitOpError(
+        "the partition reset needs core, memory and shim tiles");
+
+  const RegisterInfo *coreCtl =
+      targetModel.lookupRegister("Core_Control", *coreTile, /*isMem=*/false);
+  if (!coreCtl)
+    return targetOp.emitOpError(
+        "register database has no Core_Control for core tiles");
+  const BitFieldInfo *coreReset = coreCtl->getField("Reset");
+  const BitFieldInfo *coreEnable = coreCtl->getField("Enable");
+  if (!coreReset || !coreEnable)
+    return targetOp.emitOpError(
+        "Core_Control has no Reset or Enable field in the register database");
+  std::optional<uint32_t> coreResetMask = targetModel.getFieldMask(*coreReset);
+  std::optional<uint32_t> coreEnableMask =
+      targetModel.getFieldMask(*coreEnable);
+  if (!coreResetMask || !coreEnableMask)
+    return targetOp.emitOpError(
+        "Core_Control Reset or Enable field does not fit in 32 bits");
+  // Reset asserted, enable clear; the readback checks both.
+  auto coreAssert = targetModel.encodeFieldValue(*coreReset, 1);
+  if (!coreAssert)
+    return targetOp.emitOpError(
+        "Core_Control Reset value does not fit in the register field");
+  uint32_t corePollMask = *coreResetMask | *coreEnableMask;
+
+  // Data channels counted from DMA_{S2MM,MM2S}_<n>_Ctrl. aie-codegen numbers
+  // the shim's control-packet and trace channels after them.
+  struct DmaChannels {
+    int s2mm = 0, mm2s = 0;
+  };
+  auto countDmaChannels = [&](TileID tile, StringRef kind,
+                              DmaChannels &channels) -> LogicalResult {
+    for (auto [prefix, count] :
+         {std::pair<StringRef, int *>{"DMA_S2MM_", &channels.s2mm},
+          std::pair<StringRef, int *>{"DMA_MM2S_", &channels.mm2s}}) {
+      while (targetModel.lookupRegister(
+          (Twine(prefix) + Twine(*count) + "_Ctrl").str(), tile,
+          /*isMem=*/true))
+        ++*count;
+      if (*count == 0)
+        return targetOp.emitOpError() << "register database has no " << prefix
+                                      << "0_Ctrl for " << kind << " tiles";
+    }
+    return success();
+  };
+  // Memtile MM2S constant pad values: a BD queue start only writes a non-zero
+  // pad, so a previous design's pad would otherwise leak into this one.
+  SmallVector<uint32_t> memPadValue;
+  for (int n = 0;; n++) {
+    std::string name =
+        (Twine("DMA_MM2S_") + Twine(n) + "_Constant_Pad_Value").str();
+    const RegisterInfo *reg =
+        targetModel.lookupRegister(name, *memTile, /*isMem=*/true);
+    if (!reg)
+      break;
+    memPadValue.push_back(reg->offset);
+  }
+  if (memPadValue.empty())
+    return targetOp.emitOpError(
+        "register database has no DMA_MM2S_0_Constant_Pad_Value for memory "
+        "tiles");
+  auto memMm2sCtrl = [&](size_t n) {
+    return targetModel.lookupRegister(
+        (Twine("DMA_MM2S_") + Twine(n) + "_Ctrl").str(), *memTile,
+        /*isMem=*/true);
+  };
+  if (!memMm2sCtrl(memPadValue.size() - 1) || memMm2sCtrl(memPadValue.size()))
+    return targetOp.emitOpError(
+        "register database has a different number of memory tile MM2S "
+        "channels and constant pad value registers");
+  // Stream switch registers (512b and 32b switches) all reset to 0, so
+  // writing 0 restores a fresh switch. Runs of consecutive offsets never
+  // cover a hole: accessing one is a slave error.
+  struct SwitchRun {
+    uint32_t offset;
+    uint32_t words;
+  };
+  // Slots matter only on ports in packet mode, which S clears, so they need
+  // clearing only where the incoming device has packet rules.
+  auto collectSwitchRuns =
+      [&](TileID tile, StringRef kind, bool slots,
+          SmallVectorImpl<SwitchRun> &runs) -> LogicalResult {
+    for (const RegisterInfo *reg : targetModel.getStreamSwitchRegisters(tile)) {
+      StringRef name = reg->name;
+      if (!slots && name.contains_insensitive("_Slot"))
+        continue;
+      uint64_t resetValue;
+      if (reg->width != 32 ||
+          StringRef(reg->reset).getAsInteger(0, resetValue) || resetValue != 0)
+        return targetOp.emitOpError()
+               << name << " of " << kind
+               << " tiles is not a 32-bit register that resets to 0 in the "
+                  "register database";
+      if (!runs.empty() &&
+          runs.back().offset + 4 * runs.back().words == reg->offset)
+        runs.back().words++;
+      else
+        runs.push_back({reg->offset, 1});
+    }
+    if (runs.empty())
+      return targetOp.emitOpError()
+             << "register database has no stream switch registers for " << kind
+             << " tiles";
+    return success();
+  };
+  // Indexed by whether the runs include the slots.
+  std::array<SmallVector<SwitchRun>, 2> coreSwitch, memSwitch, shimSwitch;
+  for (bool slots : {false, true})
+    if (failed(
+            collectSwitchRuns(*coreTile, "core", slots, coreSwitch[slots])) ||
+        failed(
+            collectSwitchRuns(*memTile, "memory", slots, memSwitch[slots])) ||
+        failed(collectSwitchRuns(*shimTile, "shim", slots, shimSwitch[slots])))
+      return failure();
+  std::set<std::pair<int, int>> packetTiles;
+  if (incoming)
+    for (auto switchbox : incoming.getOps<SwitchboxOp>())
+      if (!switchbox.getConnections().front().getOps<PacketRulesOp>().empty())
+        packetTiles.insert({switchbox.colIndex(), switchbox.rowIndex()});
+  auto clearsSlots = [&](int col, int row) {
+    return !incoming || packetTiles.count({col, row});
+  };
+
+  DmaChannels coreChannels, memChannels, shimChannels;
+  if (failed(countDmaChannels(*coreTile, "core", coreChannels)) ||
+      failed(countDmaChannels(*memTile, "memory", memChannels)) ||
+      failed(countDmaChannels(*shimTile, "shim", shimChannels)))
+    return failure();
+
+  SmallVector<XAie_LocType> coreTiles, memTiles, shimTiles;
+  SmallVector<std::pair<XAie_LocType, DmaChannels>> dmaTiles;
+  SmallVector<std::pair<XAie_LocType, ArrayRef<SwitchRun>>> switchTiles;
+  for (int col = 0; col < numCols; col++) {
+    for (int row = 0; row < numRows; row++) {
+      XAie_LocType tile = XAie_TileLoc(col, row);
+      if (targetModel.isCoreTile(col, row)) {
+        coreTiles.push_back(tile);
+        dmaTiles.push_back({tile, coreChannels});
+        switchTiles.push_back({tile, coreSwitch[clearsSlots(col, row)]});
+      } else if (targetModel.isMemTile(col, row)) {
+        memTiles.push_back(tile);
+        dmaTiles.push_back({tile, memChannels});
+        switchTiles.push_back({tile, memSwitch[clearsSlots(col, row)]});
+      } else if (targetModel.isShimNOCTile(col, row)) {
+        // PL shim layouts may differ; undefined offsets are slave errors.
+        shimTiles.push_back(tile);
+        switchTiles.push_back({tile, shimSwitch[clearsSlots(col, row)]});
+      }
+    }
+  }
+  auto forEachChannel = [&](DmaChannels channels, auto fn) -> LogicalResult {
+    for (auto [dir, count] : {std::pair{DMA_S2MM, channels.s2mm},
+                              std::pair{DMA_MM2S, channels.mm2s}})
+      for (int ch = 0; ch < count; ch++)
+        if (failed(fn(static_cast<u8>(ch), dir)))
+          return failure();
+    return success();
+  };
+  // The default descriptor clears Reset and every other control field.
+  auto writeDefaultChannel = [&](XAie_LocType tile, u8 ch,
+                                 XAie_DmaDirection dir) -> LogicalResult {
+    XAie_DmaChannelDesc defaults;
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_DmaChannelDescInit, &aiert->devInst,
+                            &defaults, tile);
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_DmaWriteChannel, &aiert->devInst,
+                            &defaults, tile, ch, dir);
+    return success();
+  };
+
+  // Hold every core in reset, disabled.
+  for (XAie_LocType tile : coreTiles) {
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_CoreReset, &aiert->devInst, tile);
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_CoreDisable, &aiert->devInst, tile);
+  }
+  // Read back Core_Control so core resets land before channel resets.
+  for (XAie_LocType tile : coreTiles)
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_MaskPoll, &aiert->devInst,
+                            targetModel.getTileAddress(tile.Col, tile.Row) +
+                                coreCtl->offset,
+                            corePollMask, *coreAssert, kResetPollTimeoutUs);
+  // Clear every stream switch. Data left in switch FIFOs is not removed:
+  // the outgoing design must have drained its streams.
+  for (auto [tile, runs] : switchTiles)
+    for (const SwitchRun &run : runs)
+      TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_BlockSet32, &aiert->devInst,
+                              targetModel.getTileAddress(tile.Col, tile.Row) +
+                                  run.offset,
+                              0, run.words);
+  // Reset every core-tile and memtile data channel, then release it.
+  for (auto [entryTile, channels] : dmaTiles) {
+    auto tile = entryTile;
+    if (failed(forEachChannel(
+            channels, [&](u8 ch, XAie_DmaDirection dir) -> LogicalResult {
+              TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_DmaChannelReset,
+                                      &aiert->devInst, tile, ch, dir,
+                                      DMA_CHANNEL_RESET);
+              return success();
+            })))
+      return failure();
+  }
+  for (auto [entryTile, channels] : dmaTiles) {
+    auto tile = entryTile;
+    if (failed(forEachChannel(
+            channels, [&](u8 ch, XAie_DmaDirection dir) -> LogicalResult {
+              return writeDefaultChannel(tile, ch, dir);
+            })))
+      return failure();
+  }
+  // Clear memtile MM2S constant pad values.
+  for (XAie_LocType tile : memTiles)
+    for (uint32_t offset : memPadValue)
+      TRY_XAIE_API_EMIT_ERROR(
+          targetOp, XAie_Write32, &aiert->devInst,
+          targetModel.getTileAddress(tile.Col, tile.Row) + offset, 0);
+  // Shim channels have no Reset field; return their modes to default.
+  for (XAie_LocType tile : shimTiles)
+    if (failed(forEachChannel(
+            shimChannels, [&](u8 ch, XAie_DmaDirection dir) -> LogicalResult {
+              return writeDefaultChannel(tile, ch, dir);
+            })))
+      return failure();
+  // Release core resets; the configuration enables the cores it loads.
+  for (XAie_LocType tile : coreTiles)
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_CoreUnreset, &aiert->devInst, tile);
   return success();
 }
 
@@ -1228,6 +1705,25 @@ LogicalResult xilinx::AIE::AIERTControl::resetPerfCounters(int col, int row) {
 LogicalResult xilinx::AIE::AIERTControl::addAieElfs(DeviceOp &targetOp,
                                                     const StringRef elfPath,
                                                     bool aieSim) {
+  auto reset = [&](bool asserted) -> LogicalResult {
+    for (auto core : targetOp.getOps<CoreOp>()) {
+      if (!core.getElfFile())
+        continue;
+      auto tile = core.getTileOp();
+      auto tileLoc = XAie_TileLoc(tile.colIndex(), tile.rowIndex());
+      TxnLocBracket bracket(*this, core.getLoc());
+      if (asserted)
+        TRY_XAIE_API_EMIT_ERROR(core, XAie_CoreDisable, &aiert->devInst,
+                                tileLoc);
+      TRY_XAIE_API_EMIT_ERROR(core, XAie_DmaChannelResetAll, &aiert->devInst,
+                              tileLoc,
+                              asserted ? XAie_DmaChReset::DMA_CHANNEL_RESET
+                                       : XAie_DmaChReset::DMA_CHANNEL_UNRESET);
+    }
+    return success();
+  };
+  if (failed(reset(true)))
+    return failure();
   for (auto tileOp : targetOp.getOps<TileOp>())
     if (tileOp.isShimNOCorPLTile()) {
       // Resets no needed with V2 kernel driver
@@ -1257,7 +1753,7 @@ LogicalResult xilinx::AIE::AIERTControl::addAieElfs(DeviceOp &targetOp,
           return failure();
       }
     }
-  return success();
+  return reset(false);
 }
 
 void xilinx::AIE::AIERTControl::dmaUpdateBdAddr(int col, int row, size_t addr,
@@ -1272,6 +1768,10 @@ void xilinx::AIE::AIERTControl::startTransaction() {
   aiert->txnOpLocs.clear();
   TRY_XAIE_API_FATAL_ERROR(XAie_StartTransaction, &aiert->devInst,
                            XAIE_TRANSACTION_DISABLE_AUTO_FLUSH);
+}
+
+void xilinx::AIE::AIERTControl::clearTransaction() {
+  TRY_XAIE_API_FATAL_ERROR(XAie_ClearTransaction, &aiert->devInst);
 }
 
 // Project the per-XAie_TxnCmd locations in `cmdLocs` onto the operations

@@ -335,10 +335,11 @@ struct AIEVecTransformationPass
       IRRewriter rewriter(context);
       DominanceInfo domInfo(op);
       eliminateCommonSubExpressions(rewriter, domInfo, op);
-      // Replace decoded tiles by their blocks before hoisting conversions,
-      // so that the hoisting pattern does not pick up those tiles.
+      // Before hoisting conversions, so that the hoisting pattern does not
+      // pick up these tiles.
       RewritePatternSet decoded(context);
       populateReadDecodedBFP16Patterns(decoded);
+      populateStoreBFP16BlocksPatterns(decoded);
       if (failed(applyPatternsGreedily(op, std::move(decoded)))) {
         signalPassFailure();
         return;

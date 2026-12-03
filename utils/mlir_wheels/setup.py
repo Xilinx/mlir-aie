@@ -206,6 +206,18 @@ class CMakeBuild(build_ext):
 
         cmake_args += [f"-DLLVM_ENABLE_PROJECTS={LLVM_ENABLE_PROJECTS}"]
 
+        # The ROCm fork compiles MLIR's multithreading out unless
+        # MLIR_ENABLE_THREADS is defined, and aiecc runs the per-device pass
+        # pipelines on the context's threads.
+        threads = "-DMLIR_ENABLE_THREADS=1"
+        cxx_flags = [
+            i for i, a in enumerate(cmake_args) if a.startswith("-DCMAKE_CXX_FLAGS=")
+        ]
+        if cxx_flags:
+            cmake_args[cxx_flags[-1]] += f" {threads}"
+        else:
+            cmake_args += [f"-DCMAKE_CXX_FLAGS={threads}"]
+
         if "CMAKE_ARGS" in os.environ:
             cmake_args += [item for item in os.environ["CMAKE_ARGS"].split(" ") if item]
 
