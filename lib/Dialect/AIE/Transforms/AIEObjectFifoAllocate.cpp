@@ -637,8 +637,12 @@ struct AIEObjectFifoAllocatePass
       if (missed.full) {
         lockFailureDeclared = declared.lookup(*missed.full);
         lockFailureImmovable = immovable.lookup(*missed.full);
-        lockFailureCapacity = lockFailureDeclared +
-                              unkept.room(*missed.full).value_or(0);
+        // The tile's whole count: the plans' rooms are what an assignment
+        // left, which a failed one may have filled.
+        auto full = cast<TileLike>(lockFailure.getDefiningOp());
+        std::optional<int> col = full.tryGetCol(), row = full.tryGetRow();
+        lockFailureCapacity =
+            col && row ? device.getTargetModel().getNumLocks(*col, *row) : 0;
       }
       if (!missed.reachable && !lockUsers[group].empty())
         lockAccessFailure = lockUsers[group].front();
