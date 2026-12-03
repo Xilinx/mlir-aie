@@ -444,10 +444,9 @@ def AIEVec_ExpOp
   let hasVerifier = 0;
 }
 
-def AIEVec_TanhOp
-    : AIEVec_Op<"tanh", [Pure]>,
-      Arguments<(ins AnyVectorOfNonZeroRank:$source)>,
-      Results<(outs AnyVectorOfNonZeroRank:$result)> {
+def AIEVec_TanhOp : AIEVec_Op<"tanh", [Pure]>,
+                    Arguments<(ins AnyVectorOfNonZeroRank:$source)>,
+                    Results<(outs AnyVectorOfNonZeroRank:$result)> {
   let summary = "AIE vector hyperbolic tangent";
   let description = [{
     AMD-specific intrinsic that computes the hyperbolic tangent of the input
@@ -461,10 +460,9 @@ def AIEVec_TanhOp
   let hasVerifier = 1;
 }
 
-def AIEVec_Exp2Op
-    : AIEVec_Op<"exp2", [Pure]>,
-      Arguments<(ins AnyVectorOfNonZeroRank:$source)>,
-      Results<(outs AnyVectorOfNonZeroRank:$result)> {
+def AIEVec_Exp2Op : AIEVec_Op<"exp2", [Pure]>,
+                    Arguments<(ins AnyVectorOfNonZeroRank:$source)>,
+                    Results<(outs AnyVectorOfNonZeroRank:$result)> {
   let summary = "AIE vector base-2 exponential";
   let description = [{
     AMD-specific intrinsic that computes 2 raised to each element of the input
