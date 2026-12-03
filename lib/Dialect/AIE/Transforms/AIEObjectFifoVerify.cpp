@@ -1028,26 +1028,39 @@ struct AIEObjectFifoVerifyPass
   /// reach through the pools it fills (a join's output, which the host
   /// drains).
   LogicalResult verifyRearms(DeviceOp device) {
-    // Each fifo's objects land in the pools its DMA ends fill, whose drainers'
-    // fifos carry them on.
+    // Each fifo's objects land in the pools its DMA ends fill. A pool carries
+    // them on to its DMA drainers' fifos, and through a core taking from it
+    // to what the core fills (``fromPool``); by name, a fifo carries them on
+    // to whatever the pools it fills do (``carriedOn``).
     llvm::StringMap<llvm::SetVector<StringRef>> carriedOn;
     DenseMap<Operation *, SmallVector<StringRef>> fillersOf, drainersOf;
+    DenseMap<Operation *, llvm::SetVector<StringRef>> fromPool;
+    // Each fifo's receiving pools, in the order its DMA ends appear.
+    llvm::StringMap<SmallVector<Operation *>> receivedIn;
     for (auto endpoint : device.getOps<ObjectFifoDmaEndpointOp>())
       if (std::optional<StringRef> fifo = endpoint.getFifoName();
-          fifo && endpoint.getPoolOp())
+          fifo && endpoint.getPoolOp()) {
         (endpoint.drains() ? drainersOf : fillersOf)[endpoint.getPoolOp()]
             .push_back(*fifo);
-    for (auto &[pool, fillers] : fillersOf)
-      for (StringRef filler : fillers)
-        for (StringRef drainer : drainersOf.lookup(pool))
+        if (!endpoint.drains())
+          receivedIn[*fifo].push_back(endpoint.getPoolOp());
+      }
+    for (auto &[pool, drainers] : drainersOf)
+      for (StringRef drainer : drainers) {
+        fromPool[pool].insert(drainer);
+        for (StringRef filler : fillersOf.lookup(pool))
           if (drainer != filler)
             carriedOn[filler].insert(drainer);
+      }
     // A core carries the objects it takes from a pool on to the pools it
     // fills (each pool by its fifo's name), where its program takes them
     // before it fills any: each acquire precedes each release, compared in
-    // the innermost block holding them all. A wait on what it fills then
-    // shows every object it took landed. A core filling before it takes, or
-    // both within one nested op, carries nothing.
+    // the innermost block holding them all, and some release runs on every
+    // pass of that block, under no scf.if, scf.index_switch or scf.while
+    // below it. Each scf.for below it is taken to run at least once a call.
+    // A wait on what it fills then shows every object it took landed. A core
+    // filling before it takes, both within one nested op, or filling only
+    // on some passes carries nothing.
     for (auto core : device.getOps<CoreOp>()) {
       SmallVector<ObjectFifoCoreEndpointOp> takes, fills;
       for (auto endpoint : device.getOps<ObjectFifoCoreEndpointOp>())
@@ -1081,10 +1094,26 @@ struct AIEObjectFifoVerifyPass
               return taken != filled && taken->isBeforeInBlock(filled);
             });
           });
-          std::optional<StringRef> from = take.getPoolOp().getFifoName();
+          bool everyPass = llvm::any_of(releases, [&](Operation *release) {
+            for (Operation *outer = release->getParentOp();
+                 outer != block->getParentOp(); outer = outer->getParentOp())
+              if (isa<scf::IfOp, scf::IndexSwitchOp, scf::WhileOp>(outer))
+                return false;
+            return true;
+          });
           std::optional<StringRef> to = fill.getPoolOp().getFifoName();
-          if (takenFirst && from && to && *from != *to)
-            carriedOn[*from].insert(*to);
+          if (!takenFirst || !everyPass || !to)
+            continue;
+          Operation *pool = take.getPoolOp();
+          fromPool[pool].insert(*to);
+          llvm::SetVector<StringRef> from;
+          if (std::optional<StringRef> own = take.getPoolOp().getFifoName())
+            from.insert(*own);
+          for (StringRef filler : fillersOf.lookup(pool))
+            from.insert(filler);
+          for (StringRef name : from)
+            if (name != *to)
+              carriedOn[name].insert(*to);
         }
       }
     }
@@ -1141,15 +1170,27 @@ struct AIEObjectFifoVerifyPass
         }
         for (auto name : rearm.getObjfifos().getAsRange<FlatSymbolRefAttr>()) {
           StringRef fifo = rearmedFifo(device, name);
-          // The fifo's own transfers: its own, then those its objects reach.
-          llvm::SetVector<StringRef> reached;
-          reached.insert(fifo);
-          for (size_t i = 0; i < reached.size(); ++i)
-            for (StringRef next : carriedOn.lookup(reached[i]))
-              reached.insert(next);
-          if (llvm::none_of(reached, [&](StringRef reach) {
-                return waitedOn.contains(reach);
-              }))
+          // A wait on the fifo's own transfers, or, from every pool it fills,
+          // on one its objects reach from there: a wait one pool reaches
+          // shows nothing of another's.
+          auto waited = [&](llvm::SetVector<StringRef> reached) {
+            for (size_t i = 0; i < reached.size(); ++i)
+              for (StringRef next : carriedOn.lookup(reached[i]))
+                reached.insert(next);
+            return llvm::any_of(reached, [&](StringRef reach) {
+              return waitedOn.contains(reach);
+            });
+          };
+          SmallVector<Operation *> pools = receivedIn.lookup(fifo);
+          llvm::SetVector<StringRef> own;
+          own.insert(fifo);
+          bool proven =
+              waitedOn.contains(fifo) ||
+              (pools.empty() ? waited(own)
+                             : llvm::all_of(pools, [&](Operation *pool) {
+                                 return waited(fromPool.lookup(pool));
+                               }));
+          if (!proven)
             return rearm.emitOpError("re-arms @")
                    << fifo
                    << " before the call's transfers are done (no wait "
