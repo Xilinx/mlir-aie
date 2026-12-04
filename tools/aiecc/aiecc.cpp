@@ -3372,6 +3372,16 @@ int main(int argc, char **argv) {
         return 1;
       }
       ShellCommand::setToolOverride("xclbinutil", resolved);
+    } else if (std::string wrapper = ShellCommand::resolveTool("xclbinutil");
+               !wrapper.empty()) {
+      // XRT's xclbinutil is a shell wrapper: it sources XRT's setup script
+      // through bin/unwrapped/loader, then runs bin/unwrapped/xclbinutil.
+      // Run that binary directly, as the wrapper itself does on /usr installs.
+      llvm::SmallString<256> unwrapped(llvm::sys::path::parent_path(wrapper));
+      llvm::sys::path::append(unwrapped, "unwrapped", "xclbinutil");
+      if (llvm::sys::fs::can_execute(unwrapped)) {
+        ShellCommand::setToolOverride("xclbinutil", std::string(unwrapped));
+      }
     }
   }
 
