@@ -2230,6 +2230,46 @@
     "full": 1.0
    },
    "iters": 20
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer-hw",
+   "id": "47283266604",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47283266604",
+   "date": "2026-12-04T06:41:20+00:00",
+   "commit": {
+    "id": "e50481ca564beb1ab3b21d9d3cd00c81b9c83978",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/e50481ca564beb1ab3b21d9d3cd00c81b9c83978",
+    "message": "[docs] Add troubleshooting entry for ERT_CMD_STATE_TIMEOUT on long-running kernels (#4133)",
+    "timestamp": "2026-12-03T21:19:43Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "e50481ca56",
+    "peano": "22.0.0+4f5df13d",
+    "kernels": "9735b0db428a",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "dispatch": "dynamic"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 391,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "efforts": {
+    "default": 0.05,
+    "full": 1.0
+   },
+   "iters": 20
   }
  ]
 }
