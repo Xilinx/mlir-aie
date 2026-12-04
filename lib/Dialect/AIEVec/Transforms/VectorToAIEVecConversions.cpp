@@ -313,6 +313,13 @@ static Value getBF16Source(OpBuilder &builder, Location loc, Value src) {
   return aievec::SRSOp::create(builder, loc, bf16Type, src, shift);
 }
 
+// Carry the rounding `src` asks for onto the SRS that rounds its result.
+static void copyRoundingMode(Operation *src, aievec::SRSOp srs) {
+  if (auto rounding = dyn_cast<arith::ArithRoundingModeInterface>(src))
+    if (arith::RoundingModeAttr mode = rounding.getRoundingModeAttr())
+      srs.setRoundingmodeAttr(mode);
+}
+
 // Given a Value, if it is defined by an integer widening op, return whether
 // that widening is signed: arith.extsi -> signed, arith.extui -> unsigned, and
 // an aievec.srs (from an already-rewritten extsi/extui) -> its own `sign`
@@ -1225,8 +1232,9 @@ struct ConvertMulAddToAIEVecFMAElemOpPattern
 
     auto shiftParamOp = arith::ConstantOp::create(
         rewriter, addOp.getLoc(), rewriter.getI32IntegerAttr(shiftParam));
-    rewriter.replaceOpWithNewOp<aievec::SRSOp>(
+    auto srs = rewriter.replaceOpWithNewOp<aievec::SRSOp>(
         addOp, resultType, fmaElemOp.getResult(), shiftParamOp.getResult());
+    copyRoundingMode(addOp, srs);
 
     return success();
   }
@@ -1422,8 +1430,9 @@ struct ConvertMulFToAIEVecMulElemOpAIE2PPattern
           aievec::MulElemOp::create(rewriter, loc, accTy, lhs, rhs);
       auto shift = arith::ConstantOp::create(rewriter, loc,
                                              rewriter.getI32IntegerAttr(0));
-      rewriter.replaceOpWithNewOp<aievec::SRSOp>(mulOp, resVecTy, mulElemOp,
-                                                 shift);
+      auto srs = rewriter.replaceOpWithNewOp<aievec::SRSOp>(mulOp, resVecTy,
+                                                            mulElemOp, shift);
+      copyRoundingMode(mulOp, srs);
       return success();
     }
     if (!elemTy.isF32())
@@ -1509,8 +1518,9 @@ struct ConvertMulAddFToAIEVecFMAElemOpPattern
 
     auto shiftParamOp = arith::ConstantOp::create(
         rewriter, addOp.getLoc(), rewriter.getI32IntegerAttr(shiftParam));
-    rewriter.replaceOpWithNewOp<aievec::SRSOp>(
+    auto srs = rewriter.replaceOpWithNewOp<aievec::SRSOp>(
         addOp, resultType, fmaElemOp.getResult(), shiftParamOp.getResult());
+    copyRoundingMode(addOp, srs);
 
     return success();
   }
@@ -1586,8 +1596,9 @@ struct ConvertMulFToAIEVecMulElemOpPattern
       splitWideBinaryVectorOp<arith::MulFOp>(
           mulOp, adaptor.getLhs(), adaptor.getRhs(), halfType, resultType,
           rewriter,
-          [localShiftParam](Value lhsHalf, Value rhsHalf, Location loc,
-                            ConversionPatternRewriter &rewriter) -> Value {
+          [localShiftParam,
+           mulOp](Value lhsHalf, Value rhsHalf, Location loc,
+                  ConversionPatternRewriter &rewriter) -> Value {
             Type accType = getVectorOpDestType(
                 cast<VectorType>(lhsHalf.getType()), /*AIE2 =*/true);
             auto mulElemOp = aievec::MulElemOp::create(rewriter, loc, accType,
@@ -1597,6 +1608,7 @@ struct ConvertMulFToAIEVecMulElemOpPattern
             auto srsOp = aievec::SRSOp::create(
                 rewriter, loc, cast<VectorType>(lhsHalf.getType()),
                 mulElemOp.getResult(), shiftParamOp.getResult());
+            copyRoundingMode(mulOp, srsOp);
             return srsOp.getResult();
           });
       return success();
@@ -1675,8 +1687,9 @@ struct ConvertMulFToAIEVecMulElemOpPattern
     } else if (mulElemResultElWidth > resultElWidth) {
       auto shiftParamOp = arith::ConstantOp::create(
           rewriter, mulOp.getLoc(), rewriter.getI32IntegerAttr(shiftParam));
-      rewriter.replaceOpWithNewOp<aievec::SRSOp>(
+      auto srs = rewriter.replaceOpWithNewOp<aievec::SRSOp>(
           mulOp, resultType, mulElemOp.getResult(), shiftParamOp.getResult());
+      copyRoundingMode(mulOp, srs);
     } else {
       return failure();
     }
@@ -1786,8 +1799,9 @@ struct ConvertMulIToAIEVecMulElemOpPattern
     } else if (mulElemResultElWidth > resultElWidth) {
       auto shiftParamOp = arith::ConstantOp::create(
           rewriter, mulOp.getLoc(), rewriter.getI32IntegerAttr(shiftParam));
-      rewriter.replaceOpWithNewOp<aievec::SRSOp>(
+      auto srs = rewriter.replaceOpWithNewOp<aievec::SRSOp>(
           mulOp, resultType, mulElemOp.getResult(), shiftParamOp.getResult());
+      copyRoundingMode(mulOp, srs);
     } else {
       return failure();
     }
@@ -2185,9 +2199,10 @@ struct LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp
 
             auto shiftParamOp = arith::ConstantOp::create(
                 rewriter, srcOp.getLoc(), rewriter.getI32IntegerAttr(0));
-            rewriter.replaceOpWithNewOp<aievec::SRSOp>(
+            auto srs = rewriter.replaceOpWithNewOp<aievec::SRSOp>(
                 srcOp, srcOp.getType(), elemOp.getResult(),
                 shiftParamOp.getResult());
+            copyRoundingMode(srcOp, srs);
             return success();
           }
         }
@@ -2236,8 +2251,8 @@ struct LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp
 
         splitWideBinaryVectorOp<SrcOpTy>(
             srcOp, lhs, rhs, halfType, resultType, rewriter,
-            [](Value lhsHalf, Value rhsHalf, Location loc,
-               ConversionPatternRewriter &rewriter) -> Value {
+            [srcOp](Value lhsHalf, Value rhsHalf, Location loc,
+                    ConversionPatternRewriter &rewriter) -> Value {
               VectorType halfVecType = cast<VectorType>(lhsHalf.getType());
               Type accType = getVectorOpDestType(halfVecType, /*AIE2 =*/true);
               auto lUpsOp =
@@ -2252,6 +2267,7 @@ struct LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp
               auto srsOp = aievec::SRSOp::create(rewriter, loc, halfVecType,
                                                  elemOp.getResult(),
                                                  shiftParamOp.getResult());
+              copyRoundingMode(srcOp, srsOp);
               return srsOp.getResult();
             });
         return success();
@@ -2338,8 +2354,9 @@ struct LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp
                                     lUpsOp->getResult(0), rUpsOp->getResult(0));
       auto shiftParamOp = arith::ConstantOp::create(
           rewriter, srcOp.getLoc(), rewriter.getI32IntegerAttr(0));
-      rewriter.replaceOpWithNewOp<aievec::SRSOp>(
+      auto srs = rewriter.replaceOpWithNewOp<aievec::SRSOp>(
           srcOp, srcOp.getType(), elemOp.getResult(), shiftParamOp.getResult());
+      copyRoundingMode(srcOp, srs);
 
       return success();
     }
@@ -4224,13 +4241,15 @@ struct LowerTruncOpPattern : OpConversionPattern<SrcOpTy> {
     if (elWidth == 16) {
       auto upsOp = aievec::UPSOp::create(rewriter, truncOp.getLoc(), accType,
                                          truncOp.getIn());
-      rewriter.replaceOpWithNewOp<aievec::SRSOp>(
+      auto srs = rewriter.replaceOpWithNewOp<aievec::SRSOp>(
           truncOp, dstType, upsOp.getResult(), shiftParamOp.getResult());
+      copyRoundingMode(truncOp, srs);
     } else {
       auto castOp = aievec::CastOp::create(rewriter, truncOp.getLoc(), accType,
                                            truncOp.getIn(), true);
-      rewriter.replaceOpWithNewOp<aievec::SRSOp>(
+      auto srs = rewriter.replaceOpWithNewOp<aievec::SRSOp>(
           truncOp, dstType, castOp.getResult(), shiftParamOp.getResult());
+      copyRoundingMode(truncOp, srs);
     }
 
     return success();
@@ -5111,10 +5130,20 @@ struct LowerScalarShRSIToAIEVecUPSSRS : OpConversionPattern<arith::ShRSIOp> {
     auto lhsBcast = aievec::BroadcastScalarOp::create(rewriter, loc, vecType,
                                                       adaptor.getLhs());
 
+    // SRS rounds by the core's rounding mode; with the shifted-out bits
+    // cleared it has nothing to round, so the result is the floor shrsi
+    // defines.
+    auto allOnes = arith::ConstantOp::create(
+        rewriter, loc, rewriter.getIntegerAttr(intType, -1));
+    auto keep = arith::ShLIOp::create(rewriter, loc, allOnes, adaptor.getRhs());
+    auto keepBcast =
+        aievec::BroadcastScalarOp::create(rewriter, loc, vecType, keep);
+    auto cleared =
+        arith::AndIOp::create(rewriter, loc, lhsBcast.getResult(), keepBcast);
+
     // UPS: vector<16xi32> -> accumulator type (vector<16xi64>)
     Type accType = getVectorOpDestType(vecType, /*AIE2=*/true);
-    auto upsOp =
-        aievec::UPSOp::create(rewriter, loc, accType, lhsBcast.getResult());
+    auto upsOp = aievec::UPSOp::create(rewriter, loc, accType, cleared);
 
     // SRS: accumulator + i32 shift -> vector<16xi32>
     auto srsOp = aievec::SRSOp::create(rewriter, loc, vecType,
