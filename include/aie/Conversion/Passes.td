@@ -63,6 +63,87 @@ def ConvertAIEVecToLLVM : Pass<"convert-aievec-to-llvm", "mlir::ModuleOp"> {
               )}]>];
 }
 
+def AIEVecAIE4ExpandMatMul : Pass<"aievec-aie4-expand-matmul"> {
+  let summary = "Expand aievec.aie4.matmul into a matrix region of row MMACs";
+  let description = [{
+    Rewrites each `aievec.aie4.matmul` into an `aievec.aie4.matrix_region`
+    that holds the B tile and issues one `aievec.aie4.mmac` per output row.
+    `convert-aievec-to-llvm` runs the same expansion for AIE4 before
+    lowering; this pass exposes the intermediate form.
+  }];
+  let constructor = "xilinx::aievec::createAIEVecAIE4ExpandMatMulPass()";
+  let dependentDialects = ["mlir::vector::VectorDialect",
+                           "xilinx::aievec::AIEVecDialect"];
+}
+
+def AIEVecAIE4ExpandMatrixRegion : Pass<"aievec-aie4-expand-matrix-region"> {
+  let summary = "Expand aievec.aie4.matrix_region into staging, commit and "
+                "mmac_active";
+  let description = [{
+    Rewrites each `aievec.aie4.matrix_region` into 32 `aievec.aie4.stage`
+    ops that stage its B tile column pair by column pair, an
+    `aievec.aie4.commit`, and its body inlined at the region's position with
+    every `aievec.aie4.mmac` replaced by `aievec.aie4.mmac_active`. Warns
+    when B is not supplied column-major, because staging then transposes it
+    element by element.
+
+    `convert-aievec-to-llvm` runs the same expansion for AIE4 after
+    `aievec-aie4-expand-matmul`.
+  }];
+  let constructor = "xilinx::aievec::createAIEVecAIE4ExpandMatrixRegionPass()";
+  let dependentDialects = ["mlir::arith::ArithDialect",
+                           "mlir::vector::VectorDialect",
+                           "xilinx::aievec::AIEVecDialect"];
+}
+
+def AIEVecAIE4CheckStaging
+    : Pass<"aievec-aie4-check-staging", "mlir::ModuleOp"> {
+  let summary = "Check AIE4 flat staging and commit provenance, and the "
+                "matmuls and matrix regions next to it";
+  let description = [{
+    Checks programs that use the flat AIE4 matrix-state ops
+    (`aievec.aie4.stage`, `stage_stream`, `commit`, `mmac_active`), whose
+    state persists from op to op within an execution scope: an `aie.core`, a
+    function, or another op that is isolated from above.
+
+    Co-existence within one execution scope:
+    - An `aievec.aie4.matmul` must not appear with flat matrix-state ops
+      (AIEVec or XLLVM): it is pure, so transforms may move it between a
+      prime and its commit.
+    - An `aievec.aie4.matrix_region` must not appear with the XLLVM staging,
+      commit and MMAC intrinsics, which are not analysed. It may appear with
+      flat AIEVec ops, since it is ordered by its effects and leaves its own
+      tile staged and committed.
+    - Neither may appear with a call to a function that uses flat matrix
+      state, directly or through its callees (declarations without a body are
+      not followed), since the provenance analysis does not look into calls.
+
+    Provenance, a must-defined dataflow analysis per scope:
+    - Every `commit` must read 32 staging slots written with its format (and
+      int4 signedness), and every `mmac_active` a matrix committed with its
+      format, on every path.
+    - A `matrix_region` must not overwrite staging that no commit has read on
+      some path, or a commit that no `mmac_active` has read on any path. A
+      `matrix_region` or `matmul` defines all slots and the matrix.
+    - An `mmac_active` must not read a flat commit on some paths and a
+      `matrix_region`'s tile on others.
+    - Calls, inline assembly, unregistered ops, the XLLVM staging and commit
+      intrinsics, and nested isolated-from-above ops holding matrix-state ops
+      clobber the state.
+    - Only `scf.for`, `scf.if` and `aievec.aie4.matrix_region` may surround
+      matrix-state ops (calls count as such).
+    Formats are checked, not tile identity.
+
+    `convert-aievec-to-llvm` and the AIE4 expansion passes apply the same
+    rules before expanding a matmul or a matrix region.
+  }];
+  let options = [Option<"strict", "strict", "bool", /*default=*/"true",
+                        "Report findings as errors and fail the pass; false "
+                        "reports warnings">];
+  let constructor = "xilinx::aievec::createAIEVecAIE4CheckStagingPass()";
+  let dependentDialects = ["xilinx::aievec::AIEVecDialect"];
+}
+
 //===----------------------------------------------------------------------===//
 // AIEToTransaction
 //===----------------------------------------------------------------------===//

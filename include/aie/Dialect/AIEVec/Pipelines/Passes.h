@@ -35,6 +35,15 @@ struct CanonicalizeVectorForAIEVecOptions
           "Run f32 vector arithmetic on the bf16 datapath: multiplies and "
           "transcendentals take inputs rounded to bf16, sums stay f32."),
       llvm::cl::init(false)};
+  PassOptions::Option<bool> contractAfn{
+      *this, "contract-afn",
+      llvm::cl::desc(
+          "AIE4 only: add `afn` to every floating-point vector.contract "
+          "before matching, so that bf16 and fp8 contractions may use the "
+          "MMAC, which accumulates in hardware order. The MMAC also flushes "
+          "subnormals, so it needs aie4-flush-subnormals as well. Ignored "
+          "for other targets. Off by default."),
+      llvm::cl::init(false)};
 };
 
 /// Options for the "lower-vector-to-aievec" pipeline.
@@ -49,10 +58,10 @@ struct LowerVectorToAIEVecOptions
   PassOptions::Option<bool> aie4FlushSubnormals{
       *this, "aie4-flush-subnormals",
       llvm::cl::desc(
-          "AIE4 only: accept that the native f32 multiply, multiply-add and "
-          "multiply-subtract treat subnormal inputs as zero and return zero "
-          "for subnormal results, keeping the sign. Without it those "
-          "operations stay generic arith."),
+          "AIE4 only: accept that native float operations treat subnormal "
+          "inputs as zero and return zero for subnormal results, keeping "
+          "the sign except in the matrix MAC, which returns +0. Without it, "
+          "operations that would flush stay generic."),
       llvm::cl::init(false)};
 };
 
@@ -105,10 +114,19 @@ struct ConvertVectorToAIEVecOptions
   PassOptions::Option<bool> aie4FlushSubnormals{
       *this, "aie4-flush-subnormals",
       llvm::cl::desc(
-          "AIE4 only: accept that the native f32 multiply, multiply-add and "
-          "multiply-subtract treat subnormal inputs as zero and return zero "
-          "for subnormal results, keeping the sign. Without it those "
-          "operations stay generic arith."),
+          "AIE4 only: accept that native float operations treat subnormal "
+          "inputs as zero and return zero for subnormal results, keeping "
+          "the sign except in the matrix MAC, which returns +0. Without it, "
+          "operations that would flush stay generic."),
+      llvm::cl::init(false)};
+  PassOptions::Option<bool> contractAfn{
+      *this, "contract-afn",
+      llvm::cl::desc(
+          "AIE4 only: add `afn` to every floating-point vector.contract "
+          "before matching, so that bf16 and fp8 contractions may use the "
+          "MMAC, which accumulates in hardware order. The MMAC also flushes "
+          "subnormals, so it needs aie4-flush-subnormals as well. Ignored "
+          "for other targets. Off by default."),
       llvm::cl::init(false)};
 
   mlir::LogicalResult parseFromString(mlir::StringRef options) {
@@ -118,6 +136,7 @@ struct ConvertVectorToAIEVecOptions
       lowerOptions.aie4FlushSubnormals = aie4FlushSubnormals;
       canonicalizeOptions.aieTarget = aieTarget;
       canonicalizeOptions.enableBF16Emulation = enableBF16Emulation;
+      canonicalizeOptions.contractAfn = contractAfn;
       optimizeOptions.aieTarget = aieTarget;
       optimizeOptions.shiftParam = shiftParam;
     }
