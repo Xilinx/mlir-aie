@@ -197,8 +197,9 @@ def AIEVec_SRSOp
     asks for (the `roundingmode` of an arith op). The core's rounding mode is
     set from it; without it, the compiler chooses.
   }];
-  let builders = [OpBuilder<(ins "::mlir::Type":$result, "::mlir::Value":$source,
-                                 "::mlir::Value":$shift, CArg<"uint32_t", "1">:$sign),
+  let builders = [OpBuilder<(ins "::mlir::Type":$result,
+                                "::mlir::Value":$source, "::mlir::Value":$shift,
+                                CArg<"uint32_t", "1">:$sign),
                             [{
       build($_builder, $_state, result, source, shift, sign,
             ::mlir::arith::RoundingModeAttr{});
