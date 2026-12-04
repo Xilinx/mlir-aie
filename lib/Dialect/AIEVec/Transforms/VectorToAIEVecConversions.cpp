@@ -6664,9 +6664,8 @@ struct LowerAIE4CmpFOp : OpConversionPattern<arith::CmpFOp> {
 // narrowing it back is exact.
 static std::optional<aievec::AIE4ReduceKind>
 matchAIE4Reduction(vector::ReductionOp op) {
-  auto vecTy = dyn_cast<VectorType>(op.getVector().getType());
-  if (!vecTy || vecTy.isScalable() || vecTy.getRank() != 1 ||
-      vecTy.getShape()[0] != 32)
+  VectorType vecTy = op.getVector().getType();
+  if (vecTy.isScalable() || vecTy.getRank() != 1 || vecTy.getShape()[0] != 32)
     return std::nullopt;
   Type elemTy = vecTy.getElementType();
   bool isI32 = elemTy.isSignlessInteger(32);
@@ -6800,10 +6799,10 @@ struct LowerVectorShuffleOpToAIE4ShuffleOpPattern
 
   static std::optional<aievec::AIE4ShuffleMode>
   matchMode(vector::ShuffleOp shuffleOp) {
-    auto v1Ty = dyn_cast<VectorType>(shuffleOp.getV1().getType());
-    auto v2Ty = dyn_cast<VectorType>(shuffleOp.getV2().getType());
-    if (!v1Ty || !v2Ty || v1Ty.isScalable() || v2Ty.isScalable() ||
-        v1Ty.getRank() != 1 || v2Ty.getRank() != 1)
+    VectorType v1Ty = shuffleOp.getV1().getType();
+    VectorType v2Ty = shuffleOp.getV2().getType();
+    if (v1Ty.isScalable() || v2Ty.isScalable() || v1Ty.getRank() != 1 ||
+        v2Ty.getRank() != 1)
       return std::nullopt;
     if (v1Ty.getShape()[0] != 16 || v2Ty.getShape()[0] != 16 ||
         !v1Ty.getElementType().isSignlessInteger(32) ||
@@ -6828,8 +6827,8 @@ struct LowerVectorShuffleOpToAIE4ShuffleOpPattern
     if (!modeOr)
       return failure();
     rewriter.replaceOpWithNewOp<aievec::AIE4ShuffleOp>(
-        shuffleOp, cast<VectorType>(shuffleOp.getV1().getType()),
-        adaptor.getV1(), adaptor.getV2(), *modeOr);
+        shuffleOp, shuffleOp.getV1().getType(), adaptor.getV1(),
+        adaptor.getV2(), *modeOr);
     return success();
   }
 };
