@@ -6883,8 +6883,8 @@ using ConvertBF16SubFToAIE4F32Pattern =
 // A bf16 fma rounds once; a * b + c in f32 then narrowed would round twice.
 // So the f32 sum is rounded to odd, which narrows to nearest even correctly
 // since f32 has at least two more bits than bf16. a * b is exact unless it
-// overflows (a product that c cancels back into range gives inf) or
-// underflows (VMAC flushes it to zero).
+// overflows (those lanes are recomputed at half scale, below) or underflows
+// (VMAC flushes it to zero).
 // TwoSum needs round-to-nearest-even f32 adds (crVecRnd = 12). Subnormal
 // flushing can lose the error for |s| below ~2^-102, one bf16 ULP off, so
 // this needs aie4-flush-subnormals.
@@ -6903,6 +6903,7 @@ struct ConvertBF16FMAToAIE4F32Pattern : AIE4FloatPattern<vector::FMAOp> {
     Location loc = op.getLoc();
     auto f32Ty = VectorType::get({32}, rewriter.getF32Type());
     auto i32Ty = VectorType::get({32}, rewriter.getI32Type());
+    auto i16Ty = VectorType::get({32}, rewriter.getI16Type());
     auto widen = [&](Value v) -> Value {
       return arith::ExtFOp::create(rewriter, loc, f32Ty, v,
                                    /*fastmath=*/nullptr);
@@ -6912,38 +6913,129 @@ struct ConvertBF16FMAToAIE4F32Pattern : AIE4FloatPattern<vector::FMAOp> {
           rewriter, loc, i32Ty,
           DenseElementsAttr::get(i32Ty, rewriter.getI32IntegerAttr(v)));
     };
+    auto i16Splat = [&](int16_t v) -> Value {
+      return arith::ConstantOp::create(
+          rewriter, loc, i16Ty,
+          DenseElementsAttr::get(i16Ty, rewriter.getI16IntegerAttr(v)));
+    };
+    auto f32Splat = [&](float v) -> Value {
+      return arith::ConstantOp::create(
+          rewriter, loc, f32Ty,
+          DenseElementsAttr::get(f32Ty, rewriter.getF32FloatAttr(v)));
+    };
+    auto bitsOf = [&](Value v) -> Value {
+      return arith::BitcastOp::create(rewriter, loc, i32Ty, v);
+    };
+    auto cmpI = [&](arith::CmpIPredicate pred, Value lhs, Value rhs) -> Value {
+      return arith::CmpIOp::create(rewriter, loc, pred, lhs, rhs);
+    };
+    // The bits shifted left by one drop the sign. Masking the sign off
+    // instead would be folded into a vector fabs, which is scalarized.
+    auto twiceBits = [&](Value v) -> Value {
+      return arith::ShLIOp::create(rewriter, loc, bitsOf(v), i32Splat(1));
+    };
+    auto isFinite = [&](Value v) -> Value {
+      return cmpI(arith::CmpIPredicate::ult, twiceBits(v),
+                  i32Splat(static_cast<int32_t>(0xff000000)));
+    };
 
-    Value p = arith::MulFOp::create(rewriter, loc, widen(adaptor.getLhs()),
-                                    widen(adaptor.getRhs()));
+    // Returns the bits of p + c rounded to odd in f32, so that the final
+    // narrowing to bf16 rounds once.
+    auto sumRoundedToOdd = [&](Value p, Value c) -> Value {
+      Value s = arith::AddFOp::create(rewriter, loc, p, c);
+      // TwoSum: e = (p + c) - s exactly.
+      Value bv = arith::SubFOp::create(rewriter, loc, s, p);
+      Value av = arith::SubFOp::create(rewriter, loc, s, bv);
+      Value br = arith::SubFOp::create(rewriter, loc, c, bv);
+      Value ar = arith::SubFOp::create(rewriter, loc, p, av);
+      Value e = arith::AddFOp::create(rewriter, loc, ar, br);
+
+      // The sum is inexact when e is finite and nonzero. When s overflows, e
+      // is NaN and s is kept. When s is further from zero than the exact
+      // result, step its magnitude down one f32 ulp before setting the last
+      // bit.
+      // e is finite and nonzero when twice its magnitude bits are in
+      // [2, 0xfefffffe].
+      Value sBits = bitsOf(s);
+      Value eBits = bitsOf(e);
+      Value inexact =
+          cmpI(arith::CmpIPredicate::ult,
+               arith::SubIOp::create(rewriter, loc, twiceBits(e), i32Splat(2)),
+               i32Splat(static_cast<int32_t>(0xfefffffd)));
+      Value signsDiffer =
+          cmpI(arith::CmpIPredicate::slt,
+               arith::XOrIOp::create(rewriter, loc, sBits, eBits), i32Splat(0));
+      Value down = arith::SelectOp::create(rewriter, loc, signsDiffer,
+                                           i32Splat(1), i32Splat(0));
+      Value odd = arith::OrIOp::create(
+          rewriter, loc, arith::SubIOp::create(rewriter, loc, sBits, down),
+          i32Splat(1));
+      return arith::SelectOp::create(rewriter, loc, inexact, odd, sBits);
+    };
+
+    Value a = widen(adaptor.getLhs());
+    Value b = widen(adaptor.getRhs());
     Value c = widen(adaptor.getAcc());
-    Value s = arith::AddFOp::create(rewriter, loc, p, c);
-    // TwoSum: e = (p + c) - s exactly.
-    Value bv = arith::SubFOp::create(rewriter, loc, s, p);
-    Value av = arith::SubFOp::create(rewriter, loc, s, bv);
-    Value br = arith::SubFOp::create(rewriter, loc, c, bv);
-    Value ar = arith::SubFOp::create(rewriter, loc, p, av);
-    Value e = arith::AddFOp::create(rewriter, loc, ar, br);
+    Value p = arith::MulFOp::create(rewriter, loc, a, b);
+    Value rBits = sumRoundedToOdd(p, c);
 
-    // The sum is inexact when e is finite and nonzero. When s overflows, e is
-    // NaN and s is kept. When s is further from zero than the exact result,
-    // step its magnitude down one f32 ulp before setting the last bit.
-    Value sBits = arith::BitcastOp::create(rewriter, loc, i32Ty, s);
-    Value eBits = arith::BitcastOp::create(rewriter, loc, i32Ty, e);
-    Value eMag =
-        arith::AndIOp::create(rewriter, loc, eBits, i32Splat(0x7fffffff));
-    Value inexact = arith::CmpIOp::create(
-        rewriter, loc, arith::CmpIPredicate::ult,
-        arith::SubIOp::create(rewriter, loc, eMag, i32Splat(1)),
-        i32Splat(0x7f7fffff));
-    Value signsDiffer = arith::CmpIOp::create(
-        rewriter, loc, arith::CmpIPredicate::slt,
-        arith::XOrIOp::create(rewriter, loc, sBits, eBits), i32Splat(0));
-    Value down = arith::SelectOp::create(rewriter, loc, signsDiffer,
-                                         i32Splat(1), i32Splat(0));
-    Value odd = arith::OrIOp::create(
-        rewriter, loc, arith::SubIOp::create(rewriter, loc, sBits, down),
-        i32Splat(1));
-    Value rBits = arith::SelectOp::create(rewriter, loc, inexact, odd, sBits);
+    // The f32 product of two bf16 values is exact unless |a * b| >= 2^128,
+    // where it overflows although the fused result may be finite. Those lanes
+    // are recomputed at half scale: there |a| > 1, so halving a's exponent is
+    // exact, the half product is exact whenever |a * b| < 2^129, and doubling
+    // the rounded-to-odd sum commutes with the final rounding. Beyond 2^129
+    // no finite c brings the result back below the bf16 overflow threshold,
+    // and the half product overflows to the same infinity. An infinite c is
+    // the fused result itself, because the exact product is finite.
+    auto select = [&](Value cond, Value t, Value f) -> Value {
+      return arith::SelectOp::create(rewriter, loc, cond, t, f);
+    };
+    // The repair runs only when some lane's product is not finite.
+    Value pFinite = isFinite(p);
+    Value overflowLanes = select(pFinite, i32Splat(0), i32Splat(1));
+    Value anyOverflow = arith::CmpIOp::create(
+        rewriter, loc, arith::CmpIPredicate::ne,
+        vector::ReductionOp::create(rewriter, loc, vector::CombiningKind::MAXSI,
+                                    overflowLanes),
+        arith::ConstantOp::create(rewriter, loc,
+                                  rewriter.getI32IntegerAttr(0)));
+    auto ifOp = scf::IfOp::create(rewriter, loc, TypeRange{i32Ty}, anyOverflow,
+                                  /*withElseRegion=*/true);
+    {
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointToStart(&ifOp.getThenRegion().front());
+      Value lhsHalfBits = arith::SubIOp::create(
+          rewriter, loc,
+          arith::BitcastOp::create(rewriter, loc, i16Ty, adaptor.getLhs()),
+          i16Splat(0x0080));
+      Value aHalf = widen(arith::BitcastOp::create(
+          rewriter, loc, adaptor.getLhs().getType(), lhsHalfBits));
+      Value pHalf = arith::MulFOp::create(rewriter, loc, aHalf, b);
+      Value cHalf = arith::MulFOp::create(rewriter, loc, c, f32Splat(0.5f));
+      Value rHalf = arith::BitcastOp::create(rewriter, loc, f32Ty,
+                                             sumRoundedToOdd(pHalf, cHalf));
+      Value rescaled =
+          arith::MulFOp::create(rewriter, loc, rHalf, f32Splat(2.0f));
+      // A non-finite c, inf or NaN, is the fused result. With a and b finite,
+      // p cannot be NaN, so a non-finite p has overflowed. Nested selects
+      // keep every mask a native compare.
+      // Each op is created in its own statement: argument evaluation order
+      // is unspecified, and the IR order should not depend on the compiler.
+      Value cFinite = isFinite(c);
+      Value rescaledBits = bitsOf(rescaled);
+      Value cBits = bitsOf(c);
+      Value repaired = select(cFinite, rescaledBits, cBits);
+      Value fixed = select(pFinite, rBits, repaired);
+      Value bFinite = isFinite(b);
+      Value fixedIfBFinite = select(bFinite, fixed, rBits);
+      Value aFinite = isFinite(a);
+      Value out = select(aFinite, fixedIfBFinite, rBits);
+      scf::YieldOp::create(rewriter, loc, out);
+      rewriter.setInsertionPointToStart(&ifOp.getElseRegion().front());
+      scf::YieldOp::create(rewriter, loc, rBits);
+    }
+    rBits = ifOp.getResult(0);
+
     Value r = arith::BitcastOp::create(rewriter, loc, f32Ty, rBits);
     rewriter.replaceOpWithNewOp<arith::TruncFOp>(op, op.getType(), r);
     return success();
@@ -7116,6 +7208,8 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
   // Arith ops are legal unless a rule below claims them. Each rule uses its
   // pattern's matcher, so every illegal op has a rewrite.
   target.addLegalDialect<aievec::AIEVecDialect, arith::ArithDialect>();
+  // The bf16 fma lowering guards its overflow repair with an scf.if.
+  target.addLegalOp<scf::IfOp, scf::YieldOp>();
 
   target.addDynamicallyLegalOp<arith::MulFOp>([=](arith::MulFOp mulOp) {
     if (!isVecF32x32(mulOp.getType()) ||

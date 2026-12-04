@@ -96,14 +96,26 @@ func.func @chain(%a: vector<32xbf16>, %b: vector<32xbf16>, %c: vector<32xbf16>) 
 // -----
 
 // fma rounds once: the f32 sum is rounded to odd using TwoSum's exact
-// error, then narrowed.
+// error, then narrowed. If any lane's f32 product overflows, an scf.if
+// recomputes the vector at half scale (a's exponent decremented, c halved),
+// doubles it, and selects it into those lanes; a non-finite c is returned as
+// is. Finiteness tests shift the sign out rather than masking it, so they do
+// not become a vector fabs, and every mask is a native compare.
 // CHECK-LABEL: @fma_bf16_32
 // CHECK-SAME: (%[[A:.*]]: vector<32xbf16>, %[[B:.*]]: vector<32xbf16>, %[[C:.*]]: vector<32xbf16>)
+// CHECK-DAG: %[[TWO:.*]] = arith.constant dense<2.000000e+00> : vector<32xf32>
+// CHECK-DAG: %[[HALF:.*]] = arith.constant dense<5.000000e-01> : vector<32xf32>
+// CHECK-DAG: %[[EXP1:.*]] = arith.constant dense<128> : vector<32xi16>
+// CHECK-DAG: %[[ZERO:.*]] = arith.constant 0 : i32
+// CHECK-DAG: %[[INF2:.*]] = arith.constant dense<-16777216> : vector<32xi32>
+// CHECK-DAG: %[[VZERO:.*]] = arith.constant dense<0> : vector<32xi32>
 // CHECK-DAG: %[[ONE:.*]] = arith.constant dense<1> : vector<32xi32>
-// CHECK-DAG: %[[MAXF:.*]] = arith.constant dense<2139095039> : vector<32xi32>
-// CHECK-DAG: %[[ABS:.*]] = arith.constant dense<2147483647> : vector<32xi32>
-// CHECK: %[[P:.*]] = aievec.aie4.mul_ewise_bf16_f32 %[[A]], %[[B]]
+// CHECK-DAG: %[[VTWO:.*]] = arith.constant dense<2> : vector<32xi32>
+// CHECK-DAG: %[[FIN2:.*]] = arith.constant dense<-16777219> : vector<32xi32>
+// CHECK: %[[WA:.*]] = aievec.aie4.conv_bf16_f32 %[[A]]
+// CHECK: %[[WB:.*]] = aievec.aie4.conv_bf16_f32 %[[B]]
 // CHECK: %[[WC:.*]] = aievec.aie4.conv_bf16_f32 %[[C]]
+// CHECK: %[[P:.*]] = aievec.aie4.mul_ewise_bf16_f32 %[[A]], %[[B]]
 // CHECK: %[[S:.*]] = arith.addf %[[P]], %[[WC]] : vector<32xf32>
 // CHECK: %[[BV:.*]] = arith.subf %[[S]], %[[P]]
 // CHECK: %[[AV:.*]] = arith.subf %[[S]], %[[BV]]
@@ -112,14 +124,45 @@ func.func @chain(%a: vector<32xbf16>, %b: vector<32xbf16>, %c: vector<32xbf16>) 
 // CHECK: %[[E:.*]] = arith.addf %[[AR]], %[[BR]]
 // CHECK: %[[SB:.*]] = arith.bitcast %[[S]] : vector<32xf32> to vector<32xi32>
 // CHECK: %[[EB:.*]] = arith.bitcast %[[E]] : vector<32xf32> to vector<32xi32>
-// CHECK: %[[EM:.*]] = arith.andi %[[EB]], %[[ABS]]
-// CHECK: %[[EM1:.*]] = arith.subi %[[EM]], %[[ONE]]
-// CHECK: %[[INEXACT:.*]] = aievec.aie4.cmp %[[EM1]], %[[MAXF]][pred = <lt>, signed = false]
+// CHECK: %[[E2:.*]] = arith.shli %[[EB]], %[[ONE]]
+// CHECK: %[[E2M:.*]] = arith.subi %[[E2]], %[[VTWO]]
+// CHECK: %[[INEXACT:.*]] = aievec.aie4.cmp %[[E2M]], %[[FIN2]][pred = <lt>, signed = false]
 // CHECK: arith.xori %[[SB]], %[[EB]]
 // CHECK: %[[DOWN:.*]] = arith.subi %[[SB]], %{{.*}}
 // CHECK: %[[ODD:.*]] = arith.ori %[[DOWN]], %[[ONE]]
 // CHECK: %[[RB:.*]] = aievec.aie4.sel %[[SB]], %[[ODD]], %[[INEXACT]]
-// CHECK: %[[R:.*]] = arith.bitcast %[[RB]] : vector<32xi32> to vector<32xf32>
+// CHECK: %[[PB:.*]] = arith.bitcast %[[P]] : vector<32xf32> to vector<32xi32>
+// CHECK: %[[P2:.*]] = arith.shli %[[PB]], %[[ONE]]
+// CHECK: %[[PFIN:.*]] = aievec.aie4.cmp %[[P2]], %[[INF2]][pred = <lt>, signed = false]
+// CHECK: %[[LANES:.*]] = aievec.aie4.sel %[[ONE]], %[[VZERO]], %[[PFIN]]
+// CHECK: %[[ANY:.*]] = aievec.aie4.reduce <max> %[[LANES]] : vector<32xi32> -> i32
+// CHECK: %[[COND:.*]] = arith.cmpi ne, %[[ANY]], %[[ZERO]] : i32
+// CHECK: %[[RES:.*]] = scf.if %[[COND]] -> (vector<32xi32>) {
+// CHECK:   %[[AI:.*]] = arith.bitcast %[[A]] : vector<32xbf16> to vector<32xi16>
+// CHECK:   %[[AHI:.*]] = arith.subi %[[AI]], %[[EXP1]] : vector<32xi16>
+// CHECK:   %[[AH:.*]] = arith.bitcast %[[AHI]] : vector<32xi16> to vector<32xbf16>
+// CHECK:   %[[PH:.*]] = aievec.aie4.mul_ewise_bf16_f32 %[[AH]], %[[B]]
+// CHECK:   %[[CH:.*]] = aievec.aie4.mul_ewise_f32 %[[WC]], %[[HALF]]
+// CHECK:   %[[S2:.*]] = arith.addf %[[PH]], %[[CH]] : vector<32xf32>
+// CHECK:   %[[S2B:.*]] = arith.bitcast %[[S2]] : vector<32xf32> to vector<32xi32>
+// CHECK:   %[[RHB:.*]] = aievec.aie4.sel %[[S2B]], %{{.*}}, %{{.*}}
+// CHECK:   %[[RH:.*]] = arith.bitcast %[[RHB]] : vector<32xi32> to vector<32xf32>
+// CHECK:   %[[RS:.*]] = aievec.aie4.mul_ewise_f32 %[[RH]], %[[TWO]]
+// CHECK:   %[[CB:.*]] = arith.bitcast %[[WC]] : vector<32xf32> to vector<32xi32>
+// CHECK:   %[[C2:.*]] = arith.shli %[[CB]], %[[ONE]]
+// CHECK:   %[[CFIN:.*]] = aievec.aie4.cmp %[[C2]], %[[INF2]][pred = <lt>, signed = false]
+// CHECK:   %[[RSB:.*]] = arith.bitcast %[[RS]] : vector<32xf32> to vector<32xi32>
+// CHECK:   %[[REP:.*]] = aievec.aie4.sel %[[CB]], %[[RSB]], %[[CFIN]]
+// CHECK:   %[[FIX:.*]] = aievec.aie4.sel %[[REP]], %[[RB]], %[[PFIN]]
+// CHECK:   %[[BFIN:.*]] = aievec.aie4.cmp %{{.*}}, %[[INF2]][pred = <lt>, signed = false]
+// CHECK:   %[[SELB:.*]] = aievec.aie4.sel %[[RB]], %[[FIX]], %[[BFIN]]
+// CHECK:   %[[AFIN:.*]] = aievec.aie4.cmp %{{.*}}, %[[INF2]][pred = <lt>, signed = false]
+// CHECK:   %[[OUT:.*]] = aievec.aie4.sel %[[RB]], %[[SELB]], %[[AFIN]]
+// CHECK:   scf.yield %[[OUT]] : vector<32xi32>
+// CHECK: } else {
+// CHECK:   scf.yield %[[RB]] : vector<32xi32>
+// CHECK: }
+// CHECK: %[[R:.*]] = arith.bitcast %[[RES]] : vector<32xi32> to vector<32xf32>
 // CHECK: arith.truncf %[[R]] : vector<32xf32> to vector<32xbf16>
 // CHECK-NOT: vector.fma
 // CHECK-NOT: mac_ewise
