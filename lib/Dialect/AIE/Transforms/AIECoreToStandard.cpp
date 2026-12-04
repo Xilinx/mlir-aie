@@ -725,6 +725,8 @@ static FailureOr<AIE4CoreEntryModes> scanAIE4CoreEntryModes(CoreOp core) {
   // value.
   Operation *rndOp[2] = {nullptr, nullptr};
   Operation *satOp[2] = {nullptr, nullptr};
+  int32_t rndVal[2] = {0, 0};
+  int32_t satVal[2] = {0, 0};
   Operation *floatToInt = nullptr;
   Operation *clobber = nullptr;
   bool failedScan = false;
@@ -744,16 +746,22 @@ static FailureOr<AIE4CoreEntryModes> scanAIE4CoreEntryModes(CoreOp core) {
     if (!rneReader && aievec::isGenericAIE4RndReader(op))
       rneReader = op;
     if (std::optional<int32_t> rnd = aievec::getAIE4StatedRnd(op)) {
-      if (!rndOp[0])
+      if (!rndOp[0]) {
         rndOp[0] = op;
-      else if (!rndOp[1] && *aievec::getAIE4StatedRnd(rndOp[0]) != *rnd)
+        rndVal[0] = *rnd;
+      } else if (!rndOp[1] && rndVal[0] != *rnd) {
         rndOp[1] = op;
+        rndVal[1] = *rnd;
+      }
     }
     if (std::optional<int32_t> sat = aievec::getAIE4StatedSat(op)) {
-      if (!satOp[0])
+      if (!satOp[0]) {
         satOp[0] = op;
-      else if (!satOp[1] && *aievec::getAIE4StatedSat(satOp[0]) != *sat)
+        satVal[0] = *sat;
+      } else if (!satOp[1] && satVal[0] != *sat) {
         satOp[1] = op;
+        satVal[1] = *sat;
+      }
     }
     if (!floatToInt && isa<aievec::AIE4ConvF32I32Op>(op))
       floatToInt = op;
@@ -766,8 +774,8 @@ static FailureOr<AIE4CoreEntryModes> scanAIE4CoreEntryModes(CoreOp core) {
 
   AIE4CoreEntryModes modes;
   if (rndOp[1]) {
-    int32_t a = *aievec::getAIE4StatedRnd(rndOp[0]);
-    int32_t b = *aievec::getAIE4StatedRnd(rndOp[1]);
+    int32_t a = rndVal[0];
+    int32_t b = rndVal[1];
     auto diag = core.emitOpError("holds ops that need different rounding "
                                  "modes (crRnd = ")
                 << a << " and crRnd = " << b << "); a core has one crRnd";
@@ -778,7 +786,7 @@ static FailureOr<AIE4CoreEntryModes> scanAIE4CoreEntryModes(CoreOp core) {
     return failure();
   }
   if (rndOp[0]) {
-    modes.rnd = *aievec::getAIE4StatedRnd(rndOp[0]);
+    modes.rnd = rndVal[0];
     if (modes.rnd != aievec::kAIE4DefaultRnd && rneReader) {
       auto diag = core.emitOpError("holds an op that needs ")
                   << aievec::describeAIE4Rnd(modes.rnd)
@@ -791,8 +799,8 @@ static FailureOr<AIE4CoreEntryModes> scanAIE4CoreEntryModes(CoreOp core) {
     }
   }
   if (satOp[1]) {
-    int32_t a = *aievec::getAIE4StatedSat(satOp[0]);
-    int32_t b = *aievec::getAIE4StatedSat(satOp[1]);
+    int32_t a = satVal[0];
+    int32_t b = satVal[1];
     auto diag = core.emitOpError("holds ops that need different saturation "
                                  "modes (crSat = ")
                 << a << " and crSat = " << b << "); a core has one crSat";
@@ -803,7 +811,7 @@ static FailureOr<AIE4CoreEntryModes> scanAIE4CoreEntryModes(CoreOp core) {
     return failure();
   }
   if (satOp[0]) {
-    modes.sat = *aievec::getAIE4StatedSat(satOp[0]);
+    modes.sat = satVal[0];
     if (modes.sat ==
             static_cast<int32_t>(aievec::AIE4SaturationMode::Symmetric) &&
         floatToInt) {
@@ -960,8 +968,10 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
               rewriter.getContext(), [](Diagnostic &) { return success(); });
           scanned = scanAIE4CoreEntryModes(op);
         }
-        if (succeeded(scanned))
+        if (succeeded(scanned)) {
+          // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
           annotateCallees(*scanned);
+        }
       }
       rewriter.eraseOp(op);
       return success();
@@ -972,6 +982,7 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
       FailureOr<AIE4CoreEntryModes> scanned = scanAIE4CoreEntryModes(op);
       if (failed(scanned))
         return failure();
+      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
       aie4Modes = *scanned;
       dropAIE4RNETruncAttrs(op, rewriter);
       annotateCallees(aie4Modes);

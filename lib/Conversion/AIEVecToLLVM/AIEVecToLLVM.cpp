@@ -5784,7 +5784,10 @@ struct ConvertAIEVecToLLVMPass
     if (targetInfo->isAIE4()) {
       FailureOr<AIE4AssumedModes> assumed =
           parseAIE4AssumeModes(aie4AssumeModes, module);
-      if (failed(assumed) || failed(verifyAIE4StatedModes(module, *assumed)))
+      if (failed(assumed))
+        return signalPassFailure();
+      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+      if (failed(verifyAIE4StatedModes(module, *assumed)))
         return signalPassFailure();
     }
 
