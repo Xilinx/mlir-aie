@@ -128,7 +128,8 @@ static uint32_t getOrAssignPdiId(AIE::DeviceOp parentDevice,
 struct RuntimeSequenceToCertJob : OpConversionPattern<AIE::RuntimeSequenceOp> {
   using OpConversionPattern::OpConversionPattern;
 
-  RuntimeSequenceToCertJob(MLIRContext *context, PatternBenefit benefit = 1)
+  explicit RuntimeSequenceToCertJob(MLIRContext *context,
+                                    PatternBenefit benefit = 1)
       : OpConversionPattern(context, benefit) {}
 
   LogicalResult
@@ -293,7 +294,7 @@ struct NpuBlockWriteToCertUcDma : OpConversionPattern<AIEX::NpuBlockWriteOp> {
         dyn_cast_or_null<memref::GetGlobalOp>(op.getData().getDefiningOp());
     if (!dataOperand)
       return failure();
-    MemRefType dataType = cast<MemRefType>(dataOperand.getResult().getType());
+    MemRefType dataType = dataOperand.getResult().getType();
     uint32_t dataSize = dataType.getNumElements();
     // An empty copy is a no-op, and AIEBU rejects a descriptor whose payload
     // label has no data.
@@ -906,7 +907,7 @@ struct SplitNpuBlockWriteOpPattern : OpRewritePattern<AIEX::NpuBlockWriteOp> {
     if (!dataOperand)
       return failure();
 
-    MemRefType dataType = cast<MemRefType>(dataOperand.getResult().getType());
+    MemRefType dataType = dataOperand.getResult().getType();
     uint32_t dataSize = dataType.getNumElements();
 
     uint32_t dataSizeBytes = dataSize * sizeof(int);

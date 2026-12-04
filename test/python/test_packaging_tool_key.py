@@ -111,6 +111,26 @@ def test_aie_xclbinutil_picks_the_xclbinutil_the_key_follows(
     assert len({on_path, overridden, upgraded}) == 3
 
 
+@pytest.mark.skipif(os.name == "nt", reason="XRT's unwrapped layout is POSIX's")
+@pytest.mark.parametrize("generator", ["callable", "path"])
+def test_the_key_follows_xrts_unwrapped_xclbinutil(bin_dir, generator):
+    _install(bin_dir, "xclbinutil", "wrapper")
+    (bin_dir / "unwrapped").mkdir()
+    _install(bin_dir / "unwrapped", "xclbinutil", "1")
+    found = _key("xclbin", bin_dir, generator)
+    _install(bin_dir / "unwrapped", "xclbinutil", "2.0")
+    assert _key("xclbin", bin_dir, generator) != found
+    # A wrapper the user names is keyed as named.
+    named = _key(
+        "xclbin", bin_dir, generator, AIE_XCLBINUTIL=str(bin_dir / "xclbinutil")
+    )
+    _install(bin_dir / "unwrapped", "xclbinutil", "3.0")
+    assert (
+        _key("xclbin", bin_dir, generator, AIE_XCLBINUTIL=str(bin_dir / "xclbinutil"))
+        == named
+    )
+
+
 @pytest.mark.parametrize("generator", ["callable", "path"])
 def test_aiecc_flag_overrides_aie_xclbinutil(bin_dir, tmp_path, generator):
     env_tool = _install(bin_dir, "xclbinutil", "env")

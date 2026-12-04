@@ -2,7 +2,7 @@
 # After editing this file, regenerate the .lock with:
 #   utils/regenerate_lockfiles.sh
 cmake>=4.4.4, <5.0
-setuptools>=84.0.0
+setuptools>=84.2.1
 wheel
 ninja!=1.13.0
 cibuildwheel
@@ -21,7 +21,7 @@ ruff
 # (compile_commands.json) to run -- see utils/run_clang_tidy.sh. Pin matches
 # the clang-format version used in CI so this repo tracks one clang-tool
 # version instead of two where practical.
-clang-tidy==22.1.8
+clang-tidy==23.1.4
 # nanobind ABI-couples to the prebuilt mlir distro wheel (built against the
 # same version); a mismatch breaks Value-subclass recognition at runtime. Keep
 # this constraint identical to utils/mlir_wheels/requirements.in and
@@ -40,7 +40,7 @@ lit<24
 # matplotlib) and lag the wheel builds. numpy 2.5.1 drops py3.11, hence the split
 # marker.
 numpy>=2.4.6,<2.5; python_version == "3.11"
-numpy>=2.5.3; python_version >= "3.12"
+numpy>=2.5.5; python_version >= "3.12"
 matplotlib
 psutil
 pytest
@@ -48,4 +48,4 @@ pytest-rerunfailures
 pytest-xdist
 pyyaml
 cloudpickle # required by eudsl when it is vendored instead of installed
-reuse[charset-normalizer]==6.2.0
+reuse[charset-normalizer]==6.3.0

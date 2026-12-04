@@ -217,7 +217,7 @@ private:
     Location loc = op->getLoc();
 
     llvm::TypeSwitch<Operation *, void>(op)
-        .Case<AIEX::NpuWrite32Op>([&](auto w) {
+        .Case([&](AIEX::NpuWrite32Op w) {
           // A compile-time address folds to a literal; a runtime address (the
           // dynamic BD pool's bdBase + wordIdx, arith over a popped id) is
           // passed through as SSA and lowered by convert-arith-to-emitc.
@@ -229,7 +229,7 @@ private:
                       {addrV, w.getValue()});
           countOp(b, loc, count);
         })
-        .Case<AIEX::NpuMaskWrite32Op>([&](auto mw) {
+        .Case([&](AIEX::NpuMaskWrite32Op mw) {
           Value addrV = runtimeOrResolvedAddr(b, loc, mw, mw.getAddress());
           if (!addrV)
             return fail(mw, "cannot convert a symbolic/unresolved maskwrite32 "
@@ -238,7 +238,7 @@ private:
                       {addrV, mw.getValue(), mw.getMask()});
           countOp(b, loc, count);
         })
-        .Case<AIEX::NpuMaskPollOp>([&](auto mp) {
+        .Case([&](AIEX::NpuMaskPollOp mp) {
           Value addrV = runtimeOrResolvedAddr(b, loc, mp, mp.getAddress());
           if (!addrV)
             return fail(mp, "cannot convert a symbolic/unresolved maskpoll "
@@ -247,13 +247,13 @@ private:
                       {addrV, mp.getValue(), mp.getMask()});
           countOp(b, loc, count);
         })
-        .Case<AIEX::NpuSyncOp>([&](auto s) {
+        .Case([&](AIEX::NpuSyncOp s) {
           emitTxnCall(b, loc, "txn_append_sync", txnVec,
                       {s.getColumn(), s.getRow(), s.getDirection(),
                        s.getChannel(), s.getColumnNum(), s.getRowNum()});
           countOp(b, loc, count);
         })
-        .Case<AIEX::NpuLoadPdiOp>([&](auto pdi) {
+        .Case([&](AIEX::NpuLoadPdiOp pdi) {
           Value address = emitc::ConstantOp::create(
               b, loc, emitc::OpaqueType::get(b.getContext(), "uint64_t"),
               emitc::OpaqueAttr::get(b.getContext(),
@@ -263,12 +263,12 @@ private:
                        u32Literal(b, loc, pdi.getSize()), address});
           countOp(b, loc, count);
         })
-        .Case<AIEX::NpuPreemptOp>([&](auto preempt) {
+        .Case([&](AIEX::NpuPreemptOp preempt) {
           emitTxnCall(b, loc, "txn_append_preempt", txnVec,
                       {u32Literal(b, loc, preempt.getLevel())});
           countOp(b, loc, count);
         })
-        .Case<AIEX::NpuAddressPatchOp>([&](auto ap) {
+        .Case([&](AIEX::NpuAddressPatchOp ap) {
           // A runtime bd_id makes the patched register address runtime: prefer
           // the SSA addr_val (flows through arith-to-emitc) over the constant.
           Value addrV = ap.getAddrVal() ? ap.getAddrVal()
@@ -297,15 +297,15 @@ private:
                       {addrV, idxV, argPlus, foldV});
           countOp(b, loc, count);
         })
-        .Case<AIEX::NpuBlockWriteOp>([&](auto bw) {
+        .Case([&](AIEX::NpuBlockWriteOp bw) {
           convertBlockWrite(b, loc, bw);
           countOp(b, loc, count);
         })
-        .Case<AIEX::NpuBlockWriteValuesOp>([&](auto bw) {
+        .Case([&](AIEX::NpuBlockWriteValuesOp bw) {
           convertBlockWriteValues(b, loc, bw);
           countOp(b, loc, count);
         })
-        .Case<cf::AssertOp>([&](auto a) {
+        .Case([&](cf::AssertOp a) {
           // Host-side guard: a violated condition yields no stream
           // (std::nullopt), and its message is what the host reports. Appends
           // nothing, so not counted.
@@ -313,7 +313,7 @@ private:
               b, loc, "if (!({})) " + refuse(a.getMsg(), /*inFormat=*/true),
               ValueRange{a.getArg()});
         })
-        .Case<AIEX::DMABdPoolPopOp>([&](AIEX::DMABdPoolPopOp pop) {
+        .Case([&](AIEX::DMABdPoolPopOp pop) {
           if (std::optional<uint32_t> id = pop.getId()) {
             emitc::VerbatimOp::create(b, loc,
                                       "aie_runtime::bd_pool_reserve(" +
@@ -342,7 +342,7 @@ private:
               emitc::LiteralOp::create(b, loc, pop.getBdId().getType(), var);
           pop.getBdId().replaceAllUsesWith(ref);
         })
-        .Case<AIEX::DMABdPoolPushOp>([&](AIEX::DMABdPoolPushOp push) {
+        .Case([&](AIEX::DMABdPoolPushOp push) {
           // Return a BD id to the tile's runtime pool.
           emitc::CallOpaqueOp::create(
               b, loc, TypeRange{}, "aie_runtime::bd_pool_push",
@@ -359,7 +359,7 @@ private:
             })
         // memref.get_global feeding a blockwrite is consumed by
         // convertBlockWrite (data inlined); the now-dead op is erased later.
-        .Case<memref::GetGlobalOp>([&](auto) {})
+        .Case([&](memref::GetGlobalOp) {})
         .Default([&](Operation *unsupported) {
           if (isa<scf::SCFDialect>(unsupported->getDialect()))
             fail(unsupported,

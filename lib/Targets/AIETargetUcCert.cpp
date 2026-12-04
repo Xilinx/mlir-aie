@@ -228,31 +228,28 @@ LogicalResult emitJob(CertJobOp jobOp, std::string &text, std::string &data) {
 
   for (auto &o : jobOp.getBody().front()) {
     llvm::TypeSwitch<Operation *>(&o)
-        .Case<CertApplyOffset57Op>(
-            [&](auto op) { emitApplyOffset57(op, text); })
-        .Case<CertLocalBarrierOp>([&](auto op) { emitLocalBarrier(op, text); })
-        .Case<CertLoadPdiOp>([&](auto op) { emitLoadPdi(op, text); })
-        .Case<CertPreemptOp>([&](auto op) { emitPreempt(op, text); })
-        .Case<CertRemoteBarrierOp>(
-            [&](auto op) { emitRemoteBarrier(op, text); })
-        .Case<CertRelAcqSyncOp>([&](auto op) { emitRelAcqSync(op, text); })
-        .Case<CertMaskWrite32Op>([&](auto op) { emitMaskWrite32(op, text); })
-        .Case<CertMaskPoll32Op>([&](auto op) { emitMaskPoll32(op, text); })
-        .Case<CertNopOp>([&](auto op) { emitNop(op, text); })
-        .Case<CertUcDmaWriteDesSyncOp>(
-            [&](auto op) { emitUcDmaWriteDesSync(op, text); })
-        .Case<CertUcDmaWriteDesOp>(
-            [&](auto op) { emitUcDmaWriteDes(op, text); })
-        .Case<CertWaitUcDmaOp>([&](auto op) { emitWaitUcDma(op, text); })
-        .Case<CertRead32Op>([&](auto op) { emitRead32(op, text); })
-        .Case<CertRead32DOp>([&](auto op) { emitRead32D(op, text); })
-        .Case<CertWrite32DOp>([&](auto op) { emitWrite32D(op, text); })
-        .Case<CertSaveTimestampsOp>(
-            [&](auto op) { emitSaveTimestamps(op, text); })
-        .Case<CertSaveRegisterOp>([&](auto op) { emitSaveRegister(op, text); })
-        .Case<CertWaitTCTSOp>([&](auto op) { emitWaitTCTS(op, text); })
-        .Case<CertWrite32Op>([&](auto op) { emitWrite32(op, text); })
-        .Case<AIE::EndOp>([](auto) { /* implicit region terminator, skip */ })
+        .Case([&](CertApplyOffset57Op op) { emitApplyOffset57(op, text); })
+        .Case([&](CertLocalBarrierOp op) { emitLocalBarrier(op, text); })
+        .Case([&](CertLoadPdiOp op) { emitLoadPdi(op, text); })
+        .Case([&](CertPreemptOp op) { emitPreempt(op, text); })
+        .Case([&](CertRemoteBarrierOp op) { emitRemoteBarrier(op, text); })
+        .Case([&](CertRelAcqSyncOp op) { emitRelAcqSync(op, text); })
+        .Case([&](CertMaskWrite32Op op) { emitMaskWrite32(op, text); })
+        .Case([&](CertMaskPoll32Op op) { emitMaskPoll32(op, text); })
+        .Case([&](CertNopOp op) { emitNop(op, text); })
+        .Case([&](CertUcDmaWriteDesSyncOp op) {
+          emitUcDmaWriteDesSync(op, text);
+        })
+        .Case([&](CertUcDmaWriteDesOp op) { emitUcDmaWriteDes(op, text); })
+        .Case([&](CertWaitUcDmaOp op) { emitWaitUcDma(op, text); })
+        .Case([&](CertRead32Op op) { emitRead32(op, text); })
+        .Case([&](CertRead32DOp op) { emitRead32D(op, text); })
+        .Case([&](CertWrite32DOp op) { emitWrite32D(op, text); })
+        .Case([&](CertSaveTimestampsOp op) { emitSaveTimestamps(op, text); })
+        .Case([&](CertSaveRegisterOp op) { emitSaveRegister(op, text); })
+        .Case([&](CertWaitTCTSOp op) { emitWaitTCTS(op, text); })
+        .Case([&](CertWrite32Op op) { emitWrite32(op, text); })
+        .Case([](AIE::EndOp) { /* implicit region terminator, skip */ })
         .Default([&](Operation *op) {
           op->emitError("Unsupported operation in CertJobOp");
           result = failure();

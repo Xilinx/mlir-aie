@@ -1075,8 +1075,8 @@ struct FoldVectorExtractAndSplatToAIEBroadcast
     auto src = extOp.getSource();
     auto pos = extOp.getStaticPosition();
     int64_t posVal = pos[0];
-    auto srcVecType = cast<VectorType>(src.getType());
-    auto resultType = cast<VectorType>(bcastOp.getResult().getType());
+    auto srcVecType = src.getType();
+    auto resultType = bcastOp.getResult().getType();
     if (srcVecType != resultType) {
       if (srcVecType.getNumElements() != 2 * resultType.getNumElements())
         return failure();
@@ -1139,7 +1139,7 @@ struct ConvertSplatToAIEBroadcast : OpConversionPattern<vector::BroadcastOp> {
     if (adaptor.getSource().getDefiningOp<vector::ExtractOp>())
       return failure();
 
-    auto resultType = cast<VectorType>(bcastOp.getResult().getType());
+    auto resultType = bcastOp.getResult().getType();
     auto flatResultType = getFlattenedVectorType(resultType);
     Type scalarType = resultType.getElementType();
     unsigned elWidth = scalarType.getIntOrFloatBitWidth();
@@ -1194,8 +1194,8 @@ struct ConvertMulAddToAIEVecFMAElemOpPattern
     : OpConversionPattern<arith::AddIOp> {
   using OpConversionPattern::OpConversionPattern;
 
-  ConvertMulAddToAIEVecFMAElemOpPattern(MLIRContext *context,
-                                        unsigned shiftParam = 0)
+  explicit ConvertMulAddToAIEVecFMAElemOpPattern(MLIRContext *context,
+                                                 unsigned shiftParam = 0)
       : OpConversionPattern(context), shiftParam(shiftParam) {}
 
   LogicalResult
@@ -1271,15 +1271,15 @@ struct ConvertVectorFMAOpToAIEVecFMAElemOpPattern
     : OpConversionPattern<vector::FMAOp> {
   using OpConversionPattern::OpConversionPattern;
 
-  ConvertVectorFMAOpToAIEVecFMAElemOpPattern(MLIRContext *context,
-                                             unsigned shiftParam = 0)
+  explicit ConvertVectorFMAOpToAIEVecFMAElemOpPattern(MLIRContext *context,
+                                                      unsigned shiftParam = 0)
       : OpConversionPattern(context), shiftParam(shiftParam) {}
 
   LogicalResult
   matchAndRewrite(vector::FMAOp fmaOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     // Verify the vector type is supported by AIE2
-    auto resVecTy = cast<VectorType>(fmaOp.getType());
+    auto resVecTy = fmaOp.getType();
     auto resElemTy = resVecTy.getElementType();
     unsigned numElems = getVectorLaneSize(resVecTy);
 
@@ -1457,8 +1457,8 @@ struct ConvertMulAddFToAIEVecFMAElemOpPattern
     : OpConversionPattern<arith::AddFOp> {
   using OpConversionPattern::OpConversionPattern;
 
-  ConvertMulAddFToAIEVecFMAElemOpPattern(MLIRContext *context,
-                                         unsigned shiftParam = 0)
+  explicit ConvertMulAddFToAIEVecFMAElemOpPattern(MLIRContext *context,
+                                                  unsigned shiftParam = 0)
       : OpConversionPattern(context), shiftParam(shiftParam) {}
 
   LogicalResult
@@ -1534,8 +1534,8 @@ struct ConvertMulFToAIEVecMulElemOpPattern
     : OpConversionPattern<arith::MulFOp> {
   using OpConversionPattern::OpConversionPattern;
 
-  ConvertMulFToAIEVecMulElemOpPattern(MLIRContext *context,
-                                      unsigned shiftParam = 0)
+  explicit ConvertMulFToAIEVecMulElemOpPattern(MLIRContext *context,
+                                               unsigned shiftParam = 0)
       : OpConversionPattern(context), shiftParam(shiftParam) {}
 
   LogicalResult
@@ -1706,8 +1706,8 @@ struct ConvertMulIToAIEVecMulElemOpPattern
     : OpConversionPattern<arith::MulIOp> {
   using OpConversionPattern::OpConversionPattern;
 
-  ConvertMulIToAIEVecMulElemOpPattern(MLIRContext *context,
-                                      unsigned shiftParam = 0)
+  explicit ConvertMulIToAIEVecMulElemOpPattern(MLIRContext *context,
+                                               unsigned shiftParam = 0)
       : OpConversionPattern(context), shiftParam(shiftParam) {}
 
   LogicalResult
@@ -1841,7 +1841,7 @@ struct FoldSplatToFMAOp : OpConversionPattern<aievec::aie1::FMAOp> {
       return failure();
 
     auto rhs = extOp.getSource();
-    auto concatVecType = cast<VectorType>(concatOp.getResult().getType());
+    auto concatVecType = concatOp.getResult().getType();
     auto zvec =
         arith::ConstantOp::create(rewriter, concatOp.getLoc(), lhs.getType(),
                                   rewriter.getZeroAttr(lhs.getType()));
@@ -1873,7 +1873,7 @@ struct ConvertMulAddToAIEVecFMAOpPattern
   LogicalResult
   matchAndRewrite(aievec::aie1::AddOp addOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto vecType = cast<VectorType>(addOp.getType());
+    auto vecType = addOp.getType();
 
     auto res =
         extractMACOperandsFromAddOperands(adaptor.getLhs(), adaptor.getRhs());
@@ -2666,7 +2666,7 @@ struct LowerVectorReductionMinOp : OpConversionPattern<vector::ReductionOp> {
                                      kind != vector::CombiningKind::MINNUMF)
       return failure();
 
-    auto vType = cast<VectorType>(srcOp.getVector().getType());
+    auto vType = srcOp.getVector().getType();
     Type scalarType = vType.getElementType();
     unsigned elWidth = scalarType.getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(vType);
@@ -2734,7 +2734,7 @@ struct LowerVectorReductionMaxOp : OpConversionPattern<vector::ReductionOp> {
                                      kind != vector::CombiningKind::MAXNUMF)
       return failure();
 
-    auto vType = cast<VectorType>(srcOp.getVector().getType());
+    auto vType = srcOp.getVector().getType();
     Type scalarType = vType.getElementType();
     unsigned elWidth = scalarType.getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(vType);
@@ -2800,7 +2800,7 @@ struct LowerVectorReductionAddIntOp : OpConversionPattern<vector::ReductionOp> {
     if (auto kind = srcOp.getKind(); kind != vector::CombiningKind::ADD)
       return failure();
 
-    auto vType = cast<VectorType>(srcOp.getVector().getType());
+    auto vType = srcOp.getVector().getType();
     Type scalarType = vType.getElementType();
     unsigned elWidth = scalarType.getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(vType);
@@ -2858,7 +2858,7 @@ struct LowerVectorReductionAddFloatOp
     if (auto kind = srcOp.getKind(); kind != vector::CombiningKind::ADD)
       return failure();
 
-    auto vType = cast<VectorType>(srcOp.getVector().getType());
+    auto vType = srcOp.getVector().getType();
     Type scalarType = vType.getElementType();
     unsigned elWidth = scalarType.getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(vType);
@@ -2922,7 +2922,7 @@ struct LowerVectorReductionAddBfloat16OpAIE2
       return failure();
     }
 
-    auto vType = cast<VectorType>(srcOp.getVector().getType());
+    auto vType = srcOp.getVector().getType();
     Type scalarType = vType.getElementType();
     unsigned elWidth = scalarType.getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(vType);
@@ -3021,7 +3021,7 @@ struct LowerVectorReductionAddBfloat16OpAIE2P
     if (auto kind = srcOp.getKind(); kind != vector::CombiningKind::ADD)
       return failure();
 
-    auto vType = cast<VectorType>(srcOp.getVector().getType());
+    auto vType = srcOp.getVector().getType();
     Type scalarType = vType.getElementType();
     unsigned elWidth = scalarType.getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(vType);
@@ -3174,7 +3174,7 @@ struct LowerVectorExtractStridedSliceOpAIE2Pattern
     if (vType.getNumElements() != 2 * size)
       return failure();
 
-    auto shortVecType = cast<VectorType>(extractOp.getResult().getType());
+    auto shortVecType = extractOp.getResult().getType();
     int64_t offset = cast<IntegerAttr>(adaptor.getOffsets()[0]).getInt();
     // The bottom or the top half itself: no shift.
     if (offset == 0 || offset == size) {
@@ -3207,7 +3207,7 @@ struct LowerVectorExtractStridedSliceOpAIE2Pattern
 struct ExpandUPDToUPDAndExtPattern : OpConversionPattern<aievec::UPDOp> {
   using OpConversionPattern::OpConversionPattern;
 
-  ExpandUPDToUPDAndExtPattern(MLIRContext *context)
+  explicit ExpandUPDToUPDAndExtPattern(MLIRContext *context)
       : OpConversionPattern(context) {}
 
   LogicalResult
@@ -3217,7 +3217,7 @@ struct ExpandUPDToUPDAndExtPattern : OpConversionPattern<aievec::UPDOp> {
     if (updOp->hasOneUse() && isa<aievec::ExtOp>(*updOp->getUsers().begin()))
       return failure();
 
-    auto vecType = cast<VectorType>(updOp.getType());
+    auto vecType = updOp.getType();
     SmallVector<int64_t, 4> vecShape(vecType.getShape().begin(),
                                      vecType.getShape().end());
     vecShape[vecType.getRank() - 1] *= 2;
@@ -3238,7 +3238,8 @@ struct ExpandUPDToUPDAndExtPattern : OpConversionPattern<aievec::UPDOp> {
 struct FuseExtIntoUPDPattern : OpConversionPattern<aievec::ExtOp> {
   using OpConversionPattern::OpConversionPattern;
 
-  FuseExtIntoUPDPattern(MLIRContext *context) : OpConversionPattern(context) {}
+  explicit FuseExtIntoUPDPattern(MLIRContext *context)
+      : OpConversionPattern(context) {}
 
   LogicalResult
   matchAndRewrite(aievec::ExtOp extOp, OpAdaptor adaptor,
@@ -4151,7 +4152,7 @@ struct LowerExtUIOfBitcastI4ToUnpackPattern
     auto bitcastOp = adaptor.getIn().getDefiningOp<vector::BitCastOp>();
     if (!bitcastOp)
       return failure();
-    auto bitcastSrcTy = dyn_cast<VectorType>(bitcastOp.getSource().getType());
+    auto bitcastSrcTy = bitcastOp.getSource().getType();
     if (!bitcastSrcTy || bitcastSrcTy.getRank() != 1 ||
         !bitcastSrcTy.getElementType().isInteger(8))
       return failure();
@@ -4784,7 +4785,8 @@ struct ComputeSignedIntRightShiftOpPattern
 struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
   using OpConversionPattern::OpConversionPattern;
 
-  ShiftClampTruncToSRSPattern(MLIRContext *context, PatternBenefit benefit = 2)
+  explicit ShiftClampTruncToSRSPattern(MLIRContext *context,
+                                       PatternBenefit benefit = 2)
       : OpConversionPattern(context, benefit) {}
 
   // Try to extract a scalar integer splat value from a Value.
@@ -5389,8 +5391,8 @@ struct LowerVectorTransposeOpToAIEVecShuffleOpPattern
     auto resTy = transpOp.getResultVectorType();
     auto resShape = resTy.getShape();
     auto elemTyBitWidth = resTy.getElementTypeBitWidth();
-    auto vBitWidth = std::accumulate(resShape.begin(), resShape.end(),
-                                     elemTyBitWidth, std::multiplies<>());
+    auto vBitWidth =
+        llvm::accumulate(resShape, elemTyBitWidth, std::multiplies<>());
     if (vBitWidth != 512)
       return failure();
 
@@ -5586,7 +5588,7 @@ struct ConvertSplatToAIEBroadcastAIE2p
     if (adaptor.getSource().getDefiningOp<vector::ExtractOp>())
       return failure();
 
-    auto resultType = cast<VectorType>(bcastOp.getResult().getType());
+    auto resultType = bcastOp.getResult().getType();
     auto flatResultType = getFlattenedVectorType(resultType);
     Type scalarType = resultType.getElementType();
     unsigned elWidth = scalarType.getIntOrFloatBitWidth();
@@ -6151,7 +6153,7 @@ static void configureAIEVecCommonLegalizations(ConversionTarget &target) {
     auto bitcastOp = extuiOp.getIn().getDefiningOp<vector::BitCastOp>();
     if (!bitcastOp)
       return true;
-    auto bitcastSrcType = dyn_cast<VectorType>(bitcastOp.getSource().getType());
+    auto bitcastSrcType = bitcastOp.getSource().getType();
     return !bitcastSrcType || bitcastSrcType.getRank() != 1 ||
            !bitcastSrcType.getElementType().isInteger(8) ||
            bitcastSrcType.getNumElements() * 2 != lanes;
@@ -6950,7 +6952,7 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
                                       kind != vector::CombiningKind::MAXNUMF)
           return true;
 
-        auto vType = dyn_cast<VectorType>(op.getVector().getType());
+        auto vType = op.getVector().getType();
         if (!vType)
           return true;
 
@@ -7098,7 +7100,7 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
   LowerVectorToAIEVec() = default;
   LowerVectorToAIEVec(const LowerVectorToAIEVec &pass) : PassWrapper(pass) {}
 
-  LowerVectorToAIEVec(const LowerVectorToAIEVecOptions &options)
+  explicit LowerVectorToAIEVec(const LowerVectorToAIEVecOptions &options)
       : LowerVectorToAIEVec() {
     aieTarget = options.aieTarget;
   }

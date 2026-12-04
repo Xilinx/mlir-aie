@@ -987,9 +987,8 @@ LogicalResult ObjectFifoCreateOp::verify() {
   if (auto initValues = getInitValues()) {
     if ((int)initValues->size() != size())
       return emitError("`init_values` does not initialize all objects");
-    if (failed(verifyInitValues(
-            *this, *initValues,
-            cast<AIEObjectFifoType>(getElemType()).getElementType())))
+    if (failed(verifyInitValues(*this, *initValues,
+                                getElemType().getElementType())))
       return failure();
   }
 
@@ -1000,11 +999,11 @@ LogicalResult ObjectFifoCreateOp::verify() {
   }
 
   if (auto consumerElemType = getConsumerElemType()) {
-    auto consType = llvm::dyn_cast<AIEObjectFifoType>(*consumerElemType);
+    auto consType = *consumerElemType;
     if (!consType)
       return emitError("consumer element type must be an "
                        "!aie.objectfifo<memref<...>> type");
-    auto prodType = llvm::cast<AIEObjectFifoType>(getElemType());
+    auto prodType = getElemType();
     auto prodMemref = prodType.getElementType();
     auto consMemref = consType.getElementType();
     if (prodMemref.getElementType() != consMemref.getElementType())
@@ -1057,7 +1056,7 @@ TileLike ObjectFifoPoolOp::getTileLike() {
 }
 
 int64_t ObjectFifoPoolOp::getObjectSize() {
-  return llvm::cast<MemRefType>(getElemType()).getNumElements();
+  return getElemType().getNumElements();
 }
 
 int64_t ObjectFifoPoolOp::getObjectsPerBuffer() {
@@ -1367,8 +1366,8 @@ MemRefType ObjectFifoCoreEndpointOp::getAccessType() {
   if (offset == 0 && size == elemType.getNumElements()) {
     return elemType;
   }
-  return cast<MemRefType>(memref::SubViewOp::inferRankReducedResultType(
-      {size}, elemType, {offset}, {size}, {1}));
+  return memref::SubViewOp::inferRankReducedResultType({size}, elemType,
+                                                       {offset}, {size}, {1});
 }
 
 TileLike ObjectFifoDmaEndpointOp::getTileLike() {
@@ -2176,7 +2175,7 @@ static ParseResult parseObjectFifoInitValues(OpAsmParser &parser,
     depth = llvm::cast<mlir::IntegerAttr>(numElem).getInt();
   }
   auto objfifoType = llvm::cast<AIEObjectFifoType>(type.getValue());
-  auto memrefType = llvm::cast<MemRefType>(objfifoType.getElementType());
+  auto memrefType = objfifoType.getElementType();
 
   if (!memrefType.hasStaticShape())
     return parser.emitError(parser.getNameLoc())
@@ -2846,18 +2845,17 @@ LogicalResult ObjectFifoLinkOp::verify() {
   // A join or distribute slot must hold a whole number of its participant's
   // objects, or one straddles two shared objects and the DMA stalls.
   auto elementsOf = [](Type objectFifoType) {
-    return cast<MemRefType>(
-               cast<AIEObjectFifoType>(objectFifoType).getElementType())
+    return cast<AIEObjectFifoType>(objectFifoType)
+        .getElementType()
         .getNumElements();
   };
   // The data layout sizes block-float elements too, which have no bit width.
   DataLayout dataLayout = DataLayout::closest(getOperation());
   auto bytesOf = [&](Type objectFifoType, int64_t elements) {
-    return elements *
-           static_cast<int64_t>(dataLayout.getTypeSize(
-               cast<MemRefType>(
-                   cast<AIEObjectFifoType>(objectFifoType).getElementType())
-                   .getElementType()));
+    return elements * static_cast<int64_t>(dataLayout.getTypeSize(
+                          cast<AIEObjectFifoType>(objectFifoType)
+                              .getElementType()
+                              .getElementType()));
   };
   auto checkSlot = [&](StringRef role, ObjectFifoCreateOp participant,
                        int64_t object, ObjectFifoCreateOp shared,
@@ -3121,14 +3119,10 @@ bool ObjectFifoLinkOp::walksStream() {
   for (BDDimLayoutAttr dim : dims.drop_front())
     inner *= dim.getSize();
   int64_t objectSize =
-      cast<AIEObjectFifoType>(getInputObjectFifos()[0].getElemType())
-          .getElementType()
-          .getNumElements();
+      getInputObjectFifos()[0].getElemType().getElementType().getNumElements();
   // A walk within one input object (rate conversion) is no window.
   return getDimsMaxIdx(dims) >= objectSize &&
-         inner == cast<AIEObjectFifoType>(outs[0].getElemType())
-                      .getElementType()
-                      .getNumElements();
+         inner == outs[0].getElemType().getElementType().getNumElements();
 }
 
 LogicalResult ObjectFifoLinkOp::getStreamWindow(StreamWindow &window) {
@@ -3139,9 +3133,7 @@ LogicalResult ObjectFifoLinkOp::getStreamWindow(StreamWindow &window) {
     pads = *padding;
   return inferStreamWindow(
       out.getDimensionsToStream(), pads,
-      cast<AIEObjectFifoType>(in.getElemType())
-          .getElementType()
-          .getNumElements(),
+      in.getElemType().getElementType().getNumElements(),
       [&] { return emitOpError(); }, window);
 }
 
@@ -3227,9 +3219,7 @@ ObjectFifoCreateOp ObjectFifoLinkOp::getPoolOwner() {
   if (walksStream())
     return ins[0];
   auto count = [](ObjectFifoCreateOp fifo) {
-    return cast<AIEObjectFifoType>(fifo.getElemType())
-        .getElementType()
-        .getNumElements();
+    return fifo.getElemType().getElementType().getNumElements();
   };
   // Padding is applied as the objects leave, so the pool holds what arrives.
   if (outs[0].getInitValues() ||
@@ -3240,9 +3230,7 @@ ObjectFifoCreateOp ObjectFifoLinkOp::getPoolOwner() {
 
 SmallVector<std::pair<int64_t, int64_t>> ObjectFifoLinkOp::getPoolSegments() {
   auto count = [](ObjectFifoCreateOp fifo) {
-    return cast<AIEObjectFifoType>(fifo.getElemType())
-        .getElementType()
-        .getNumElements();
+    return fifo.getElemType().getElementType().getNumElements();
   };
   int64_t whole = count(getPoolOwner());
   if (!isJoin() && !isDistribute())
@@ -3303,9 +3291,8 @@ std::vector<ObjectFifoCreateOp> ObjectFifoLinkOp::getOutputObjectFifos() {
 std::vector<int> ObjectFifoLinkOp::getJoinTransferLengths() {
   std::vector<int> lengths;
   if (isJoin()) {
-    auto fifoOut =
-        llvm::cast<AIEObjectFifoType>(getOutputObjectFifos()[0].getElemType());
-    auto elemTypeOut = llvm::cast<MemRefType>(fifoOut.getElementType());
+    auto fifoOut = getOutputObjectFifos()[0].getElemType();
+    auto elemTypeOut = fifoOut.getElementType();
     int lenOut = elemTypeOut.getNumElements();
     // src_offsets is an I64ArrayAttr, so every element is an IntegerAttr and
     // getConstantIntValue always yields a value; assert to keep this fail-fast.
@@ -3330,9 +3317,8 @@ std::vector<int> ObjectFifoLinkOp::getJoinTransferLengths() {
 std::vector<int> ObjectFifoLinkOp::getDistributeTransferLengths() {
   std::vector<int> lengths;
   if (isDistribute()) {
-    auto fifoIn =
-        llvm::cast<AIEObjectFifoType>(getInputObjectFifos()[0].getElemType());
-    auto elemTypeIn = llvm::cast<MemRefType>(fifoIn.getElementType());
+    auto fifoIn = getInputObjectFifos()[0].getElemType();
+    auto elemTypeIn = fifoIn.getElementType();
     int lenIn = elemTypeIn.getNumElements();
     // dst_offsets is an I64ArrayAttr, so every element is an IntegerAttr and
     // getConstantIntValue always yields a value; assert to keep this fail-fast.
@@ -3413,7 +3399,7 @@ Operation *lookupAccessTarget(Operation *op, StringRef name) {
 /// fifo nor an endpoint.
 Type accessElementType(Operation *target) {
   if (auto fifo = dyn_cast_or_null<ObjectFifoCreateOp>(target)) {
-    return llvm::cast<AIEObjectFifoType>(fifo.getElemType()).getElementType();
+    return fifo.getElemType().getElementType();
   }
   if (auto endpoint = dyn_cast_or_null<ObjectFifoCoreEndpointOp>(target)) {
     if (endpoint.getPoolOp()) {
@@ -5144,8 +5130,7 @@ int64_t BufferOp::getSectionAlignment() {
 }
 
 int64_t BufferOp::getAllocationSize() {
-  return getMemRefSizeInBytes(llvm::cast<MemRefType>(getType()),
-                              DataLayout::closest(getOperation()));
+  return getMemRefSizeInBytes(getType(), DataLayout::closest(getOperation()));
 }
 
 LogicalResult BufferOp::verify() {
@@ -6219,8 +6204,7 @@ llvm::SmallVector<uint32_t> xilinx::AIE::getAssignedBdIds(DmaBody program) {
 
 LogicalResult DMABDOp::verify() {
   if (getOffsetParameterAttr() || getOffsetStateTableIdxAttr()) {
-    uint64_t elemBitWidth = llvm::cast<BaseMemRefType>(getBuffer().getType())
-                                .getElementTypeBitWidth();
+    uint64_t elemBitWidth = getBuffer().getType().getElementTypeBitWidth();
     if (elemBitWidth == 0 || (elemBitWidth % 8) != 0)
       return emitOpError("offset_parameter requires a whole-byte element type");
   }
@@ -6250,7 +6234,7 @@ LogicalResult DMABDOp::verify() {
     llvm::SmallVector<int64_t, 3> innerSizes(3, 1);
     for (auto [i, dim] : llvm::enumerate(llvm::reverse(inner)))
       innerSizes[i] = dim.getSize();
-    auto buffer = llvm::cast<BaseMemRefType>(getBuffer().getType());
+    auto buffer = getBuffer().getType();
     std::optional<int64_t> lenElems;
     if (std::optional<int32_t> len = getConstantLen())
       lenElems = *len;
