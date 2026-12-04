@@ -1,0 +1,5 @@
+<map id="xilinx::AIE::AIERTControl" name="xilinx::AIE::AIERTControl">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,106,183,134"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="69,5,119,33"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="96,47,97,106,91,105,92,50"/>
+</map>
