@@ -45,6 +45,296 @@ def AIEVec_AddElemOp
   let hasVerifier = 0;
 }
 
+//===----------------------------------------------------------------------===//
+// AIE4 elementwise multiply and multiply-accumulate
+//===----------------------------------------------------------------------===//
+//
+// The float ops read crFPVMask and crVecRnd, update srFPVFlags, and are not
+// `Pure`; they do not establish crVecRnd. VMAC treats subnormal f32 and bf16
+// inputs, including the accumulator, as zero of the same sign, so
+// subnormal * inf is NaN. A result that is still subnormal after rounding
+// becomes zero of the same sign. `contract` does not authorize either, so
+// the vector-to-aievec lowering creates these ops only with
+// `aie4-flush-subnormals`, and only for the default rounding mode.
+
+// Separate from `aievec.mul_elem`, whose types are AIE2 accumulator shapes.
+def AIEVec_AIE4MulEwiseF32Op
+    : AIEVec_Op<
+          "aie4.mul_ewise_f32", [AllTypesMatch<["lhs", "rhs", "result"]>]>,
+      Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$lhs,
+          FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$rhs)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$result)> {
+  let summary = "AIE4 elementwise f32 vector multiply";
+  let description = [{
+    AIE4 elementwise multiply of two 1024-bit `vector<32xf32>` vectors:
+    `$result = $lhs * $rhs`.
+
+    AIE4's 1024-bit f32 accumulator has the shape of the input vector, so the
+    product needs no UPS/SRS pair. Lowers to `vmul.f`.
+  }];
+  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($result)";
+  let hasVerifier = 0;
+}
+
+// Shares the MAC resource identity with XLLVM through AIE4CtrlRegResources.h.
+def AIEVec_AIE4CRVecSatRes : Resource<"::xilinx::xllvm::AIE4CRVecSatResource">;
+
+def AIEVec_AIE4MacEwiseI16I32Op
+    : AIEVec_Op<"aie4.mac_ewise_i16_i32",
+                [AllTypesMatch<["lhs", "rhs"]>,
+                 AllTypesMatch<["acc", "result"]>,
+                 MemoryEffects<[MemRead<AIEVec_AIE4CRVecSatRes>]>]>,
+      Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [I16]>:$lhs,
+          FixedVectorOfRankAndLengthAndType<[1], [32], [I16]>:$rhs,
+          FixedVectorOfRankAndLengthAndType<[1], [32], [I32]>:$acc)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [I32]>:$result)> {
+  let summary = "AIE4 elementwise integer multiply-accumulate";
+  let description = [{
+    Elementwise signed i16 x i16 multiply-accumulate. The multiplier widens
+    each product to i32 and adds it to the corresponding accumulator lane.
+    Inputs are `vector<32xi16>` (512 bits); the accumulator and result are
+    `vector<32xi32>` (1024 bits).
+
+    Lowers to `vmac`, which reads the vector saturation control `crVecSat`.
+  }];
+  let assemblyFormat =
+      "$lhs `,` $rhs `,` $acc attr-dict `:` type($lhs) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4MacEwiseF32Op
+    : AIEVec_Op<"aie4.mac_ewise_f32", [AllTypesMatch<["lhs", "rhs", "acc",
+                                                      "result"]>]>,
+      Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$lhs,
+          FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$rhs,
+          FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$acc)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$result)> {
+  let summary = "AIE4 elementwise f32 vector multiply-accumulate";
+  let description = [{
+    Computes `$acc + ($lhs * $rhs)` with one rounding, using fixed
+    `vector<32xf32>` operands and result. Lowers to `vmac.f`.
+
+    Fusing `arith.mulf` and `arith.addf` requires `contract` (or `fast`) on
+    both operations, because it can change rounding. Otherwise the multiply
+    lowers to `aievec.aie4.mul_ewise_f32` and the add stays separate.
+  }];
+  let assemblyFormat = "$lhs `,` $rhs `,` $acc attr-dict `:` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4MscEwiseF32Op
+    : AIEVec_Op<"aie4.msc_ewise_f32", [AllTypesMatch<["lhs", "rhs", "acc",
+                                                      "result"]>]>,
+      Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$lhs,
+          FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$rhs,
+          FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$acc)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$result)> {
+  let summary = "AIE4 elementwise f32 vector multiply-subtract";
+  let description = [{
+    Computes `$acc - ($lhs * $rhs)` with one rounding, using fixed
+    `vector<32xf32>` operands and result. Lowers to `vmsc.f`.
+
+    Fusing `arith.mulf` and `arith.subf` requires `contract` (or `fast`) on
+    both operations. Subtraction does not commute, so only a product on the
+    right-hand side fuses: `%acc - %a * %b` is a multiply-subtract, while
+    `%a * %b - %acc` is not.
+  }];
+  let assemblyFormat = "$lhs `,` $rhs `,` $acc attr-dict `:` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4MulEwiseBf16F32Op
+    : AIEVec_Op<"aie4.mul_ewise_bf16_f32", [AllTypesMatch<["lhs", "rhs"]>]>,
+      Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$lhs,
+          FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$rhs)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$result)> {
+  let summary = "AIE4 elementwise bf16 x bf16 -> f32 vector multiply";
+  let description = [{
+    Multiplies fixed `vector<32xbf16>` operands and rounds the product to
+    `vector<32xf32>`. Lowers to `vmul.f` with no intermediate bf16 rounding.
+
+    Replaces `extf` + `extf` + `mulf` without contraction permission:
+    bf16-to-f32 widening is exact, and the product is still rounded to f32.
+    Subnormal inputs and results flush to zero, as for the f32 ops.
+  }];
+  let assemblyFormat =
+      "$lhs `,` $rhs attr-dict `:` type($lhs) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4MacEwiseBf16F32Op
+    : AIEVec_Op<"aie4.mac_ewise_bf16_f32", [AllTypesMatch<["lhs", "rhs"]>,
+                                            AllTypesMatch<["acc", "result"]>]>,
+      Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$lhs,
+          FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$rhs,
+          FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$acc)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$result)> {
+  let summary =
+      "AIE4 elementwise bf16 x bf16 -> f32 vector multiply-accumulate";
+  let description = [{
+    Computes `$acc + ($lhs * $rhs)` with one rounding. Inputs are fixed
+    `vector<32xbf16>`; the accumulator and result are `vector<32xf32>`.
+    Lowers to `vmac.f`.
+
+    Fusing a widened bf16 product with `arith.addf` requires `contract` (or
+    `fast`) on both the multiply and the add, as for `aie4.mac_ewise_f32`.
+  }];
+  let assemblyFormat =
+      "$lhs `,` $rhs `,` $acc attr-dict `:` type($lhs) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4MscEwiseBf16F32Op
+    : AIEVec_Op<"aie4.msc_ewise_bf16_f32", [AllTypesMatch<["lhs", "rhs"]>,
+                                            AllTypesMatch<["acc", "result"]>]>,
+      Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$lhs,
+          FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$rhs,
+          FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$acc)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$result)> {
+  let summary = "AIE4 elementwise bf16 x bf16 -> f32 vector multiply-subtract";
+  let description = [{
+    Computes `$acc - ($lhs * $rhs)` with one rounding. Inputs are fixed
+    `vector<32xbf16>`; the accumulator and result are `vector<32xf32>`.
+    Lowers to `vmsc.f`.
+
+    Fusing a widened bf16 product with `arith.subf` requires `contract` (or
+    `fast`) on both the multiply and the subtract, and only fuses a product
+    on the right-hand side, as for `aie4.msc_ewise_f32`.
+  }];
+  let assemblyFormat =
+      "$lhs `,` $rhs `,` $acc attr-dict `:` type($lhs) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+//===----------------------------------------------------------------------===//
+// AIE4 SRS, UPS and conversions
+//===----------------------------------------------------------------------===//
+
+def AIEVec_AIE4CRRndRes : Resource<"::xilinx::xllvm::AIE4CRRndResource">;
+def AIEVec_AIE4CRSatRes : Resource<"::xilinx::xllvm::AIE4CRSatResource">;
+def AIEVec_AIE4SRSStatusRes
+    : Resource<"::xilinx::xllvm::AIE4SRSStatusResource">;
+
+def AIEVec_AIE4SRSI32I16Op
+    : AIEVec_Op<"aie4.srs_i32_i16",
+                [MemoryEffects<[MemRead<AIEVec_AIE4CRRndRes>,
+                                MemRead<AIEVec_AIE4CRSatRes>,
+                                MemWrite<AIEVec_AIE4SRSStatusRes>]>]>,
+      Arguments<(
+          ins FixedVectorOfRankAndLengthAndType<[1], [32], [I32]>:$source,
+          ConfinedAttr<I32Attr, [IntMinValue<0>, IntMaxValue<31>]>:$shift,
+          DefaultValuedAttr<BoolAttr, "true">:$isSigned)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [I16]>:$result)> {
+  let summary = "AIE4 shift-round-saturate: i32 accumulator -> i16 vector";
+  let description = [{
+    Narrows a `vector<32xi32>` accumulator to `vector<32xi16>` with the AIE4
+    SRS instruction. Each lane is shifted right by `$shift` (0..31), rounded
+    by `crRnd`, then saturated or truncated by `crSat` into the signed
+    (`$isSigned`, the default) or unsigned output range.
+
+    The op reads the rounding and saturation modes and writes the SRS
+    overflow status; it does not establish or restore the modes. Callers must
+    arrange the modes their computation needs. For that reason no pattern
+    fuses `arith.shrsi` and `arith.trunci` into this op.
+
+    Lowers to `llvm.aie4.I512.v32.acc32.srs`.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4UPSI16I32Op
+    : AIEVec_Op<"aie4.ups_i16_i32", []>,
+      Arguments<(
+          ins FixedVectorOfRankAndLengthAndType<[1], [32], [I16]>:$source,
+          ConfinedAttr<I32Attr, [IntMinValue<0>, IntMaxValue<31>]>:$shift,
+          DefaultValuedAttr<BoolAttr, "true">:$isSigned)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [I32]>:$result)> {
+  let summary = "AIE4 up-shift: i16 vector -> i32 accumulator";
+  let description = [{
+    Sign- or zero-extends `vector<32xi16>` to `vector<32xi32>`, then shifts
+    left by `$shift`. Reads `crSat`, `crUPSMode`, and the selected
+    `upsSign0`/`upsSign1` field, and updates `srUPS_of`. It declares no
+    memory effects, so MLIR treats it conservatively.
+
+    Widening with a zero shift is exact under the ABI signedness modes, and
+    is used for `arith.extsi`/`arith.extui`. A nonzero shift can overflow;
+    whether it wraps or saturates depends on the ambient modes. Lowers to
+    `vups.2x` or the load-fused `vlda.ups.2x`.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4ConvBF16F32Op
+    : AIEVec_Op<"aie4.conv_bf16_f32", [Pure]>,
+      Arguments<(
+          ins FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$source)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$result)> {
+  let summary = "AIE4 widen bf16 vector -> f32 accumulator, exact";
+  let description = [{
+    Exactly widens `vector<32xbf16>` to `vector<32xf32>` without reading or
+    updating control registers. Lowers to `vconv.fp32.bf16` or the
+    load-fused `vlda.conv.fp32.bf16`.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4ConvF32BF16Op
+    : AIEVec_Op<"aie4.conv_f32_bf16", []>,
+      Arguments<(
+          ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$source)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$result)> {
+  let summary = "AIE4 narrow f32 accumulator -> bf16 vector, ambient rounding";
+  let description = [{
+    Narrows `vector<32xf32>` to `vector<32xbf16>` with the ambient rounding
+    and saturation modes. Reads `crRnd`, `crFPConvSat`, and `crF2FMask`, and
+    updates `srF2FFlags`. With `crRnd == 0`, rounding is toward negative
+    infinity. The op does not establish or restore these modes, and does not
+    implement the rounding contract of `arith.truncf`.
+
+    Lowers to `vconv.bf16.fp32` or the store-fused `vst.conv.bf16.fp32`.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4ConvF32I32Op
+    : AIEVec_Op<"aie4.conv_f32_i32", []>,
+      Arguments<(
+          ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$source,
+          DefaultValuedAttr<BoolAttr, "true">:$isSigned)>,
+      Results<(
+          outs FixedVectorOfRankAndLengthAndType<[1], [32], [I32]>:$result)> {
+  let summary = "AIE4 convert an f32 vector to an i32 vector";
+  let description = [{
+    Converts `vector<32xf32>` to `vector<32xi32>`. `$isSigned` selects the
+    signed or unsigned form of the instruction.
+
+    The discarded fraction is rounded by the ambient `crRnd`, as for
+    `aie4.conv_f32_bf16`; the op does not establish that mode. It matches
+    `arith.fptosi` and `arith.fptoui` only when `crRnd` rounds toward zero.
+    The instruction always saturates, and reads `crSat` bit 1 to choose the
+    symmetric bound, which clips the in-range -2^31.
+
+    Lowers to `llvm.aie4.v32float.to.v32int32`, one instruction for 32 lanes.
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
 def AIEVec_SubElemOp
     : AIEVec_Op<"sub_elem", [Pure, AllTypesMatch<["lhs", "rhs", "result"]>]>,
       Arguments<(ins AnyVectorOfNonZeroRank:$lhs, AnyVectorOfNonZeroRank:$rhs)>,

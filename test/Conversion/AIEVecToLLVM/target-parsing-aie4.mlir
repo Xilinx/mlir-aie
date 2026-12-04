@@ -5,8 +5,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-// AIE4 (and its alias "aie4b") has no AIEVec-to-LLVM lowering: AIEVec ops are
-// diagnosed, and a module without them is left unchanged.
+// convert-aievec-to-llvm lowers only the AIE4 AIEVec ops. It diagnoses any
+// other AIEVec op, and leaves the rest of the module unchanged. "aie4b", the
+// AIE4 core that Peano selects, is an alias of "aie4".
 
 // RUN: aie-opt %s --split-input-file --verify-diagnostics --convert-aievec-to-llvm="aie-target=aie4" | FileCheck %s
 // RUN: aie-opt %s --split-input-file --verify-diagnostics --convert-aievec-to-llvm="aie-target=aie4b" | FileCheck %s
@@ -47,4 +48,15 @@ func.func @aie1_mac(%a : vector<32xi16>, %b : vector<16xi16>, %acc : vector<16xi
 func.func @no_aievec(%a : vector<4xf32>, %b : vector<4xf32>) -> vector<4xf32> {
   %0 = arith.divf %a, %b : vector<4xf32>
   return %0 : vector<4xf32>
+}
+
+// -----
+
+// AIE4 XLLVM intrinsic ops are already lowered, and are kept.
+// CHECK-LABEL: func.func @xllvm
+// CHECK-NEXT: "xllvm.intr.aie4.add.reduce.FP1024"
+// CHECK-NEXT: return
+func.func @xllvm(%a : vector<32xf32>) -> f32 {
+  %0 = "xllvm.intr.aie4.add.reduce.FP1024"(%a) : (vector<32xf32>) -> f32
+  return %0 : f32
 }
