@@ -13,10 +13,12 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
 #include <memory>
+#include <optional>
 
 namespace mlir {
 class LLVMTypeConverter;
 class RewritePatternSet;
+class ConversionTarget;
 class ModuleOp;
 } // namespace mlir
 
@@ -44,6 +46,27 @@ void populateAIEVecToLLVMAIE2pConversionPatterns(
 void populateAIEVecToLLVMAIE4ConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns,
     bool flushSubnormals);
+
+/// Make illegal the arith ops that the AIE4 patterns claim.
+void configureAIEVecToLLVMAIE4Legalizations(mlir::ConversionTarget &target);
+
+/// The crRnd / crSat values that `aie4-assume-modes` states for functions
+/// without `aie4.entry_modes`.
+struct AIE4AssumedModes {
+  std::optional<int32_t> rnd, sat;
+};
+
+/// Parse `rnd:<n>` and/or `sat:<n>`, comma-separated. Errors are reported on
+/// `module`.
+mlir::FailureOr<AIE4AssumedModes> parseAIE4AssumeModes(llvm::StringRef spec,
+                                                       mlir::ModuleOp module);
+
+/// Check every op that states a mode (aievec.aie4.srs, a rounding
+/// aievec.aie4.conv_f32_i32) against the `aie4.entry_modes` of its function,
+/// or, for a function without it, against `assumed`. An assumption also
+/// requires that no function reaching the op may write the modes.
+mlir::LogicalResult verifyAIE4StatedModes(mlir::ModuleOp module,
+                                          const AIE4AssumedModes &assumed);
 
 /// Lower the AIE4 matrix staging, commit and row MMAC ops to XLLVM. Run
 /// expandAIE4MatMulOps and expandAIE4MatrixRegionOps first.

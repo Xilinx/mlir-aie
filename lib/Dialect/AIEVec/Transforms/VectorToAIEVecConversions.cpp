@@ -6155,6 +6155,37 @@ struct ConvertExtFToAIE4ConvPattern : OpConversionPattern<arith::ExtFOp> {
   }
 };
 
+// The arith ops truncate toward zero, so the conversion states that rounding
+// mode; core entry establishes it. Out-of-range inputs (poison) saturate.
+template <typename FPToIntOp>
+struct ConvertFPToIntToAIE4ConvPattern : OpConversionPattern<FPToIntOp> {
+  using OpConversionPattern<FPToIntOp>::OpConversionPattern;
+  using OpAdaptor = typename FPToIntOp::Adaptor;
+
+  static bool matches(FPToIntOp op) {
+    return isVecF32x32(op.getIn().getType()) &&
+           isVecOfIntN(op.getOut().getType(), 32, 32);
+  }
+
+  LogicalResult
+  matchAndRewrite(FPToIntOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(op))
+      return failure();
+    rewriter.replaceOpWithNewOp<aievec::AIE4ConvF32I32Op>(
+        op, op.getType(), adaptor.getIn(),
+        rewriter.getBoolAttr(std::is_same_v<FPToIntOp, arith::FPToSIOp>),
+        aievec::AIE4RoundingModeAttr::get(rewriter.getContext(),
+                                          aievec::AIE4RoundingMode::SymFloor));
+    return success();
+  }
+};
+
+using ConvertFPToSIToAIE4ConvPattern =
+    ConvertFPToIntToAIE4ConvPattern<arith::FPToSIOp>;
+using ConvertFPToUIToAIE4ConvPattern =
+    ConvertFPToIntToAIE4ConvPattern<arith::FPToUIOp>;
+
 // Integer shapes of the native min/max, compare and select.
 static bool isAIE4VAddShape(VectorType vecTy) {
   if (vecTy.isScalable() || vecTy.getRank() != 1 ||
@@ -7247,7 +7278,15 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
       LowerAIE4VectorReductionOp, LowerVectorTransposeOpToAIE4ShuffleOpPattern,
       LowerVectorShuffleOpToAIE4ShuffleOpPattern, LowerAIE4ExpOp,
       LowerAIE4Exp2Op, LowerAIE4TanhOp, ConvertBF16AddFToAIE4F32Pattern,
-      ConvertBF16SubFToAIE4F32Pattern>(patterns.getContext());
+      ConvertBF16SubFToAIE4F32Pattern,
+      // AIE4 has no vector int <-> float conversion other than the native
+      // shape below, and Peano legalizes only the scalar forms (libcalls).
+      ScalarizeVectorSIToFPOpPattern, ScalarizeVectorUIToFPOpPattern,
+      ScalarizeVectorFPToSIOpPattern, ScalarizeVectorFPToUIOpPattern>(
+      patterns.getContext());
+  // Ahead of the scalarize patterns, which also match this shape.
+  patterns.add<ConvertFPToSIToAIE4ConvPattern, ConvertFPToUIToAIE4ConvPattern>(
+      patterns.getContext(), /*benefit=*/2);
 }
 
 static void configureAIEVecV4Legalizations(ConversionTarget &target,
@@ -7295,11 +7334,24 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
     return !ConvertExtFToAIE4ConvPattern::matches(op);
   });
 
-  // Narrowing stays arithmetic. SRS and the f32 -> bf16 conversion read the
-  // mutable rounding and saturation modes, which the source ops do not
-  // depend on; they could only be used by a lowering that establishes the
-  // modes it needs and restores the caller's.
+  // Integer narrowing stays arith: SRS rounds and saturates by the mode
+  // registers, and a shifted narrowing would need crRnd = 0 for the whole
+  // core. convert-aievec-to-llvm lowers the <32xf32> -> <32xbf16> truncf.
   target.addLegalOp<arith::ShRSIOp, arith::TruncIOp, arith::TruncFOp>();
+
+  auto isFixedRank1Vector = [](Type t) {
+    auto vt = dyn_cast<VectorType>(t);
+    return vt && vt.getRank() == 1 && !vt.isScalable();
+  };
+  target.addDynamicallyLegalOp<arith::SIToFPOp>(
+      [=](arith::SIToFPOp op) { return !isFixedRank1Vector(op.getType()); });
+  target.addDynamicallyLegalOp<arith::UIToFPOp>(
+      [=](arith::UIToFPOp op) { return !isFixedRank1Vector(op.getType()); });
+  target.addDynamicallyLegalOp<arith::FPToSIOp>(
+      [=](arith::FPToSIOp op) { return !isFixedRank1Vector(op.getType()); });
+  target.addDynamicallyLegalOp<arith::FPToUIOp>(
+      [=](arith::FPToUIOp op) { return !isFixedRank1Vector(op.getType()); });
+  target.addLegalOp<vector::InsertOp>();
 
   // Mask packing and unpacking and the float-lane bitcasts use generic vector
   // ops; LLVM type conversion erases the signedness of the mask carriers.
