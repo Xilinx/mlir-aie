@@ -4103,7 +4103,7 @@ header targets CI's "Prepare compile_commands.json" step in
 <a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="nb">export</span><span class="w"> </span><span class="nv">MLIR_AIE_BUILD_DIR</span><span class="o">=</span>/path/to/build
 </code></pre></div>
 <p>The pre-push hook then runs it automatically on enabled files you've
-touched, via <code>utils/run_clang_tidy.sh</code> — a pinned <code>clang-tidy==22.1.8</code>
+touched, via <code>utils/run_clang_tidy.sh</code> — a pinned <code>clang-tidy==23.1.4</code>
 (via <code>python/requirements_dev.txt</code>) rather than a bare
 <code>apt install clang-tidy</code>, so the version doesn't silently drift between your
 machine and CI; the script refuses any other version. If there's no compile
