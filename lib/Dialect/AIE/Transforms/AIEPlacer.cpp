@@ -96,17 +96,17 @@ Placer::CollectedOps Placer::collectOperations(DeviceOp device) {
   CollectedOps ops;
   device.walk([&](Operation *op) {
     llvm::TypeSwitch<Operation *>(op)
-        .Case<LogicalTileOp>([&](auto lt) { ops.logicalTiles.push_back(lt); })
-        .Case<ObjectFifoCreateOp>(
-            [&](auto of) { ops.objectFifos.push_back(of); })
-        .Case<ObjectFifoLinkOp>(
-            [&](auto link) { ops.objectFifoLinks.push_back(link); })
-        .Case<ObjectFifoAllocateOp>(
-            [&](auto alloc) { ops.objectFifoAllocates.push_back(alloc); })
-        .Case<CascadeFlowOp>([&](auto cf) { ops.cascadeFlows.push_back(cf); })
-        .Case<FlowOp>([&](auto f) { ops.flows.push_back(f); })
-        .Case<PacketFlowOp>([&](auto pf) { ops.pktFlows.push_back(pf); })
-        .Case<RouteOp>([&](auto route) { ops.routes.push_back(route); });
+        .Case([&](LogicalTileOp lt) { ops.logicalTiles.push_back(lt); })
+        .Case([&](ObjectFifoCreateOp of) { ops.objectFifos.push_back(of); })
+        .Case(
+            [&](ObjectFifoLinkOp link) { ops.objectFifoLinks.push_back(link); })
+        .Case([&](ObjectFifoAllocateOp alloc) {
+          ops.objectFifoAllocates.push_back(alloc);
+        })
+        .Case([&](CascadeFlowOp cf) { ops.cascadeFlows.push_back(cf); })
+        .Case([&](FlowOp f) { ops.flows.push_back(f); })
+        .Case([&](PacketFlowOp pf) { ops.pktFlows.push_back(pf); })
+        .Case([&](RouteOp route) { ops.routes.push_back(route); });
   });
   // Every later tie between logical tiles falls back on this order, so it is
   // the design's structure rather than the order the tiles were written in:

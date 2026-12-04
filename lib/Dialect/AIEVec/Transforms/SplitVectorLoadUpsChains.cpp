@@ -59,7 +59,7 @@ struct SplitVectorLoadUpsChainPattern : public OpRewritePattern<UPSOp> {
       return failure();
 
     // Get result type
-    auto resultVecTy = dyn_cast<VectorType>(upsOp.getResult().getType());
+    auto resultVecTy = upsOp.getResult().getType();
     if (!resultVecTy)
       return failure();
 
@@ -448,7 +448,7 @@ static void collectParts(PatternRewriter &rewriter, Location loc, Value v,
     return;
   }
   if (auto concat = v.getDefiningOp<vector::ShuffleOp>()) {
-    auto half = cast<VectorType>(concat.getV1().getType()).getNumElements();
+    auto half = concat.getV1().getType().getNumElements();
     if (concat.getV1().getType() == concat.getV2().getType() &&
         half % lanes == 0 && llvm::equal(concat.getMask(), iota(0, 2 * half))) {
       collectParts(rewriter, loc, concat.getV1(), lanes, parts);

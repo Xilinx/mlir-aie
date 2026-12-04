@@ -300,8 +300,7 @@ struct LongestConvMACChainAnalysis {
     // The signal starts at the extracted part's first element of the source,
     // and a shift moves it further.
     uint8_t shift =
-        extOp.getIndex() *
-        cast<VectorType>(extOp.getResult().getType()).getNumElements();
+        extOp.getIndex() * extOp.getResult().getType().getNumElements();
     if (shiftOp) {
       auto shiftConstDefOp =
           shiftOp.getShift().getDefiningOp<arith::ConstantOp>();
@@ -366,7 +365,7 @@ struct LongestConvMACChainAnalysis {
     return convMac;
   }
 
-  LongestConvMACChainAnalysis(arith::AddIOp addOp) {
+  explicit LongestConvMACChainAnalysis(arith::AddIOp addOp) {
     std::unique_ptr<ConvMac> macConvChainElem = getConvMacFromAddOp(addOp);
     if (!macConvChainElem)
       return;

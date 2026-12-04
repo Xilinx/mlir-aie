@@ -591,10 +591,9 @@ checkBurstLength(const xilinx::AIE::AIETargetModel &targetModel,
           "Supported burst lengths:";
 
       errorMessage =
-          std::accumulate(bel.begin(), bel.end(), errorMessage,
-                          [](const std::string &a, auto b) {
-                            return a + " " + std::to_string(b.second);
-                          });
+          llvm::accumulate(bel, errorMessage, [](const std::string &a, auto b) {
+            return a + " " + std::to_string(b.second);
+          });
 
       return errorMessage;
     }
@@ -1621,7 +1620,7 @@ LogicalResult
 AIEX::NpuBlockWriteOp::verifyNamedOpUses(AIE::NamedOpTableCollection &names) {
   if (!getBuffer())
     return success();
-  auto type = dyn_cast<MemRefType>(getData().getType());
+  auto type = getData().getType();
   DataLayout layout = DataLayout::closest(*this);
   auto bytes = getStaticMemRefStorageBytes(type, layout);
   if (!bytes)
@@ -2114,8 +2113,7 @@ static LogicalResult verifyTransferCoversWholeObjects(
         return success();
       linkTiles.push_back(*sharedTile);
       AIE::ObjectFifoCreateOp owner = link.getPoolOwner();
-      MemRefType pool =
-          cast<AIE::AIEObjectFifoType>(owner.getElemType()).getElementType();
+      MemRefType pool = owner.getElemType().getElementType();
       auto width =
           static_cast<int64_t>(layout.getTypeSize(pool.getElementType()));
       SmallVector<std::pair<int64_t, int64_t>> segments =

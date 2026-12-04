@@ -592,7 +592,7 @@ AIEX::decomposeTaskBdPattern(AIE::DMABDOp bd,
   std::optional<NdDmaPattern> pattern = constantPattern(bd);
   if (!pattern)
     return failure();
-  auto bufferType = cast<BaseMemRefType>(bd.getBuffer().getType());
+  auto bufferType = bd.getBuffer().getType();
   // See contiguousAndFits for why only d3 can make one too long.
   auto lowerable = [&](const NdDmaPattern &p) {
     if (p.sizes.size() != kNdDmaDims)

@@ -201,7 +201,7 @@ struct DmaChannelResetToMaskWrite32Pattern
     : OpConversionPattern<DmaChannelResetOp> {
   using OpConversionPattern<DmaChannelResetOp>::OpConversionPattern;
 
-  DmaChannelResetToMaskWrite32Pattern(MLIRContext *context)
+  explicit DmaChannelResetToMaskWrite32Pattern(MLIRContext *context)
       : OpConversionPattern(context) {}
 
   LogicalResult

@@ -649,7 +649,7 @@ struct AIEBufferToStandard : OpConversionPattern<BufferOp> {
       return success();
     }
     rewriter.setInsertionPointToStart(module.getBody());
-    auto t = llvm::cast<MemRefType>(buffer.getType());
+    auto t = buffer.getType();
     auto symName = buffer.name().getValue();
     // A declaration, never a definition: a buffer lives at the address the
     // allocator chose, and the linker supplies that address from the generated
@@ -894,7 +894,7 @@ struct AIEEventOpToStdLowering : OpConversionPattern<EventOp> {
 struct AIECoreToStandardPass
     : xilinx::AIE::impl::AIECoreToStandardBase<AIECoreToStandardPass> {
   AIECoreToStandardPass() = default;
-  AIECoreToStandardPass(const AIECoreToStandardOptions &options) {
+  explicit AIECoreToStandardPass(const AIECoreToStandardOptions &options) {
     deviceName = options.deviceName;
     tileCol = options.tileCol;
     tileRow = options.tileRow;

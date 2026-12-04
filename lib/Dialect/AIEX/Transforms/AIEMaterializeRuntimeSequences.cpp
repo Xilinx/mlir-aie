@@ -105,8 +105,8 @@ struct RuntimeCallGraphCyclicityAnalysis {
 // TODO: add code to remove repeated @configure ops
 struct InsertLoadPdiForConfigurePattern : RewritePattern {
 
-  InsertLoadPdiForConfigurePattern(MLIRContext *context,
-                                   PatternBenefit benefit = 1)
+  explicit InsertLoadPdiForConfigurePattern(MLIRContext *context,
+                                            PatternBenefit benefit = 1)
       : RewritePattern(ConfigureOp::getOperationName(), benefit, context) {}
 
   LogicalResult matchAndRewrite(Operation *op,

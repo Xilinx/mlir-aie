@@ -42,7 +42,7 @@ static TileOp dstTileOp(xilinx::AIEX::MemcpyOp op) {
 struct LowerAIEMemcpy : public OpConversionPattern<MemcpyOp> {
   using OpConversionPattern<MemcpyOp>::OpConversionPattern;
 
-  LowerAIEMemcpy(MLIRContext *context, PatternBenefit benefit = 1)
+  explicit LowerAIEMemcpy(MLIRContext *context, PatternBenefit benefit = 1)
       : OpConversionPattern<MemcpyOp>(context, benefit) {}
 
   void createDMABlocksAndOps(MemOp &mem, Location loc, StringRef tokenName,
