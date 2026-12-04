@@ -792,6 +792,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#long-running-kernels-fail-with-ert_cmd_state_timeout" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Long-running kernels fail with ERT_CMD_STATE_TIMEOUT
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4107,6 +4118,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#long-running-kernels-fail-with-ert_cmd_state_timeout" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Long-running kernels fail with ERT_CMD_STATE_TIMEOUT
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4564,6 +4586,29 @@ be built from source):</p>
 <code>Advanced → CPU Configuration → IPU</code></p>
 <blockquote>
 <p><strong>NOTE:</strong> Some manufacturers only provide Windows executables to update the BIOS, please do this before installing Ubuntu.</p>
+</blockquote>
+<h3 id="long-running-kernels-fail-with-ert_cmd_state_timeout">Long-running kernels fail with <code>ERT_CMD_STATE_TIMEOUT</code><a class="headerlink" href="#long-running-kernels-fail-with-ert_cmd_state_timeout" title="Permanent link">&para;</a></h3>
+<p>If one run on the NPU takes more than a few seconds, it can fail with
+<code>Kernel returned ert_cmd_state.ERT_CMD_STATE_TIMEOUT</code> (or
+<code>Kernel did not complete. Returned status: 8</code>), and the kernel log shows:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a>amdxdna 0000:06:00.1: [drm] *ERROR* aie2_tdr_detect: TDR timeout detected
+</code></pre></div>
+<p>This is the XDNA™ driver's timeout detection and recovery (TDR), not the
+timeout argument of <code>xrt::run::wait()</code>. The driver ends a command when no
+command on the device starts or finishes for about two periods of its
+<code>tdr_timeout_ms</code> module parameter (default 2000 ms, so about 4 s). The same
+message also appears when a design really is stuck, for example a
+<code>dma_wait</code> on data that never arrives, so check the design first.</p>
+<p>For a kernel that legitimately needs longer, raise the timeout and reload
+the driver (the parameter cannot be changed while the module is loaded;
+<code>0</code> disables the TDR):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a><span class="nb">echo</span><span class="w"> </span><span class="s2">"options amdxdna tdr_timeout_ms=150000"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>tee<span class="w"> </span>/etc/modprobe.d/amdxdna-tdr.conf
+<a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a>sudo<span class="w"> </span>modprobe<span class="w"> </span>-r<span class="w"> </span>amdxdna<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>sudo<span class="w"> </span>modprobe<span class="w"> </span>amdxdna
+</code></pre></div>
+<blockquote>
+<p>Check the parameter name with <code>modinfo amdxdna | grep parm</code>. Older
+xdna-driver releases use <code>timeout_in_sec</code> (in seconds). The in-tree driver
+in Linux 6.17 to 6.19 has a fixed 60 s timeout and no parameter.</p>
 </blockquote>
 <h1 id="detailed-getting-started-guides-and-documentation">Detailed Getting Started Guides and Documentation<a class="headerlink" href="#detailed-getting-started-guides-and-documentation" title="Permanent link">&para;</a></h1>
 <p><a href="../programming_guide/">IRON AIE Application Programming Guide</a></p>
