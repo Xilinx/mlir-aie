@@ -5402,6 +5402,18 @@ public:
   }
 };
 
+// On AIE4 only a fixed 1-D vector division is unrolled, and only if it names
+// no rounding mode or to_nearest_even. The helper's division and multiply
+// take no rounding mode, and Peano selects neither a constrained division nor
+// a directed mode, so a division with another mode stays generic.
+static bool isUnrolledAIE4DivF(arith::DivFOp op) {
+  auto vecTy = dyn_cast<VectorType>(op.getType());
+  if (!vecTy || vecTy.getRank() != 1 || vecTy.isScalable())
+    return false;
+  arith::RoundingModeAttr rm = op.getRoundingmodeAttr();
+  return !rm || rm.getValue() == arith::RoundingMode::to_nearest_even;
+}
+
 // Convert arith.divf for vector<N x f32> to unrolled scalar divisions
 // Uses a noinline helper function call as a barrier to prevent LLVM
 // re-vectorization. Scalar f32 divisions are handled by downstream passes.
@@ -5409,10 +5421,13 @@ class FdivOpConversion : public mlir::ConvertOpToLLVMPattern<arith::DivFOp> {
 public:
   using ConvertOpToLLVMPattern<arith::DivFOp>::ConvertOpToLLVMPattern;
 
-  FdivOpConversion(const LLVMTypeConverter &typeConverter, StringRef device)
-      : ConvertOpToLLVMPattern(typeConverter), deviceName(device.str()) {}
+  FdivOpConversion(const LLVMTypeConverter &typeConverter, StringRef device,
+                   bool flushSubnormals = false)
+      : ConvertOpToLLVMPattern(typeConverter), deviceName(device.str()),
+        flushSubnormals(flushSubnormals) {}
 
   std::string deviceName;
+  bool flushSubnormals;
 
   LogicalResult
   matchAndRewrite(arith::DivFOp divOp, OpAdaptor adaptor,
@@ -5424,6 +5439,8 @@ public:
     // Scalar f32 fdiv is handled by downstream passes
     auto vecType = dyn_cast<VectorType>(lhsType);
     if (!vecType || !vecType.getElementType().isF32())
+      return failure();
+    if (deviceName == "aie4" && !isUnrolledAIE4DivF(divOp))
       return failure();
 
     auto rhsType = adaptor.getRhs().getType();
@@ -5439,10 +5456,26 @@ public:
     // Select device-specific body for the scalar helper function.
     // AIE2P: use inv(b) * a (hardware reciprocal intrinsic is reliable).
     // AIE2: use scalar fdiv directly.
+    // AIE4: a * INV(b) only with `arcp` and `afn`, and with
+    // aie4-flush-subnormals. INV is approximate and flushes subnormals, so
+    // 2^127 / 2^127 through INV is 0, not 1.
+    bool aie4Reciprocal =
+        deviceName == "aie4" && flushSubnormals &&
+        arith::bitEnumContainsAll(divOp.getFastmath(),
+                                  arith::FastMathFlags::arcp |
+                                      arith::FastMathFlags::afn);
     std::function<void(OpBuilder &, Location, ValueRange)> bodyBuilder;
     if (deviceName == "aie2p") {
       bodyBuilder = [](OpBuilder &builder, Location loc, ValueRange args) {
         auto invResult = xllvm::InvAIE2pIntrOp::create(
+            builder, loc, builder.getF32Type(), args[1]);
+        auto mulResult =
+            arith::MulFOp::create(builder, loc, args[0], invResult);
+        LLVM::ReturnOp::create(builder, loc, ValueRange{mulResult});
+      };
+    } else if (aie4Reciprocal) {
+      bodyBuilder = [](OpBuilder &builder, Location loc, ValueRange args) {
+        auto invResult = xllvm::InvAIE4IntrOp::create(
             builder, loc, builder.getF32Type(), args[1]);
         auto mulResult =
             arith::MulFOp::create(builder, loc, args[0], invResult);
@@ -5457,10 +5490,10 @@ public:
 
     // Get or create the noinline scalar helper (acts as barrier to prevent
     // LLVM from re-vectorizing the scalar ops).
-    auto helperFunc =
-        getOrCreateScalarHelperFunc(module, rewriter, "fdiv", deviceName,
-                                    /*argTypes=*/{f32Ty, f32Ty},
-                                    /*resultType=*/f32Ty, bodyBuilder);
+    auto helperFunc = getOrCreateScalarHelperFunc(
+        module, rewriter, aie4Reciprocal ? "fdiv_inv" : "fdiv", deviceName,
+        /*argTypes=*/{f32Ty, f32Ty},
+        /*resultType=*/f32Ty, bodyBuilder);
 
     // Unroll vector fdiv into scalar helper function calls.
     int numElements = getVectorLaneSize(vecType);
@@ -5638,12 +5671,16 @@ void populateAIEVecToLLVMAIE2pConversionPatterns(
 
 void populateAIEVecToLLVMConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns,
-    Aie2Fp32Emulation aie2Fp32EmulationOption, AIEVecTargetInfo aieTarget) {
+    Aie2Fp32Emulation aie2Fp32EmulationOption, AIEVecTargetInfo aieTarget,
+    bool aie4FlushSubnormals) {
   assert(aieTarget.hasAIEVecToLLVMLowering() &&
          "no AIEVec lowering for target");
   // AIE4 shares no intrinsics with AIE1/AIE2/AIE2P.
   if (aieTarget.isAIE4()) {
-    populateAIEVecToLLVMAIE4ConversionPatterns(converter, patterns);
+    populateAIEVecToLLVMAIE4ConversionPatterns(converter, patterns,
+                                               aie4FlushSubnormals);
+    // Pairs with the divf rule in configureAIEVecToLLVMLegalizations.
+    patterns.add<FdivOpConversion>(converter, "aie4", aie4FlushSubnormals);
     return;
   }
   populateAIEVecToLLVMCommonConversionPatterns(converter, patterns);
@@ -5656,25 +5693,30 @@ void populateAIEVecToLLVMConversionPatterns(
                                                aie2Fp32EmulationOption);
 }
 
-// Configure legalization rules shared by AIE2 and AIE2p
+// Configure legalization rules shared by AIE2, AIE2p and AIE4
 static void configureAIEVecToLLVMLegalizations(LLVMConversionTarget &target,
                                                AIEVecTargetInfo aieTarget) {
-  // AIE4 has no vector divf or one-lane vector patterns yet, so those ops
-  // stay legal for the generic lowering.
-  if (aieTarget.isAIE4())
-    return;
-
   // Vector f32 divf is illegal (needs unrolling to scalar divf)
   // Scalar f32 divf is legal (handled by downstream passes)
-  target.addDynamicallyLegalOp<arith::DivFOp>([](arith::DivFOp divOp) {
+  // On AIE4 only isUnrolledAIE4DivF divisions are unrolled; others stay
+  // generic.
+  bool isAIE4 = aieTarget.isAIE4();
+  target.addDynamicallyLegalOp<arith::DivFOp>([isAIE4](arith::DivFOp divOp) {
     auto resultType = divOp.getType();
     if (auto vecType = dyn_cast<VectorType>(resultType)) {
+      if (isAIE4 && !isUnrolledAIE4DivF(divOp))
+        return true;
       // Vector f32 divf is illegal and needs conversion
       return !vecType.getElementType().isF32();
     }
     // Scalar divf is legal
     return true;
   });
+
+  // AIE4 has no one-lane vector patterns yet, so those ops stay legal for the
+  // generic lowering.
+  if (aieTarget.isAIE4())
+    return;
 
   // One-element vectors built from a scalar are illegal (lowered to bitcast)
   target.addDynamicallyLegalOp<vector::BroadcastOp>(
@@ -5737,7 +5779,8 @@ struct ConvertAIEVecToLLVMPass
         [&](VectorType type) -> std::optional<Type> { return type; });
 
     populateAIEVecToLLVMConversionPatterns(converter, patterns,
-                                           aie2Fp32Emulation, *targetInfo);
+                                           aie2Fp32Emulation, *targetInfo,
+                                           aie4FlushSubnormals);
 
     // AIE4 lowers only some AIEVec ops. Report any other one before
     // converting, rather than as a legalization failure.
