@@ -89,7 +89,7 @@ class ConnectivityAnalysis {
   }
 
 public:
-  ConnectivityAnalysis(DeviceOp &d) : device(d) {}
+  explicit ConnectivityAnalysis(DeviceOp &d) : device(d) {}
 
   // Precompute the fan-out and packet merge boundaries between linear route
   // sections.

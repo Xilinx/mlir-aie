@@ -35,7 +35,7 @@ struct AIEOpRemoval : public OpConversionPattern<MyOp> {
   using OpConversionPattern<MyOp>::OpConversionPattern;
   using OpAdaptor = typename MyOp::Adaptor;
 
-  AIEOpRemoval(MLIRContext *context, PatternBenefit benefit = 1)
+  explicit AIEOpRemoval(MLIRContext *context, PatternBenefit benefit = 1)
       : OpConversionPattern<MyOp>(context, benefit) {}
 
   LogicalResult

@@ -38,7 +38,7 @@ using namespace xilinx::aievec;
 // to a constant 1, and is guarded by the attribute
 // `tosa.no_implicit_broadcast_of_dynamic_sizes`.
 struct DynamicSizeNoImplicitBroadcastPattern : RewritePattern {
-  DynamicSizeNoImplicitBroadcastPattern(MLIRContext *context)
+  explicit DynamicSizeNoImplicitBroadcastPattern(MLIRContext *context)
       : RewritePattern(arith::CmpIOp::getOperationName(), /*benefit=*/1,
                        context) {}
 

@@ -1552,7 +1552,8 @@ struct AIEAssignBufferAddressesPass
 
   AIEAssignBufferAddressesPass() = default;
 
-  AIEAssignBufferAddressesPass(const AIEAssignBufferAddressesOptions &options)
+  explicit AIEAssignBufferAddressesPass(
+      const AIEAssignBufferAddressesOptions &options)
       : AIEAssignBufferAddressesBase(options) {}
 
   void getDependentDialects(DialectRegistry &registry) const override {

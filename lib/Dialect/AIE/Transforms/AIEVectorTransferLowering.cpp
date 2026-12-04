@@ -41,7 +41,7 @@ struct AIEVectorTransferLoweringPass
   AIEVectorTransferLoweringPass() = default;
   AIEVectorTransferLoweringPass(const AIEVectorTransferLoweringPass &pass)
       : AIEVectorTransferLoweringPass() {}
-  AIEVectorTransferLoweringPass(unsigned maxTransferRank) {
+  explicit AIEVectorTransferLoweringPass(unsigned maxTransferRank) {
     this->maxTransferRank = maxTransferRank;
   }
 

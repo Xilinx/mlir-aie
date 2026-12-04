@@ -122,7 +122,7 @@ struct ConvertSplatTransferReadToBroadcastPattern
     : public OpConversionPattern<vector::TransferReadOp> {
   using OpConversionPattern<vector::TransferReadOp>::OpConversionPattern;
 
-  ConvertSplatTransferReadToBroadcastPattern(MLIRContext *context)
+  explicit ConvertSplatTransferReadToBroadcastPattern(MLIRContext *context)
       : OpConversionPattern<vector::TransferReadOp>(context) {}
 
   LogicalResult
@@ -318,8 +318,7 @@ struct FlattenMultDimTransferReadPattern
     auto vecShape = vectorTy.getShape();
 
     auto newVectorTy =
-        VectorType::get({std::accumulate(vecShape.begin(), vecShape.end(), 1,
-                                         std::multiplies<>())},
+        VectorType::get({llvm::accumulate(vecShape, 1, std::multiplies<>())},
                         vectorTy.getElementType());
     if (!hasContiguousRowMajorStrides(memRefTy))
       return failure();
@@ -381,8 +380,7 @@ struct FlattenMultDimTransferWritePattern
       return failure();
 
     auto newVectorTy =
-        VectorType::get({std::accumulate(vecShape.begin(), vecShape.end(), 1,
-                                         std::multiplies<>())},
+        VectorType::get({llvm::accumulate(vecShape, 1, std::multiplies<>())},
                         vectorTy.getElementType());
     AffineMap layout = memRefTy.getLayout().getAffineMap();
     auto newVector =
@@ -1060,7 +1058,7 @@ struct BroadcastLeadingDimsToRepeatPattern
 
 struct VectorBroadcastLoweringPass
     : public PassWrapper<VectorBroadcastLoweringPass, OperationPass<>> {
-  VectorBroadcastLoweringPass(bool aie2p = false) : aie2p(aie2p) {}
+  explicit VectorBroadcastLoweringPass(bool aie2p = false) : aie2p(aie2p) {}
 
   void runOnOperation() override {
     auto *op = getOperation();
@@ -1101,7 +1099,7 @@ struct CanonicalizeVectorForAIEVecPass
   CanonicalizeVectorForAIEVecPass(const CanonicalizeVectorForAIEVecPass &pass)
       : PassWrapper(pass) {}
 
-  CanonicalizeVectorForAIEVecPass(
+  explicit CanonicalizeVectorForAIEVecPass(
       const CanonicalizeVectorForAIEVecOptions &options)
       : CanonicalizeVectorForAIEVecPass() {
     aieTarget = options.aieTarget;

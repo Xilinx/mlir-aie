@@ -174,9 +174,8 @@ static DenseIntElementsAttr cachedBlockWriteData(
   // must take the canonical path (which emits "Only 32-bit data type is
   // supported" + returns nullptr), not the cached fast path.
   mlir::DataLayout dataLayout = mlir::DataLayout::closest(op);
-  if (dataLayout.getTypeSizeInBits(
-          mlir::cast<mlir::MemRefType>(op.getData().getType())
-              .getElementType()) != 32)
+  if (dataLayout.getTypeSizeInBits(op.getData().getType().getElementType()) !=
+      32)
     return op.getDataWords();
   DenseIntElementsAttr data;
   if (auto global =
@@ -479,7 +478,7 @@ void TxnEncoder::encode(Operation &o) {
     return static_cast<uint32_t>(instructions.size() * sizeof(uint32_t));
   };
   llvm::TypeSwitch<Operation *>(&o)
-      .Case<cf::AssertOp>([&](auto op) {
+      .Case([&](cf::AssertOp op) {
         // A static sequence only ever carries a constant-true guard
         // (canonicalization erases it); a constant-false one failed at
         // compile time, and anything unresolved means a runtime value
@@ -496,7 +495,7 @@ void TxnEncoder::encode(Operation &o) {
           result = failure();
         }
       })
-      .Case<NpuSyncOp>([&](auto op) {
+      .Case([&](NpuSyncOp op) {
         count++;
         uint32_t before = byteOffset();
         if (failed(appendSync(instructions, op)))
@@ -504,7 +503,7 @@ void TxnEncoder::encode(Operation &o) {
         pushLocEntry(locmap, before, byteOffset(), "TCT",
                      op->getName().getStringRef(), std::nullopt, op, tm);
       })
-      .Case<NpuWrite32Op>([&](auto op) {
+      .Case([&](NpuWrite32Op op) {
         count++;
         uint32_t before = byteOffset();
         uint64_t addr = op.getAbsoluteAddress().value_or(0);
@@ -513,7 +512,7 @@ void TxnEncoder::encode(Operation &o) {
         pushLocEntry(locmap, before, byteOffset(), "WRITE32",
                      op->getName().getStringRef(), addr, op, tm);
       })
-      .Case<NpuBlockWriteOp>([&](auto op) {
+      .Case([&](NpuBlockWriteOp op) {
         count++;
         uint32_t before = byteOffset();
         std::optional<uint32_t> addr = op.getAbsoluteAddress(&names);
@@ -523,7 +522,7 @@ void TxnEncoder::encode(Operation &o) {
         pushLocEntry(locmap, before, byteOffset(), "BLOCKWRITE",
                      op->getName().getStringRef(), addr.value_or(0), op, tm);
       })
-      .Case<NpuBlockWriteValuesOp>([&](auto op) {
+      .Case([&](NpuBlockWriteValuesOp op) {
         // A runtime-computed blockwrite payload has no static encoding;
         // this op only reaches the EmitC (C++ TXN) target.
         op.emitOpError("cannot translate a runtime-valued blockwrite "
@@ -532,7 +531,7 @@ void TxnEncoder::encode(Operation &o) {
                        "(--aie-npu-to-cpp)");
         result = failure();
       })
-      .Case<NpuMaskWrite32Op>([&](auto op) {
+      .Case([&](NpuMaskWrite32Op op) {
         count++;
         uint32_t before = byteOffset();
         uint64_t addr = op.getAbsoluteAddress().value_or(0);
@@ -541,7 +540,7 @@ void TxnEncoder::encode(Operation &o) {
         pushLocEntry(locmap, before, byteOffset(), "MASKWRITE",
                      op->getName().getStringRef(), addr, op, tm);
       })
-      .Case<NpuMaskPollOp>([&](auto op) {
+      .Case([&](NpuMaskPollOp op) {
         count++;
         uint32_t before = byteOffset();
         uint64_t addr = op.getAbsoluteAddress().value_or(0);
@@ -550,14 +549,14 @@ void TxnEncoder::encode(Operation &o) {
         pushLocEntry(locmap, before, byteOffset(), "MASKPOLL",
                      op->getName().getStringRef(), addr, op, tm);
       })
-      .Case<NpuLoadPdiOp>([&](auto op) {
+      .Case([&](NpuLoadPdiOp op) {
         count++;
         uint32_t before = byteOffset();
         appendLoadPdi(instructions, op);
         pushLocEntry(locmap, before, byteOffset(), "LOAD_PDI",
                      op->getName().getStringRef(), std::nullopt, op, tm);
       })
-      .Case<NpuAddressPatchOp>([&](auto op) {
+      .Case([&](NpuAddressPatchOp op) {
         count++;
         uint32_t before = byteOffset();
         if (failed(appendAddressPatch(instructions, op, foldDDRAddrOffset)))
@@ -565,21 +564,21 @@ void TxnEncoder::encode(Operation &o) {
         pushLocEntry(locmap, before, byteOffset(), "ADDRESS_PATCH",
                      op->getName().getStringRef(), op.getAddr(), op, tm);
       })
-      .Case<NpuPreemptOp>([&](auto op) {
+      .Case([&](NpuPreemptOp op) {
         count++;
         uint32_t before = byteOffset();
         appendPreempt(instructions, op);
         pushLocEntry(locmap, before, byteOffset(), "PREEMPT",
                      op->getName().getStringRef(), std::nullopt, op, tm);
       })
-      .Case<NpuCreateScratchpadOp>([&](auto op) {
+      .Case([&](NpuCreateScratchpadOp op) {
         count++;
         uint32_t before = byteOffset();
         appendCreateScratchpad(instructions, op);
         pushLocEntry(locmap, before, byteOffset(), "CREATE_SCRATCHPAD",
                      op->getName().getStringRef(), std::nullopt, op, tm);
       })
-      .Case<NpuUpdateFromScratchpadOp>([&](auto op) {
+      .Case([&](NpuUpdateFromScratchpadOp op) {
         count++;
         uint32_t before = byteOffset();
         if (failed(appendUpdateRegFromScratchpad(instructions, op, names)))
@@ -587,13 +586,13 @@ void TxnEncoder::encode(Operation &o) {
         pushLocEntry(locmap, before, byteOffset(), "UPDATE_FROM_SCRATCHPAD",
                      op->getName().getStringRef(), std::nullopt, op, tm);
       })
-      .Case<NpuWriteConfigOp>([&](auto op) {
+      .Case([&](NpuWriteConfigOp op) {
         appendConfig(op, op.getDeviceRefAttr(), NpuConfigCache::Configuration);
       })
-      .Case<NpuWriteTeardownOp>([&](auto op) {
+      .Case([&](NpuWriteTeardownOp op) {
         appendConfig(op, op.getDeviceRefAttr(), NpuConfigCache::Teardown);
       })
-      .Case<NpuWriteResetOp>([&](auto op) {
+      .Case([&](NpuWriteResetOp op) {
         appendConfig(op, /*deviceRef=*/nullptr, NpuConfigCache::Reset);
       })
       .Default([&](Operation *op) {

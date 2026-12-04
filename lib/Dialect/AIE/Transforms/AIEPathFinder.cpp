@@ -13,6 +13,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
@@ -1466,8 +1467,7 @@ llvm::Error Pathfinder::explainNoRouting(const RouteState &st) const {
             describeTilePort(prioritized->src.coords, prioritized->src.port)) +
         ", and the router found no routing for the other flows around the "
         "channels it holds " +
-        joinNames(llvm::to_vector(
-            llvm::map_range(llvm::make_pointee_range(held), link))) +
+        joinNames(llvm::map_to_vector(llvm::make_pointee_range(held), link)) +
         ".");
   }
   // The routing check says more than the overuse it led to.
