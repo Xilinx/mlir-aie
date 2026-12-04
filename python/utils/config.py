@@ -83,7 +83,9 @@ def aiecc_tool_path(name, *, override=None, cwd=None):
     """Return the executable aiecc runs for ``name``, found the way aiecc finds it.
 
     An explicit override takes precedence over ``AIE_XCLBINUTIL`` for
-    ``xclbinutil``. Otherwise Peano's bin directory is searched ahead of PATH.
+    ``xclbinutil``. Otherwise Peano's bin directory is searched ahead of PATH,
+    and an XRT ``xclbinutil`` wrapper stands for the ``unwrapped/xclbinutil``
+    beside it, which aiecc runs instead.
     """
     if override is None and name == "xclbinutil":
         override = os.environ.get("AIE_XCLBINUTIL")
@@ -101,6 +103,10 @@ def aiecc_tool_path(name, *, override=None, cwd=None):
             [os.path.join(config.peano_install_dir, "bin"), *os.get_exec_path()]
         )
         found = shutil.which(_executable_name(name), path=search)
+        if found and name == "xclbinutil":
+            unwrapped = Path(found).parent / "unwrapped" / "xclbinutil"
+            if unwrapped.is_file() and os.access(unwrapped, os.X_OK):
+                found = str(unwrapped)
     if not found:
         raise RuntimeError(f"aiecc cannot find {override or name}.")
     return found

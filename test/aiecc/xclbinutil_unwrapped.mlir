@@ -4,12 +4,16 @@
 //
 //===----------------------------------------------------------------------===//
 
+// UNSUPPORTED: system-windows
+
 // An XRT layout: bin/xclbinutil is the wrapper, bin/unwrapped/xclbinutil the
-// tool. Each records that it ran; the wrapper fails.
+// tool. Each records that it ran; the wrapper fails. bin/bootgen stands in for
+// an external bootgen, which the replaced PATH would otherwise hide.
 // RUN: rm -rf %t && mkdir -p %t/bin/unwrapped
 // RUN: printf '#!/bin/sh\necho wrapper >> %t/calls\nexit 1\n' > %t/bin/xclbinutil
 // RUN: printf '#!/bin/sh\necho unwrapped >> %t/calls\nfor a; do [ "$p" = --output ] && : > "$a"; p=$a; done\n' > %t/bin/unwrapped/xclbinutil
-// RUN: chmod +x %t/bin/xclbinutil %t/bin/unwrapped/xclbinutil
+// RUN: printf '#!/bin/sh\nfor a; do [ "$p" = -o ] && : > "$a"; p=$a; done\n' > %t/bin/bootgen
+// RUN: chmod +x %t/bin/xclbinutil %t/bin/unwrapped/xclbinutil %t/bin/bootgen
 
 // Found on PATH, the wrapper is skipped for the tool behind it.
 // RUN: cd %t && env -u AIE_XCLBINUTIL PATH=%t/bin:/usr/bin:/bin %aiecc --get-xclbin %s
