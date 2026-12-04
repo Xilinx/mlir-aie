@@ -34,4 +34,33 @@ def SplitVectorLoadUpsChains : Pass<"aievec-split-load-ups-chains"> {
                            "xilinx::aievec::AIEVecDialect"];
 }
 
+def AIE4LowerVectorMasks : Pass<"aievec-aie4-lower-vector-masks"> {
+  let summary = "Lower masked vector operations to AIE4 code that accesses "
+                "only the active lanes";
+  let description = [{
+    AIE4 vector loads and stores access every lane; no instruction
+    predicates a memory access by lane. On AIE4 targets (`aie-target`, default `aie4`) this pass lowers
+    masked `vector.transfer_read`/`vector.transfer_write` (inside or outside
+    `vector.mask`), `vector.maskedload`/`vector.maskedstore`, masked
+    `vector.reduction` and 1-D `vector.multi_reduction`, and
+    `vector.create_mask`, for fixed 1-D vectors of at most 64 lanes:
+    - A memory access uses one vector load or store when every lane is active
+      and the address is provably aligned, and otherwise loads or stores each
+      active lane on its own. The alignment proof only avoids a backend
+      split: an access not known to be aligned is lowered with element
+      alignment, which the backend splits into per-lane accesses anyway. Inactive lanes are never accessed. Transfers
+      that may run out of bounds also clip their lanes to the memref.
+    - A masked reduction selects the reduction identity into inactive lanes.
+    - `vector.create_mask` becomes scalar arithmetic on a packed lane mask.
+    Other masked operations are left unchanged. `convert-vector-to-aievec`
+    runs this pass first for AIE4 targets, before canonicalization can mark
+    masked transfers in bounds. Other targets are left untouched.
+  }];
+  let constructor = "xilinx::aievec::createAIE4LowerVectorMasksPass()";
+  let dependentDialects = ["mlir::arith::ArithDialect",
+                           "mlir::memref::MemRefDialect",
+                           "mlir::scf::SCFDialect",
+                           "mlir::vector::VectorDialect"];
+}
+
 #endif // AIE_DIALECT_AIEVEC_TRANSFORMS_PASSES

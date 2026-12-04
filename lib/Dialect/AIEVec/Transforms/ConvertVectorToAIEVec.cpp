@@ -10,6 +10,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "aie/Dialect/AIEVec/Pipelines/Passes.h"
+#include "aie/Dialect/AIEVec/Utils/TargetInfo.h"
 
 #include "mlir/Dialect/Vector/Transforms/VectorTransforms.h"
 #include "mlir/IR/PatternMatch.h"
@@ -102,6 +103,13 @@ createRedundantLoadStoreOptimizationPass() {
 //===---------------------------------------------------------------------------
 void xilinx::aievec::buildConvertVectorToAIEVec(
     OpPassManager &pm, const ConvertVectorToAIEVecOptions &options) {
+
+  // Lower AIE4 masked operations first: canonicalization would mark masked
+  // transfers in bounds and rewrite ops inside vector.mask regions.
+  std::optional<AIEVecTargetInfo> targetInfo =
+      parseAIEVecTarget(options.aieTarget);
+  if (targetInfo && targetInfo->isAIE4())
+    pm.addPass(createAIE4LowerVectorMasksPass(options.aieTarget));
 
   // Pre-conversion passes.
   pm.addPass(createCanonicalizerPass());
