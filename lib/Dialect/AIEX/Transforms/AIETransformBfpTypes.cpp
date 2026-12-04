@@ -37,7 +37,7 @@ using namespace mlir;
 
 class BfpToIntegerConverter : public mlir::TypeConverter {
 public:
-  BfpToIntegerConverter(const AIETargetModel &targetModel) {
+  explicit BfpToIntegerConverter(const AIETargetModel &targetModel) {
     addTypeAttributeConversion([&](Type type, Attribute attr) {
       auto newType = convertType(type);
       if (!newType) {

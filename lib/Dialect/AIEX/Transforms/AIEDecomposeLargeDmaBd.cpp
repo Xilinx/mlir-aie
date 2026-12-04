@@ -85,7 +85,7 @@ static bool fitsWithD3(AIE::DMABDOp op, const AIE::AIETargetModel &tm, int col,
     sizes.push_back(iter->getSize());
     strides.push_back(iter->getStride());
   }
-  auto bufferType = cast<BaseMemRefType>(op.getBuffer().getType());
+  auto bufferType = op.getBuffer().getType();
   std::optional<int64_t> len;
   if (op.hasLen())
     len = op.getConstantLen();
@@ -565,7 +565,7 @@ static void decomposeMemcpy(RewriterBase &rewriter, NpuDmaMemcpyNdOp op) {
   int col = tile.getCol();
   int row = tile.getRow();
   const AIE::AIETargetModel &targetModel = AIE::getTargetModel(op);
-  auto bufferType = cast<BaseMemRefType>(op.getMemref().getType());
+  auto bufferType = op.getMemref().getType();
 
   if (patternPassesVerification(op, bufferType, targetModel, col, row, pattern))
     return;

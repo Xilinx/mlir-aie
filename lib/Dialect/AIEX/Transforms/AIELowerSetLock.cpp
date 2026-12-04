@@ -32,7 +32,7 @@ struct SetLockToWrite32Pattern : OpConversionPattern<SetLockOp> {
   using OpConversionPattern<SetLockOp>::OpConversionPattern;
 
 public:
-  SetLockToWrite32Pattern(MLIRContext *context)
+  explicit SetLockToWrite32Pattern(MLIRContext *context)
       : OpConversionPattern(context) {}
 
   LogicalResult

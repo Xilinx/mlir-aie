@@ -270,16 +270,12 @@ struct AIEDMATasksToNPUPass
   LogicalResult verifyNoUnsupportedOpsInBlock(Block &block) {
     WalkResult unsupported_ops = block.walk([&](Operation *inner_op) {
       return llvm::TypeSwitch<Operation *, WalkResult>(inner_op)
-          .Case<AIE::DMABDOp>(
-              [&](AIE::DMABDOp bd_op) { return WalkResult::advance(); })
-          .Case<AIE::UseLockOp>(
-              [&](AIE::UseLockOp lock_op) { return WalkResult::advance(); })
-          .Case<arith::ConstantOp>(
+          .Case([&](AIE::DMABDOp bd_op) { return WalkResult::advance(); })
+          .Case([&](AIE::UseLockOp lock_op) { return WalkResult::advance(); })
+          .Case(
               [&](arith::ConstantOp const_op) { return WalkResult::advance(); })
-          .Case<AIE::NextBDOp>(
-              [&](AIE::NextBDOp lock_op) { return WalkResult::advance(); })
-          .Case<AIE::EndOp>(
-              [&](AIE::EndOp lock_op) { return WalkResult::advance(); })
+          .Case([&](AIE::NextBDOp lock_op) { return WalkResult::advance(); })
+          .Case([&](AIE::EndOp lock_op) { return WalkResult::advance(); })
           .Default([&](Operation *inner_op) {
             auto error = block.getParentOp()->emitOpError(
                 "Unsupported operation within BD block.");
@@ -505,7 +501,7 @@ struct AIEDMATasksToNPUPass
     // update_from_scratchpad instruction is additive -- it reads the existing
     // register value and adds a computed delta to it.
     if (bd_op.getOffsetStateTableIdxAttr()) {
-      auto bufType = llvm::cast<BaseMemRefType>(bd_op.getBuffer().getType());
+      auto bufType = bd_op.getBuffer().getType();
       if (failed(emitUpdateBdAddressFromOffsetParameter(
               builder, bd_op, bufType, register_addr, target_model, col, row,
               staticByteAddress, lengthField)))
@@ -718,7 +714,7 @@ struct AIEDMATasksToNPUPass
     else if (std::optional<int32_t> constLen = bd_op.getConstantLen())
       lenOfr = builder.getI32IntegerAttr(*constLen);
     else if (bd_op.getSizes().empty() && bd_op.getStrides().empty()) {
-      auto bufTy = cast<BaseMemRefType>(bd_op.getBuffer().getType());
+      auto bufTy = bd_op.getBuffer().getType();
       if (!bufTy.hasStaticShape() ||
           (bd_op.getOffset() && !bd_op.getConstantOffset()))
         return bd_op->emitOpError(
@@ -825,7 +821,7 @@ struct AIEDMATasksToNPUPass
              << *id << " is not in the BD pool of "
              << AIE::stringifyDMAChannelDir(channelDir) << " channel "
              << channel;
-    auto buffer_type = llvm::cast<BaseMemRefType>(bd_op.getBuffer().getType());
+    auto buffer_type = bd_op.getBuffer().getType();
     uint32_t addr_granularity = target_model.getAddressGenGranularity();
 
     // Runtime (SSA) sizes/strides/len/offset take the dynamic BD-word encoder

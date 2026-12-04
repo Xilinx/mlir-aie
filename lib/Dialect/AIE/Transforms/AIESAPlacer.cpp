@@ -465,7 +465,7 @@ void SAPlacer::addFifoContribution(size_t fifoIdx, int sign) {
       return;
     SmallVector<int> counts =
         LockPlan::groupCounts(*targetModel, depth, segments);
-    addLockDemand(pos, sign * std::accumulate(counts.begin(), counts.end(), 0));
+    addLockDemand(pos, sign * llvm::accumulate(counts, 0));
   };
   using LinkPool = FifoBufferInfo::LinkPool;
   auto chargeLinkPool = [&](TileID pos, const PlannedDmaEnd &end) {
@@ -2704,8 +2704,8 @@ void SAPlacer::buildFifoBufferInfo(DeviceOp device,
     }
 
     // Compute buffer element size (producer side)
-    auto fifoType = llvm::cast<AIEObjectFifoType>(ofOp.getElemType());
-    auto elemType = llvm::cast<MemRefType>(fifoType.getElementType());
+    auto fifoType = ofOp.getElemType();
+    auto elemType = fifoType.getElementType();
     int64_t producerBytes = getMemRefSizeInBytes(elemType, dataLayout);
     auto prodLike = dyn_cast_or_null<TileLike>(prodOp);
     AIETileType prodType =
@@ -2717,8 +2717,8 @@ void SAPlacer::buildFifoBufferInfo(DeviceOp device,
     // Consumer element size (may differ with consumerElemType)
     int64_t consumerBytes = producerBytes;
     if (auto consType = ofOp.getConsumerElemType()) {
-      auto consOFType = llvm::cast<AIEObjectFifoType>(consType.value());
-      auto consMemref = llvm::cast<MemRefType>(consOFType.getElementType());
+      auto consOFType = consType.value();
+      auto consMemref = consOFType.getElementType();
       consumerBytes = getMemRefSizeInBytes(consMemref, dataLayout);
     }
     // One size serves every consumer, so align it for a core tile if any

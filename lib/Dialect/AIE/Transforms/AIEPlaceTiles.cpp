@@ -72,7 +72,7 @@ struct AIEPlaceTilesPass
 
   AIEPlaceTilesPass() = default;
 
-  AIEPlaceTilesPass(const AIEPlaceTilesOptions &options)
+  explicit AIEPlaceTilesPass(const AIEPlaceTilesOptions &options)
       : AIEPlaceTilesBase(options) {}
 
   // Parses the SA's charges once, before any device is placed. Names are

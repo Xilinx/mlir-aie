@@ -26,6 +26,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/TypeUtilities.h"
+#include "llvm/ADT/SmallVectorExtras.h"
 #include <numeric>
 #include <sstream>
 
@@ -133,11 +134,11 @@ static SmallVector<Value> forceCastOperandsToSignature(OpBuilder &builder,
                                                        Location loc,
                                                        ValueRange operands,
                                                        TypeRange signature) {
-  return llvm::to_vector(llvm::map_range(
+  return llvm::map_to_vector(
       llvm::zip_equal(operands, signature), [&](auto &&vt) -> Value {
         return forceCastValueToType(builder, loc, std::get<0>(vt),
                                     std::get<1>(vt));
-      }));
+      });
 }
 
 // Utility function to get or create a noinline scalar helper function.
@@ -2478,7 +2479,7 @@ public:
   using ConvertOpToLLVMPattern<aievec::UPDOp>::ConvertOpToLLVMPattern;
 
   static std::string getIntrinsicName(aievec::UPDOp op, int loadSize) {
-    auto resultType = cast<VectorType>(op.getResult().getType());
+    auto resultType = op.getResult().getType();
     std::stringstream ss;
     ss << "llvm.aie.upd.";
     ss << (loadSize == 128 ? 'v' : loadSize == 256 ? 'w' : 'x') << ".";
@@ -2497,8 +2498,7 @@ public:
     // A bit more complicated: load the vector, then update result vector
     // AIE1 is capable of 128-bit on one bank and 256-bit loads on even-odd
     // banks Identify size of update
-    int vecSizeInBits =
-        getVectorSizeInBits(cast<VectorType>(op.getResult().getType()));
+    int vecSizeInBits = getVectorSizeInBits(op.getResult().getType());
 
     auto ptr = this->getStridedElementPtr(
         rewriter, op->getLoc(), cast<MemRefType>(op.getSource().getType()),
@@ -2515,7 +2515,7 @@ public:
           cast<MemRefType>(op.getSource().getType()).getMemorySpaceAsInt());
       auto castedPtr =
           LLVM::BitcastOp::create(rewriter, op->getLoc(), vectorPtrType, ptr);
-      auto vecType = cast<VectorType>(op.getResult().getType());
+      auto vecType = op.getResult().getType();
       rewriter.replaceOpWithNewOp<LLVM::LoadOp>(op, vecType, castedPtr, 1);
     } else {
       // Total >256-bit updates will require upd ops to fill the whole vector
@@ -2530,7 +2530,7 @@ public:
 
       // Create a vectorType for the load proper
       // Load half of the final result vector
-      auto resultType = cast<VectorType>(op.getResult().getType());
+      auto resultType = op.getResult().getType();
       int lanes = getVectorLaneSize(resultType);
       auto loadType =
           VectorType::get({(int64_t)lanes / 2}, resultType.getElementType());
@@ -2784,7 +2784,7 @@ public:
 
     Value src = adaptor.getSource();
     VectorType srcType = cast<VectorType>(src.getType());
-    VectorType resultType = cast<VectorType>(op.getResult().getType());
+    VectorType resultType = op.getResult().getType();
 
     int srcLanes = getVectorLaneSize(srcType);
     int resultLanes = getVectorLaneSize(resultType);
@@ -2817,7 +2817,7 @@ public:
   using ConvertOpToLLVMPattern<aievec::aie1::SelectOp>::ConvertOpToLLVMPattern;
 
   static std::string getIntrinsicName(aievec::aie1::SelectOp op) {
-    auto xbuffType = cast<VectorType>(op.getXbuff().getType());
+    auto xbuffType = op.getXbuff().getType();
     std::stringstream ss;
     ss << "llvm.aie.prim." << getVectorTypeString(xbuffType) << ".select";
     return ss.str();
@@ -2903,7 +2903,7 @@ public:
   using ConvertOpToLLVMPattern<aievec::PackOp>::ConvertOpToLLVMPattern;
 
   static std::string getIntrinsicName(aievec::PackOp op) {
-    auto sourceType = cast<VectorType>(op.getSource().getType());
+    auto sourceType = op.getSource().getType();
     std::stringstream ss;
     ss << "llvm.aie.pack." << getVectorTypeString(sourceType);
     return ss.str();
@@ -2962,8 +2962,8 @@ public:
   matchAndRewrite(aievec::UnpackOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
-    auto srcTy = cast<VectorType>(op.getSource().getType());
-    auto dstTy = cast<VectorType>(op.getResult().getType());
+    auto srcTy = op.getSource().getType();
+    auto dstTy = op.getResult().getType();
     if (!srcTy.getElementType().isInteger(8) ||
         !dstTy.getElementType().isInteger(8))
       return failure();
@@ -3041,7 +3041,7 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
 
-    VectorType resultType = cast<VectorType>(op.getResult().getType());
+    VectorType resultType = op.getResult().getType();
     Type resultScaTy = resultType.getElementType();
     unsigned resultBitWidth = resultScaTy.getIntOrFloatBitWidth();
     int resultLanes = getVectorLaneSize(resultType);
@@ -3147,7 +3147,7 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
 
-    VectorType resultType = cast<VectorType>(op.getResult().getType());
+    VectorType resultType = op.getResult().getType();
     Type resultScaTy = resultType.getElementType();
     unsigned resultBitWidth = resultScaTy.getIntOrFloatBitWidth();
     int resultLanes = getVectorLaneSize(resultType);
@@ -3255,7 +3255,7 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
 
-    VectorType resultType = cast<VectorType>(op.getResult().getType());
+    VectorType resultType = op.getResult().getType();
     Type resultScaTy = resultType.getElementType();
     unsigned resultBitWidth = resultScaTy.getIntOrFloatBitWidth();
     int resultLanes = getVectorLaneSize(resultType);
@@ -3360,7 +3360,7 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
 
-    VectorType resultType = cast<VectorType>(op.getResult().getType());
+    VectorType resultType = op.getResult().getType();
     Type resultScaTy = resultType.getElementType();
     unsigned resultBitWidth = resultScaTy.getIntOrFloatBitWidth();
     int resultLanes = getVectorLaneSize(resultType);
@@ -3505,7 +3505,7 @@ public:
   matchAndRewrite(aievec::CmpOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
-    auto vecTy = cast<VectorType>(op.getLhs().getType());
+    auto vecTy = op.getLhs().getType();
     auto elTy = vecTy.getElementType();
     unsigned elWidth = elTy.getIntOrFloatBitWidth();
     unsigned lanes = getVectorLaneSize(vecTy);
@@ -3588,7 +3588,7 @@ public:
   matchAndRewrite(aievec::SelOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
-    auto resultType = cast<VectorType>(op.getResult().getType());
+    auto resultType = op.getResult().getType();
     auto elTy = resultType.getElementType();
     unsigned elWidth = elTy.getIntOrFloatBitWidth();
     unsigned lanes = getVectorLaneSize(resultType);
@@ -4301,9 +4301,9 @@ class MatMulOpConversion
   LogicalResult
   matchAndRewrite(aievec::MatMulOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto lhsTy = cast<VectorType>(op.getLhs().getType());
-    auto rhsTy = cast<VectorType>(op.getRhs().getType());
-    auto accTy = cast<VectorType>(op.getAcc().getType());
+    auto lhsTy = op.getLhs().getType();
+    auto rhsTy = op.getRhs().getType();
+    auto accTy = op.getAcc().getType();
     std::optional<aievec::MatMulRecipe> recipe =
         aievec::checkMatMulTile(/*aie2p=*/false, lhsTy, rhsTy, accTy,
                                 op.getLhsTransposed(), op.getRhsTransposed());
@@ -4766,9 +4766,9 @@ class MatMulOpAIE2pConversion
   matchAndRewrite(aievec::MatMulOp_AIE2P op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     using K = aievec::MatMulRecipeKind;
-    auto lhsTy = cast<VectorType>(op.getLhs().getType());
-    auto rhsTy = cast<VectorType>(op.getRhs().getType());
-    auto accTy = cast<VectorType>(op.getAcc().getType());
+    auto lhsTy = op.getLhs().getType();
+    auto rhsTy = op.getRhs().getType();
+    auto accTy = op.getAcc().getType();
     std::optional<aievec::MatMulRecipe> recipe =
         aievec::checkMatMulTile(/*aie2p=*/true, lhsTy, rhsTy, accTy,
                                 op.getLhsTransposed(), op.getRhsTransposed());
@@ -4987,7 +4987,7 @@ class FoldAIECastOps : public mlir::ConvertOpToLLVMPattern<aievec::CastOp> {
     }
 
     Location loc = castOp.getLoc();
-    auto srcVecType = cast<VectorType>(castOp.getSource().getType());
+    auto srcVecType = castOp.getSource().getType();
     Type srcElemType = srcVecType.getElementType();
     int lanes = getVectorLaneSize(srcVecType);
 
@@ -5674,7 +5674,8 @@ static void configureAIEVecToLLVMLegalizations(LLVMConversionTarget &target) {
 struct ConvertAIEVecToLLVMPass
     : xilinx::impl::ConvertAIEVecToLLVMBase<ConvertAIEVecToLLVMPass> {
   ConvertAIEVecToLLVMPass() = default;
-  ConvertAIEVecToLLVMPass(const xilinx::ConvertAIEVecToLLVMOptions &options) {
+  explicit ConvertAIEVecToLLVMPass(
+      const xilinx::ConvertAIEVecToLLVMOptions &options) {
     aieTarget = options.aieTarget;
     aie2Fp32Emulation = options.aie2Fp32Emulation;
   }

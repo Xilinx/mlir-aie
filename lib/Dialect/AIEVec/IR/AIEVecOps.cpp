@@ -70,7 +70,7 @@ void UPDOp::print(OpAsmPrinter &p) {
 LogicalResult UPDOp::verify() {
   // Verify the types: source is memref, and result is vector
   MemRefType sourceType = llvm::dyn_cast<MemRefType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType resultType = getResult().getType();
   if (!sourceType)
     return emitError("requires memref type");
   if (!resultType)
@@ -81,7 +81,7 @@ LogicalResult UPDOp::verify() {
   // If this UPD op is linked to another UPD op, then verify that the linked
   // vector and the result vector match.
   if (getVector()) {
-    Type vecType = llvm::dyn_cast<VectorType>(getVector().getType());
+    Type vecType = getVector().getType();
     if (vecType != resultType)
       return emitError("result types of linked UPD ops do not match");
   }
@@ -162,8 +162,8 @@ void CastOp::print(OpAsmPrinter &p) {
 // Verify Cast op.
 LogicalResult CastOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType sourceType = getSource().getType();
+  VectorType resultType = getResult().getType();
   if (!sourceType)
     return emitError("requires source vector type");
   if (!resultType)
@@ -284,8 +284,8 @@ void SRSOp::print(OpAsmPrinter &p) {
 // Verify SRS op.
 LogicalResult SRSOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType sourceType = getSource().getType();
+  VectorType resultType = getResult().getType();
   if (!sourceType)
     return emitError("requires accumulator type");
   if (!resultType)
@@ -392,8 +392,8 @@ void UPSOp::print(OpAsmPrinter &p) {
 // Verify UPS op.
 LogicalResult UPSOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType sourceType = getSource().getType();
+  VectorType resultType = getResult().getType();
   if (!sourceType)
     return emitError("requires vector type");
   if (!resultType)
@@ -475,8 +475,8 @@ void BroadcastOp::print(OpAsmPrinter &p) {
 // Verify Broadcast op.
 LogicalResult BroadcastOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType sourceType = getSource().getType();
+  VectorType resultType = getResult().getType();
 
   if (!sourceType)
     return emitError("requires vector type");
@@ -561,7 +561,7 @@ void BroadcastScalarOp::print(OpAsmPrinter &p) {
 LogicalResult BroadcastScalarOp::verify() {
   // Verify the types
   Type sourceType = getSource().getType();
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType resultType = getResult().getType();
 
   if (!resultType)
     return emitError("requires vector type");
@@ -731,7 +731,7 @@ static LogicalResult verifyMulFMAElemOp(T op) {
 }
 
 LogicalResult aievec::MulElemOp::verify() {
-  if (getVectorLaneSize(cast<VectorType>(getLhs().getType())) == 64 &&
+  if (getVectorLaneSize(getLhs().getType()) == 64 &&
       (!getElementTypeOrSelf(getLhs().getType()).isBF16() ||
        !getElementTypeOrSelf(getResult().getType()).isF32()))
     return emitError("64 lanes are supported only for bf16 operands with an "
@@ -833,7 +833,7 @@ LogicalResult ConcatOp::verify() {
   // Verify the types
   VectorType sourceType =
       llvm::dyn_cast<VectorType>(getSources().getTypes().front());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType resultType = getResult().getType();
   if (!sourceType || !resultType)
     return emitError("requires vector type");
 
@@ -935,8 +935,8 @@ void ExtOp::print(OpAsmPrinter &p) {
 // Verify Ext op.
 LogicalResult ExtOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType sourceType = getSource().getType();
+  VectorType resultType = getResult().getType();
   if (!sourceType || !resultType)
     return emitError("requires vector type");
 
@@ -1129,7 +1129,7 @@ ParseResult UnpackOp::parse(OpAsmParser &parser, OperationState &result) {
 // Verify Extract Element op.
 LogicalResult ExtElemOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
+  VectorType sourceType = getSource().getType();
 
   if (!sourceType)
     return emitError("source requires vector type");
@@ -1169,21 +1169,18 @@ void ShiftOp::print(OpAsmPrinter &p) {
 // Verify Shift op.
 LogicalResult ShiftOp::verify() {
   // Verify the types
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType resultType = getResult().getType();
   if (!resultType)
     return emitError("requires vector type");
 
   // lhs, rhs and result must have the same type
-  VectorType lhsType = llvm::dyn_cast<VectorType>(getLhs().getType());
-  VectorType rhsType = llvm::dyn_cast<VectorType>(getRhs().getType());
+  VectorType lhsType = getLhs().getType();
+  VectorType rhsType = getRhs().getType();
 
   if (!lhsType || !rhsType)
     return emitError("requires vector type");
   if (lhsType != resultType || rhsType != resultType)
     return emitError("All vectors must have same type");
-
-  if (!isa<IntegerType>(getShift().getType()))
-    return emitError("requires integer type");
 
   return success();
 }
@@ -1493,9 +1490,9 @@ bool xilinx::aievec::isBFP16MatMulRhsOnly(ToBFP16Op op) {
 
 LogicalResult xilinx::aievec::expandBFP16MatMul(RewriterBase &rewriter,
                                                 MatMulOp_AIE2P op) {
-  auto lhsTy = cast<VectorType>(op.getLhs().getType());
-  auto rhsTy = cast<VectorType>(op.getRhs().getType());
-  auto accTy = cast<VectorType>(op.getAcc().getType());
+  auto lhsTy = op.getLhs().getType();
+  auto rhsTy = op.getRhs().getType();
+  auto accTy = op.getAcc().getType();
   std::optional<MatMulRecipe> recipe =
       checkMatMulTile(/*aie2p=*/true, lhsTy, rhsTy, accTy,
                       op.getLhsTransposed(), op.getRhsTransposed());
@@ -1614,8 +1611,8 @@ void LegacyShuffleOp::print(OpAsmPrinter &p) {
 // Verify Shuffle op.
 LogicalResult LegacyShuffleOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType sourceType = getSource().getType();
+  VectorType resultType = getResult().getType();
   if (!sourceType || !resultType)
     return emitError("requires vector type");
 

@@ -195,7 +195,8 @@ struct PushQueuetoWrite32Pattern : OpConversionPattern<NpuPushQueueOp> {
 public:
   using OpConversionPattern::OpConversionPattern;
 
-  PushQueuetoWrite32Pattern(MLIRContext *context, PatternBenefit benefit = 1)
+  explicit PushQueuetoWrite32Pattern(MLIRContext *context,
+                                     PatternBenefit benefit = 1)
       : OpConversionPattern(context, benefit) {}
 
   LogicalResult
@@ -323,7 +324,7 @@ struct DmaToNpuPattern : OpConversionPattern<NpuDmaMemcpyNdOp> {
   using OpConversionPattern::OpConversionPattern;
 
 public:
-  DmaToNpuPattern(MLIRContext *context, PatternBenefit benefit = 1)
+  explicit DmaToNpuPattern(MLIRContext *context, PatternBenefit benefit = 1)
       : OpConversionPattern(context, benefit) {}
 
   LogicalResult
@@ -709,7 +710,7 @@ public:
     // update_from_scratchpad to add the runtime offset to the BD address
     // register (additive; applied after the base patch above).
     if (op.getOffsetStateTableIdxAttr()) {
-      auto bufType = cast<BaseMemRefType>(op.getMemref().getType());
+      auto bufType = op.getMemref().getType();
       if (failed(emitUpdateBdAddressFromOffsetParameter(
               rewriter, op, bufType, patchAddr, targetModel, tileCol, tileRow)))
         return failure();
@@ -803,7 +804,8 @@ struct DmaWaitToSyncPattern : OpConversionPattern<NpuDmaWaitOp> {
 public:
   using OpConversionPattern::OpConversionPattern;
 
-  DmaWaitToSyncPattern(MLIRContext *context, PatternBenefit benefit = 1)
+  explicit DmaWaitToSyncPattern(MLIRContext *context,
+                                PatternBenefit benefit = 1)
       : OpConversionPattern(context, benefit) {}
 
   LogicalResult
@@ -990,7 +992,7 @@ static LogicalResult checkQueueDepth(AIE::DeviceOp device,
 struct AIEDmaToNpuPass : xilinx::AIEX::impl::AIEDmaToNpuBase<AIEDmaToNpuPass> {
   using Base = xilinx::AIEX::impl::AIEDmaToNpuBase<AIEDmaToNpuPass>;
   AIEDmaToNpuPass() = default;
-  AIEDmaToNpuPass(const AIEDmaToNpuOptions &options) : Base(options) {}
+  explicit AIEDmaToNpuPass(const AIEDmaToNpuOptions &options) : Base(options) {}
 
   void runOnOperation() override {
 

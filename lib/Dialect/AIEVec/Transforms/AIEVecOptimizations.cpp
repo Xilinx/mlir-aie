@@ -189,7 +189,7 @@ struct FoldAIEShiftAndBroadcast
       return failure();
     }
 
-    VectorType resultType = cast<VectorType>(bcastOp.getResult().getType());
+    VectorType resultType = bcastOp.getResult().getType();
 
     rewriter.replaceOpWithNewOp<aievec::BroadcastOp>(bcastOp, resultType,
                                                      shiftOp.getLhs(), idx);
@@ -226,10 +226,8 @@ struct ExpandBFP16MatMulPattern
 
 static bool isBFP16MatMul(aievec::MatMulOp_AIE2P op) {
   std::optional<aievec::MatMulRecipe> recipe = aievec::checkMatMulTile(
-      /*aie2p=*/true, cast<VectorType>(op.getLhs().getType()),
-      cast<VectorType>(op.getRhs().getType()),
-      cast<VectorType>(op.getAcc().getType()), op.getLhsTransposed(),
-      op.getRhsTransposed());
+      /*aie2p=*/true, op.getLhs().getType(), op.getRhs().getType(),
+      op.getAcc().getType(), op.getLhsTransposed(), op.getRhsTransposed());
   return recipe &&
          (recipe->kind == aievec::MatMulRecipeKind::AIE2P_BFP16_8x8x8 ||
           recipe->kind == aievec::MatMulRecipeKind::AIE2P_BFP16_4x8x8);
@@ -272,7 +270,7 @@ struct AIEVecTransformationPass
   AIEVecTransformationPass(const AIEVecTransformationPass &pass)
       : PassWrapper(pass) {}
 
-  AIEVecTransformationPass(const OptimizeAIEVecOptions &options)
+  explicit AIEVecTransformationPass(const OptimizeAIEVecOptions &options)
       : AIEVecTransformationPass() {
     aieTarget = options.aieTarget;
   }
@@ -371,7 +369,7 @@ struct AIEVecConvOpTransformationPass
   AIEVecConvOpTransformationPass(const AIEVecConvOpTransformationPass &pass)
       : PassWrapper(pass) {}
 
-  AIEVecConvOpTransformationPass(const OptimizeAIEVecOptions &options)
+  explicit AIEVecConvOpTransformationPass(const OptimizeAIEVecOptions &options)
       : AIEVecConvOpTransformationPass() {
     aieTarget = options.aieTarget;
     shiftParam = options.shiftParam;

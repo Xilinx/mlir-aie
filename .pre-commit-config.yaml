@@ -170,7 +170,7 @@ repos:
     - id: clang-tidy
       name: clang-tidy
       language: python
-      additional_dependencies: ['clang-tidy==22.1.8']
+      additional_dependencies: ['clang-tidy==23.1.4']
       entry: utils/run_clang_tidy.sh
       files: |
         (?x)^(

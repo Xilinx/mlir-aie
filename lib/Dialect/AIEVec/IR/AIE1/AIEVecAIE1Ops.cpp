@@ -372,8 +372,8 @@ void SelectOp::print(OpAsmPrinter &p) {
 // Verify select op.
 LogicalResult SelectOp::verify() {
   // Verify the types
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
-  VectorType xbuffType = llvm::dyn_cast<VectorType>(getXbuff().getType());
+  VectorType resultType = getResult().getType();
+  VectorType xbuffType = getXbuff().getType();
 
   if (!resultType || !xbuffType)
     return emitError("requires vector type");
@@ -386,7 +386,7 @@ LogicalResult SelectOp::verify() {
 
   // If yuff is present, its vector type should be same as xbuff
   if (getYbuff()) {
-    VectorType ybuffType = llvm::dyn_cast<VectorType>(getYbuff().getType());
+    VectorType ybuffType = getYbuff().getType();
     if (xbuffType != ybuffType)
       return emitError("types of xbuff and ybuff must match");
   }
@@ -468,8 +468,8 @@ void ExtOp::print(OpAsmPrinter &p) {
 // Verify Ext op.
 LogicalResult ExtOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType sourceType = getSource().getType();
+  VectorType resultType = getResult().getType();
   if (!sourceType || !resultType)
     return emitError("requires vector type");
 

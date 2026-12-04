@@ -106,7 +106,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
   using Base = xilinx::AIEX::impl::AIEAssignRuntimeSequenceBDIDsBase<
       AIEAssignRuntimeSequenceBDIDsPass>;
   AIEAssignRuntimeSequenceBDIDsPass() = default;
-  AIEAssignRuntimeSequenceBDIDsPass(
+  explicit AIEAssignRuntimeSequenceBDIDsPass(
       const AIEAssignRuntimeSequenceBDIDsOptions &options)
       : Base(options) {}
 
@@ -143,7 +143,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       if (write.getBuffer())
         return std::nullopt;
       first = write.getAbsoluteAddress();
-      auto data = dyn_cast<MemRefType>(write.getData().getType());
+      auto data = write.getData().getType();
       if (!data || !data.hasStaticShape())
         return RawWrite{true};
       bytes = data.getNumElements() * data.getElementTypeBitWidth() / 8;
