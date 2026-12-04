@@ -1,0 +1,108 @@
+{
+ "schema": 1,
+ "target": "allocator",
+ "id": "47258747177",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47258747177",
+ "date": "2026-12-04T03:22:57+00:00",
+ "commit": {
+  "id": "f0b5332866e103eb050ae7c79a9d16dc930a90db",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/f0b5332866e103eb050ae7c79a9d16dc930a90db",
+  "message": "build(deps): bump egor-tensin/vs-shell from 54e4148eac794e4580591c2e0b7750f14b7891fc to 4aeb75bee0819569f52574f0f79f7da47d48c8e9 in /.github/actions/setup_base (#4033)",
+  "timestamp": "2026-12-03T19:50:21Z"
+ },
+ "event": "schedule",
+ "pmode": null,
+ "device": "AMD EPYC 9V45 96-Core Processor",
+ "device_raw": null,
+ "provenance": {
+  "commit": "f0b5332866",
+  "cpu": "AMD EPYC 9V45 96-Core Processor"
+ },
+ "sane": true,
+ "published": true,
+ "n_rows": 6,
+ "exitstatus": 0,
+ "failed": [],
+ "truncated": [],
+ "rows": {
+  "allocator": {
+   "failed_properties": {
+    "value": 0,
+    "unit": "properties"
+   },
+   "unsolved": {
+    "value": 0,
+    "unit": "designs"
+   },
+   "illegal": {
+    "value": 0,
+    "unit": "designs"
+   },
+   "avoidable_crossings": {
+    "value": 0,
+    "unit": "crossings"
+   },
+   "bank_pair_sharing": {
+    "value": 0.2434,
+    "unit": "fraction"
+   },
+   "wall_s": {
+    "value": 223.5,
+    "unit": "s"
+   }
+  }
+ },
+ "builds": {},
+ "detail": [
+  {
+   "name": "metric-validation",
+   "ok": true,
+   "detail": "0 wrong answer(s)"
+  },
+  {
+   "name": "legality",
+   "ok": true,
+   "detail": "0 illegal of 5000 placed"
+  },
+  {
+   "name": "determinism",
+   "ok": true,
+   "detail": "0 unstable"
+  },
+  {
+   "name": "completeness",
+   "ok": true,
+   "detail": "5000/5000 solved"
+  },
+  {
+   "name": "bank-reservations",
+   "ok": true,
+   "detail": "185217/185217 solved (100.0%, min 100%), 0 illegal, 0 unsolvable-by-construction"
+  },
+  {
+   "name": "search-exercised",
+   "ok": true,
+   "detail": "3122 tile(s) needed backtracking (min 231)"
+  },
+  {
+   "name": "bank-crossings",
+   "ok": true,
+   "detail": "0 avoidable (max 0)"
+  },
+  {
+   "name": "bank-sharing",
+   "ok": true,
+   "detail": "mean shared pairs 0.243 (max 0.27)"
+  },
+  {
+   "name": "forced-regressions",
+   "ok": true,
+   "detail": "0 problem(s)"
+  },
+  {
+   "name": "stress",
+   "ok": true,
+   "detail": "300/300 placed in 0.1s (max 30s)"
+  }
+ ]
+}

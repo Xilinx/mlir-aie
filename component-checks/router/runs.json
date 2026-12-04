@@ -1344,6 +1344,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "47258747177",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47258747177",
+   "date": "2026-12-04T03:22:57+00:00",
+   "commit": {
+    "id": "f0b5332866e103eb050ae7c79a9d16dc930a90db",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/f0b5332866e103eb050ae7c79a9d16dc930a90db",
+    "message": "build(deps): bump egor-tensin/vs-shell from 54e4148eac794e4580591c2e0b7750f14b7891fc to 4aeb75bee0819569f52574f0f79f7da47d48c8e9 in /.github/actions/setup_base (#4033)",
+    "timestamp": "2026-12-03T19:50:21Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V45 96-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "f0b5332866",
+    "cpu": "AMD EPYC 9V45 96-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
