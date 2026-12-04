@@ -1616,4 +1616,6 @@ def AIEVec_ShuffleOp
   let hasVerifier = 1;
 }
 
+include "aie/Dialect/AIEVec/IR/AIEVecAIE4Ops.td"
+
 #endif // AIEVEC_OPS

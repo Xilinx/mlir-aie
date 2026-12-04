@@ -7210,14 +7210,153 @@ struct LowerAIE4ReciprocalOp : AIE4FloatPattern<arith::DivFOp> {
   }
 };
 
+//===----------------------------------------------------------------------===//
+// AIE4 dense matrix multiplication
+//===----------------------------------------------------------------------===//
+
+/// A vector.contract that computes exactly one aievec.aie4.matmul.
+struct AIE4MatMulContractMatch {
+  Value lhs;          // narrow A, vector<M x K x elem>
+  Value rhs;          // narrow B tile, vector<K x 64 x elem>, or its transpose
+  bool rhsTransposed; // rhs is stored N x K (the contraction reads B^T)
+  std::optional<bool> lhsSigned, rhsSigned; // set for integer formats only
+};
+
+/// Native dense MMAC formats: the narrow element type, K, and the
+/// accumulator element type.
+static std::optional<std::pair<int64_t, Type>>
+getAIE4MatMulFormat(Type narrowElemTy) {
+  MLIRContext *ctx = narrowElemTy.getContext();
+  if (narrowElemTy.isBF16())
+    return std::make_pair(int64_t(32), Type(Float32Type::get(ctx)));
+  if (isa<Float8E4M3FNType>(narrowElemTy))
+    return std::make_pair(int64_t(64), Type(Float32Type::get(ctx)));
+  if (narrowElemTy.isSignlessInteger(8))
+    return std::make_pair(int64_t(64), Type(IntegerType::get(ctx, 32)));
+  if (narrowElemTy.isSignlessInteger(4))
+    return std::make_pair(int64_t(128), Type(IntegerType::get(ctx, 32)));
+  return std::nullopt;
+}
+
+/// Returns the narrow value and, for integer extensions, its signedness.
+static std::optional<std::pair<Value, std::optional<bool>>>
+peelAIE4MatMulWidening(Value wide) {
+  if (auto ext = wide.getDefiningOp<arith::ExtFOp>())
+    return std::make_pair(ext.getIn(), std::optional<bool>());
+  if (auto ext = wide.getDefiningOp<arith::ExtSIOp>())
+    return std::make_pair(ext.getIn(), std::optional<bool>(true));
+  if (auto ext = wide.getDefiningOp<arith::ExtUIOp>())
+    return std::make_pair(ext.getIn(), std::optional<bool>(false));
+  return std::nullopt;
+}
+
+/// Match an unmasked MxK * Kx64 contraction over directly widened native
+/// operands, with B row-major (k, n) or column-major (n, k). Float formats
+/// need `afn` for hardware rounding and subnormal flushing. Contractions in a
+/// matrix_region or a scope with flat matrix state stay generic: a matmul
+/// stages its own B tile and would replace their active matrix.
+static std::optional<AIE4MatMulContractMatch>
+matchAIE4MatMulContract(vector::ContractionOp op, bool flushSubnormals) {
+  if (op->getParentOfType<aievec::AIE4MatrixRegionOp>() ||
+      aievec::hasAIE4FlatMatrixState(op))
+    return std::nullopt;
+  if (op.getKind() != vector::CombiningKind::ADD)
+    return std::nullopt;
+  if (cast<vector::MaskableOpInterface>(op.getOperation()).isMasked())
+    return std::nullopt;
+
+  auto accTy = dyn_cast<VectorType>(op.getAccType());
+  VectorType lhsTy = op.getLhsType(), rhsTy = op.getRhsType();
+  if (!accTy || lhsTy.isScalable() || rhsTy.isScalable() ||
+      accTy.isScalable() || lhsTy.getRank() != 2 || rhsTy.getRank() != 2 ||
+      accTy.getRank() != 2)
+    return std::nullopt;
+
+  // With these maps the contraction verifier ties the M, K and N sizes.
+  MLIRContext *ctx = op.getContext();
+  AffineExpr m, n, k;
+  bindDims(ctx, m, n, k);
+  using MapList = ArrayRef<ArrayRef<AffineExpr>>;
+  SmallVector<AffineMap> maps = op.getIndexingMapsArray();
+  bool rhsTransposed;
+  if (maps ==
+      AffineMap::inferFromExprList(MapList{{m, k}, {k, n}, {m, n}}, ctx))
+    rhsTransposed = false;
+  else if (maps ==
+           AffineMap::inferFromExprList(MapList{{m, k}, {n, k}, {m, n}}, ctx))
+    rhsTransposed = true;
+  else
+    return std::nullopt;
+
+  auto lhsPeel = peelAIE4MatMulWidening(op.getLhs());
+  auto rhsPeel = peelAIE4MatMulWidening(op.getRhs());
+  if (!lhsPeel || !rhsPeel)
+    return std::nullopt;
+  auto [lhs, lhsSigned] = *lhsPeel;
+  auto [rhs, rhsSigned] = *rhsPeel;
+  Type narrowTy = cast<VectorType>(lhs.getType()).getElementType();
+  if (cast<VectorType>(rhs.getType()).getElementType() != narrowTy)
+    return std::nullopt;
+
+  auto format = getAIE4MatMulFormat(narrowTy);
+  if (!format)
+    return std::nullopt;
+  auto [kDim, wideTy] = *format;
+  if (lhsTy.getElementType() != wideTy || rhsTy.getElementType() != wideTy ||
+      accTy.getElementType() != wideTy)
+    return std::nullopt;
+  bool isInteger = isa<IntegerType>(narrowTy);
+
+  if (lhsTy.getDimSize(1) != kDim || accTy.getDimSize(1) != 64 ||
+      lhsTy.getDimSize(0) > aievec::kAIE4MatMulMaxRows)
+    return std::nullopt;
+
+  if (!isInteger &&
+      (!flushSubnormals ||
+       !arith::bitEnumContainsAll(op.getFastmath(), arith::FastMathFlags::afn)))
+    return std::nullopt;
+
+  return AIE4MatMulContractMatch{lhs, rhs, rhsTransposed, lhsSigned, rhsSigned};
+}
+
+// A column-major B becomes an explicit transpose of the narrow tile, which
+// the staging transpose of the matmul lowering cancels.
+struct LowerAIE4ContractToMatMulPattern
+    : AIE4FloatPattern<vector::ContractionOp> {
+  using AIE4FloatPattern::AIE4FloatPattern;
+
+  static bool matches(vector::ContractionOp op, bool flushSubnormals) {
+    return matchAIE4MatMulContract(op, flushSubnormals).has_value();
+  }
+
+  LogicalResult
+  matchAndRewrite(vector::ContractionOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto match = matchAIE4MatMulContract(op, flushSubnormals);
+    if (!match)
+      return rewriter.notifyMatchFailure(op, "not one native AIE4 matmul");
+    auto boolAttr = [&](std::optional<bool> v) -> BoolAttr {
+      return v ? rewriter.getBoolAttr(*v) : BoolAttr();
+    };
+    Value rhs = rewriter.getRemappedValue(match->rhs);
+    if (match->rhsTransposed)
+      rhs = vector::TransposeOp::create(rewriter, op.getLoc(), rhs, {1, 0});
+    rewriter.replaceOpWithNewOp<aievec::AIE4MatMulOp>(
+        op, adaptor.getAcc().getType(), rewriter.getRemappedValue(match->lhs),
+        rhs, adaptor.getAcc(), boolAttr(match->lhsSigned),
+        boolAttr(match->rhsSigned));
+    return success();
+  }
+};
+
 static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
                                                bool flushSubnormals) {
   patterns.add<
       ConvertMulFToAIE4MulEwiseF32Pattern, ConvertMulFToAIE4MulEwiseBf16Pattern,
       ConvertMacFToAIE4MacEwiseF32Pattern, ConvertMacFToAIE4MacEwiseBf16Pattern,
       ConvertMscFToAIE4MscEwiseF32Pattern, ConvertMscFToAIE4MscEwiseBf16Pattern,
-      LowerAIE4ReciprocalOp, ConvertBF16FMAToAIE4F32Pattern>(
-      patterns.getContext(), flushSubnormals);
+      LowerAIE4ReciprocalOp, ConvertBF16FMAToAIE4F32Pattern,
+      LowerAIE4ContractToMatMulPattern>(patterns.getContext(), flushSubnormals);
   patterns.add<
       ConvertIntMulToAIE4MacPattern, ConvertIntMacToAIE4MacPattern,
       ConvertExtSIToAIE4UPSPattern, ConvertExtUIToAIE4UPSPattern,
@@ -7344,6 +7483,11 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
   target.addDynamicallyLegalOp<arith::DivFOp>([=](arith::DivFOp op) {
     return !LowerAIE4ReciprocalOp::matches(op, flushSubnormals);
   });
+
+  target.addDynamicallyLegalOp<vector::ContractionOp>(
+      [=](vector::ContractionOp op) {
+        return !LowerAIE4ContractToMatMulPattern::matches(op, flushSubnormals);
+      });
 }
 
 // The lane counts at which the AIE2P lowering of `op` takes one op, smallest
@@ -8767,10 +8911,10 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
   Option<bool> aie4FlushSubnormals{
       *this, "aie4-flush-subnormals",
       llvm::cl::desc(
-          "AIE4 only: accept that the native f32 multiply, multiply-add and "
-          "multiply-subtract treat subnormal inputs as zero and return zero "
-          "for subnormal results, keeping the sign. Without it those "
-          "operations stay generic arith."),
+          "AIE4 only: accept that native float operations treat subnormal "
+          "inputs as zero and return zero for subnormal results, keeping "
+          "the sign except in the matrix MAC, which returns +0. Without it, "
+          "operations that would flush stay generic."),
       llvm::cl::init(false)};
 
   void runOnOperation() override {
