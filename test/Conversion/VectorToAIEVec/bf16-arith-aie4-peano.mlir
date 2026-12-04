@@ -7,7 +7,7 @@
 // REQUIRES: peano_aie4
 // RUN: rm -rf bf16_arith_aie4_peano && mkdir -p bf16_arith_aie4_peano
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4 aie4-flush-subnormals" \
-// RUN:   --aie-localize-locks --aie-normalize-address-spaces \
+// RUN:   --convert-scf-to-cf --aie-localize-locks --aie-normalize-address-spaces \
 // RUN:   --aie-standard-lowering --aiex-standard-lowering \
 // RUN:   --convert-aievec-to-llvm="aie-target=aie4" --canonicalize \
 // RUN:   --finalize-memref-to-llvm \
