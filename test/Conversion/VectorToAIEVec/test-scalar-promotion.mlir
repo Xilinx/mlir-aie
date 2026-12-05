@@ -50,19 +50,30 @@ func.func @scalar_minsi_i32(%a: i32, %b: i32) -> i32 {
   return %0 : i32
 }
 
-// Test 3: scalar shrsi i32
+// Test 3: scalar shrsi i32. The shifted-out bits are cleared before the
+// SRS, so it has nothing to round under any rounding mode.
 
 // CHECK-LABEL: func.func @scalar_shrsi_i32(
-// CHECK: aievec.broadcast_scalar
-// CHECK: aievec.ups
-// CHECK: aievec.srs
-// CHECK: aievec.ext_elem
+// CHECK-SAME: %[[A:.*]]: i32, %[[B:.*]]: i32
+// CHECK-DAG: %[[ONES:.*]] = arith.constant -1 : i32
+// CHECK-DAG: %[[X:.*]] = aievec.broadcast_scalar %[[A]] : i32, vector<16xi32>
+// CHECK: %[[KEEP:.*]] = arith.shli %[[ONES]], %[[B]] : i32
+// CHECK: %[[KEEPV:.*]] = aievec.broadcast_scalar %[[KEEP]] : i32, vector<16xi32>
+// CHECK: %[[CLR:.*]] = arith.andi %[[X]], %[[KEEPV]] : vector<16xi32>
+// CHECK: %[[ACC:.*]] = aievec.ups %[[CLR]]
+// CHECK: %[[S:.*]] = aievec.srs %[[ACC]], %[[B]]
+// CHECK: aievec.ext_elem %[[S]]
 // CHECK-NOT: arith.shrsi
 // AIE2P-LABEL: func.func @scalar_shrsi_i32(
-// AIE2P: aievec.broadcast_scalar
-// AIE2P: aievec.ups
-// AIE2P: aievec.srs
-// AIE2P: aievec.ext_elem
+// AIE2P-SAME: %[[A:.*]]: i32, %[[B:.*]]: i32
+// AIE2P-DAG: %[[ONES:.*]] = arith.constant -1 : i32
+// AIE2P-DAG: %[[X:.*]] = aievec.broadcast_scalar %[[A]] : i32, vector<16xi32>
+// AIE2P: %[[KEEP:.*]] = arith.shli %[[ONES]], %[[B]] : i32
+// AIE2P: %[[KEEPV:.*]] = aievec.broadcast_scalar %[[KEEP]] : i32, vector<16xi32>
+// AIE2P: %[[CLR:.*]] = arith.andi %[[X]], %[[KEEPV]] : vector<16xi32>
+// AIE2P: %[[ACC:.*]] = aievec.ups %[[CLR]]
+// AIE2P: %[[S:.*]] = aievec.srs %[[ACC]], %[[B]]
+// AIE2P: aievec.ext_elem %[[S]]
 // AIE2P-NOT: arith.shrsi
 func.func @scalar_shrsi_i32(%a: i32, %b: i32) -> i32 {
   %0 = arith.shrsi %a, %b : i32

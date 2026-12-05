@@ -134,3 +134,11 @@ func.func @tanh_scalable(%a: vector<[32]xf32>) -> vector<32xbf16> {
   %r = aievec.tanh %a : vector<[32]xf32> -> vector<32xbf16>
   return %r : vector<32xbf16>
 }
+
+// -----
+
+func.func @srs_rounding_mode(%v: vector<16xf32>, %c0: i32) -> vector<16xbf16> {
+  // expected-error@+1 {{roundingmode is not an arith rounding mode}}
+  %0 = aievec.srs %v, %c0 {roundingmode = 7 : i32} : vector<16xf32>, i32, vector<16xbf16>
+  return %0 : vector<16xbf16>
+}

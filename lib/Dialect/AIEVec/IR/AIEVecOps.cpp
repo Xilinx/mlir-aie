@@ -326,8 +326,13 @@ ParseResult SRSOp::parse(OpAsmParser &parser, OperationState &result) {
     return failure();
 
   // Parse optional attributes (e.g., {sign = 0 : i32})
+  llvm::SMLoc attrsLoc = parser.getCurrentLocation();
   if (parser.parseOptionalAttrDict(result.attributes))
     return failure();
+  if (Attribute mode = result.attributes.get("roundingmode");
+      mode && !isa<arith::RoundingModeAttr>(mode))
+    return parser.emitError(attrsLoc,
+                            "roundingmode is not an arith rounding mode");
 
   // Parse types
   if (parser.getCurrentLocation(&typesLoc) || parser.parseColonTypeList(types))

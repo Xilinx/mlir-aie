@@ -23,6 +23,7 @@ class Operation;
 namespace xilinx::aievec {
 
 // Named apart from xilinx::AIE::AIEArch, which several AIEVec sources also see.
+// AIE4 is the AIE4b feature set; no lowering distinguishes AIE4a.
 enum class AIEVecArch { AIE1, AIE2, AIE2P, AIE2PS, AIE4 };
 
 struct AIEVecTargetInfo {
@@ -34,22 +35,25 @@ struct AIEVecTargetInfo {
   bool isAIE2PS() const { return arch == AIEVecArch::AIE2PS; }
   bool isAIE4() const { return arch == AIEVecArch::AIE4; }
 
-  // Whether vector-to-AIEVec conversion and AIEVec-to-LLVM lowering exist for
-  // this target. AIE2PS and AIE4 are accepted as targets, but have neither.
-  bool hasAIEVecLowering() const { return !isAIE2PS() && !isAIE4(); }
+  // Whether the vector-to-AIEVec passes support this target.
+  bool hasVectorToAIEVecLowering() const { return !isAIE2PS(); }
+
+  // Whether convert-aievec-to-llvm supports this target. AIE4 lowers a subset
+  // of the AIEVec ops and reports the rest.
+  bool hasAIEVecToLLVMLowering() const { return !isAIE2PS(); }
 };
 
 // Accepts "" and "aie" (AIE1), "aieml" and "aie2" (AIE2), "aie2p", "aie2ps",
-// and "aie4" and "aie4b" (AIE4; "aie4b" is Peano's -mcpu). Returns std::nullopt
-// for any other spelling.
+// and "aie4" and "aie4b" (AIE4; "aie4" is canonical, "aie4b" is Peano's
+// -mcpu). Returns std::nullopt for any other spelling.
 std::optional<AIEVecTargetInfo> parseAIEVecTarget(llvm::StringRef spelling);
 
 // As above, but also reports an unknown spelling as an error on `op`.
 std::optional<AIEVecTargetInfo> parseAIEVecTarget(llvm::StringRef spelling,
                                                   mlir::Operation *op);
 
-// As above, and also reports an error on `op` if the target has no AIEVec
-// lowering. Used by the vector-to-AIEVec passes.
+// As above, and also reports an error on `op` if the target has no
+// vector-to-AIEVec lowering. Used by the vector-to-AIEVec passes.
 std::optional<AIEVecTargetInfo>
 parseAIEVecLoweringTarget(llvm::StringRef spelling, mlir::Operation *op);
 
