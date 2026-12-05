@@ -12,7 +12,7 @@
 // REQUIRES: peano
 
 // RUN: aiecc -v --output-dir=%t --tmpdir=%t.prj --get-core-elfs -Xopt -opt-disable=licm,loop-unroll-full -Xopt=-opt-disable-enable-verbosity -Xllc=--enable-aie-zol-without-minitercount=false %s 2>&1 | FileCheck %s
-// CHECK: exec:{{.*}}opt -disable-builtin=memset --passes=default<O1> -inline-threshold=10 -S {{.*}} -opt-disable=licm,loop-unroll-full -opt-disable-enable-verbosity{{$}}
+// CHECK: exec:{{.*}}opt -disable-builtin=memset -disable-builtin=memcpy --passes=default<O1> -inline-threshold=10 -S {{.*}} -opt-disable=licm,loop-unroll-full -opt-disable-enable-verbosity{{$}}
 // CHECK-DAG: OptDisable: NOT running pass licm
 // CHECK-DAG: OptDisable: NOT running pass loop-unroll-full
 // CHECK: exec:{{.*}}llc {{.*}} --enable-aie-zol-without-minitercount=false{{$}}
