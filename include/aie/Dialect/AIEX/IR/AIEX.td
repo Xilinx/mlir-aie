@@ -567,6 +567,10 @@ def AIE_NpuDmaMemcpyNdOp
   let summary = "half DMA operator";
 
   let description = [{
+    **Deprecated.** Use `aiex.dma_configure_task_for` with `aie.dma_bd` / `aiex.dma_start_task` /
+    `aiex.dma_await_task` instead.  See the migration guide in
+    `programming_guide/section-2/section-2d/DMATasks.md`.
+
     An n-dimensional half DMA operator.
 
     Programs a DMA to access a memory `memref` with an access pattern specified by `offsets`,
@@ -624,11 +628,9 @@ def AIE_NpuDmaMemcpyNdOp
     offsets and strides are given as separate arrays instead of tuples.
 
     The `offsets` array is used to calculate a static offset into the memref.
-    Each offset in the array is understood in relation to the shape of the memref;
-    the lowest-dimension `offset` is a direct offset in units of memref element type, and the higher dimensions are multiplied by the size of the memref in those dimensions.
-    Note that this is for convenience of the user only.
-    The hardware only supports a single static offset, and this offset is calculated at compile time.
-    Thus, all offsets can be equivalently expressed with the lowest dimension only.
+    The hardware offset is computed as `sum(offsets[i] * strides[i])` elements, then
+    multiplied by the element byte width.  All offsets can equivalently be expressed
+    with the lowest-dimension offset alone (combined into a single linear element offset).
 
     #### Automatic Linearization of Contiguous Accesses
 

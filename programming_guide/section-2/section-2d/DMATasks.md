@@ -317,7 +317,68 @@ def sequence(a, c):
 
 With `wait=True`, a mem or compute tile reports completion over a route back to the shim that the compiler adds, so `await_()` works on any tile. A tile's DMA can only address buffers on that tile; only a Shim Tile reaches host memory, which is what `fill` / `drain` are for. [`test/npu-xrt/flow_endpoints`](../../../test/npu-xrt/flow_endpoints/flow_endpoints.py) and [`test/python/npu-xrt/test_tile_dma_task_dispatch.py`](../../../test/python/npu-xrt/test_tile_dma_task_dispatch.py) are hardware-tested designs that use them.
 
-Both the `npu_dma_memcpy_nd`/`dma_wait` interface and the `shim_dma_single_bd_task`/`dma_await_task`/`dma_free_task` interface are powerful tools for managing data transfers and synchronization with AI Engines in the Ryzen™ AI NPU. By understanding and effectively implementing applications leveraging these functions, developers can enhance the performance, efficiency, and accuracy of their high-performance computing applications.
+Use `shim_dma_single_bd_task`/`dma_start_task`/`dma_await_task`/`dma_free_task` for all new designs. The older `npu_dma_memcpy_nd`/`dma_wait` interface is deprecated; see the migration guide below.
+
+-----
+
+## Migrating from `npu_dma_memcpy_nd`
+
+`npu_dma_memcpy_nd` and `dma_wait` are deprecated in favour of the DMA task API.
+Run `python python/utils/migrate_npu_memcpy.py <file.mlir>` to auto-migrate an MLIR file,
+or use `--check` / `--diff` / `--in-place` / `--drop-bd-ids` for different modes.
+Any call the tool refuses (noted as `REFUSE:` in output) requires manual attention —
+typically a pinned `bd_id` inside an `scf.for` loop that the tool cannot safely handle.
+
+### Mapping table
+
+| `npu_dma_memcpy_nd` field | Task-API equivalent |
+|--------------------------|---------------------|
+| `metadata` | first argument to `shim_dma_single_bd_task(alloc, ...)` |
+| `mem` | second argument to `shim_dma_single_bd_task` |
+| `bd_id` | dropped — BD IDs are assigned dynamically by the compiler |
+| `offsets=[0,0,0,off]` | `offset=off` (linear element offset; `sum(off_i * stride_i)`) |
+| `sizes=[s3,s2,s1,s0]` | `sizes=[s3,s2,s1,s0]`; outer dims become `repeat_count` |
+| `strides=[st3,st2,st1,st0]` | `strides=[st3,st2,st1,st0]` |
+| `tap=tap` | `tap=tap` (unchanged) |
+| `issue_token=True` | `issue_token=True` on `shim_dma_single_bd_task` |
+| `issue_token=False` (default) | omit or `issue_token=False` |
+| `burst_length=N` | `burst_length=N` |
+| `axcache=N` | `axcache=N` |
+
+### Wait → await / free rule
+
+A `dma_wait(fifo)` covering one or more memcpy ops must be replaced:
+
+- If the **memcpy had `issue_token=True`** or was **covered by `dma_wait`** (either condition):
+  set `issue_token=True` on the task; replace `dma_wait` with `dma_await_task(task)`.
+- If the **memcpy was never waited** (no `dma_wait`):
+  use `dma_free_task(task)` immediately after `dma_start_task`.
+- If **`dma_wait` covers several memcpys on one symbol**:
+  await the last one, free the others.
+
+### Complete example
+
+Before:
+```python
+npu_dma_memcpy_nd(metadata=of_in,  bd_id=1, mem=A, sizes=[1, 1, 1, N])
+npu_dma_memcpy_nd(metadata=of_out, bd_id=0, mem=C, sizes=[1, 1, 1, N])
+dma_wait(of_out)
+```
+
+After:
+```python
+in_task  = shim_dma_single_bd_task(of_in,  A, sizes=[1, 1, 1, N])
+out_task = shim_dma_single_bd_task(of_out, C, sizes=[1, 1, 1, N], issue_token=True)
+dma_start_task(in_task, out_task)
+dma_free_task(in_task)
+dma_await_task(out_task)
+```
+
+### Note on `issue_token`
+
+`issue_token` is `False` by default on `shim_dma_single_bd_task` (unlike `S2MM`
+channels in `npu_dma_memcpy_nd`, which always issued a token). Set it explicitly
+whenever you intend to call `dma_await_task` on the returned task.
 
 -----
 [Up](./README.md)

@@ -75,31 +75,31 @@ def design():
             # To/from AIE-array data movement
             @runtime_sequence(a_ty, b_ty, c_ty)
             def sequence(A, B, C):
-                npu_dma_memcpy_nd(
-                    metadata=fifo_a,
-                    bd_id=1,
-                    mem=A,
-                    offsets=[0, 0, 0, 0],
+                a_task = shim_dma_single_bd_task(
+                    fifo_a,
+                    A,
+                    offset=0,
                     sizes=[1, a_len // 4, 2, 2],
                     strides=[0, 2, a_len // 2, 1],
                 )
-                npu_dma_memcpy_nd(
-                    metadata=fifo_b,
-                    bd_id=1,
-                    mem=B,
-                    offsets=[0, 0, 0, 0],
+                b_task = shim_dma_single_bd_task(
+                    fifo_b,
+                    B,
+                    offset=0,
                     sizes=[1, 2, b_len // 4, 2],
                     strides=[0, 2, 4, 1],
                 )
-                npu_dma_memcpy_nd(
-                    metadata=fifo_c,
-                    bd_id=0,
-                    mem=C,
-                    offsets=[0, 0, 0, c_offset],
+                c_task = shim_dma_single_bd_task(
+                    fifo_c,
+                    C,
+                    offset=c_offset,
                     sizes=[1, 1, 1, c_len],
                     strides=[0, 0, 0, 1],
+                    issue_token=True,
                 )
-                dma_wait(fifo_c)
+                dma_start_task(a_task, b_task, c_task)
+                dma_free_task(a_task, b_task)
+                dma_await_task(c_task)
 
     print(ctx.module)
 

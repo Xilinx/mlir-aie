@@ -80,14 +80,12 @@ def init_values_repeat():
             # To/from AIE-array data movement
             @runtime_sequence(tensor_ty, tensor_ty, tensor_out_ty)
             def sequence(A, B, C):
-                npu_dma_memcpy_nd(
-                    metadata=of_out,
-                    bd_id=0,
-                    mem=C,
-                    sizes=[1, 1, 1, data_out_size],
-                )
                 # of_out will only complete after of_in completes, so we just wait on of_out instead of both
-                dma_wait(of_out)
+                out_task = shim_dma_single_bd_task(
+                    of_out, C, sizes=[1, 1, 1, data_out_size], issue_token=True
+                )
+                dma_start_task(out_task)
+                dma_await_task(out_task)
 
     print(ctx.module)
 

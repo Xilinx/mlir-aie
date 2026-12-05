@@ -391,18 +391,59 @@ module {
       %c24_i64 = arith.constant 24 : i64
 
       // start reading output
-      aiex.npu.dma_memcpy_nd(%arg0[%c0_i64, %c0_i64, %c0_i64, %c0_i64] [%c1_i64, %c1_i64, %c1_i64, %c8_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 1 : i64, issue_token = true, metadata = @ctrl0} : memref<8xi32>
-      aiex.npu.dma_memcpy_nd(%arg2[%c0_i64, %c0_i64, %c0_i64, %c0_i64] [%c1_i64, %c1_i64, %c1_i64, %c8_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 2 : i64, issue_token = true, metadata = @out0} : memref<32xi32>
-      aiex.npu.dma_memcpy_nd(%arg2[%c0_i64, %c0_i64, %c0_i64, %c8_i64] [%c1_i64, %c1_i64, %c1_i64, %c8_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 3 : i64, issue_token = true, metadata = @out1} : memref<32xi32>
-      aiex.npu.dma_memcpy_nd(%arg2[%c0_i64, %c0_i64, %c0_i64, %c16_i64] [%c1_i64, %c1_i64, %c1_i64, %c8_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 4 : i64, issue_token = true, metadata = @out2} : memref<32xi32>
-      aiex.npu.dma_memcpy_nd(%arg2[%c0_i64, %c0_i64, %c0_i64, %c24_i64] [%c1_i64, %c1_i64, %c1_i64, %c8_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 5 : i64, issue_token = true, metadata = @out3} : memref<32xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @ctrl0 {
+        aie.dma_bd(%arg0 : memref<8xi32> offset = 0 sizes = [%c1_i64, %c1_i64, %c8_i64] strides = [%c0_i64, %c0_i64, %c1_i64]) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%arg2 : memref<32xi32> offset = 0 sizes = [%c1_i64, %c1_i64, %c8_i64] strides = [%c0_i64, %c0_i64, %c1_i64]) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @out1 {
+        aie.dma_bd(%arg2 : memref<32xi32> offset = 8 sizes = [%c1_i64, %c1_i64, %c8_i64] strides = [%c0_i64, %c0_i64, %c1_i64]) {bd_id = 3 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @out2 {
+        aie.dma_bd(%arg2 : memref<32xi32> offset = 16 sizes = [%c1_i64, %c1_i64, %c8_i64] strides = [%c0_i64, %c0_i64, %c1_i64]) {bd_id = 4 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_3)
+      %mcpy_task_4 = aiex.dma_configure_task_for @out3 {
+        aie.dma_bd(%arg2 : memref<32xi32> offset = 24 sizes = [%c1_i64, %c1_i64, %c8_i64] strides = [%c0_i64, %c0_i64, %c1_i64]) {bd_id = 5 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_4)
 
       // write bd0. Only each batch's last packet on ctrlin0 issues a token, so
       // the sync after a batch waits for all of it.
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c0_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 5, pkt_type = 1>) {id = 6 : i64, issue_token = false, metadata = @ctrlin0} : memref<8xi32>
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c4_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 6, pkt_type = 1>) {id = 7 : i64, issue_token = false, metadata = @ctrlin0} : memref<8xi32>
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c8_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 7, pkt_type = 1>) {id = 8 : i64, issue_token = true, metadata = @ctrlin0} : memref<8xi32>
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c12_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 8, pkt_type = 1>) {id = 9 : i64, issue_token = true, metadata = @ctrlin1} : memref<8xi32>
+      %mcpy_task_5 = aiex.dma_configure_task_for @ctrlin0 {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 0 sizes = [%c1_i64, %c1_i64, %c2_i64] strides = [%c0_i64, %c0_i64, %c1_i64]) {bd_id = 6 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 5>}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_5)
+      aiex.dma_free_task(%mcpy_task_5)
+      %mcpy_task_6 = aiex.dma_configure_task_for @ctrlin0 {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 4 sizes = [%c1_i64, %c1_i64, %c2_i64] strides = [%c0_i64, %c0_i64, %c1_i64]) {bd_id = 7 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 6>}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_6)
+      aiex.dma_free_task(%mcpy_task_6)
+      %mcpy_task_7 = aiex.dma_configure_task_for @ctrlin0 {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 8 sizes = [%c1_i64, %c1_i64, %c2_i64] strides = [%c0_i64, %c0_i64, %c1_i64]) {bd_id = 8 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 7>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_7)
+      aiex.dma_free_task(%mcpy_task_7)
+      %mcpy_task_8 = aiex.dma_configure_task_for @ctrlin1 {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 12 sizes = [%c1_i64, %c1_i64, %c2_i64] strides = [%c0_i64, %c0_i64, %c1_i64]) {bd_id = 9 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 8>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_8)
+      aiex.dma_free_task(%mcpy_task_8)
       %cst_npu_0 = arith.constant 0 : i32
       %cst_npu_1 = arith.constant 0 : i32
       %cst_npu_2 = arith.constant 1 : i32
@@ -412,10 +453,30 @@ module {
       aiex.npu.sync(%cst_npu_0, %cst_npu_1, %cst_npu_2, %cst_npu_3, %cst_npu_4, %cst_npu_5) : i32, i32, i32, i32, i32, i32
 
       // patch bd0 address for packet 1, push to mm2s_0_task_queue, wait
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c2_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 5, pkt_type = 1>) {id = 6 : i64, issue_token = false, metadata = @ctrlin0} : memref<8xi32>
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c6_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 6, pkt_type = 1>) {id = 7 : i64, issue_token = false, metadata = @ctrlin0} : memref<8xi32>
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c10_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 7, pkt_type = 1>) {id = 8 : i64, issue_token = true, metadata = @ctrlin0} : memref<8xi32>
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c14_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 8, pkt_type = 1>) {id = 9 : i64, issue_token = true, metadata = @ctrlin1} : memref<8xi32>
+      %mcpy_task_9 = aiex.dma_configure_task_for @ctrlin0 {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 2 sizes = [%c1_i64, %c1_i64, %c2_i64] strides = [%c0_i64, %c0_i64, %c1_i64]) {bd_id = 6 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 5>}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_9)
+      aiex.dma_free_task(%mcpy_task_9)
+      %mcpy_task_10 = aiex.dma_configure_task_for @ctrlin0 {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 6 sizes = [%c1_i64, %c1_i64, %c2_i64] strides = [%c0_i64, %c0_i64, %c1_i64]) {bd_id = 7 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 6>}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_10)
+      aiex.dma_free_task(%mcpy_task_10)
+      %mcpy_task_11 = aiex.dma_configure_task_for @ctrlin0 {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 10 sizes = [%c1_i64, %c1_i64, %c2_i64] strides = [%c0_i64, %c0_i64, %c1_i64]) {bd_id = 8 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 7>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_11)
+      aiex.dma_free_task(%mcpy_task_11)
+      %mcpy_task_12 = aiex.dma_configure_task_for @ctrlin1 {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 14 sizes = [%c1_i64, %c1_i64, %c2_i64] strides = [%c0_i64, %c0_i64, %c1_i64]) {bd_id = 9 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 8>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_12)
+      aiex.dma_free_task(%mcpy_task_12)
       %cst_npu_6 = arith.constant 0 : i32
       %cst_npu_7 = arith.constant 0 : i32
       %cst_npu_8 = arith.constant 1 : i32
@@ -425,10 +486,10 @@ module {
       aiex.npu.sync(%cst_npu_6, %cst_npu_7, %cst_npu_8, %cst_npu_9, %cst_npu_10, %cst_npu_11) : i32, i32, i32, i32, i32, i32
 
       // wait for dma output
-      aiex.npu.dma_wait {symbol = @out0}
-      aiex.npu.dma_wait {symbol = @out1}
-      aiex.npu.dma_wait {symbol = @out2}
-      aiex.npu.dma_wait {symbol = @out3}
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_3)
+      aiex.dma_await_task(%mcpy_task_4)
     }
   }
 }
