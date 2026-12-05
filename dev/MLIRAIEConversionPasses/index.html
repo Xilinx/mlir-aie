@@ -3803,7 +3803,8 @@ contain the new transaction operations sequence.</p>
 <p>This pass converts AIEVec dialect ops to LLVM dialect calls to builtins.</p>
 <h4 id="options_2">Options<a class="headerlink" href="#options_2" title="Permanent link">&para;</a></h4>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>-aie-target                   : Select AIE version: \"aie\", \"aie2\", \"aie2p\", \"aie2ps\", or \"aie4\". This will determine which XLLVM intrinsics to use. \"aie2ps\" has no AIEVec lowering yet, and \"aie4\" lowers only some AIEVec ops: the pass rejects any other AIEVec op.
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>-aie2-fp32-emulation-strategy : Set the AIE2 FP32 emulation strategy. Elementwise multiplication and matrix multiplication intrinsics for FP32 input type are emulated using bfloat16 data-path.
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>-aie4-flush-subnormals        : AIE4 only: accept that INV and INVSQRT treat subnormal inputs as zero and return zero for subnormal results. Without it an arcp+afn vector division keeps a real division, and an afn rsqrt stays generic.
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>-aie2-fp32-emulation-strategy : Set the AIE2 FP32 emulation strategy. Elementwise multiplication and matrix multiplication intrinsics for FP32 input type are emulated using bfloat16 data-path.
 </code></pre></div>
 <h3 id="-convert-aiex-to-emitc"><code>-convert-aiex-to-emitc</code><a class="headerlink" href="#-convert-aiex-to-emitc" title="Permanent link">&para;</a></h3>
 <p><em>Convert AIEX runtime sequence ops to EmitC for C++ TXN generation</em></p>

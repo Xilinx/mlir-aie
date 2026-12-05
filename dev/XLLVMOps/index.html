@@ -16607,8 +16607,11 @@ result can differ from a sequential f32 sum.</p>
 </table>
 <h3 id="xllvmintraie4addreducei1024-xilinxxllvmaddreducei1024aie4introp"><code>xllvm.intr.aie4.add.reduce.I1024</code> (::xilinx::xllvm::AddReduceI1024AIE4IntrOp)<a class="headerlink" href="#xllvmintraie4addreducei1024-xilinxxllvmaddreducei1024aie4introp" title="Permanent link">&para;</a></h3>
 <p><em>AIE4 i32 1024-bit vector reduction (vminr/vmaxr/vaddr)</em></p>
-<p>A literal zero seed selects the unseeded hardware form through
-<code>PatAbsMinMaxAddReduceZero</code>; other seeds select the scalar form.</p>
+<p>The seed takes part in the reduction. Peano selects the unseeded
+instruction when the seed is a constant zero. That is right for <code>add</code>,
+where zero is the identity, but drops the seed of <code>min</code> and <code>max</code>: a zero
+seed then gives the reduction of <code>src</code> alone. Lower a seeded min/max as
+an unseeded reduction followed by a scalar min/max.</p>
 <p>Traits: <code>AlwaysSpeculatableImplTrait</code></p>
 <p>Interfaces: <code>ConditionallySpeculatable</code>, <code>NoMemoryEffect (MemoryEffectOpInterface)</code></p>
 <p>Effects: <code>MemoryEffects::Effect{}</code></p>
@@ -17596,8 +17599,11 @@ result can differ from a sequential f32 sum.</p>
 </table>
 <h3 id="xllvmintraie4maxreducei1024-xilinxxllvmmaxreducei1024aie4introp"><code>xllvm.intr.aie4.max.reduce.I1024</code> (::xilinx::xllvm::MaxReduceI1024AIE4IntrOp)<a class="headerlink" href="#xllvmintraie4maxreducei1024-xilinxxllvmmaxreducei1024aie4introp" title="Permanent link">&para;</a></h3>
 <p><em>AIE4 i32 1024-bit vector reduction (vminr/vmaxr/vaddr)</em></p>
-<p>A literal zero seed selects the unseeded hardware form through
-<code>PatAbsMinMaxAddReduceZero</code>; other seeds select the scalar form.</p>
+<p>The seed takes part in the reduction. Peano selects the unseeded
+instruction when the seed is a constant zero. That is right for <code>add</code>,
+where zero is the identity, but drops the seed of <code>min</code> and <code>max</code>: a zero
+seed then gives the reduction of <code>src</code> alone. Lower a seeded min/max as
+an unseeded reduction followed by a scalar min/max.</p>
 <p>Traits: <code>AlwaysSpeculatableImplTrait</code></p>
 <p>Interfaces: <code>ConditionallySpeculatable</code>, <code>NoMemoryEffect (MemoryEffectOpInterface)</code></p>
 <p>Effects: <code>MemoryEffects::Effect{}</code></p>
@@ -17713,8 +17719,11 @@ result can differ from a sequential f32 sum.</p>
 </table>
 <h3 id="xllvmintraie4minreducei1024-xilinxxllvmminreducei1024aie4introp"><code>xllvm.intr.aie4.min.reduce.I1024</code> (::xilinx::xllvm::MinReduceI1024AIE4IntrOp)<a class="headerlink" href="#xllvmintraie4minreducei1024-xilinxxllvmminreducei1024aie4introp" title="Permanent link">&para;</a></h3>
 <p><em>AIE4 i32 1024-bit vector reduction (vminr/vmaxr/vaddr)</em></p>
-<p>A literal zero seed selects the unseeded hardware form through
-<code>PatAbsMinMaxAddReduceZero</code>; other seeds select the scalar form.</p>
+<p>The seed takes part in the reduction. Peano selects the unseeded
+instruction when the seed is a constant zero. That is right for <code>add</code>,
+where zero is the identity, but drops the seed of <code>min</code> and <code>max</code>: a zero
+seed then gives the reduction of <code>src</code> alone. Lower a seeded min/max as
+an unseeded reduction followed by a scalar min/max.</p>
 <p>Traits: <code>AlwaysSpeculatableImplTrait</code></p>
 <p>Interfaces: <code>ConditionallySpeculatable</code>, <code>NoMemoryEffect (MemoryEffectOpInterface)</code></p>
 <p>Effects: <code>MemoryEffects::Effect{}</code></p>
