@@ -1332,6 +1332,7 @@ public:
       BF16_BF16_FP32_16x1x1x1, // 16-lane bf16 -> 16-lane f32
       BF16_BF16_FP32_32x1x2x1, // 32-lane bf16 -> 32-lane f32
       BF16_BF16_FP32_64x1x2x1, // 64-lane bf16 -> 64-lane f32
+      FP32_FP32_FP32_16x1x1x1, // 16-lane f32 -> 16-lane f32, emulated
       FP32_FP32_FP32_32x1x2x1, // 32-lane f32 -> 32-lane f32, emulated
       UNSUPPORTED
     };
@@ -1365,13 +1366,15 @@ public:
         return {DecodedMulElemOp::Kind::BF16_BF16_FP32_64x1x2x1, /*conf*/ 60};
       }
     }
+    if (lhsBitWidth == 32 && lhsLanes == 16)
+      return {DecodedMulElemOp::Kind::FP32_FP32_FP32_16x1x1x1, /*conf*/ 60};
     if (lhsBitWidth == 32 && lhsLanes == 32)
       return {DecodedMulElemOp::Kind::FP32_FP32_FP32_32x1x2x1, /*conf*/ 60};
 
     return {DecodedMulElemOp::Kind::UNSUPPORTED, -1};
   }
 
-  // A 32-lane f32 multiply from bf16 multiplies: each operand split into
+  // A 16- or 32-lane f32 multiply from bf16 multiplies: each operand split into
   // three bf16 parts (x = a + b + c, y = d + e + f: a its bf16 rounding, b
   // that of the rest, c that of what then remains), and the nine partial
   // products, each a multiply of its own, added up by accumulator adds, the
@@ -1379,23 +1382,40 @@ public:
   // multiply-accumulate would round differently. This is not IEEE
   // multiplication: an operand that is infinite, or rounds to infinity in
   // bf16, gives NaN, since its rest is inf - inf.
-  static Value emulateFP32Mul32(ConversionPatternRewriter &rewriter,
-                                Location loc, Value x, Value y, Value conf) {
+  static Value emulateFP32Mul(ConversionPatternRewriter &rewriter, Location loc,
+                              int64_t lanes, Value x, Value y, Value conf) {
     auto bf16Ty = VectorType::get({32}, rewriter.getBF16Type());
-    auto f32Ty = VectorType::get({32}, rewriter.getF32Type());
+    auto f32Ty = VectorType::get({lanes}, rewriter.getF32Type());
     auto oneCst = LLVM::ConstantOp::create(
         rewriter, loc, bf16Ty,
         DenseElementsAttr::get(bf16Ty,
                                rewriter.getOneAttr(rewriter.getBF16Type())));
+    // The multiplier takes 32 bf16 lanes; at 16 the upper half is zero.
+    auto bf16HalfTy = VectorType::get({16}, rewriter.getBF16Type());
+    Value zeroHalf;
+    if (lanes == 16)
+      zeroHalf = LLVM::ConstantOp::create(rewriter, loc, bf16HalfTy,
+                                          rewriter.getZeroAttr(bf16HalfTy));
+    SmallVector<int32_t> both(32);
+    std::iota(both.begin(), both.end(), 0);
     auto toBF16 = [&](Value v) -> Value {
-      return xllvm::Vector32AccFloatToV32BF16AIE2pIntrOp::create(rewriter, loc,
-                                                                 bf16Ty, v);
+      if (lanes == 32)
+        return xllvm::Vector32AccFloatToV32BF16AIE2pIntrOp::create(
+            rewriter, loc, bf16Ty, v);
+      Value half = xllvm::Vector16AccFloatToV16BF16AIE2pIntrOp::create(
+          rewriter, loc, bf16HalfTy, v);
+      return LLVM::ShuffleVectorOp::create(rewriter, loc, half, zeroHalf, both);
     };
     // the bf16 rounding of v, and v less it
     auto split = [&](Value v) -> std::pair<Value, Value> {
       Value hi = toBF16(v);
-      Value rest = xllvm::MscConfBF16I512ACC1024AIE2pIntrOp::create(
-          rewriter, loc, f32Ty, hi, oneCst, v, conf);
+      Value rest;
+      if (lanes == 32)
+        rest = xllvm::MscConfBF16I512ACC1024AIE2pIntrOp::create(
+            rewriter, loc, f32Ty, hi, oneCst, v, conf);
+      else
+        rest = xllvm::MscConfBF16I512ACC512AIE2pIntrOp::create(
+            rewriter, loc, f32Ty, hi, oneCst, v, conf);
       return {hi, rest};
     };
     auto parts = [&](Value v) -> std::tuple<Value, Value, Value> {
@@ -1407,12 +1427,15 @@ public:
     auto [a, b, c] = parts(x);
     auto [d, e, f] = parts(y);
     auto mul = [&](Value l, Value r) -> Value {
-      return xllvm::MulConfBF16I512ACC1024AIE2pIntrOp::create(
-          rewriter, loc, f32Ty, l, r, conf);
+      if (lanes == 32)
+        return xllvm::MulConfBF16I512ACC1024AIE2pIntrOp::create(
+            rewriter, loc, f32Ty, l, r, conf);
+      return xllvm::MulConfBF16I512ACC512AIE2pIntrOp::create(rewriter, loc,
+                                                             f32Ty, l, r, conf);
     };
-    // (the add takes 64 lanes: the upper 32 are poison)
-    SmallVector<int32_t> wide(64, -1), low(32);
-    std::iota(wide.begin(), wide.begin() + 32, 0);
+    // (the add takes 64 lanes: the upper ones are poison)
+    SmallVector<int32_t> wide(64, -1), low(lanes);
+    std::iota(wide.begin(), wide.begin() + lanes, 0);
     std::iota(low.begin(), low.end(), 0);
     auto f64Ty = VectorType::get({64}, rewriter.getF32Type());
     auto add = [&](Value x, Value y) -> Value {
@@ -1489,9 +1512,15 @@ public:
                VectorType::get({32}, rewriter.getBF16Type()),
                rewriter.getI32Type()}));
     } else if (decodedMulElemOp.kind ==
-               DecodedMulElemOp::Kind::FP32_FP32_FP32_32x1x2x1) {
-      mulElemOp = emulateFP32Mul32(rewriter, loc, adaptor.getLhs(),
-                                   adaptor.getRhs(), confCst);
+                   DecodedMulElemOp::Kind::FP32_FP32_FP32_16x1x1x1 ||
+               decodedMulElemOp.kind ==
+                   DecodedMulElemOp::Kind::FP32_FP32_FP32_32x1x2x1) {
+      auto flatTy =
+          getFlattenedVectorType(cast<VectorType>(adaptor.getLhs().getType()));
+      Value lhs = forceCastValueToType(rewriter, loc, adaptor.getLhs(), flatTy);
+      Value rhs = forceCastValueToType(rewriter, loc, adaptor.getRhs(), flatTy);
+      mulElemOp = emulateFP32Mul(rewriter, loc, flatTy.getNumElements(), lhs,
+                                 rhs, confCst);
     } else if (decodedMulElemOp.kind ==
                DecodedMulElemOp::Kind::BF16_BF16_FP32_64x1x2x1) {
       // 64-lane bfloat16: <64 x bfloat> x <64 x bfloat> -> <64 x float>
@@ -1574,20 +1603,28 @@ public:
 
       auto v32bf16Ty = VectorType::get({32}, rewriter.getBF16Type());
       auto v16f32Ty = VectorType::get({16}, rewriter.getF32Type());
-      macIntrOp = xllvm::MacConfBF16I512ACC512AIE2pIntrOp::create(
-          rewriter, loc, v16f32Ty,
-          forceCastOperandsToSignature(
-              rewriter, loc, {lhsPadded, rhsPadded, acc, confCst},
-              {v32bf16Ty, v32bf16Ty, v16f32Ty, i32ty}));
+      SmallVector<Value> operands = forceCastOperandsToSignature(
+          rewriter, loc, {lhsPadded, rhsPadded, acc, confCst},
+          {v32bf16Ty, v32bf16Ty, v16f32Ty, i32ty});
+      if (fmaOp.getFmsub())
+        macIntrOp = xllvm::MscConfBF16I512ACC512AIE2pIntrOp::create(
+            rewriter, loc, v16f32Ty, operands);
+      else
+        macIntrOp = xllvm::MacConfBF16I512ACC512AIE2pIntrOp::create(
+            rewriter, loc, v16f32Ty, operands);
     } else if (lhsLanes == 32) {
       // 32-lane bf16: direct, use I512.I512.ACC1024 intrinsic
       auto v32bf16Ty = VectorType::get({32}, rewriter.getBF16Type());
       auto v32f32Ty = VectorType::get({32}, rewriter.getF32Type());
-      macIntrOp = xllvm::MacConfBF16I512ACC1024AIE2pIntrOp::create(
-          rewriter, loc, v32f32Ty,
-          forceCastOperandsToSignature(
-              rewriter, loc, {lhs, rhs, acc, confCst},
-              {v32bf16Ty, v32bf16Ty, v32f32Ty, i32ty}));
+      SmallVector<Value> operands =
+          forceCastOperandsToSignature(rewriter, loc, {lhs, rhs, acc, confCst},
+                                       {v32bf16Ty, v32bf16Ty, v32f32Ty, i32ty});
+      if (fmaOp.getFmsub())
+        macIntrOp = xllvm::MscConfBF16I512ACC1024AIE2pIntrOp::create(
+            rewriter, loc, v32f32Ty, operands);
+      else
+        macIntrOp = xllvm::MacConfBF16I512ACC1024AIE2pIntrOp::create(
+            rewriter, loc, v32f32Ty, operands);
     } else {
       fmaOp.emitWarning()
           << "aievec.mac_elem AIE2p conversion: unsupported lane count "

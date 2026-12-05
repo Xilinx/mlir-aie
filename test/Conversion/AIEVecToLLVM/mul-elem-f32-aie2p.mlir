@@ -51,3 +51,41 @@ func.func @mul_f32(%x: vector<32xf32>, %y: vector<32xf32>) -> vector<32xf32> {
   %0 = aievec.mul_elem %x, %y : vector<32xf32>, vector<32xf32>, vector<32xf32>
   return %0 : vector<32xf32>
 }
+
+// -----
+
+// At 16 lanes the same, on the 16-lane accumulator: each bf16 part fills the
+// low half of the multiplier's 32-lane operand and the high half is zero.
+// CHECK-LABEL: func.func @mul_f32_16
+// CHECK-SAME: (%[[X:.*]]: vector<16xf32>, %{{.*}}: vector<16xf32>)
+// CHECK-DAG: %[[ONE:.*]] = llvm.mlir.constant(dense<1.000000e+00> : vector<32xbf16>)
+// CHECK-DAG: %[[Z:.*]] = llvm.mlir.constant(dense<0.000000e+00> : vector<16xbf16>)
+// CHECK: %[[AH:.*]] = "xllvm.intr.aie2p.v16accfloat.to.v16bf16"(%[[X]])
+// CHECK: %[[A:.*]] = llvm.shufflevector %[[AH]], %[[Z]] [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+// CHECK: "xllvm.intr.aie2p.I512.I512.ACC512.bf.msc.conf"(%[[A]], %[[ONE]], %[[X]],
+// CHECK-COUNT-3: "xllvm.intr.aie2p.I512.I512.ACC512.bf.msc.conf"
+// CHECK-NOT: mac
+// CHECK-COUNT-9: "xllvm.intr.aie2p.I512.I512.ACC512.bf.mul.conf"
+// CHECK-NOT: ACC1024
+// CHECK: return
+func.func @mul_f32_16(%x: vector<16xf32>, %y: vector<16xf32>) -> vector<16xf32> {
+  %0 = aievec.mul_elem %x, %y : vector<16xf32>, vector<16xf32>, vector<16xf32>
+  return %0 : vector<16xf32>
+}
+
+// -----
+
+// An n-D operand is flattened for the multiply and the result reshaped back.
+// CHECK-LABEL: func.func @mul_f32_2x16
+// CHECK-SAME: (%[[X:.*]]: vector<2x16xf32>, %[[Y:.*]]: vector<2x16xf32>)
+// CHECK: %[[XF:.*]] = vector.shape_cast %[[X]] : vector<2x16xf32> to vector<32xf32>
+// CHECK: %[[XC:.*]] = llvm.bitcast %[[XF]] : vector<32xf32> to vector<32xf32>
+// CHECK: vector.shape_cast %[[Y]] : vector<2x16xf32> to vector<32xf32>
+// CHECK: "xllvm.intr.aie2p.v32accfloat.to.v32bf16"(%[[XC]])
+// CHECK-COUNT-9: "xllvm.intr.aie2p.I512.I512.ACC1024.bf.mul.conf"
+// CHECK: %[[R:.*]] = vector.shape_cast %{{.*}} : vector<32xf32> to vector<2x16xf32>
+// CHECK: return %[[R]]
+func.func @mul_f32_2x16(%x: vector<2x16xf32>, %y: vector<2x16xf32>) -> vector<2x16xf32> {
+  %0 = aievec.mul_elem %x, %y : vector<2x16xf32>, vector<2x16xf32>, vector<2x16xf32>
+  return %0 : vector<2x16xf32>
+}
