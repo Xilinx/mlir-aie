@@ -45,6 +45,32 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns,
     bool flushSubnormals);
 
+/// Lower the AIE4 matrix staging, commit and row MMAC ops to XLLVM. Run
+/// expandAIE4MatMulOps and expandAIE4MatrixRegionOps first.
+void populateAIEVecToLLVMAIE4MmacPatterns(mlir::LLVMTypeConverter &converter,
+                                          mlir::RewritePatternSet &patterns);
+
+/// Rewrite every aievec.aie4.matmul under `root` into an
+/// aievec.aie4.matrix_region of row MMACs.
+mlir::LogicalResult expandAIE4MatMulOps(mlir::Operation *root);
+
+std::unique_ptr<mlir::Pass> createAIEVecAIE4ExpandMatMulPass();
+
+/// Rewrite every aievec.aie4.matrix_region under `root` into 32 stage ops,
+/// a commit and the inlined body with mmac -> mmac_active.
+mlir::LogicalResult expandAIE4MatrixRegionOps(mlir::Operation *root);
+
+std::unique_ptr<mlir::Pass> createAIEVecAIE4ExpandMatrixRegionPass();
+
+/// Check the staging provenance of the flat AIE4 matrix-state ops in
+/// `scope`, an execution scope (see aievec-aie4-check-staging). Findings
+/// are errors, or warnings if `strict` is false; returns failure if there
+/// was an error.
+mlir::LogicalResult checkAIE4FlatStaging(mlir::Operation *scope,
+                                         bool strict = true);
+
+std::unique_ptr<mlir::Pass> createAIEVecAIE4CheckStagingPass();
+
 std::unique_ptr<mlir::OperationPass<mlir::ModuleOp>>
 createConvertAIEVecToLLVMPass();
 } // namespace aievec
