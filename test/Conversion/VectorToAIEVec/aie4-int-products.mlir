@@ -50,8 +50,54 @@ func.func @doubled_product(%a: vector<32xi16>, %b: vector<32xi16>) -> vector<32x
   return %r : vector<32xi32>
 }
 
+// Standalone mixed-sign i8 multiplication, with an independent extension use.
+// CHECK-LABEL: @mixed_product
+// CHECK: %[[ZERO:.*]] = arith.constant dense<0> : vector<32xi32>
+// CHECK: %[[A:.*]] = aievec.aie4.unpack_i8_i16 %arg0 {isSigned = false}
+// CHECK: %[[EA:.*]] = aievec.aie4.ups_i16_i32 %[[A]] {isSigned = false, shift = 0 : i32}
+// CHECK: %[[B:.*]] = aievec.aie4.unpack_i8_i16 %arg1 : vector<32xi8>, vector<32xi16>
+// CHECK: %[[P:.*]] = aievec.aie4.mac_ewise_i16_i32 %[[A]], %[[B]], %[[ZERO]]
+// CHECK: return %[[P]], %[[EA]]
+func.func @mixed_product(%a: vector<32xi8>, %b: vector<32xi8>) -> (vector<32xi32>, vector<32xi32>) {
+  %ea = arith.extui %a : vector<32xi8> to vector<32xi32>
+  %eb = arith.extsi %b : vector<32xi8> to vector<32xi32>
+  %p = arith.muli %ea, %eb : vector<32xi32>
+  return %p, %ea : vector<32xi32>, vector<32xi32>
+}
+
+// CHECK-LABEL: @unsigned_product
+// CHECK: %[[ZERO:.*]] = arith.constant dense<0> : vector<32xi32>
+// CHECK: %[[A:.*]] = aievec.aie4.unpack_i8_i16 %arg0 {isSigned = false}
+// CHECK: %[[B:.*]] = aievec.aie4.unpack_i8_i16 %arg1 {isSigned = false}
+// CHECK: aievec.aie4.mac_ewise_i16_i32 %[[A]], %[[B]], %[[ZERO]]
+func.func @unsigned_product(%a: vector<32xi8>, %b: vector<32xi8>) -> vector<32xi32> {
+  %ea = arith.extui %a : vector<32xi8> to vector<32xi32>
+  %eb = arith.extui %b : vector<32xi8> to vector<32xi32>
+  %p = arith.muli %ea, %eb : vector<32xi32>
+  return %p : vector<32xi32>
+}
+
+// Two i8 products, one the accumulator of the other.
+// CHECK-LABEL: @two_i8_products
+// CHECK: %[[ZERO:.*]] = arith.constant dense<0> : vector<32xi32>
+// CHECK: %[[P:.*]] = aievec.aie4.mac_ewise_i16_i32 %{{.*}}, %{{.*}}, %[[ZERO]]
+// CHECK: %[[R:.*]] = aievec.aie4.mac_ewise_i16_i32 %{{.*}}, %{{.*}}, %[[P]]
+// CHECK: return %[[R]]
+func.func @two_i8_products(%a: vector<32xi8>, %b: vector<32xi8>, %c: vector<32xi8>, %d: vector<32xi8>) -> vector<32xi32> {
+  %ea = arith.extsi %a : vector<32xi8> to vector<32xi32>
+  %eb = arith.extsi %b : vector<32xi8> to vector<32xi32>
+  %ec = arith.extsi %c : vector<32xi8> to vector<32xi32>
+  %ed = arith.extsi %d : vector<32xi8> to vector<32xi32>
+  %p = arith.muli %ea, %eb : vector<32xi32>
+  %q = arith.muli %ec, %ed : vector<32xi32>
+  %r = arith.addi %p, %q : vector<32xi32>
+  return %r : vector<32xi32>
+}
+
+// i16 operands use the same fallback without unpacking.
 // CHECK-LABEL: @i16_product
 // CHECK: %[[ZERO:.*]] = arith.constant dense<0> : vector<32xi32>
+// CHECK-NOT: unpack
 // CHECK: aievec.aie4.mac_ewise_i16_i32 %arg0, %arg1, %[[ZERO]]
 func.func @i16_product(%a: vector<32xi16>, %b: vector<32xi16>) -> vector<32xi32> {
   %ea = arith.extsi %a : vector<32xi16> to vector<32xi32>

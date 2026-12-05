@@ -63,6 +63,12 @@ namespace aievec {
 
 std::unique_ptr<mlir::Pass> createSplitVectorLoadUpsChainsPass();
 
+// Lower masked vector operations for AIE4 targets; other targets are left
+// untouched. The default target is AIE4.
+std::unique_ptr<mlir::Pass> createAIE4LowerVectorMasksPass();
+std::unique_ptr<mlir::Pass>
+createAIE4LowerVectorMasksPass(llvm::StringRef aieTarget);
+
 /// Generate the code for registering passes.
 #define GEN_PASS_REGISTRATION
 #include "aie/Dialect/AIEVec/Transforms/Passes.h.inc"
