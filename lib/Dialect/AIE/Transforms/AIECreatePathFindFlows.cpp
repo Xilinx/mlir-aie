@@ -20,6 +20,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -104,7 +105,7 @@ struct AIEPathfinderPass
   using Base =
       xilinx::AIE::impl::AIERoutePathfinderFlowsBase<AIEPathfinderPass>;
   AIEPathfinderPass() = default;
-  AIEPathfinderPass(const AIERoutePathfinderFlowsOptions &options)
+  explicit AIEPathfinderPass(const AIERoutePathfinderFlowsOptions &options)
       : Base(options) {}
   std::vector<std::pair<TileID, Port>> avoidedPorts;
   void runOnOperation() override;
@@ -3451,11 +3452,11 @@ void AIEPathfinderPass::runOnOperation() {
         if (!freePlan) {
           llvm::consumeError(freePlan.takeError());
         } else {
-          f.reason = describePrioritized(llvm::to_vector(llvm::map_range(
+          f.reason = describePrioritized(llvm::map_to_vector(
                          prioritized,
                          [](const PathEndPoint &src) {
                            return describeTilePort(src.coords, src.port);
-                         }))) +
+                         })) +
                      ", and the other flows route only if it moves. Around "
                      "it, " +
                      f.reason;

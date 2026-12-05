@@ -42,7 +42,7 @@ using namespace xilinx::aievec;
 
 template <typename OpTy>
 struct SetInboundsToReadStoreOpPattern : public RewritePattern {
-  SetInboundsToReadStoreOpPattern(MLIRContext *context)
+  explicit SetInboundsToReadStoreOpPattern(MLIRContext *context)
       : RewritePattern(OpTy::getOperationName(), /*benefit=*/1, context) {}
 
   LogicalResult matchAndRewrite(Operation *op,

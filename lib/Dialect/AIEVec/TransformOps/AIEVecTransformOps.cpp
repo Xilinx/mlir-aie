@@ -141,7 +141,7 @@ static bool vectorizeContractionOpBlock(OpBuilder &rewriter, Location loc,
           mulOpFound = true;
           return WalkResult::skip();
         })
-        .Case<linalg::YieldOp>([&](linalg::YieldOp yieldOp) {
+        .Case([&](linalg::YieldOp yieldOp) {
           linalg::YieldOp::create(rewriter, loc,
                                   convertedValues[yieldOp.getValues()[0]]);
           return WalkResult::advance(); // Or ::interrupt()

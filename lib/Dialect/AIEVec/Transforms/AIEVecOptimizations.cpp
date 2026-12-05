@@ -189,7 +189,7 @@ struct FoldAIEShiftAndBroadcast
       return failure();
     }
 
-    VectorType resultType = cast<VectorType>(bcastOp.getResult().getType());
+    VectorType resultType = bcastOp.getResult().getType();
 
     rewriter.replaceOpWithNewOp<aievec::BroadcastOp>(bcastOp, resultType,
                                                      shiftOp.getLhs(), idx);
@@ -226,10 +226,8 @@ struct ExpandBFP16MatMulPattern
 
 static bool isBFP16MatMul(aievec::MatMulOp_AIE2P op) {
   std::optional<aievec::MatMulRecipe> recipe = aievec::checkMatMulTile(
-      /*aie2p=*/true, cast<VectorType>(op.getLhs().getType()),
-      cast<VectorType>(op.getRhs().getType()),
-      cast<VectorType>(op.getAcc().getType()), op.getLhsTransposed(),
-      op.getRhsTransposed());
+      /*aie2p=*/true, op.getLhs().getType(), op.getRhs().getType(),
+      op.getAcc().getType(), op.getLhsTransposed(), op.getRhsTransposed());
   return recipe &&
          (recipe->kind == aievec::MatMulRecipeKind::AIE2P_BFP16_8x8x8 ||
           recipe->kind == aievec::MatMulRecipeKind::AIE2P_BFP16_4x8x8);
@@ -272,7 +270,7 @@ struct AIEVecTransformationPass
   AIEVecTransformationPass(const AIEVecTransformationPass &pass)
       : PassWrapper(pass) {}
 
-  AIEVecTransformationPass(const OptimizeAIEVecOptions &options)
+  explicit AIEVecTransformationPass(const OptimizeAIEVecOptions &options)
       : AIEVecTransformationPass() {
     aieTarget = options.aieTarget;
   }
@@ -294,8 +292,8 @@ struct AIEVecTransformationPass
   Option<std::string> aieTarget{
       *this, "aie-target",
       llvm::cl::desc(
-          "Select AIE version: \"aie\", \"aie2\", or \"aie2p\". This will "
-          "determine the vector size and available operations."),
+          "Select AIE version: \"aie\", \"aie2\", \"aie2p\", or \"aie4\". This "
+          "will determine the vector size and available operations."),
       llvm::cl::init("aie")};
 
   void runOnOperation() override {
@@ -310,13 +308,18 @@ struct AIEVecTransformationPass
       return;
     }
 
-    // AIE2P uses the AIE2 transformations.
+    // AIE2P uses the AIE2 transformations. AIE4 has no AIEVec
+    // transformations: its ops are already in their final form.
+    if (targetInfo->isAIE4())
+      return;
     if (targetInfo->isAIE1()) {
       populateAIEVecV1TransformationPatterns(patterns);
       configureAIEVecV1TransformationLegalizations(target);
-    } else {
+    } else if (targetInfo->isAIE2() || targetInfo->isAIE2P()) {
       populateAIEVecV2TransformationPatterns(patterns);
       configureAIEVecV2TransformationLegalizations(target);
+    } else {
+      llvm_unreachable("AIE version is misconfigured");
     }
     if (targetInfo->isAIE2P()) {
       patterns.add<ExpandBFP16MatMulPattern>(context);
@@ -371,7 +374,7 @@ struct AIEVecConvOpTransformationPass
   AIEVecConvOpTransformationPass(const AIEVecConvOpTransformationPass &pass)
       : PassWrapper(pass) {}
 
-  AIEVecConvOpTransformationPass(const OptimizeAIEVecOptions &options)
+  explicit AIEVecConvOpTransformationPass(const OptimizeAIEVecOptions &options)
       : AIEVecConvOpTransformationPass() {
     aieTarget = options.aieTarget;
     shiftParam = options.shiftParam;
@@ -396,8 +399,8 @@ struct AIEVecConvOpTransformationPass
   Option<std::string> aieTarget{
       *this, "aie-target",
       llvm::cl::desc(
-          "Select AIE version: \"aie\", \"aie2\", or \"aie2p\". This will "
-          "determine the vector size and available operations."),
+          "Select AIE version: \"aie\", \"aie2\", \"aie2p\", or \"aie4\". This "
+          "will determine the vector size and available operations."),
       llvm::cl::init("aie")};
 
   Option<unsigned> shiftParam{
@@ -446,7 +449,8 @@ void xilinx::aievec::buildOptimizeAIEVec(OpPassManager &pm,
   pm.addPass(createCSEPass());
   pm.addPass(createCanonicalizerPass());
 
-  // Add generating aievec convolution ops pass
+  // Add generating aievec convolution ops pass. AIE1 and AIE4 have no
+  // convolution ops.
   std::optional<AIEVecTargetInfo> targetInfo =
       parseAIEVecTarget(options.aieTarget);
   if (targetInfo && (targetInfo->isAIE2() || targetInfo->isAIE2P())) {

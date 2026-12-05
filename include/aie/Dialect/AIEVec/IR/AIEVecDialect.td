@@ -21,6 +21,10 @@ def AIEVec_Dialect : Dialect {
   // bfp16 FIFO stream addresses are LLVM pointers.
   let dependentDialects = ["::mlir::LLVM::LLVMDialect"];
 
+  // Keep the attr-dict syntax for ops whose optional or default-valued
+  // attributes are not bound in their assembly format.
+  let useStrictPropertiesInAssemblyFormat = 0;
+
   let extraClassDeclaration = [{
     void registerTypes();
   }];

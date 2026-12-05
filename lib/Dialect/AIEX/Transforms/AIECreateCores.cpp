@@ -53,7 +53,7 @@ struct RemoveAIEFuncs : public OpConversionPattern<func::FuncOp> {
 struct RemoveAIECalls : public OpConversionPattern<func::CallOp> {
   using OpConversionPattern<func::CallOp>::OpConversionPattern;
 
-  RemoveAIECalls(MLIRContext *context, PatternBenefit benefit = 1)
+  explicit RemoveAIECalls(MLIRContext *context, PatternBenefit benefit = 1)
       : OpConversionPattern<func::CallOp>(context, benefit) {}
 
   LogicalResult

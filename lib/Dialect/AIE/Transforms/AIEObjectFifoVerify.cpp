@@ -145,7 +145,7 @@ static std::optional<int64_t> tripCount(scf::ForOp forOp, DeviceOp device) {
   auto buffer = load.getMemRef().getDefiningOp<BufferOp>();
   // An RTP write's index counts 32-bit words, so only in a buffer of them is
   // that the element the load reads.
-  auto type = buffer ? dyn_cast<MemRefType>(buffer.getType()) : MemRefType();
+  auto type = buffer ? buffer.getType() : MemRefType();
   if (!index || !type || !type.getElementType().isInteger(32) ||
       !type.getLayout().isIdentity() || !buffer.getSymName() ||
       buffer.getInitialValue() ||
@@ -1079,7 +1079,7 @@ struct AIEObjectFifoVerifyPass
   /// Bytes one object of `endpoint` carries over its channel, its elements
   /// sized as a buffer descriptor's length counts them.
   static int64_t objectBytes(ObjectFifoDmaEndpointOp endpoint) {
-    auto type = cast<MemRefType>(endpoint.getPoolOp().getElemType());
+    auto type = endpoint.getPoolOp().getElemType();
     return transferElements(endpoint) *
            static_cast<int64_t>(DataLayout::closest(endpoint).getTypeSize(
                type.getElementType()));
@@ -1275,7 +1275,7 @@ struct AIEObjectFifoVerifyPass
     int64_t elements = 0;
     for (ObjectFifoSegmentOp segment : segments)
       elements += segment.getSize();
-    auto type = cast<MemRefType>(pool.getElemType());
+    auto type = pool.getElemType();
     return elements *
            static_cast<int64_t>(
                DataLayout::closest(pool).getTypeSize(type.getElementType()));
@@ -1581,7 +1581,7 @@ struct AIEObjectFifoVerifyPass
           SymbolTable::lookupNearestSymbolFrom(device, name.getAttr()));
     };
     auto objectBytes = [](ObjectFifoPoolOp pool) -> int64_t {
-      auto type = dyn_cast<MemRefType>(pool.getElemType());
+      auto type = pool.getElemType();
       if (!type)
         return 0;
       return (type.getNumElements() * type.getElementTypeBitWidth() + 7) / 8;

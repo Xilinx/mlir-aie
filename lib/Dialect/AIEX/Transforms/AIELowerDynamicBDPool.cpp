@@ -53,7 +53,8 @@ struct AIELowerDynamicBDPoolPass
   using Base =
       xilinx::AIEX::impl::AIELowerDynamicBDPoolBase<AIELowerDynamicBDPoolPass>;
   AIELowerDynamicBDPoolPass() = default;
-  AIELowerDynamicBDPoolPass(const AIELowerDynamicBDPoolOptions &options)
+  explicit AIELowerDynamicBDPoolPass(
+      const AIELowerDynamicBDPoolOptions &options)
       : Base(options) {}
 
   // Maps a task value (the Index result of a configure, or any Index the carry

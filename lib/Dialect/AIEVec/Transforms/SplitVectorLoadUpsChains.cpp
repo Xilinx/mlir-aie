@@ -58,7 +58,9 @@ struct SplitVectorLoadUpsChainPattern : public OpRewritePattern<UPSOp> {
       return failure();
 
     // Get result type
-    VectorType resultVecTy = upsOp.getResult().getType();
+    auto resultVecTy = upsOp.getResult().getType();
+    if (!resultVecTy)
+      return failure();
 
     // Check if this is a 1024-bit -> 2048-bit integer UPS
     Type srcElemTy = srcVecTy.getElementType();

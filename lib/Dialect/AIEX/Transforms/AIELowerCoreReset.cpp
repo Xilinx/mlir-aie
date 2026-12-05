@@ -28,7 +28,7 @@ using namespace xilinx::AIEX;
 struct CoreResetToMaskWrite32Pattern : OpConversionPattern<CoreResetOp> {
   using OpConversionPattern<CoreResetOp>::OpConversionPattern;
 
-  CoreResetToMaskWrite32Pattern(MLIRContext *context)
+  explicit CoreResetToMaskWrite32Pattern(MLIRContext *context)
       : OpConversionPattern(context) {}
 
   LogicalResult

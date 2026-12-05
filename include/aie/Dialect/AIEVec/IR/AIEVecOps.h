@@ -11,6 +11,7 @@
 #define AIE_DIALECT_AIEVEC_IR_AIEVECOPS_H
 
 #include "mlir/Bytecode/BytecodeOpInterface.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/Interfaces/InferTypeOpInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -20,6 +21,8 @@
 #include "aie/Dialect/AIEVec/IR/AIEVecAttributes.h.inc"
 
 #include "AIEVecDialect.h"
+
+#include "aie/Dialect/XLLVM/AIE4CtrlRegResources.h"
 
 #define GET_OP_CLASSES
 #include "aie/Dialect/AIEVec/IR/AIEVecOps.h.inc"
