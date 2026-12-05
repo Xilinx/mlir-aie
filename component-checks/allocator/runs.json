@@ -1326,6 +1326,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "allocator",
+   "id": "47472720396",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47472720396",
+   "date": "2026-12-05T03:20:42+00:00",
+   "commit": {
+    "id": "8646865601ec9cf7dd70443512ac14b07c88a54d",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/8646865601ec9cf7dd70443512ac14b07c88a54d",
+    "message": "Bump aie_api to 4b0abcc and Peano to 2026120415+f09f544d (AIE4 support) (#4143)",
+    "timestamp": "2026-12-04T21:04:30Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "device_raw": null,
+   "provenance": {
+    "commit": "8646865601",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 6,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
