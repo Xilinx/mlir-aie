@@ -24,6 +24,10 @@ void populateReadDecodedBFP16Patterns(mlir::RewritePatternSet &patterns);
 // written whole and only read to be converted to bfp16.
 void populateStoreBFP16BlocksPatterns(mlir::RewritePatternSet &patterns);
 
+// Expands aievec.encode_bfp16_blocks into a loop converting each tile and
+// storing its block.
+void populateEncodeBFP16BlocksPatterns(mlir::RewritePatternSet &patterns);
+
 // Turns loads of consecutive bfp16 blocks in a loop into one block-vector
 // load stream.
 void populateBFP16LoadStreamPatterns(mlir::RewritePatternSet &patterns);
