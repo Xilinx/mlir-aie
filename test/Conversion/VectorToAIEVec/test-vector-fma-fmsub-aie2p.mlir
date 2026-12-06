@@ -45,6 +45,23 @@ func.func @fms_32(%a: vector<32xbf16>, %b: vector<32xbf16>, %acc: vector<32xf32>
 
 // -----
 
+// 64 lanes: the I1024.I1024.ACC2048 multiply-subtract.
+// CHECK-LABEL: func @fms_64
+// CHECK-SAME: (%[[A:.*]]: vector<64xbf16>, %[[B:.*]]: vector<64xbf16>, %[[ACC:.*]]: vector<64xf32>)
+// CHECK: aievec.mac_elem %[[A]], %[[B]], %[[ACC]] {fmsub = true} : vector<64xbf16>, vector<64xbf16>, vector<64xf32>
+// LLVM-LABEL: func @fms_64
+// LLVM: "xllvm.intr.aie2p.I1024.I1024.ACC2048.bf.msc.conf"
+// LLVM-NOT: bf.mac.conf
+func.func @fms_64(%a: vector<64xbf16>, %b: vector<64xbf16>, %acc: vector<64xf32>) -> vector<64xf32> {
+  %0 = arith.extf %a : vector<64xbf16> to vector<64xf32>
+  %1 = arith.extf %b : vector<64xbf16> to vector<64xf32>
+  %2 = arith.negf %0 : vector<64xf32>
+  %3 = vector.fma %2, %1, %acc : vector<64xf32>
+  return %3 : vector<64xf32>
+}
+
+// -----
+
 // Both factors negated is a multiply-add.
 // CHECK-LABEL: func @fma_both_negated
 // CHECK: aievec.mac_elem

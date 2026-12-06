@@ -885,11 +885,13 @@ static bool contracts(arith::FastMathFlagsAttr flags) {
 }
 
 /// Whether `op` may take a multiply into a vector.fma: it allows contraction
-/// and has a type the FMA lowerings take, a 1-D f32 vector of 16 or 32 lanes.
-static bool fusesIntoFMA(arith::AddFOp op) {
+/// and has a type the FMA lowerings take, a 1-D f32 vector of 16 or 32 lanes,
+/// or 64 with `wide` (AIE2P's bf16 multiplier takes 64 lanes).
+static bool fusesIntoFMA(arith::AddFOp op, bool wide = false) {
   auto type = dyn_cast<VectorType>(op.getType());
   return isF32Vector(op.getType()) && type.getRank() == 1 &&
-         (type.getNumElements() == 16 || type.getNumElements() == 32) &&
+         (type.getNumElements() == 16 || type.getNumElements() == 32 ||
+          (wide && type.getNumElements() == 64)) &&
          contracts(op.getFastmathAttr());
 }
 
@@ -927,7 +929,8 @@ struct FuseExactMulAddFPattern : public OpRewritePattern<arith::AddFOp> {
 
   LogicalResult matchAndRewrite(arith::AddFOp op,
                                 PatternRewriter &rewriter) const override {
-    if (!fusesIntoFMA(op))
+    // (registered for AIE2P only)
+    if (!fusesIntoFMA(op, /*wide=*/true))
       return failure();
     for (auto [mulOperand, acc] : {std::pair(op.getLhs(), op.getRhs()),
                                    std::pair(op.getRhs(), op.getLhs())}) {
