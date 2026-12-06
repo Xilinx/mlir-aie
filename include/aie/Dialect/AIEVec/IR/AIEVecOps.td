@@ -1398,7 +1398,8 @@ def AIEVec_EncodeBFP16BlocksOp
       Arguments<(ins Arg<MemRefOf<[BF16, F32]>, "", [MemRead]>:$source,
           Index:$from, Arg<MemRefRankOf<[I8], [1]>, "", [MemWrite]>:$dest,
           Index:$offset, ConfinedAttr<I64Attr, [IntMinValue<1>]>:$blocks,
-          DefaultValuedAttr<ConfinedAttr<I64Attr, [IntMinValue<1>]>, "1">:$inner,
+          DefaultValuedAttr<ConfinedAttr<I64Attr, [IntMinValue<1>]>,
+                            "1">:$inner,
           OptionalAttr<ConfinedAttr<I64Attr, [IntMinValue<0>]>>:$stride)> {
   let summary = "AIE2P conversion of 8x8 tiles in memory to bfp16ebs8 blocks";
   let description = [{
@@ -1409,7 +1410,7 @@ def AIEVec_EncodeBFP16BlocksOp
     and each next one `stride` values after the previous one (by default
     `inner` tiles after it, so that the runs follow each other). The blocks
     are written one after the other, 72 bytes each, from byte `offset` of
-    `dest`.
+    `dest`, which has an identity layout.
 
     `-optimize-aievec` expands the op on AIE2P into a loop over the tiles
     that writes the blocks through a block-vector store stream.

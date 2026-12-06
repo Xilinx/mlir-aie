@@ -2327,8 +2327,9 @@ outerIVs(scf::ForOp loop, ArrayRef<Value> vals,
 
 /// Whether iteration k of `loop` accesses blocks n + r*k ... n + r*k + r - 1
 /// of a buffer at the r `offsets`, in order, for every value of the outer
-/// induction variables the offsets depend on. Each offset is evaluated in
-/// every iteration.
+/// induction variables the offsets depend on: 72-byte blocks that follow each
+/// other from the first one's byte offset. Each offset is evaluated in every
+/// iteration.
 static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn) {
   // Offsets that all add the same argument of the function they are in (a
   // decode in a called function adds its view's offset) are consecutive
@@ -2417,8 +2418,9 @@ static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn) {
         if (val)
           ev.env[arg] = *val;
       for (int64_t j = 0; j < r; ++j) {
+        // (blocks follow each other from the first one, wherever that is)
         std::optional<int64_t> off = ev.eval(offsets[j]);
-        if (!off || *off % (kTile + kExpBytes))
+        if (!off)
           return false;
         if (!start)
           start = *off;
@@ -2630,10 +2632,7 @@ struct EncodeBFP16BlocksPattern : public OpRewritePattern<EncodeBFP16BlocksOp> {
 
   LogicalResult matchAndRewrite(EncodeBFP16BlocksOp op,
                                 PatternRewriter &rewriter) const override {
-    MemRefType srcTy = op.getSource().getType();
-    if (!op.getDest().getType().getLayout().isIdentity())
-      return rewriter.notifyMatchFailure(op, "destination not contiguous");
-    Type et = srcTy.getElementType();
+    Type et = op.getSource().getType().getElementType();
     Location loc = op.getLoc();
     FifoTypes ft(rewriter);
     Value src = flatten(rewriter, loc, op.getSource());

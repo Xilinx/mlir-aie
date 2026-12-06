@@ -93,3 +93,18 @@ func.func @encode_twice(%a: memref<256xbf16>, %b: memref<256xbf16>, %dst: memref
   aievec.encode_bfp16_blocks %b[%c0], %dst[%c288] {blocks = 4 : i64} : memref<256xbf16>, memref<576xi8>
   return
 }
+
+// -----
+
+// The blocks need not start at a multiple of 72 bytes: one stream from byte 64.
+// CHECK-LABEL: func.func @encode_offset_64
+// CHECK: aievec.fifo_start %{{.*}}[%c64]
+// CHECK: scf.for {{.*}} iter_args
+// CHECK: aievec.fifo_st_push_bfp16
+// CHECK-NOT: aievec.fifo_start
+func.func @encode_offset_64(%src: memref<128xbf16>, %dst: memref<208xi8>) {
+  %c0 = arith.constant 0 : index
+  %c64 = arith.constant 64 : index
+  aievec.encode_bfp16_blocks %src[%c0], %dst[%c64] {blocks = 2 : i64} : memref<128xbf16>, memref<208xi8>
+  return
+}
