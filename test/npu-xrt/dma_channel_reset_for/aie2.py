@@ -84,19 +84,15 @@ def build_design():
             @runtime_sequence(vector_ty, vector_ty)
             def sequence(input_vector, output_vector):
                 dma_channel_reset_for("weights")
-                npu_dma_memcpy_nd(
-                    metadata=inputs,
-                    bd_id=2,
-                    mem=input_vector,
-                    sizes=[1, 1, 1, N],
+                in_task = shim_dma_single_bd_task(
+                    inputs, input_vector, sizes=[1, 1, 1, N]
                 )
-                npu_dma_memcpy_nd(
-                    metadata=outputs,
-                    bd_id=0,
-                    mem=output_vector,
-                    sizes=[1, 1, 1, N],
+                out_task = shim_dma_single_bd_task(
+                    outputs, output_vector, sizes=[1, 1, 1, N], issue_token=True
                 )
-                dma_wait(outputs)
+                dma_start_task(in_task, out_task)
+                dma_free_task(in_task)
+                dma_await_task(out_task)
 
         if not ctx.module.operation.verify():
             raise RuntimeError("generated module failed verification")

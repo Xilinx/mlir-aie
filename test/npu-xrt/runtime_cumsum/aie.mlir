@@ -88,9 +88,18 @@ module {
             %cst_npu_0 = arith.constant 1 : i32
             aiex.npu.rtp_write(@rtp2, 0, %cst_npu_0) : i32
             // read first row and write to second row
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {id = 0 : i64, metadata = @mem_In} : memref<128xi32>
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 16][1, 1, 1, 16][0, 0, 0, 1]) {id = 2 : i64, metadata = @mem_out} : memref<128xi32>
-            aiex.npu.dma_wait {symbol = @mem_out}
+            %mcpy_task_0 = aiex.dma_configure_task_for @mem_In {
+              aie.dma_bd(%xy : memref<128xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+              aie.end
+            }
+            aiex.dma_start_task(%mcpy_task_0)
+            aiex.dma_free_task(%mcpy_task_0)
+            %mcpy_task_1 = aiex.dma_configure_task_for @mem_out {
+              aie.dma_bd(%xy : memref<128xi32> offset = 16 len = 16) {bd_id = 2 : i32}
+              aie.end
+            } {issue_token = true}
+            aiex.dma_start_task(%mcpy_task_1)
+            aiex.dma_await_task(%mcpy_task_1)
             //┌───────────────────────────────┐
             //│Output:                        │
             //│[                              │
@@ -104,9 +113,18 @@ module {
             // read first two rows and write to the third row
             %cst_npu_1 = arith.constant 2 : i32
             aiex.npu.rtp_write(@rtp2, 1, %cst_npu_1) : i32
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 0][1, 1, 2, 16][0, 0, 16, 1]) {id = 0 : i64, metadata = @mem_In} : memref<128xi32>
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 32][1, 1, 1, 16][0, 0, 0, 1]) {id = 2 : i64, metadata = @mem_out} : memref<128xi32>
-            aiex.npu.dma_wait {symbol = @mem_out}
+            %mcpy_task_2 = aiex.dma_configure_task_for @mem_In {
+              aie.dma_bd(%xy : memref<128xi32> offset = 0 len = 32 sizes = [1, 2, 16] strides = [0, 16, 1]) {bd_id = 0 : i32}
+              aie.end
+            }
+            aiex.dma_start_task(%mcpy_task_2)
+            aiex.dma_free_task(%mcpy_task_2)
+            %mcpy_task_3 = aiex.dma_configure_task_for @mem_out {
+              aie.dma_bd(%xy : memref<128xi32> offset = 32 len = 16) {bd_id = 2 : i32}
+              aie.end
+            } {issue_token = true}
+            aiex.dma_start_task(%mcpy_task_3)
+            aiex.dma_await_task(%mcpy_task_3)
             //┌───────────────────────────────┐
             //│Output:                        │
             //│[                              │
@@ -122,29 +140,74 @@ module {
             // read first three rows and write to the 4th row
             %cst_npu_2 = arith.constant 3 : i32
             aiex.npu.rtp_write(@rtp2, 2, %cst_npu_2) : i32
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 0][1, 1, 3, 16][0, 0, 16, 1]) {id = 0 : i64, metadata = @mem_In} : memref<128xi32>
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 48][1, 1, 1, 16][0, 0, 0, 1]) {id = 2 : i64, metadata = @mem_out} : memref<128xi32>
-            aiex.npu.dma_wait {symbol = @mem_out}
+            %mcpy_task_4 = aiex.dma_configure_task_for @mem_In {
+              aie.dma_bd(%xy : memref<128xi32> offset = 0 len = 48 sizes = [1, 3, 16] strides = [0, 16, 1]) {bd_id = 0 : i32}
+              aie.end
+            }
+            aiex.dma_start_task(%mcpy_task_4)
+            aiex.dma_free_task(%mcpy_task_4)
+            %mcpy_task_5 = aiex.dma_configure_task_for @mem_out {
+              aie.dma_bd(%xy : memref<128xi32> offset = 48 len = 16) {bd_id = 2 : i32}
+              aie.end
+            } {issue_token = true}
+            aiex.dma_start_task(%mcpy_task_5)
+            aiex.dma_await_task(%mcpy_task_5)
             %cst_npu_3 = arith.constant 4 : i32
             aiex.npu.rtp_write(@rtp2, 3, %cst_npu_3) : i32
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 0][1, 1, 4, 16][0, 0, 16, 1]) {id = 0 : i64, metadata = @mem_In} : memref<128xi32>
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 64][1, 1, 1, 16][0, 0, 0, 1]) {id = 2 : i64, metadata = @mem_out} : memref<128xi32>
-            aiex.npu.dma_wait {symbol = @mem_out}
+            %mcpy_task_6 = aiex.dma_configure_task_for @mem_In {
+              aie.dma_bd(%xy : memref<128xi32> offset = 0 len = 64 sizes = [1, 4, 16] strides = [0, 16, 1]) {bd_id = 0 : i32}
+              aie.end
+            }
+            aiex.dma_start_task(%mcpy_task_6)
+            aiex.dma_free_task(%mcpy_task_6)
+            %mcpy_task_7 = aiex.dma_configure_task_for @mem_out {
+              aie.dma_bd(%xy : memref<128xi32> offset = 64 len = 16) {bd_id = 2 : i32}
+              aie.end
+            } {issue_token = true}
+            aiex.dma_start_task(%mcpy_task_7)
+            aiex.dma_await_task(%mcpy_task_7)
             %cst_npu_4 = arith.constant 5 : i32
             aiex.npu.rtp_write(@rtp2, 4, %cst_npu_4) : i32
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 0][1, 1, 5, 16][0, 0, 16, 1]) {id = 0 : i64, metadata = @mem_In} : memref<128xi32>
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 80][1, 1, 1, 16][0, 0, 0, 1]) {id = 2 : i64, metadata = @mem_out} : memref<128xi32>
-            aiex.npu.dma_wait {symbol = @mem_out}
+            %mcpy_task_8 = aiex.dma_configure_task_for @mem_In {
+              aie.dma_bd(%xy : memref<128xi32> offset = 0 len = 80 sizes = [1, 5, 16] strides = [0, 16, 1]) {bd_id = 0 : i32}
+              aie.end
+            }
+            aiex.dma_start_task(%mcpy_task_8)
+            aiex.dma_free_task(%mcpy_task_8)
+            %mcpy_task_9 = aiex.dma_configure_task_for @mem_out {
+              aie.dma_bd(%xy : memref<128xi32> offset = 80 len = 16) {bd_id = 2 : i32}
+              aie.end
+            } {issue_token = true}
+            aiex.dma_start_task(%mcpy_task_9)
+            aiex.dma_await_task(%mcpy_task_9)
             %cst_npu_5 = arith.constant 6 : i32
             aiex.npu.rtp_write(@rtp2, 5, %cst_npu_5) : i32
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 0][1, 1, 6, 16][0, 0, 16, 1]) {id = 0 : i64, metadata = @mem_In} : memref<128xi32>
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 96][1, 1, 1, 16][0, 0, 0, 1]) {id = 2 : i64, metadata = @mem_out} : memref<128xi32>
-            aiex.npu.dma_wait {symbol = @mem_out}
+            %mcpy_task_10 = aiex.dma_configure_task_for @mem_In {
+              aie.dma_bd(%xy : memref<128xi32> offset = 0 len = 96 sizes = [1, 6, 16] strides = [0, 16, 1]) {bd_id = 0 : i32}
+              aie.end
+            }
+            aiex.dma_start_task(%mcpy_task_10)
+            aiex.dma_free_task(%mcpy_task_10)
+            %mcpy_task_11 = aiex.dma_configure_task_for @mem_out {
+              aie.dma_bd(%xy : memref<128xi32> offset = 96 len = 16) {bd_id = 2 : i32}
+              aie.end
+            } {issue_token = true}
+            aiex.dma_start_task(%mcpy_task_11)
+            aiex.dma_await_task(%mcpy_task_11)
             %cst_npu_6 = arith.constant 7 : i32
             aiex.npu.rtp_write(@rtp2, 6, %cst_npu_6) : i32
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 0][1, 1, 7, 16][0, 0, 16, 1]) {id = 0 : i64, metadata = @mem_In} : memref<128xi32>
-            aiex.npu.dma_memcpy_nd(%xy[0, 0, 0, 112][1, 1, 1, 16][0, 0, 0, 1]) {id = 2 : i64, metadata = @mem_out} : memref<128xi32>
-            aiex.npu.dma_wait {symbol = @mem_out}
+            %mcpy_task_12 = aiex.dma_configure_task_for @mem_In {
+              aie.dma_bd(%xy : memref<128xi32> offset = 0 len = 112 sizes = [1, 7, 16] strides = [0, 16, 1]) {bd_id = 0 : i32}
+              aie.end
+            }
+            aiex.dma_start_task(%mcpy_task_12)
+            aiex.dma_free_task(%mcpy_task_12)
+            %mcpy_task_13 = aiex.dma_configure_task_for @mem_out {
+              aie.dma_bd(%xy : memref<128xi32> offset = 112 len = 16) {bd_id = 2 : i32}
+              aie.end
+            } {issue_token = true}
+            aiex.dma_start_task(%mcpy_task_13)
+            aiex.dma_await_task(%mcpy_task_13)
         }
     }
 }
