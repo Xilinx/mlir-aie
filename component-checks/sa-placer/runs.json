@@ -1676,6 +1676,34 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer",
+   "id": "47619002619",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47619002619",
+   "date": "2026-12-06T06:39:35+00:00",
+   "commit": {
+    "id": "fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
+    "message": "[AIE4] AIEVec for npu3 (2/4): min/max, compare, reductions, shuffles, math, int8 widening, masked ops (#4135)",
+    "timestamp": "2026-12-05T16:07:07Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+   "device_raw": null,
+   "provenance": {
+    "commit": "fa21f0ec93",
+    "fixtures": "9b6b41d42657",
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 12,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
