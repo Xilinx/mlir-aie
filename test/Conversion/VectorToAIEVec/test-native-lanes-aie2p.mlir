@@ -714,3 +714,33 @@ func.func @muli_v64i16(%a: vector<64xi16>, %b: vector<64xi16>, %c: vector<64xi16
   %2 = arith.addi %1, %b : vector<64xi16>
   return %0, %2 : vector<64xi16>, vector<64xi16>
 }
+
+// -----
+
+// A clamp into a trunci that is not an SRS chain (bounds not constant, no
+// shift) is split like any other i16 min and max.
+// CHECK-LABEL: func.func @clamp_v64i16_not_srs
+// CHECK-COUNT-2: aievec.max {{.*}} : vector<32xi16>
+// CHECK-COUNT-2: aievec.min {{.*}} : vector<32xi16>
+// CHECK-NOT: arith.maxsi
+// CHECK-NOT: arith.minsi
+func.func @clamp_v64i16_not_srs(%a: vector<64xi16>, %lo: vector<64xi16>, %hi: vector<64xi16>) -> vector<64xi8> {
+  %0 = arith.maxsi %a, %lo : vector<64xi16>
+  %1 = arith.minsi %0, %hi : vector<64xi16>
+  %2 = arith.trunci %1 : vector<64xi16> to vector<64xi8>
+  return %2 : vector<64xi8>
+}
+
+// -----
+
+// The operands of a 64-lane i16 multiply stay i16 when they are widened from
+// i8: there is no 64-lane i8 multiply.
+// CHECK-LABEL: func.func @muli_v64i16_widened
+// CHECK: aievec.mul_elem %{{.*}}, %{{.*}} : vector<64xi16>, vector<64xi16>, vector<64xi32>
+// CHECK-NOT: arith.muli
+func.func @muli_v64i16_widened(%a: vector<64xi8>, %b: vector<64xi8>) -> vector<64xi16> {
+  %0 = arith.extsi %a : vector<64xi8> to vector<64xi16>
+  %1 = arith.extsi %b : vector<64xi8> to vector<64xi16>
+  %2 = arith.muli %0, %1 : vector<64xi16>
+  return %2 : vector<64xi16>
+}
