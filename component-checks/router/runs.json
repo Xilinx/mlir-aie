@@ -1398,6 +1398,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "47602876931",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47602876931",
+   "date": "2026-12-06T03:22:00+00:00",
+   "commit": {
+    "id": "fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
+    "message": "[AIE4] AIEVec for npu3 (2/4): min/max, compare, reductions, shuffles, math, int8 widening, masked ops (#4135)",
+    "timestamp": "2026-12-05T16:07:07Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "device_raw": null,
+   "provenance": {
+    "commit": "fa21f0ec93",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
