@@ -1491,9 +1491,11 @@ LogicalResult EncodeBFP16BlocksOp::verify() {
            << dstTy;
   // The values one run spans and the bytes the blocks take, which must not
   // overflow (getRunStride and getNumTiles rely on it).
-  std::optional<int64_t> stride =
-      getStride() ? std::optional<int64_t>(*getStride())
-                  : llvm::checkedMul<int64_t>(getInner(), 64);
+  std::optional<int64_t> stride;
+  if (std::optional<uint64_t> s = getStride())
+    stride = *s;
+  else
+    stride = llvm::checkedMul<int64_t>(getInner(), 64);
   std::optional<int64_t> runs, run, span, tiles, bytes;
   if (stride)
     runs = llvm::checkedMul<int64_t>(getBlocks() - 1, *stride);
