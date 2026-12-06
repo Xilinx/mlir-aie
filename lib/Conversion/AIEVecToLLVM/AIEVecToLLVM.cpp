@@ -1625,6 +1625,19 @@ public:
       else
         macIntrOp = xllvm::MacConfBF16I512ACC1024AIE2pIntrOp::create(
             rewriter, loc, v32f32Ty, operands);
+    } else if (lhsLanes == 64) {
+      // 64-lane bf16: direct, use I1024.I1024.ACC2048 intrinsic
+      auto v64bf16Ty = VectorType::get({64}, rewriter.getBF16Type());
+      auto v64f32Ty = VectorType::get({64}, rewriter.getF32Type());
+      SmallVector<Value> operands =
+          forceCastOperandsToSignature(rewriter, loc, {lhs, rhs, acc, confCst},
+                                       {v64bf16Ty, v64bf16Ty, v64f32Ty, i32ty});
+      if (fmaOp.getFmsub())
+        macIntrOp = xllvm::MscConfBF16I1024ACC2048AIE2pIntrOp::create(
+            rewriter, loc, v64f32Ty, operands);
+      else
+        macIntrOp = xllvm::MacConfBF16I1024ACC2048AIE2pIntrOp::create(
+            rewriter, loc, v64f32Ty, operands);
     } else {
       fmaOp.emitWarning()
           << "aievec.mac_elem AIE2p conversion: unsupported lane count "
