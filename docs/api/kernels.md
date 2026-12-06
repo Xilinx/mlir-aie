@@ -29,6 +29,12 @@ kernel sources these wrap, see [C++ AIE kernels](aie_kernels.md).
     options:
       show_root_heading: false
 
+## Random numbers
+
+::: aie.iron.kernels.rng
+    options:
+      show_root_heading: false
+
 ## Core state
 
 ::: aie.iron.kernels.core
