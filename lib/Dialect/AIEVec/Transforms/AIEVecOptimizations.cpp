@@ -343,6 +343,7 @@ struct AIEVecTransformationPass
       RewritePatternSet decoded(context);
       populateReadDecodedBFP16Patterns(decoded);
       populateStoreBFP16BlocksPatterns(decoded);
+      populateEncodeBFP16BlocksPatterns(decoded);
       if (failed(applyPatternsGreedily(op, std::move(decoded)))) {
         signalPassFailure();
         return;

@@ -11,6 +11,7 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/IR/DialectImplementation.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Transforms/FoldUtils.h"
@@ -1473,6 +1474,33 @@ LogicalResult ToBFP16Op::verify() {
       !getTileTransposeModes(/*aie2p=*/true, elemTy, shape[0], shape[1]))
     return emitOpError("cannot transpose a ")
            << shape[0] << "x" << shape[1] << " " << elemTy << " tile";
+  return success();
+}
+
+LogicalResult EncodeBFP16BlocksOp::verify() {
+  MemRefType srcTy = getSource().getType();
+  if (!srcTy.hasStaticShape() ||
+      !srcTy.areTrailingDimsContiguous(srcTy.getRank()))
+    return emitOpError("expects a source of static shape with contiguous "
+                       "values, got ")
+           << srcTy;
+  APInt from;
+  if (matchPattern(getFrom(), m_ConstantInt(&from))) {
+    int64_t end = from.getSExtValue() + (getBlocks() - 1) * getRunStride() +
+                  getInner() * 64;
+    if (from.isNegative() || end > srcTy.getNumElements())
+      return emitOpError("reads values up to ")
+             << end << " of a source of " << srcTy.getNumElements();
+  }
+  MemRefType dstTy = getDest().getType();
+  APInt offset;
+  if (dstTy.hasStaticShape() &&
+      matchPattern(getOffset(), m_ConstantInt(&offset))) {
+    int64_t end = offset.getSExtValue() + getNumTiles() * 72;
+    if (offset.isNegative() || end > dstTy.getNumElements())
+      return emitOpError("writes bytes up to ")
+             << end << " of a destination of " << dstTy.getNumElements();
+  }
   return success();
 }
 

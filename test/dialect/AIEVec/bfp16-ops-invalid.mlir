@@ -46,3 +46,49 @@ func.func @integer_address(%a: i32, %s: vector<32xi32>, %n: i32) {
   return
 }
 
+// -----
+
+func.func @encode_strided_source(%a: memref<8x64xbf16, strided<[128, 1]>>, %d: memref<576xi8>) {
+  %c0 = arith.constant 0 : index
+  // expected-error @+1 {{expects a source of static shape with contiguous values}}
+  aievec.encode_bfp16_blocks %a[%c0], %d[%c0] {blocks = 8 : i64} : memref<8x64xbf16, strided<[128, 1]>>, memref<576xi8>
+  return
+}
+
+// -----
+
+func.func @encode_past_source(%a: memref<512xbf16>, %d: memref<4608xi8>) {
+  %c64 = arith.constant 64 : index
+  %c0 = arith.constant 0 : index
+  // expected-error @+1 {{reads values up to 576 of a source of 512}}
+  aievec.encode_bfp16_blocks %a[%c64], %d[%c0] {blocks = 8 : i64} : memref<512xbf16>, memref<4608xi8>
+  return
+}
+
+// -----
+
+func.func @encode_runs_past_source(%a: memref<512xbf16>, %d: memref<4608xi8>) {
+  %c0 = arith.constant 0 : index
+  // expected-error @+1 {{reads values up to 640 of a source of 512}}
+  aievec.encode_bfp16_blocks %a[%c0], %d[%c0] {blocks = 2 : i64, inner = 2 : i64, stride = 512 : i64} : memref<512xbf16>, memref<4608xi8>
+  return
+}
+
+// -----
+
+func.func @encode_past_dest(%a: memref<512xbf16>, %d: memref<576xi8>) {
+  %c0 = arith.constant 0 : index
+  %c72 = arith.constant 72 : index
+  // expected-error @+1 {{writes bytes up to 648 of a destination of 576}}
+  aievec.encode_bfp16_blocks %a[%c0], %d[%c72] {blocks = 8 : i64} : memref<512xbf16>, memref<576xi8>
+  return
+}
+
+// -----
+
+func.func @encode_no_blocks(%a: memref<512xbf16>, %d: memref<576xi8>) {
+  %c0 = arith.constant 0 : index
+  // expected-error @+1 {{attribute 'blocks' failed to satisfy constraint}}
+  aievec.encode_bfp16_blocks %a[%c0], %d[%c0] {blocks = 0 : i64} : memref<512xbf16>, memref<576xi8>
+  return
+}
