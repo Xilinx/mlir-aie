@@ -265,3 +265,18 @@ func.func @cmpf_unordered_select_v64bf16(%a: vector<64xbf16>, %b: vector<64xbf16
   return %0, %1, %2, %3, %4, %5 : vector<64xbf16>, vector<64xbf16>, vector<64xbf16>,
                                   vector<64xbf16>, vector<64xbf16>, vector<64xbf16>
 }
+
+// -----
+
+// An i16 clamp (maxsi, minsi) feeding a trunci is a compound SRS chain, left
+// whole for the SRS patterns: not split.
+// CHECK-LABEL: func.func @clamp_v64i16_trunc
+// CHECK: arith.maxsi %{{.*}}, %{{.*}} : vector<64xi16>
+// CHECK: arith.minsi %{{.*}}, %{{.*}} : vector<64xi16>
+// CHECK-NOT: aievec.ext
+func.func @clamp_v64i16_trunc(%a: vector<64xi16>, %lo: vector<64xi16>, %hi: vector<64xi16>) -> vector<64xi8> {
+  %0 = arith.maxsi %a, %lo : vector<64xi16>
+  %1 = arith.minsi %0, %hi : vector<64xi16>
+  %2 = arith.trunci %1 : vector<64xi16> to vector<64xi8>
+  return %2 : vector<64xi8>
+}

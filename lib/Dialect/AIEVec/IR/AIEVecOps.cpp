@@ -736,11 +736,13 @@ static LogicalResult verifyMulFMAElemOp(T op) {
 }
 
 LogicalResult aievec::MulElemOp::verify() {
+  Type lhsElem = getElementTypeOrSelf(getLhs().getType());
+  Type resElem = getElementTypeOrSelf(getResult().getType());
   if (getVectorLaneSize(getLhs().getType()) == 64 &&
-      (!getElementTypeOrSelf(getLhs().getType()).isBF16() ||
-       !getElementTypeOrSelf(getResult().getType()).isF32()))
+      !(lhsElem.isBF16() && resElem.isF32()) &&
+      !(lhsElem.isInteger(16) && resElem.isInteger(32)))
     return emitError("64 lanes are supported only for bf16 operands with an "
-                     "f32 result");
+                     "f32 result or i16 operands with an i32 result");
   return verifyMulFMAElemOp<aievec::MulElemOp>(*this);
 }
 
