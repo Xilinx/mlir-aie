@@ -5,6 +5,7 @@
 import argparse
 import csv
 import sys
+from contextlib import nullcontext
 
 import aie.iron as iron
 import numpy as np
@@ -24,18 +25,27 @@ from aie.iron import (
     Worker,
 )
 from aie.iron.device import NPU2, Tile
-from aie.utils.benchmark import run_iters
+from aie.utils.benchmark import CompletionCores, run_iters
 from aie.utils.hostruntime.hostruntime import KernelResult
 
 NPU2_COLUMNS = 8
 NPU2_CORE_ROWS = 4
-MODES = (
-    "separate-dispatch",
-    "load-pdi",
-    "expand-load-pdis",
-    "expand-load-pdis-teardown",
-    "control-packets",
-)
+MODES = {
+    "separate-dispatch": [],
+    "load-pdi": [],
+    "expand-load-pdis": [],
+    "expand-load-pdis-teardown": [],
+    "control-packets-serial": [
+        "--load-pdi-to-ctrl-pkt",
+        "--ctrlpkt-parallel-shims=false",
+        "--ctrlpkt-multicast-span=0",
+    ],
+    "control-packets-unicast": [
+        "--load-pdi-to-ctrl-pkt",
+        "--ctrlpkt-multicast-span=0",
+    ],
+    "control-packets": ["--load-pdi-to-ctrl-pkt"],
+}
 
 
 class CombinedKernelResult(KernelResult):
@@ -219,13 +229,12 @@ def main():
     parser.add_argument("--iters", type=int, default=10)
     parser.add_argument("--case", default="manual")
     parser.add_argument("--csv", action="store_true")
+    parser.add_argument("--completion-cores", action="store_true")
     args = parser.parse_args()
 
     output = iron.zeros(args.cols * args.rows, dtype=np.int32, device="npu")
     design = reconfigure.specialize(
-        aiecc_flags=(
-            ["--load-pdi-to-ctrl-pkt"] if args.mode == "control-packets" else []
-        ),
+        aiecc_flags=MODES[args.mode],
         full_elf=args.mode != "separate-dispatch",
         mode=args.mode,
         cols=args.cols,
@@ -241,12 +250,20 @@ def main():
         return design_result[0], CombinedKernelResult(empty_result, design_result)
 
     benchmark_call = separate_dispatches if args.mode == "separate-dispatch" else design
-    benchmark = run_iters(
-        benchmark_call,
-        output,
-        warmup=args.warmup,
-        iters=args.iters,
-    )
+    completion = nullcontext()
+    if args.completion_cores:
+        before = CompletionCores.interrupts()
+        benchmark_call(output)
+        completion = CompletionCores(before)
+        completion.cpus = set(sorted(completion.cpus)[:1])
+        completion.siblings = set(sorted(completion.siblings)[:1])
+    with completion:
+        benchmark = run_iters(
+            benchmark_call,
+            output,
+            warmup=args.warmup,
+            iters=args.iters,
+        )
     output.to("cpu")
     np.testing.assert_array_equal(
         output.numpy(), np.arange(args.cols * args.rows, dtype=np.int32)
