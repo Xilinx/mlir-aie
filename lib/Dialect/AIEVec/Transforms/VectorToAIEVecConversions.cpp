@@ -190,14 +190,11 @@ static bool shrsiUsedByCompoundSRS(arith::ShRSIOp rsOp) {
   return false;
 }
 
-// Check if a scalar maxsi/minsi is sandwiched in a compound SRS chain
-// (between shrsi and trunci). Used to keep the op legal so the scalar
-// compound SRS pattern can consume the entire chain.
-static bool scalarClampInCompoundSRS(Operation *op) {
+// Check if a maxsi/minsi is part of a compound SRS chain (its result reaches,
+// directly or through one more maxsi/minsi, a trunci the compound SRS patterns
+// take), so that it is left for them to consume with the chain.
+static bool clampInCompoundSRS(Operation *op) {
   if (!isa<arith::MaxSIOp, arith::MinSIOp>(op))
-    return false;
-  // Only apply to scalar types
-  if (isa<VectorType>(op->getResult(0).getType()))
     return false;
   for (Operation *user : op->getUsers()) {
     if (auto truncOp = dyn_cast<arith::TruncIOp>(user)) {
@@ -214,6 +211,12 @@ static bool scalarClampInCompoundSRS(Operation *op) {
     }
   }
   return false;
+}
+
+// The same for a scalar maxsi/minsi: kept legal so the scalar compound SRS
+// pattern can consume the entire chain.
+static bool scalarClampInCompoundSRS(Operation *op) {
+  return !isa<VectorType>(op->getResult(0).getType()) && clampInCompoundSRS(op);
 }
 
 // The value at the bottom of a chain of vector.shape_casts that ends at the
@@ -1737,14 +1740,22 @@ struct ConvertMulFToAIEVecMulElemOpPattern
 };
 
 // This pattern replaces `arith.muli` on vectors with
-// `aievec.mul_elem`. This pattern works for AIE2.
+// `aievec.mul_elem`. This pattern works for AIE2. With `aie2p`, it also takes
+// a 64-lane i16 multiply, as aie::mul on int16 vectors does it on AIE2P: the
+// 64 products into acc32 (one I1024.I1024.ACC2048 multiply), then srs back to
+// i16 (LLVM does not legalize a <64 x i16> multiply or shift). The result is
+// the low 16 bits of each product, as arith.muli wants, for products that fit
+// in i16; srs saturates others.
 struct ConvertMulIToAIEVecMulElemOpPattern
     : OpConversionPattern<arith::MulIOp> {
   using OpConversionPattern::OpConversionPattern;
 
   explicit ConvertMulIToAIEVecMulElemOpPattern(MLIRContext *context,
-                                               unsigned shiftParam = 0)
-      : OpConversionPattern(context), shiftParam(shiftParam) {}
+                                               unsigned shiftParam = 0,
+                                               bool aie2p = false,
+                                               PatternBenefit benefit = 1)
+      : OpConversionPattern(context, benefit), shiftParam(shiftParam),
+        aie2p(aie2p) {}
 
   LogicalResult
   matchAndRewrite(arith::MulIOp mulOp, OpAdaptor adaptor,
@@ -1754,17 +1765,24 @@ struct ConvertMulIToAIEVecMulElemOpPattern
     if (!resultType)
       return failure();
 
-    // FIXME: Verify it is not a part of MAC
-    auto isAddOp = [&](Operation *op) { return isa<arith::AddIOp>(op); };
-    if (mulOp->hasOneUse() && llvm::any_of(mulOp->getUsers(), isAddOp))
-      return failure();
-
-    // Verify the vector type is supported by AIE2
     unsigned resultElWidth =
         resultType.getElementType().getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(resultType);
+    bool i16x64 =
+        aie2p && laneSize == 64 && resultType.getElementType().isInteger(16) &&
+        getElementTypeOrSelf(adaptor.getLhs().getType()).isInteger(16) &&
+        getElementTypeOrSelf(adaptor.getRhs().getType()).isInteger(16);
 
-    if ((laneSize != 32 || (resultElWidth != 16 && resultElWidth != 8)) &&
+    // FIXME: Verify it is not a part of MAC (AIE2P has no 64-lane i16 MAC to
+    // fuse into: such a multiply is lowered whatever its users)
+    auto isAddOp = [&](Operation *op) { return isa<arith::AddIOp>(op); };
+    if (!i16x64 && mulOp->hasOneUse() &&
+        llvm::any_of(mulOp->getUsers(), isAddOp))
+      return failure();
+
+    // Verify the vector type is supported by AIE2
+    if (!i16x64 &&
+        (laneSize != 32 || (resultElWidth != 16 && resultElWidth != 8)) &&
         ((laneSize != 16 && laneSize != 32) || resultElWidth != 32))
       return failure();
 
@@ -1796,7 +1814,7 @@ struct ConvertMulIToAIEVecMulElemOpPattern
       numLanes = 16;
     } else if (isa<IntegerType>(srcElemType) &&
                (bitWidth == 8 || bitWidth == 16)) {
-      numLanes = 32;
+      numLanes = i16x64 ? 64 : 32;
     } else if (isa<IntegerType>(srcElemType) && (bitWidth == 32)) {
       numLanes = 16;
     } else {
@@ -1846,6 +1864,7 @@ struct ConvertMulIToAIEVecMulElemOpPattern
   }
 
   unsigned shiftParam;
+  bool aie2p;
 };
 
 // This pattern folds an extract + broadcast feeding into an
@@ -7424,6 +7443,14 @@ static SmallVector<int64_t, 5> getAIE2PNativeLanes(Operation *op) {
       return {16, 32};
     return {};
   }
+  // Signed i16 max and min take one 512-bit register (16 lanes are padded to
+  // 32), as aievec.max / aievec.min; LLVM does not legalize 64 lanes. A clamp
+  // of a compound SRS chain is left whole for the SRS patterns.
+  if (isa<arith::MaxSIOp, arith::MinSIOp>(op)) {
+    if (!elemType.isInteger(16) || clampInCompoundSRS(op))
+      return {};
+    return {16, 32};
+  }
   // Float max and min take one 512-bit register of bf16.
   if (isa<arith::MaximumFOp, arith::MaxNumFOp, arith::MinimumFOp>(op)) {
     if (elemType.isBF16())
@@ -7653,7 +7680,7 @@ using AIE2PElementwise = AIE2PElementwiseOps<
     arith::TruncFOp, arith::ExtFOp, math::ExpOp, math::TanhOp, math::ErfOp,
     math::Exp2Op, arith::MaximumFOp, arith::MaxNumFOp, arith::MinimumFOp,
     arith::CmpFOp, arith::CmpIOp, arith::SelectOp, arith::AddIOp, arith::SubIOp,
-    arith::MulIOp, arith::IndexCastOp>;
+    arith::MulIOp, arith::IndexCastOp, arith::MaxSIOp, arith::MinSIOp>;
 
 static void populateAIEVecV2PConversionPatterns(
     RewritePatternSet &patterns, std::shared_ptr<AIE2PShufflePlanner> planner) {
@@ -7664,6 +7691,9 @@ static void populateAIEVecV2PConversionPatterns(
                ConvertFMAToAIEVecFMAElemOpAIE2PPattern<math::FmaOp>,
                ConvertMulFToAIEVecMulElemOpAIE2PPattern>(patterns.getContext(),
                                                          /*benefit=*/2);
+  // (before the common one, which does not take AIE2P's 64-lane i16 multiply)
+  patterns.add<ConvertMulIToAIEVecMulElemOpPattern>(
+      patterns.getContext(), /*shiftParam=*/0, /*aie2p=*/true, /*benefit=*/3);
   patterns.add<LowerVectorSIToFPI16BF16AIE2pPattern,
                LowerVectorUIToFPI16BF16AIE2pPattern>(
       patterns.getContext(), /*accumulatorAdd=*/true, /*benefit=*/4);
@@ -8117,6 +8147,17 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
   target.addDynamicallyLegalOp<math::FmaOp>([](math::FmaOp fmaOp) {
     return !isAIE2PFMAElem(fmaOp.getType(), fmaOp.getA(), fmaOp.getB());
   });
+
+  // A 64-lane i16 multiply is lowered whatever its users (an add that takes it
+  // is not a MAC on AIE2P); others keep the AIE2 predicate.
+  target.addDynamicallyLegalOp<arith::MulIOp>(
+      [](arith::MulIOp op) -> std::optional<bool> {
+        auto type = dyn_cast<VectorType>(op.getType());
+        if (type && type.getRank() == 1 && type.getNumElements() == 64 &&
+            type.getElementType().isInteger(16))
+          return false;
+        return std::nullopt;
+      });
 
   // AIE2P-specific legalization for tanh, erf and exp2 with LLVMIR backend
   // bf16 and f32 scalars, and one-, 16- and 32-lane vectors are illegal (uses
