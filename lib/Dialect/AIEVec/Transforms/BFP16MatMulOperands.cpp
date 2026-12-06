@@ -2328,8 +2328,10 @@ outerIVs(scf::ForOp loop, ArrayRef<Value> vals,
 /// Whether iteration k of `loop` accesses blocks n + r*k ... n + r*k + r - 1
 /// of a buffer at the r `offsets`, in order, for every value of the outer
 /// induction variables the offsets depend on. Each offset is evaluated in
-/// every iteration.
-static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn) {
+/// every iteration. With `perIteration`, n may differ from one iteration to
+/// the next: only the r blocks of each iteration need be consecutive.
+static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn,
+                              bool perIteration = false) {
   // Offsets that all add the same argument of the function they are in (a
   // decode in a called function adds its view's offset) are consecutive
   // whatever its value: check them without it.
@@ -2420,9 +2422,10 @@ static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn) {
         std::optional<int64_t> off = ev.eval(offsets[j]);
         if (!off || *off % (kTile + kExpBytes))
           return false;
-        if (!start)
+        if (!start || (perIteration && j == 0))
           start = *off;
-        if (*off != *start + (kTile + kExpBytes) * (r * k + j))
+        int64_t block = perIteration ? j : r * k + j;
+        if (*off != *start + (kTile + kExpBytes) * block)
           return false;
       }
       auto yield = cast<scf::YieldOp>(loop.getBody()->getTerminator());
@@ -2453,11 +2456,46 @@ static Value firstOffset(RewriterBase &rewriter, scf::ForOp loop, Value v) {
   return before(v);
 }
 
+/// Replaces the r loads of one iteration of a load stream (in program order)
+/// with pops from the stream at (addr, state, count), and returns the stream
+/// after them. The pops go in groups of 8, each group at the first of its
+/// loads: a fill provides enough data for 8 pops, so with a multiple of 8
+/// blocks per iteration only every eighth pop fills (otherwise every pop
+/// fills, and every pop is a group). Grouping a fill's pops lets them issue
+/// back to back; keeping a group to one fill's blocks bounds the blocks held
+/// in registers (an iteration of 16 or more blocks does not hold them all).
+/// The loads are left for the caller to erase.
+static std::array<Value, 3> popBlocks(RewriterBase &rewriter,
+                                      ArrayRef<LoadBFP16Op> loads, Value addr,
+                                      Value state, Value count) {
+  OpBuilder::InsertionGuard g(rewriter);
+  int64_t r = loads.size();
+  for (auto [j, load] : llvm::enumerate(loads)) {
+    LoadBFP16Op ld = load;
+    if (j % 8 == 0)
+      rewriter.setInsertionPoint(ld);
+    auto pop = FifoLdPopBFP16Op::create(
+        rewriter, ld.getLoc(), fifoAddrType(rewriter.getContext()),
+        state.getType(), rewriter.getI32Type(), ld.getMantissas().getType(),
+        ld.getExponents().getType(), addr, state, count,
+        r % 8 == 0 && j % 8 ? rewriter.getUnitAttr() : UnitAttr());
+    addr = pop.getNext();
+    state = pop.getStateOut();
+    count = pop.getCountOut();
+    rewriter.replaceAllUsesWith(ld.getMantissas(), pop.getMantissas());
+    rewriter.replaceAllUsesWith(ld.getExponents(), pop.getExponents());
+  }
+  return {addr, state, count};
+}
+
 /// Turns the r loads of one buffer in a loop body into one load stream when
 /// iteration k loads blocks n + r*k ... n + r*k + r - 1 in program order. n
 /// may depend on the induction variables of loops with static bounds around
 /// the loop; the order is checked for each of their values.
 /// The stream starts empty before the loop; its first pop fills it.
+/// Loads that are consecutive within each iteration only (a multiple of 8 of
+/// them, as a tile re-read for every output block) get a stream started in
+/// the body instead, at the first of them.
 struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -2479,6 +2517,8 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
       return rewriter.notifyMatchFailure(loop, "no loads to stream");
 
     SmallVector<std::pair<Value, SmallVector<LoadBFP16Op>>> streams;
+    // Consecutive within each iteration only: a stream started in the body.
+    SmallVector<std::pair<Value, SmallVector<LoadBFP16Op>>> local;
     for (auto &[base, loads] : byBase) {
       // The pops read ahead of the loads they replace, so the loop must not
       // change the buffer.
@@ -2495,12 +2535,34 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
         offsets.push_back(ld.getOffset());
       if (consecutiveBlocks(loop, offsets))
         streams.push_back({base, loads});
+      // (only where it saves fills: a fill serves 8 pops)
+      else if (loads.size() % 8 == 0 &&
+               consecutiveBlocks(loop, offsets, /*perIteration=*/true))
+        local.push_back({base, loads});
     }
     // A core has two load FIFOs.
-    if (streams.empty() || int64_t(streams.size()) + loadStreams(loop) > 2)
+    if ((streams.empty() && local.empty()) ||
+        int64_t(streams.size() + local.size()) + loadStreams(loop) > 2)
       return rewriter.notifyMatchFailure(loop, "no streams, or too many");
 
     Location loc = loop.getLoc();
+    for (auto &[base, loads] : local) {
+      Operation *first = loads.front();
+      for (LoadBFP16Op ld : loads)
+        if (ld->isBeforeInBlock(first))
+          first = ld;
+      rewriter.setInsertionPoint(first);
+      auto begin = FifoStartOp::create(
+          rewriter, first->getLoc(), fifoAddrType(rewriter.getContext()),
+          VectorType::get({32}, rewriter.getI32Type()), rewriter.getI32Type(),
+          base, cast<LoadBFP16Op>(first).getOffset());
+      popBlocks(rewriter, loads, begin->getResult(0), begin->getResult(1),
+                begin->getResult(2));
+      for (LoadBFP16Op ld : loads)
+        rewriter.eraseOp(ld);
+    }
+    if (streams.empty())
+      return success();
     rewriter.setInsertionPoint(loop);
     SmallVector<Value> inits;
     for (auto &[base, loads] : streams) {
@@ -2512,35 +2574,13 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
     }
     (void)loop.replaceWithAdditionalYields(
         rewriter, inits, /*replaceInitOperandUsesInLoop=*/false,
-        [&](OpBuilder &b, Location l, ArrayRef<BlockArgument> args) {
+        [&](OpBuilder &, Location, ArrayRef<BlockArgument> args) {
           SmallVector<Value> yields;
           for (auto [s, entry] : llvm::enumerate(streams)) {
-            Value addr = args[3 * s], state = args[3 * s + 1],
-                  count = args[3 * s + 2];
-            // Emit the pops of an iteration together. A fill provides enough
-            // data for the next 8 pops, so with a multiple of 8 blocks per
-            // iteration only every eighth pop fills; otherwise every pop
-            // fills.
-            int64_t r = entry.second.size();
-            Operation *first = entry.second.front();
-            for (LoadBFP16Op ld : entry.second)
-              if (ld->isBeforeInBlock(first))
-                first = ld;
-            OpBuilder::InsertionGuard g(b);
-            b.setInsertionPoint(first);
-            for (auto [j, ld] : llvm::enumerate(entry.second)) {
-              auto pop = FifoLdPopBFP16Op::create(
-                  b, ld.getLoc(), fifoAddrType(b.getContext()), state.getType(),
-                  b.getI32Type(), ld.getMantissas().getType(),
-                  ld.getExponents().getType(), addr, state, count,
-                  r % 8 == 0 && j % 8 ? b.getUnitAttr() : UnitAttr());
-              addr = pop.getNext();
-              state = pop.getStateOut();
-              count = pop.getCountOut();
-              ld.getMantissas().replaceAllUsesWith(pop.getMantissas());
-              ld.getExponents().replaceAllUsesWith(pop.getExponents());
-            }
-            yields.append({addr, state, count});
+            std::array<Value, 3> next =
+                popBlocks(rewriter, entry.second, args[3 * s], args[3 * s + 1],
+                          args[3 * s + 2]);
+            yields.append(next.begin(), next.end());
           }
           return yields;
         });
