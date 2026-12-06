@@ -4849,9 +4849,7 @@ static std::optional<int64_t> getConstantSplatValue(Value val) {
   return denseAttr.getSplatValue<APInt>().getSExtValue();
 }
 
-// A vector shrsi -> [clamp] -> trunci chain that ShiftClampTruncToSRSPattern
-// rewrites as one SRS: the clamp (both or neither), the shift and the sign of
-// the saturation.
+// What matchShiftClampTrunc finds (the clamp ops are both set or both null).
 struct ShiftClampTrunc {
   arith::MinSIOp minOp;
   arith::MaxSIOp maxOp;
@@ -7430,12 +7428,8 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
   });
 }
 
-// The lane counts at which the AIE2P lowering of `op` takes one op, smallest
-// first, or none if it has no such lowering. For a compare they are those of
-// its operands.
-// Whether `op` (a vector maxsi or minsi) is the clamp of a chain that
-// ShiftClampTruncToSRSPattern rewrites whole: the pattern erases the clamp
-// only when nothing else uses it.
+// Whether `op` is the clamp of a matchShiftClampTrunc chain. The pattern
+// erases a clamp only when nothing else uses it.
 static bool isShiftClampTruncClamp(Operation *op) {
   if (!op->hasOneUse())
     return false;
@@ -7454,6 +7448,9 @@ static bool isShiftClampTruncClamp(Operation *op) {
           op == chain->maxOp.getOperation());
 }
 
+// The lane counts at which the AIE2P lowering of `op` takes one op, smallest
+// first, or none if it has no such lowering. For a compare they are those of
+// its operands.
 static SmallVector<int64_t, 5> getAIE2PNativeLanes(Operation *op) {
   Value v = isa<arith::CmpIOp, arith::CmpFOp>(op) ? op->getOperand(0)
                                                   : op->getResult(0);
@@ -7495,9 +7492,7 @@ static SmallVector<int64_t, 5> getAIE2PNativeLanes(Operation *op) {
     return {};
   }
   // Signed i16 max and min take one 512-bit register (16 lanes are padded to
-  // 32), as aievec.max / aievec.min; LLVM does not legalize 64 lanes. The
-  // clamp of a chain ShiftClampTruncToSRSPattern rewrites as one SRS is left
-  // whole for it.
+  // 32), as aievec.max / aievec.min; LLVM does not legalize 64 lanes.
   if (isa<arith::MaxSIOp, arith::MinSIOp>(op)) {
     if (!elemType.isInteger(16) || isShiftClampTruncClamp(op))
       return {};
