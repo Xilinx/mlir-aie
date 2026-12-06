@@ -3397,6 +3397,114 @@ aie.device(npu2) @through_call_halves {
 
 // -----
 
+// @through_call_halves with argument attributes on the function: they stay on
+// their arguments, and the added offset argument has none.
+// CHECK-LABEL: aie.device(npu2) @through_call_halves_arg_attrs
+// CHECK: func.func private @mm(%[[B:.*]]: memref<576xi8> {llvm.noalias}, %{{.*}}: memref<4x64xf32> {llvm.noalias}, %[[S:.*]]: index)
+// CHECK: aievec.fifo_start %[[B]][%[[S]]]
+// CHECK: aievec.fifo_ld_pop_bfp16
+// CHECK: aie.core
+// CHECK-NOT: arith.sitofp
+// CHECK-DAG: %[[C0:.*]] = arith.constant 0 : index
+// CHECK-DAG: %[[C1:.*]] = arith.constant 288 : index
+// CHECK: call @mm(%{{.*}}, %{{.*}}, %[[C0]]) : (memref<576xi8>, memref<4x64xf32>, index) -> ()
+// CHECK: call @mm(%{{.*}}, %{{.*}}, %[[C1]]) : (memref<576xi8>, memref<4x64xf32>, index) -> ()
+aie.device(npu2) @through_call_halves_arg_attrs {
+  %t = aie.tile(0, 2)
+  %kb = aie.buffer(%t) {sym_name = "kb"} : memref<576xi8>
+  %k = aie.buffer(%t) {sym_name = "k"} : memref<4x8x8xbf16>
+  %acc = aie.buffer(%t) {sym_name = "acc"} : memref<4x64xf32>
+  %lk = aie.lock(%t, 0) {init = 0 : i32}
+  %lkp = aie.lock(%t, 1) {init = 1 : i32}
+  %m = aie.mem(%t) {
+    %0 = aie.dma_start(S2MM, 0, ^bd, ^end)
+  ^bd:
+    %m1 = arith.constant 1 : i32
+    aie.use_lock(%lkp, AcquireGreaterEqual, %m1)
+    aie.dma_bd(%kb : memref<576xi8> offset = 0 len = 576)
+    aie.use_lock(%lk, Release, %m1)
+    aie.next_bd ^bd
+  ^end:
+    aie.end
+  }
+  func.func private @mm(%x: memref<4x8x8xbf16> {llvm.noalias}, %a: memref<4x64xf32> {llvm.noalias}) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %bz = arith.constant 0.0 : bf16
+    %fz = arith.constant 0.0 : f32
+    %q = arith.constant dense<1.0> : vector<8x8xbf16>
+    %qm, %qe = aievec.to_bfp16 %q : vector<8x8xbf16> -> vector<64xi8>, vector<8xi8>
+    scf.for %j = %c0 to %c4 step %c1 {
+      %kv = vector.transfer_read %x[%j, %c0, %c0], %bz {in_bounds = [true, true]} : memref<4x8x8xbf16>, vector<8x8xbf16>
+      %km, %ke = aievec.to_bfp16 %kv : vector<8x8xbf16> -> vector<64xi8>, vector<8xi8>
+      %av = vector.transfer_read %a[%j, %c0], %fz {in_bounds = [true]} : memref<4x64xf32>, vector<64xf32>
+      %a8 = vector.shape_cast %av : vector<64xf32> to vector<8x8xf32>
+      %res = aievec.matmul_aie2p_bfp16 %qm, %qe, %km, %ke, %a8 : vector<64xi8>, vector<8xi8>, vector<64xi8>, vector<8xi8> into vector<8x8xf32>
+      %rv = vector.shape_cast %res : vector<8x8xf32> to vector<64xf32>
+      vector.transfer_write %rv, %a[%j, %c0] {in_bounds = [true]} : vector<64xf32>, memref<4x64xf32>
+    }
+    return
+  }
+  %c = aie.core(%t) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c8 = arith.constant 8 : index
+    %c16 = arith.constant 16 : index
+    %c6 = arith.constant 6 : i32
+    %c23 = arith.constant 23 : i32
+    %one = arith.constant 1 : i32
+    %h0 = memref.reinterpret_cast %kb to offset: [0], sizes: [4, 8, 9], strides: [72, 9, 1] : memref<576xi8> to memref<4x8x9xi8, strided<[72, 9, 1], offset: 0>>
+    %h1 = memref.reinterpret_cast %kb to offset: [288], sizes: [4, 8, 9], strides: [72, 9, 1] : memref<576xi8> to memref<4x8x9xi8, strided<[72, 9, 1], offset: 288>>
+    scf.for %blk = %c0 to %c16 step %c1 {
+      aie.use_lock(%lk, AcquireGreaterEqual, %one)
+      scf.for %i = %c0 to %c4 step %c1 {
+        scf.for %r = %c0 to %c8 step %c1 {
+          scf.for %cc = %c0 to %c8 step %c1 {
+            %e8 = memref.load %h0[%i, %r, %c0] : memref<4x8x9xi8, strided<[72, 9, 1], offset: 0>>
+            %c1x = arith.addi %cc, %c1 : index
+            %m8 = memref.load %h0[%i, %r, %c1x] : memref<4x8x9xi8, strided<[72, 9, 1], offset: 0>>
+            %ez = arith.extui %e8 : i8 to i32
+            %eb = arith.subi %ez, %c6 : i32
+            %es = arith.shli %eb, %c23 : i32
+            %sc = arith.bitcast %es : i32 to f32
+            %mf = arith.sitofp %m8 : i8 to f32
+            %v = arith.mulf %mf, %sc : f32
+            %vb = arith.truncf %v : f32 to bf16
+            memref.store %vb, %k[%i, %r, %cc] : memref<4x8x8xbf16>
+          }
+        }
+      }
+      aie.use_lock(%lkp, Release, %one)
+      func.call @mm(%k, %acc) : (memref<4x8x8xbf16>, memref<4x64xf32>) -> ()
+      aie.use_lock(%lk, AcquireGreaterEqual, %one)
+      scf.for %i = %c0 to %c4 step %c1 {
+        scf.for %r = %c0 to %c8 step %c1 {
+          scf.for %cc = %c0 to %c8 step %c1 {
+            %e8 = memref.load %h1[%i, %r, %c0] : memref<4x8x9xi8, strided<[72, 9, 1], offset: 288>>
+            %c1x = arith.addi %cc, %c1 : index
+            %m8 = memref.load %h1[%i, %r, %c1x] : memref<4x8x9xi8, strided<[72, 9, 1], offset: 288>>
+            %ez = arith.extui %e8 : i8 to i32
+            %eb = arith.subi %ez, %c6 : i32
+            %es = arith.shli %eb, %c23 : i32
+            %sc = arith.bitcast %es : i32 to f32
+            %mf = arith.sitofp %m8 : i8 to f32
+            %v = arith.mulf %mf, %sc : f32
+            %vb = arith.truncf %v : f32 to bf16
+            memref.store %vb, %k[%i, %r, %cc] : memref<4x8x8xbf16>
+          }
+        }
+      }
+      aie.use_lock(%lkp, Release, %one)
+      func.call @mm(%k, %acc) : (memref<4x8x8xbf16>, memref<4x64xf32>) -> ()
+    }
+    aie.end
+  }
+}
+
+// -----
+
 // The blocks read through a view of rows 576 bytes apart whose index the
 // folding of a reshape split into dims: row x floordiv 288, column x mod
 // 288. For every value the decode's loops take, x < 288: the first row,

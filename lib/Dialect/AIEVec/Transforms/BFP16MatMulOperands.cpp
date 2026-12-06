@@ -1842,14 +1842,16 @@ struct ReadDecodedThroughCallPattern : public OpRewritePattern<func::FuncOp> {
     BlockArgument start;
     if (!whole) {
       d0.block = rest0;
+      // (insertArgument extends arg_attrs too, which the function may have)
+      unsigned n = fn.getNumArguments();
+      LogicalResult inserted = success();
       rewriter.modifyOpInPlace(fn, [&]() {
-        start = fn.getBody().front().addArgument(rewriter.getIndexType(),
-                                                 fn.getLoc());
-        SmallVector<Type> ins(fn.getArgumentTypes());
-        ins.push_back(rewriter.getIndexType());
-        fn.setFunctionType(
-            rewriter.getFunctionType(ins, fn.getFunctionType().getResults()));
+        inserted = fn.insertArgument(n, rewriter.getIndexType(),
+                                     DictionaryAttr(), fn.getLoc());
       });
+      if (failed(inserted))
+        return failure();
+      start = fn.getArgument(n);
     }
     DenseMap<Operation *, Value> offsets;
     for (auto [conv, rd] : convs) {
