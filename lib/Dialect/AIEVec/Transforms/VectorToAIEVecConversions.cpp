@@ -1738,14 +1738,22 @@ struct ConvertMulFToAIEVecMulElemOpPattern
 };
 
 // This pattern replaces `arith.muli` on vectors with
-// `aievec.mul_elem`. This pattern works for AIE2.
+// `aievec.mul_elem`. This pattern works for AIE2. With `aie2p`, it also takes
+// a 64-lane i16 multiply, as aie::mul on int16 vectors does it on AIE2P: the
+// 64 products into acc32 (one I1024.I1024.ACC2048 multiply), then srs back to
+// i16 (LLVM does not legalize a <64 x i16> multiply or shift). The result is
+// the low 16 bits of each product, as arith.muli wants, for products that fit
+// in i16; srs saturates others.
 struct ConvertMulIToAIEVecMulElemOpPattern
     : OpConversionPattern<arith::MulIOp> {
   using OpConversionPattern::OpConversionPattern;
 
   explicit ConvertMulIToAIEVecMulElemOpPattern(MLIRContext *context,
-                                               unsigned shiftParam = 0)
-      : OpConversionPattern(context), shiftParam(shiftParam) {}
+                                               unsigned shiftParam = 0,
+                                               bool aie2p = false,
+                                               PatternBenefit benefit = 1)
+      : OpConversionPattern(context, benefit), shiftParam(shiftParam),
+        aie2p(aie2p) {}
 
   LogicalResult
   matchAndRewrite(arith::MulIOp mulOp, OpAdaptor adaptor,
@@ -1755,17 +1763,24 @@ struct ConvertMulIToAIEVecMulElemOpPattern
     if (!resultType)
       return failure();
 
-    // FIXME: Verify it is not a part of MAC
-    auto isAddOp = [&](Operation *op) { return isa<arith::AddIOp>(op); };
-    if (mulOp->hasOneUse() && llvm::any_of(mulOp->getUsers(), isAddOp))
-      return failure();
-
-    // Verify the vector type is supported by AIE2
     unsigned resultElWidth =
         resultType.getElementType().getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(resultType);
+    bool i16x64 =
+        aie2p && laneSize == 64 && resultType.getElementType().isInteger(16) &&
+        getElementTypeOrSelf(adaptor.getLhs().getType()).isInteger(16) &&
+        getElementTypeOrSelf(adaptor.getRhs().getType()).isInteger(16);
 
-    if ((laneSize != 32 || (resultElWidth != 16 && resultElWidth != 8)) &&
+    // FIXME: Verify it is not a part of MAC (AIE2P has no 64-lane i16 MAC to
+    // fuse into: such a multiply is lowered whatever its users)
+    auto isAddOp = [&](Operation *op) { return isa<arith::AddIOp>(op); };
+    if (!i16x64 && mulOp->hasOneUse() &&
+        llvm::any_of(mulOp->getUsers(), isAddOp))
+      return failure();
+
+    // Verify the vector type is supported by AIE2
+    if (!i16x64 &&
+        (laneSize != 32 || (resultElWidth != 16 && resultElWidth != 8)) &&
         ((laneSize != 16 && laneSize != 32) || resultElWidth != 32))
       return failure();
 
@@ -1773,8 +1788,12 @@ struct ConvertMulIToAIEVecMulElemOpPattern
     auto lval = adaptor.getLhs();
     auto rval = adaptor.getRhs();
 
-    lval = getSourceOfWideningOp(lval).value_or(lval);
-    rval = getSourceOfWideningOp(rval).value_or(rval);
+    // (the 64-lane i16 multiply takes its i16 operands as they are, widened
+    // or not: there is no 64-lane i8 one)
+    if (!i16x64) {
+      lval = getSourceOfWideningOp(lval).value_or(lval);
+      rval = getSourceOfWideningOp(rval).value_or(rval);
+    }
 
     auto lSrcType = cast<VectorType>(lval.getType());
     auto rSrcType = cast<VectorType>(rval.getType());
@@ -1797,7 +1816,7 @@ struct ConvertMulIToAIEVecMulElemOpPattern
       numLanes = 16;
     } else if (isa<IntegerType>(srcElemType) &&
                (bitWidth == 8 || bitWidth == 16)) {
-      numLanes = 32;
+      numLanes = i16x64 ? 64 : 32;
     } else if (isa<IntegerType>(srcElemType) && (bitWidth == 32)) {
       numLanes = 16;
     } else {
@@ -1847,6 +1866,7 @@ struct ConvertMulIToAIEVecMulElemOpPattern
   }
 
   unsigned shiftParam;
+  bool aie2p;
 };
 
 // This pattern folds an extract + broadcast feeding into an
@@ -4819,24 +4839,110 @@ struct ComputeSignedIntRightShiftOpPattern
 //   %result   = arith.trunci %shifted
 //
 // Both lower to: aievec.ups + aievec.srs
+// A constant integer splat's value.
+static std::optional<int64_t> getConstantSplatValue(Value val) {
+  auto defOp = val.getDefiningOp<arith::ConstantOp>();
+  if (!defOp)
+    return std::nullopt;
+  auto denseAttr = dyn_cast<DenseIntElementsAttr>(defOp.getValue());
+  if (!denseAttr || !denseAttr.isSplat())
+    return std::nullopt;
+  return denseAttr.getSplatValue<APInt>().getSExtValue();
+}
+
+// What matchShiftClampTrunc finds (the clamp ops are both set or both null).
+struct ShiftClampTrunc {
+  arith::MinSIOp minOp;
+  arith::MaxSIOp maxOp;
+  arith::ShRSIOp shrsiOp;
+  int32_t sign;
+};
+
+// The chain that ends with a trunci of `in` to `dstType`, if
+// ShiftClampTruncToSRSPattern takes it: a clamp, if any, to the destination's
+// signed or unsigned range (constant splat bounds), and a shift by a constant
+// (a splat, or an aievec.broadcast) of a wider integer vector.
+static std::optional<ShiftClampTrunc> matchShiftClampTrunc(Value in,
+                                                           VectorType dstType) {
+  Type dstScalarType = dstType.getElementType();
+  if (!isa<IntegerType>(dstScalarType))
+    return std::nullopt;
+  ShiftClampTrunc m{nullptr, nullptr, nullptr, 1};
+  Value source = in;
+
+  // Check for minsi(maxsi(...), hi) or maxsi(minsi(...), lo) clamp pattern
+  if (auto minsiOp = source.getDefiningOp<arith::MinSIOp>()) {
+    if (auto maxsiOp = minsiOp.getLhs().getDefiningOp<arith::MaxSIOp>()) {
+      m.minOp = minsiOp;
+      m.maxOp = maxsiOp;
+      source = maxsiOp.getLhs();
+    }
+  } else if (auto maxsiOp = source.getDefiningOp<arith::MaxSIOp>()) {
+    if (auto minsiOp = maxsiOp.getLhs().getDefiningOp<arith::MinSIOp>()) {
+      m.maxOp = maxsiOp;
+      m.minOp = minsiOp;
+      source = minsiOp.getLhs();
+    }
+  }
+
+  // If we found a clamp, verify it's a valid saturation range
+  if (m.minOp && m.maxOp) {
+    auto loVal = getConstantSplatValue(m.maxOp.getRhs());
+    auto hiVal = getConstantSplatValue(m.minOp.getRhs());
+    if (!loVal || !hiVal)
+      return std::nullopt;
+
+    unsigned dstBits = dstScalarType.getIntOrFloatBitWidth();
+    // Guard against UB from shifting into or past the sign bit.
+    if (dstBits == 0 || dstBits > 63)
+      return std::nullopt;
+    uint64_t one = 1ULL;
+    int64_t unsignedLo = 0;
+    int64_t unsignedHi = static_cast<int64_t>((one << dstBits) - 1);
+    int64_t signedLo = -static_cast<int64_t>(one << (dstBits - 1));
+    int64_t signedHi = static_cast<int64_t>((one << (dstBits - 1)) - 1);
+
+    if (*loVal == unsignedLo && *hiVal == unsignedHi) {
+      m.sign = 0; // unsigned saturation
+    } else if (*loVal == signedLo && *hiVal == signedHi) {
+      m.sign = 1; // signed saturation
+    } else {
+      // Clamp range doesn't match standard saturation — don't match
+      return std::nullopt;
+    }
+  }
+
+  // Now source should be the shrsi result
+  m.shrsiOp = source.getDefiningOp<arith::ShRSIOp>();
+  if (!m.shrsiOp)
+    return std::nullopt;
+
+  auto srcType = dyn_cast<VectorType>(m.shrsiOp.getLhs().getType());
+  if (!srcType)
+    return std::nullopt;
+
+  Type srcScalarType = srcType.getElementType();
+  if (!isa<IntegerType>(srcScalarType))
+    return std::nullopt;
+
+  unsigned srcElWidth = srcScalarType.getIntOrFloatBitWidth();
+  unsigned dstElWidth = dstScalarType.getIntOrFloatBitWidth();
+  if (dstElWidth >= srcElWidth)
+    return std::nullopt;
+
+  // The shift amount: a constant splat vector or an aievec.broadcast
+  Value rhs = m.shrsiOp.getRhs();
+  if (!getConstantSplatValue(rhs) && !rhs.getDefiningOp<aievec::BroadcastOp>())
+    return std::nullopt;
+  return m;
+}
+
 struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
   using OpConversionPattern::OpConversionPattern;
 
   explicit ShiftClampTruncToSRSPattern(MLIRContext *context,
                                        PatternBenefit benefit = 2)
       : OpConversionPattern(context, benefit) {}
-
-  // Try to extract a scalar integer splat value from a Value.
-  // Returns std::nullopt if the value is not a constant splat.
-  static std::optional<int64_t> getConstantSplatValue(Value val) {
-    auto defOp = val.getDefiningOp<arith::ConstantOp>();
-    if (!defOp)
-      return std::nullopt;
-    auto denseAttr = dyn_cast<DenseIntElementsAttr>(defOp.getValue());
-    if (!denseAttr || !denseAttr.isSplat())
-      return std::nullopt;
-    return denseAttr.getSplatValue<APInt>().getSExtValue();
-  }
 
   // Try to extract the shift amount from the right operand of shrsi.
   // Accepts either a constant splat vector or an aievec.broadcast of a
@@ -4873,76 +4979,17 @@ struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
     if (!dstType)
       return failure();
 
-    Type dstScalarType = dstType.getElementType();
-    if (!isa<IntegerType>(dstScalarType))
+    std::optional<ShiftClampTrunc> chain =
+        matchShiftClampTrunc(adaptor.getIn(), dstType);
+    if (!chain)
       return failure();
-
-    // Walk backward through optional clamp chain
-    Value source = adaptor.getIn();
-    int32_t sign = 1; // default: signed
-
-    // Check for minsi(maxsi(...), hi) or maxsi(minsi(...), lo) clamp pattern
-    arith::MinSIOp minOp = nullptr;
-    arith::MaxSIOp maxOp = nullptr;
-
-    if (auto minsiOp = source.getDefiningOp<arith::MinSIOp>()) {
-      if (auto maxsiOp = minsiOp.getLhs().getDefiningOp<arith::MaxSIOp>()) {
-        minOp = minsiOp;
-        maxOp = maxsiOp;
-        source = maxOp.getLhs();
-      }
-    } else if (auto maxsiOp = source.getDefiningOp<arith::MaxSIOp>()) {
-      if (auto minsiOp = maxsiOp.getLhs().getDefiningOp<arith::MinSIOp>()) {
-        maxOp = maxsiOp;
-        minOp = minsiOp;
-        source = minOp.getLhs();
-      }
-    }
-
-    // If we found a clamp, verify it's a valid saturation range
-    if (minOp && maxOp) {
-      auto loVal = getConstantSplatValue(maxOp.getRhs());
-      auto hiVal = getConstantSplatValue(minOp.getRhs());
-      if (!loVal || !hiVal)
-        return failure();
-
-      unsigned dstBits = dstScalarType.getIntOrFloatBitWidth();
-      // Guard against UB from shifting into or past the sign bit.
-      if (dstBits == 0 || dstBits > 63)
-        return failure();
-      uint64_t one = 1ULL;
-      int64_t unsignedLo = 0;
-      int64_t unsignedHi = static_cast<int64_t>((one << dstBits) - 1);
-      int64_t signedLo = -static_cast<int64_t>(one << (dstBits - 1));
-      int64_t signedHi = static_cast<int64_t>((one << (dstBits - 1)) - 1);
-
-      if (*loVal == unsignedLo && *hiVal == unsignedHi) {
-        sign = 0; // unsigned saturation
-      } else if (*loVal == signedLo && *hiVal == signedHi) {
-        sign = 1; // signed saturation
-      } else {
-        // Clamp range doesn't match standard saturation — don't match
-        return failure();
-      }
-    }
-
-    // Now source should be the shrsi result
-    auto shrsiOp = source.getDefiningOp<arith::ShRSIOp>();
-    if (!shrsiOp)
-      return failure();
-
-    auto srcType = dyn_cast<VectorType>(shrsiOp.getLhs().getType());
-    if (!srcType)
-      return failure();
-
+    arith::MinSIOp minOp = chain->minOp;
+    arith::MaxSIOp maxOp = chain->maxOp;
+    arith::ShRSIOp shrsiOp = chain->shrsiOp;
+    int32_t sign = chain->sign;
+    auto srcType = cast<VectorType>(shrsiOp.getLhs().getType());
     Type srcScalarType = srcType.getElementType();
-    if (!isa<IntegerType>(srcScalarType))
-      return failure();
-
-    unsigned srcElWidth = srcScalarType.getIntOrFloatBitWidth();
-    unsigned dstElWidth = dstScalarType.getIntOrFloatBitWidth();
-    if (dstElWidth >= srcElWidth)
-      return failure();
+    Type dstScalarType = dstType.getElementType();
 
     Location loc = truncOp.getLoc();
 
@@ -7382,6 +7429,26 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
   });
 }
 
+// Whether `op` is the clamp of a matchShiftClampTrunc chain. The pattern
+// erases a clamp only when nothing else uses it.
+static bool isShiftClampTruncClamp(Operation *op) {
+  if (!op->hasOneUse())
+    return false;
+  Operation *user = *op->user_begin();
+  auto trunc = dyn_cast<arith::TruncIOp>(user);
+  if (!trunc && isa<arith::MaxSIOp, arith::MinSIOp>(user) && user->hasOneUse())
+    trunc = dyn_cast<arith::TruncIOp>(*user->user_begin());
+  auto dstType = trunc ? dyn_cast<VectorType>(trunc.getType()) : VectorType();
+  if (!dstType)
+    return false;
+  std::optional<ShiftClampTrunc> chain =
+      matchShiftClampTrunc(trunc.getIn(), dstType);
+  return chain && chain->minOp && chain->minOp->hasOneUse() &&
+         chain->maxOp->hasOneUse() &&
+         (op == chain->minOp.getOperation() ||
+          op == chain->maxOp.getOperation());
+}
+
 // The lane counts at which the AIE2P lowering of `op` takes one op, smallest
 // first, or none if it has no such lowering. For a compare they are those of
 // its operands.
@@ -7424,6 +7491,13 @@ static SmallVector<int64_t, 5> getAIE2PNativeLanes(Operation *op) {
     if (elemType.isF32() || elemType.isBF16())
       return {16, 32};
     return {};
+  }
+  // Signed i16 max and min take one 512-bit register (16 lanes are padded to
+  // 32), as aievec.max / aievec.min; LLVM does not legalize 64 lanes.
+  if (isa<arith::MaxSIOp, arith::MinSIOp>(op)) {
+    if (!elemType.isInteger(16) || isShiftClampTruncClamp(op))
+      return {};
+    return {16, 32};
   }
   // Float max and min take one 512-bit register of bf16.
   if (isa<arith::MaximumFOp, arith::MaxNumFOp, arith::MinimumFOp>(op)) {
@@ -7654,7 +7728,7 @@ using AIE2PElementwise = AIE2PElementwiseOps<
     arith::TruncFOp, arith::ExtFOp, math::ExpOp, math::TanhOp, math::ErfOp,
     math::Exp2Op, arith::MaximumFOp, arith::MaxNumFOp, arith::MinimumFOp,
     arith::CmpFOp, arith::CmpIOp, arith::SelectOp, arith::AddIOp, arith::SubIOp,
-    arith::MulIOp, arith::IndexCastOp>;
+    arith::MulIOp, arith::IndexCastOp, arith::MaxSIOp, arith::MinSIOp>;
 
 static void populateAIEVecV2PConversionPatterns(
     RewritePatternSet &patterns, std::shared_ptr<AIE2PShufflePlanner> planner) {
@@ -7665,6 +7739,9 @@ static void populateAIEVecV2PConversionPatterns(
                ConvertFMAToAIEVecFMAElemOpAIE2PPattern<math::FmaOp>,
                ConvertMulFToAIEVecMulElemOpAIE2PPattern>(patterns.getContext(),
                                                          /*benefit=*/2);
+  // (before the common one, which does not take AIE2P's 64-lane i16 multiply)
+  patterns.add<ConvertMulIToAIEVecMulElemOpPattern>(
+      patterns.getContext(), /*shiftParam=*/0, /*aie2p=*/true, /*benefit=*/3);
   patterns.add<LowerVectorSIToFPI16BF16AIE2pPattern,
                LowerVectorUIToFPI16BF16AIE2pPattern>(
       patterns.getContext(), /*accumulatorAdd=*/true, /*benefit=*/4);
@@ -8118,6 +8195,17 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
   target.addDynamicallyLegalOp<math::FmaOp>([](math::FmaOp fmaOp) {
     return !isAIE2PFMAElem(fmaOp.getType(), fmaOp.getA(), fmaOp.getB());
   });
+
+  // A 64-lane i16 multiply is lowered whatever its users (an add that takes it
+  // is not a MAC on AIE2P); others keep the AIE2 predicate.
+  target.addDynamicallyLegalOp<arith::MulIOp>(
+      [](arith::MulIOp op) -> std::optional<bool> {
+        auto type = dyn_cast<VectorType>(op.getType());
+        if (type && type.getRank() == 1 && type.getNumElements() == 64 &&
+            type.getElementType().isInteger(16))
+          return false;
+        return std::nullopt;
+      });
 
   // AIE2P-specific legalization for tanh, erf and exp2 with LLVMIR backend
   // bf16 and f32 scalars, and one-, 16- and 32-lane vectors are illegal (uses

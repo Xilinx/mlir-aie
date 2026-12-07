@@ -265,3 +265,24 @@ func.func @cmpf_unordered_select_v64bf16(%a: vector<64xbf16>, %b: vector<64xbf16
   return %0, %1, %2, %3, %4, %5 : vector<64xbf16>, vector<64xbf16>, vector<64xbf16>,
                                   vector<64xbf16>, vector<64xbf16>, vector<64xbf16>
 }
+
+// -----
+
+// An i16 shift, clamp to the i8 range and trunci is one SRS: the 64-lane clamp
+// is left whole for the SRS pattern, which takes the chain.
+// CHECK-LABEL: func.func @clamp_v64i16_srs
+// CHECK-SAME: (%[[A:.*]]: vector<64xi16>)
+// CHECK: %[[U:.*]] = aievec.ups %[[A]] {{.*}} : vector<64xi16>, vector<64xi32>
+// CHECK: %[[S:.*]] = aievec.srs %[[U]], %{{.*}} : vector<64xi32>, i32, vector<64xi8>
+// CHECK: return %[[S]]
+// CHECK-NOT: aievec.min
+func.func @clamp_v64i16_srs(%a: vector<64xi16>) -> vector<64xi8> {
+  %sh = arith.constant dense<2> : vector<64xi16>
+  %lo = arith.constant dense<-128> : vector<64xi16>
+  %hi = arith.constant dense<127> : vector<64xi16>
+  %0 = arith.shrsi %a, %sh : vector<64xi16>
+  %1 = arith.maxsi %0, %lo : vector<64xi16>
+  %2 = arith.minsi %1, %hi : vector<64xi16>
+  %3 = arith.trunci %2 : vector<64xi16> to vector<64xi8>
+  return %3 : vector<64xi8>
+}
