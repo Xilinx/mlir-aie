@@ -1,5 +1,0 @@
-<map id="xilinx::xllvm::AIE4StagingWriter&lt; ConcreteType &gt;" name="xilinx::xllvm::AIE4StagingWriter&lt; ConcreteType &gt;">
-<area shape="rect" id="Node000001" title="Marks an operation that writes one or more za staging chunks." alt="" coords="44,98,232,143"/>
-<area shape="rect" id="Node000002" href="$classmlir_1_1OpTrait_1_1TraitBase.html" title=" " alt="" coords="5,5,271,50"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="140,64,140,99,136,97,136,68"/>
-</map>
