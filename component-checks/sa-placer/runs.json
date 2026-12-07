@@ -1704,6 +1704,34 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer",
+   "id": "47767112235",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47767112235",
+   "date": "2026-12-07T06:51:28+00:00",
+   "commit": {
+    "id": "e5bf4083123dd2dde1bf979bcd849af7782ecd15",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/e5bf4083123dd2dde1bf979bcd849af7782ecd15",
+    "message": "[AIEVec] Add aievec.encode_bfp16_blocks: tiles in memory to bfp16 blocks (#4152)",
+    "timestamp": "2026-12-07T04:26:11Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V45 96-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "e5bf408312",
+    "fixtures": "9b6b41d42657",
+    "cpu": "AMD EPYC 9V45 96-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 12,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
