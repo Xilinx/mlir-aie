@@ -3803,6 +3803,53 @@
     "offered": 149,
     "checked": 127
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu2",
+   "id": "47762501215",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47762501215",
+   "date": "2026-12-07T06:16:39+00:00",
+   "commit": {
+    "id": "e5bf4083123dd2dde1bf979bcd849af7782ecd15",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/e5bf4083123dd2dde1bf979bcd849af7782ecd15",
+    "message": "[AIEVec] Add aievec.encode_bfp16_blocks: tiles in memory to bfp16 blocks (#4152)",
+    "timestamp": "2026-12-07T04:26:11Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "e5bf408312",
+    "peano": "22.0.0+f09f544d",
+    "kernels": "9735b0db428a",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2728,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 1005,
+    "failed": 0,
+    "timed": 461,
+    "timing_failed": 0,
+    "untimed": 548,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 149,
+    "checked": 127
+   }
   }
  ]
 }
