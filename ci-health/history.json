@@ -2761,6 +2761,52 @@
      "queued_median": 0.2
     }
    }
+  },
+  {
+   "date": "2026-12-07",
+   "merge": {
+    "merged": 46,
+    "hours_median": 47.2,
+    "hours_p90": 621.1,
+    "open": 41
+   },
+   "critical": {
+    "buildAndTestRyzenAI.yml": {
+     "main": 0.923,
+     "pull_requests": 0.824,
+     "flaky": 0.085,
+     "minutes_median": 74.2,
+     "queued_median": 0.2
+    },
+    "buildAndTestRyzenAIWindows.yml": {
+     "main": 0.923,
+     "pull_requests": 0.762,
+     "flaky": 0.078,
+     "minutes_median": 60.9,
+     "queued_median": 0.4
+    },
+    "buildAndTestMulti.yml": {
+     "main": 1.0,
+     "pull_requests": 0.859,
+     "flaky": 0.088,
+     "minutes_median": 32.6,
+     "queued_median": 0.2
+    },
+    "buildAndTestPythons.yml": {
+     "main": 1.0,
+     "pull_requests": 0.925,
+     "flaky": 0.085,
+     "minutes_median": 31.3,
+     "queued_median": 0.2
+    },
+    "lintAndFormat.yml": {
+     "main": 1.0,
+     "pull_requests": 0.766,
+     "flaky": 0.092,
+     "minutes_median": 2.5,
+     "queued_median": 0.2
+    }
+   }
   }
  ]
 }
