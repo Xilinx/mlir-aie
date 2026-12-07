@@ -3,8 +3,8 @@
 <!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
 # Windows (via WSL) Setup and Build Instructions
 
-> **Windows via WSL:** This guide covers Windows Subsystem for Linux (WSL)-based workflows.
-> For native Windows, use [Native Windows Setup](buildHostWinNative.md).
+> **Deprecated:** This legacy Windows Subsystem for Linux (WSL) workflow is not covered by CI and may be removed in a future release.
+> For new Windows installations, use [Native Windows Setup](buildHostWinNative.md), which is the recommended and actively tested path.
 
 These instructions will guide you through everything required for building and executing a program on the Ryzen™ AI NPU on Windows. The instructions were tested on a ASUS Vivobook Pro 15 among other Phoenix and Strix equipped machines.
 

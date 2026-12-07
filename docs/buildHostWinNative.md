@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
 
 # Native Windows Setup and Build Instructions
 
-This guide covers the native Windows setup for **IRON/mlir-aie** and is the recommended path for Windows 11 users. It supports building and running programs on a Ryzen™ AI NPU entirely within Windows, without requiring a POSIX environment. The [WSL2 setup](buildHostWin.md) is available for users who prefer a POSIX-style development environment.
+This guide covers the native Windows setup for **IRON/mlir-aie** and is the recommended path for Windows 11 users. It supports building and running programs on a Ryzen™ AI NPU entirely within Windows, without requiring a POSIX environment. The [legacy WSL2 setup](buildHostWin.md) remains available for existing POSIX-oriented workflows, but it is deprecated and not covered by CI.
 
 Use an **x64 Native Tools Command Prompt for Visual Studio** in `cmd.exe` for the commands in this guide. It provides MSVC, the linker, and the Windows SDK in one configured environment. Visual Studio and Visual Studio Build Tools both install that prompt, as well as adding a shortcut to the Start menu.
 
