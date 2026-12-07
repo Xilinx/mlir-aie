@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "generated_at": "2026-12-07T07:01:39+00:00",
+ "generated_at": "2026-12-07T12:51:14+00:00",
  "repo": "Xilinx/mlir-aie",
  "window_days": 14,
  "critical": [
@@ -10,7 +10,7 @@
    "every": 24,
    "legs": true,
    "why": "lit and IRON tests on npu1 and npu2; the only hardware test of main",
-   "runs": 282,
+   "runs": 280,
    "main": {
     "passed": 13,
     "failed": 1,
@@ -742,9 +742,9 @@
     }
    ],
    "pull_requests": {
-    "passed": 104,
-    "failed": 22,
-    "rate": 0.825
+    "passed": 103,
+    "failed": 21,
+    "rate": 0.831
    },
    "merge_queue": {
     "passed": 64,
@@ -752,9 +752,9 @@
     "rate": 0.928
    },
    "flaky": {
-    "commits": 262,
+    "commits": 260,
     "flaky": 22,
-    "rate": 0.084
+    "rate": 0.085
    },
    "minutes_median": 74.2,
    "minutes_p90": 120.2,
@@ -766,7 +766,7 @@
    "every": 24,
    "legs": true,
    "why": "the same on a Windows Strix Halo machine",
-   "runs": 281,
+   "runs": 279,
    "main": {
     "passed": 13,
     "failed": 1,
@@ -1148,9 +1148,9 @@
     }
    ],
    "pull_requests": {
-    "passed": 110,
-    "failed": 34,
-    "rate": 0.764
+    "passed": 109,
+    "failed": 33,
+    "rate": 0.768
    },
    "merge_queue": {
     "passed": 62,
@@ -1158,7 +1158,7 @@
     "rate": 0.899
    },
    "flaky": {
-    "commits": 261,
+    "commits": 259,
     "flaky": 20,
     "rate": 0.077
    },
@@ -1172,7 +1172,7 @@
    "every": 24,
    "legs": false,
    "why": "compilers, assertions and RTTI on Linux and Windows",
-   "runs": 282,
+   "runs": 280,
    "main": {
     "passed": 14,
     "failed": 0,
@@ -1453,9 +1453,9 @@
     }
    ],
    "pull_requests": {
-    "passed": 135,
+    "passed": 133,
     "failed": 22,
-    "rate": 0.86
+    "rate": 0.858
    },
    "merge_queue": {
     "passed": 63,
@@ -1463,9 +1463,9 @@
     "rate": 0.913
    },
    "flaky": {
-    "commits": 262,
-    "flaky": 23,
-    "rate": 0.088
+    "commits": 260,
+    "flaky": 22,
+    "rate": 0.085
    },
    "minutes_median": 32.6,
    "minutes_p90": 37.7,
@@ -1477,7 +1477,7 @@
    "every": 24,
    "legs": false,
    "why": "the tests on each supported Python",
-   "runs": 282,
+   "runs": 280,
    "main": {
     "passed": 14,
     "failed": 0,
@@ -1758,9 +1758,9 @@
     }
    ],
    "pull_requests": {
-    "passed": 148,
+    "passed": 146,
     "failed": 12,
-    "rate": 0.925
+    "rate": 0.924
    },
    "merge_queue": {
     "passed": 69,
@@ -1768,9 +1768,9 @@
     "rate": 1.0
    },
    "flaky": {
-    "commits": 262,
-    "flaky": 22,
-    "rate": 0.084
+    "commits": 260,
+    "flaky": 21,
+    "rate": 0.081
    },
    "minutes_median": 31.3,
    "minutes_p90": 32.6,
@@ -1782,7 +1782,7 @@
    "every": 24,
    "legs": false,
    "why": "clang-tidy, pyright and the docs checks",
-   "runs": 282,
+   "runs": 280,
    "main": {
     "passed": 14,
     "failed": 0,
@@ -2063,9 +2063,9 @@
     }
    ],
    "pull_requests": {
-    "passed": 135,
+    "passed": 132,
     "failed": 41,
-    "rate": 0.767
+    "rate": 0.763
    },
    "merge_queue": {
     "passed": 56,
@@ -2073,9 +2073,9 @@
     "rate": 0.812
    },
    "flaky": {
-    "commits": 262,
-    "flaky": 24,
-    "rate": 0.092
+    "commits": 260,
+    "flaky": 23,
+    "rate": 0.088
    },
    "minutes_median": 2.5,
    "minutes_p90": 2.8,
@@ -2086,7 +2086,7 @@
   "merged": 49,
   "hours_median": 45.5,
   "hours_p90": 621.1,
-  "open": 37,
+  "open": 38,
   "open_drafts": 17,
   "open_over_30_days": 26
  },
@@ -2101,11 +2101,11 @@
     {
      "id": 47762501215,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47762501215",
-     "status": "pending",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-12-07T06:16:39Z",
      "run_started_at": "2026-12-07T06:16:39Z",
-     "updated_at": "2026-12-07T07:02:02Z",
+     "updated_at": "2026-12-07T07:03:51Z",
      "head_sha": "e5bf4083123dd2dde1bf979bcd849af7782ecd15",
      "title": "Nightly Kernel Checks on Ryzen AI",
      "attempt": 1
@@ -2287,11 +2287,12 @@
     {
      "name": "publish / publish",
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47762501215/job/146459250065",
-     "status": "pending",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-12-07T07:02:02Z",
-     "started_at": "2026-12-07T07:02:02Z",
-     "runner": null
+     "started_at": "2026-12-07T07:03:09Z",
+     "runner": "GitHub Actions 1012658837",
+     "outcome": "passed"
     }
    ]
   },
@@ -2305,11 +2306,11 @@
     {
      "id": 47767112235,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47767112235",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-12-07T06:51:28Z",
      "run_started_at": "2026-12-07T06:51:28Z",
-     "updated_at": "2026-12-07T07:02:06Z",
+     "updated_at": "2026-12-07T07:57:58Z",
      "head_sha": "e5bf4083123dd2dde1bf979bcd849af7782ecd15",
      "title": "Nightly Component Checks",
      "attempt": 1
@@ -2451,11 +2452,12 @@
     {
      "name": "SA placer seed sweep (CPU-only)",
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47767112235/job/146454728477",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-12-07T06:51:28Z",
      "started_at": "2026-12-07T06:51:40Z",
-     "runner": "GitHub Actions 1012658077"
+     "runner": "GitHub Actions 1012658077",
+     "outcome": "passed"
     },
     {
      "name": "runners / pick",
@@ -2470,11 +2472,22 @@
     {
      "name": "Design checks on hardware (mobilenet, llama, yolo26n; npu2)",
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47767112235/job/146459201286",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-12-07T07:01:55Z",
      "started_at": "2026-12-07T07:02:06Z",
-     "runner": "aie8"
+     "runner": "aie8",
+     "outcome": "passed"
+    },
+    {
+     "name": "publish",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47767112235/job/146483323147",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-07T07:56:59Z",
+     "started_at": "2026-12-07T07:57:09Z",
+     "runner": "GitHub Actions 1012662438",
+     "outcome": "passed"
     }
    ]
   },
@@ -3115,6 +3128,30 @@
    "why": "early warning that upstream LLVM broke the build",
    "runs": [
     {
+     "id": 47818061856,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47818061856",
+     "status": "in_progress",
+     "conclusion": null,
+     "created_at": "2026-12-07T12:14:48Z",
+     "run_started_at": "2026-12-07T12:14:48Z",
+     "updated_at": "2026-12-07T12:15:14Z",
+     "head_sha": "e5bf4083123dd2dde1bf979bcd849af7782ecd15",
+     "title": "MLIR Distro",
+     "attempt": 1
+    },
+    {
+     "id": 47778726128,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47778726128",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-07T08:15:41Z",
+     "run_started_at": "2026-12-07T08:15:41Z",
+     "updated_at": "2026-12-07T09:08:07Z",
+     "head_sha": "e5bf4083123dd2dde1bf979bcd849af7782ecd15",
+     "title": "MLIR Distro",
+     "attempt": 1
+    },
+    {
      "id": 47747700168,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47747700168",
      "status": "completed",
@@ -3231,30 +3268,6 @@
      "run_started_at": "2026-12-05T16:09:18Z",
      "updated_at": "2026-12-05T17:43:55Z",
      "head_sha": "04c8d07edc5482379eace71b85846b9d23d6c177",
-     "title": "MLIR Distro",
-     "attempt": 1
-    },
-    {
-     "id": 47518455666,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47518455666",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-05T12:13:04Z",
-     "run_started_at": "2026-12-05T12:13:04Z",
-     "updated_at": "2026-12-05T12:39:40Z",
-     "head_sha": "04c8d07edc5482379eace71b85846b9d23d6c177",
-     "title": "MLIR Distro",
-     "attempt": 1
-    },
-    {
-     "id": 47497868021,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47497868021",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-05T08:12:06Z",
-     "run_started_at": "2026-12-05T08:12:06Z",
-     "updated_at": "2026-12-05T09:26:07Z",
-     "head_sha": "538d580cba500e301b48919b7ebb374325a9b993",
      "title": "MLIR Distro",
      "attempt": 1
     }
@@ -3881,7 +3894,7 @@
      "conclusion": "failure",
      "created_at": "2026-07-01T07:30:02Z",
      "run_started_at": "2026-07-01T07:30:02Z",
-     "updated_at": "2026-07-01T07:30:31Z",
+     "updated_at": "2026-12-07T08:35:39Z",
      "head_sha": "e5b74c8c8c6fb105a774e3d0f5491443d8889ab4",
      "title": "Update LLVM Version",
      "attempt": 1
@@ -3931,6 +3944,18 @@
    "every": 168,
    "why": "opens the Peano bump pull request each Monday",
    "runs": [
+    {
+     "id": 47775948638,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47775948638",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-07T07:56:32Z",
+     "run_started_at": "2026-12-07T07:56:32Z",
+     "updated_at": "2026-12-07T07:57:04Z",
+     "head_sha": "e5bf4083123dd2dde1bf979bcd849af7782ecd15",
+     "title": "Update Peano Version",
+     "attempt": 1
+    },
     {
      "id": 46377643405,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46377643405",
@@ -4060,18 +4085,6 @@
      "run_started_at": "2026-08-31T05:54:24Z",
      "updated_at": "2026-08-31T05:54:50Z",
      "head_sha": "af819a802f4e26251d331b47d4a364e70a9c6c54",
-     "title": "Update Peano Version",
-     "attempt": 1
-    },
-    {
-     "id": 32695758332,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/32695758332",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-08-24T06:03:34Z",
-     "run_started_at": "2026-08-24T06:03:34Z",
-     "updated_at": "2026-08-24T06:04:10Z",
-     "head_sha": "ff62313ab45d7f1772d92c94cd4a0625576e6eeb",
      "title": "Update Peano Version",
      "attempt": 1
     }
