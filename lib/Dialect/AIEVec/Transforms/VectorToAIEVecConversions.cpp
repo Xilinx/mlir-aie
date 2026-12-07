@@ -1390,13 +1390,14 @@ struct ConvertVectorFMAOpToAIEVecFMAElemOpPattern
   unsigned shiftParam;
 };
 
-// AIE2P multiplies 32 bf16 lanes into an f32 accumulator in one op. Lower a
-// 32-lane f32 `vector.fma` or `math.fma` (both lhs * rhs + acc) with bf16
-// inputs to it.
+// AIE2P multiplies 32 or 64 bf16 lanes into an f32 accumulator in one op.
+// Lower a 32- or 64-lane f32 `vector.fma` or `math.fma` (both lhs * rhs + acc)
+// with bf16 inputs to it.
 static bool isAIE2PFMAElem(Type type, Value lhs, Value rhs) {
   auto vecTy = dyn_cast<VectorType>(type);
   return vecTy && !vecTy.isScalable() && vecTy.getElementType().isF32() &&
-         vecTy.getRank() == 1 && vecTy.getNumElements() == 32 &&
+         vecTy.getRank() == 1 &&
+         (vecTy.getNumElements() == 32 || vecTy.getNumElements() == 64) &&
          getBF16FMAFactors(lhs, rhs, lhs, rhs);
 }
 
