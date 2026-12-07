@@ -68,6 +68,12 @@
 // CHECK: vector.load {{.*}} : memref<64xf32>, vector<16xf32>
 // CHECK-NOT: vector.load
 
+// Scalable and index vectors are left alone.
+// CHECK-LABEL: func.func @scalable
+// CHECK: vector.load {{.*}} : memref<?xf32>, vector<[32]xf32>
+// CHECK-LABEL: func.func @index_elements
+// CHECK: vector.load {{.*}} : memref<64xindex>, vector<16xindex>
+
 module {
   func.func @load_store_1024(%a: memref<64xf32>, %i: index) {
     %v = vector.load %a[%i] : memref<64xf32>, vector<32xf32>
@@ -113,5 +119,15 @@ module {
     %v = vector.load %a[%c0] : memref<64xf32>, vector<16xf32>
     vector.store %v, %a[%c0] : memref<64xf32>, vector<16xf32>
     return
+  }
+  func.func @scalable(%a: memref<?xf32>) -> vector<[32]xf32> {
+    %c0 = arith.constant 0 : index
+    %v = vector.load %a[%c0] : memref<?xf32>, vector<[32]xf32>
+    return %v : vector<[32]xf32>
+  }
+  func.func @index_elements(%a: memref<64xindex>) -> vector<16xindex> {
+    %c0 = arith.constant 0 : index
+    %v = vector.load %a[%c0] : memref<64xindex>, vector<16xindex>
+    return %v : vector<16xindex>
   }
 }

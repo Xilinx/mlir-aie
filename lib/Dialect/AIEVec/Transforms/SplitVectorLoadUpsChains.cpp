@@ -372,6 +372,8 @@ struct WideAccessParts {
 };
 
 static std::optional<WideAccessParts> wideAccessParts(VectorType type) {
+  if (type.isScalable() || !type.getElementType().isIntOrFloat())
+    return std::nullopt;
   int64_t bits = type.getNumElements() * type.getElementTypeBitWidth();
   if (bits != 1024 && bits != 2048)
     return std::nullopt;
