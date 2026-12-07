@@ -1,22 +1,22 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "47602876931",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47602876931",
- "date": "2026-12-06T03:22:00+00:00",
+ "id": "47742145581",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47742145581",
+ "date": "2026-12-07T03:24:16+00:00",
  "commit": {
-  "id": "fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
-  "message": "[AIE4] AIEVec for npu3 (2/4): min/max, compare, reductions, shuffles, math, int8 widening, masked ops (#4135)",
-  "timestamp": "2026-12-05T16:07:07Z"
+  "id": "882dbec12e3dad1353076d09516db2e4cf698208",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/882dbec12e3dad1353076d09516db2e4cf698208",
+  "message": "[AIEVec] AIE2P: 64-lane bf16 multiply-accumulate (#4150)",
+  "timestamp": "2026-12-06T23:14:07Z"
  },
  "event": "schedule",
  "pmode": null,
- "device": "INTEL(R) XEON(R) PLATINUM 8573C",
+ "device": "AMD EPYC 7763 64-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "fa21f0ec93",
-  "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
+  "commit": "882dbec12e",
+  "cpu": "AMD EPYC 7763 64-Core Processor"
  },
  "sane": true,
  "published": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 227.1,
+    "value": 210.1,
     "unit": "s"
    }
   }

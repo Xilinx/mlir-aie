@@ -1,22 +1,22 @@
 {
  "schema": 1,
  "target": "router",
- "id": "47602876931",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47602876931",
- "date": "2026-12-06T03:22:00+00:00",
+ "id": "47742145581",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47742145581",
+ "date": "2026-12-07T03:24:16+00:00",
  "commit": {
-  "id": "fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
-  "message": "[AIE4] AIEVec for npu3 (2/4): min/max, compare, reductions, shuffles, math, int8 widening, masked ops (#4135)",
-  "timestamp": "2026-12-05T16:07:07Z"
+  "id": "882dbec12e3dad1353076d09516db2e4cf698208",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/882dbec12e3dad1353076d09516db2e4cf698208",
+  "message": "[AIEVec] AIE2P: 64-lane bf16 multiply-accumulate (#4150)",
+  "timestamp": "2026-12-06T23:14:07Z"
  },
  "event": "schedule",
  "pmode": null,
- "device": "INTEL(R) XEON(R) PLATINUM 8573C",
+ "device": "AMD EPYC 7763 64-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "fa21f0ec93",
-  "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
+  "commit": "882dbec12e",
+  "cpu": "AMD EPYC 7763 64-Core Processor"
  },
  "sane": true,
  "published": true,
@@ -39,19 +39,19 @@
     "unit": "routings"
    },
    "hop_ratio": {
-    "value": 1.0162,
+    "value": 1.017,
     "unit": "\u00d7"
    },
    "amsels_per_design": {
-    "value": 14.87,
+    "value": 14.907,
     "unit": "amsels"
    },
    "ms_per_design": {
-    "value": 13.32,
+    "value": 10.07,
     "unit": "ms"
    },
    "strict_misses": {
-    "value": 1,
+    "value": 0,
     "unit": "designs"
    },
    "failed_mutations": {
@@ -81,11 +81,11 @@
     "unit": "\u00d7"
    },
    "amsels_per_design": {
-    "value": 15.072,
+    "value": 14.985,
     "unit": "amsels"
    },
    "ms_per_design": {
-    "value": 18.7,
+    "value": 17.99,
     "unit": "ms"
    },
    "strict_misses": {
@@ -115,19 +115,19 @@
     "unit": "routings"
    },
    "hop_ratio": {
-    "value": 1.0188,
+    "value": 1.0135,
     "unit": "\u00d7"
    },
    "amsels_per_design": {
-    "value": 17.188,
+    "value": 17.186,
     "unit": "amsels"
    },
    "ms_per_design": {
-    "value": 199.06,
+    "value": 165.69,
     "unit": "ms"
    },
    "strict_misses": {
-    "value": 0,
+    "value": 2,
     "unit": "designs"
    },
    "failed_mutations": {
@@ -150,7 +150,7 @@
   {
    "device": "npu1",
    "run": "properties",
-   "first_seed": 207930000,
+   "first_seed": 207940000,
    "seeds": 2000,
    "partial": false,
    "seeds_done": 2000,
@@ -159,11 +159,11 @@
   {
    "device": "npu1",
    "run": "hops-on",
-   "first_seed": 207930000,
+   "first_seed": 207940000,
    "seeds": 400,
    "partial": false,
    "seeds_done": 400,
-   "killed": 1950,
+   "killed": 1928,
    "survived": 0,
    "failures": 0,
    "strict_misses": 0,
@@ -172,11 +172,11 @@
   {
    "device": "npu1",
    "run": "hops-off",
-   "first_seed": 207930000,
+   "first_seed": 207940000,
    "seeds": 400,
    "partial": false,
    "seeds_done": 400,
-   "killed": 1942,
+   "killed": 1921,
    "survived": 0,
    "failures": 0,
    "strict_misses": 0,
@@ -185,7 +185,7 @@
   {
    "device": "npu2",
    "run": "properties",
-   "first_seed": 207930000,
+   "first_seed": 207940000,
    "seeds": 2000,
    "partial": false,
    "seeds_done": 2000,
@@ -194,11 +194,11 @@
   {
    "device": "npu2",
    "run": "hops-on",
-   "first_seed": 207930000,
+   "first_seed": 207940000,
    "seeds": 400,
    "partial": false,
    "seeds_done": 400,
-   "killed": 1952,
+   "killed": 1896,
    "survived": 0,
    "failures": 0,
    "strict_misses": 0,
@@ -207,11 +207,11 @@
   {
    "device": "npu2",
    "run": "hops-off",
-   "first_seed": 207930000,
+   "first_seed": 207940000,
    "seeds": 400,
    "partial": false,
    "seeds_done": 400,
-   "killed": 1944,
+   "killed": 1889,
    "survived": 0,
    "failures": 0,
    "strict_misses": 0,
@@ -220,7 +220,7 @@
   {
    "device": "xcvc1902",
    "run": "properties",
-   "first_seed": 207930000,
+   "first_seed": 207940000,
    "seeds": 500,
    "partial": false,
    "seeds_done": 500,
@@ -229,27 +229,27 @@
   {
    "device": "xcvc1902",
    "run": "hops-on",
-   "first_seed": 207930000,
+   "first_seed": 207940000,
    "seeds": 100,
    "partial": false,
    "seeds_done": 100,
-   "killed": 404,
+   "killed": 410,
    "survived": 0,
    "failures": 0,
-   "strict_misses": 0,
+   "strict_misses": 1,
    "why": []
   },
   {
    "device": "xcvc1902",
    "run": "hops-off",
-   "first_seed": 207930000,
+   "first_seed": 207940000,
    "seeds": 100,
    "partial": false,
    "seeds_done": 100,
-   "killed": 404,
+   "killed": 410,
    "survived": 0,
    "failures": 0,
-   "strict_misses": 0,
+   "strict_misses": 1,
    "why": []
   }
  ]

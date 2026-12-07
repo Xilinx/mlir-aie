@@ -1425,6 +1425,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "47742145581",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47742145581",
+   "date": "2026-12-07T03:24:16+00:00",
+   "commit": {
+    "id": "882dbec12e3dad1353076d09516db2e4cf698208",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/882dbec12e3dad1353076d09516db2e4cf698208",
+    "message": "[AIEVec] AIE2P: 64-lane bf16 multiply-accumulate (#4150)",
+    "timestamp": "2026-12-06T23:14:07Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 7763 64-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "882dbec12e",
+    "cpu": "AMD EPYC 7763 64-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
