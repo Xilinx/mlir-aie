@@ -2329,9 +2329,10 @@ outerIVs(scf::ForOp loop, ArrayRef<Value> vals,
 
 /// Whether iteration k of `loop` accesses blocks n + r*k ... n + r*k + r - 1
 /// of a buffer at the r `offsets`, in order, for every value of the outer
-/// induction variables the offsets depend on. Each offset is evaluated in
-/// every iteration. With `perIteration`, n may differ from one iteration to
-/// the next: only the r blocks of each iteration need be consecutive.
+/// induction variables the offsets depend on: 72-byte blocks that follow each
+/// other from the first one's byte offset. Each offset is evaluated in every
+/// iteration. With `perIteration`, n may differ from one iteration to the
+/// next: only the r blocks of each iteration need be consecutive.
 static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn,
                               bool perIteration = false) {
   // Offsets that all add the same argument of the function they are in (a
@@ -2421,8 +2422,9 @@ static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn,
         if (val)
           ev.env[arg] = *val;
       for (int64_t j = 0; j < r; ++j) {
+        // (blocks follow each other from the first one, wherever that is)
         std::optional<int64_t> off = ev.eval(offsets[j]);
-        if (!off || *off % (kTile + kExpBytes))
+        if (!off)
           return false;
         if (!start || (perIteration && j == 0))
           start = *off;
@@ -2662,12 +2664,78 @@ struct BFP16StoreStreamPattern : public OpRewritePattern<scf::ForOp> {
   }
 };
 
+/// Expands aievec.encode_bfp16_blocks into a loop over its tiles: each is
+/// read (64 values), converted (aievec.to_bfp16) and stored as a single block
+/// (a stream started at the block, one push), as StoreBFP16BlocksPattern
+/// stores one. The blocks are consecutive in the destination, so
+/// BFP16StoreStreamPattern makes the loop's stores one store stream.
+struct EncodeBFP16BlocksPattern : public OpRewritePattern<EncodeBFP16BlocksOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(EncodeBFP16BlocksOp op,
+                                PatternRewriter &rewriter) const override {
+    Type et = op.getSource().getType().getElementType();
+    Location loc = op.getLoc();
+    FifoTypes ft(rewriter);
+    Value src = flatten(rewriter, loc, op.getSource());
+    Value dst = flatten(rewriter, loc, op.getDest());
+    int64_t inner = op.getInner(), stride = op.getRunStride();
+    Value zero =
+        arith::ConstantOp::create(rewriter, loc, rewriter.getZeroAttr(et));
+    auto flatTy = VectorType::get({kTile}, et);
+    auto tileTy = VectorType::get({8, 8}, et);
+    auto cIdx = [&](OpBuilder &b, Location l, int64_t v) -> Value {
+      return arith::ConstantIndexOp::create(b, l, v);
+    };
+    scf::ForOp::create(
+        rewriter, loc, cIdx(rewriter, loc, 0),
+        cIdx(rewriter, loc, op.getNumTiles()), cIdx(rewriter, loc, 1),
+        ValueRange{}, [&](OpBuilder &b, Location l, Value i, ValueRange) {
+          // tile i: tile i % inner of run i / inner
+          Value at;
+          if (inner == 1) {
+            at = arith::MulIOp::create(b, l, i, cIdx(b, l, stride));
+          } else {
+            Value run = arith::DivUIOp::create(b, l, i, cIdx(b, l, inner));
+            Value in = arith::RemUIOp::create(b, l, i, cIdx(b, l, inner));
+            at = arith::AddIOp::create(
+                b, l, arith::MulIOp::create(b, l, run, cIdx(b, l, stride)),
+                arith::MulIOp::create(b, l, in, cIdx(b, l, kTile)));
+          }
+          at = arith::AddIOp::create(b, l, at, op.getFrom());
+          Value v = vector::TransferReadOp::create(
+              b, l, flatTy, src, ValueRange{at}, zero, ArrayRef<bool>{true});
+          auto c = ToBFP16Op::create(
+              b, l, ft.mant, ft.exp,
+              vector::ShapeCastOp::create(b, l, tileTy, v), UnitAttr());
+          // block i, at offset + 72 i
+          Value byte = arith::AddIOp::create(
+              b, l, op.getOffset(),
+              arith::MulIOp::create(b, l, i, cIdx(b, l, kTile + kExpBytes)));
+          auto start =
+              FifoStartOp::create(b, l, ft.addr, ft.state, ft.i32, dst, byte);
+          FifoStPushBFP16Op::create(b, l, ft.addr, ft.state, ft.i32,
+                                    start->getResult(0), start->getResult(1),
+                                    start->getResult(2), c.getMantissas(),
+                                    c.getExponents());
+          scf::YieldOp::create(b, l);
+        });
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 } // namespace
 
 void xilinx::aievec::populateReadDecodedBFP16Patterns(
     RewritePatternSet &patterns) {
   patterns.add<ReadDecodedBFP16Pattern, ReadDecodedThroughCallPattern>(
       patterns.getContext());
+}
+
+void xilinx::aievec::populateEncodeBFP16BlocksPatterns(
+    RewritePatternSet &patterns) {
+  patterns.add<EncodeBFP16BlocksPattern>(patterns.getContext());
 }
 
 void xilinx::aievec::populateStoreBFP16BlocksPatterns(

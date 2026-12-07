@@ -943,3 +943,32 @@ func.func @store_other_stream(%b: memref<288xi8>, %c: memref<576xi8>, %m: vector
   }
   return
 }
+
+// -----
+
+// Blocks from byte 8 on, 72 bytes apart: consecutive from the first one, so
+// one stream, started at byte 8.
+// CHECK-LABEL: func.func @stream_unaligned_start
+// CHECK: aievec.fifo_start %{{.*}}[%c8]
+// CHECK: scf.for {{.*}} iter_args
+// CHECK-COUNT-2: aievec.fifo_ld_pop_bfp16
+// CHECK-NOT: aievec.load_bfp16
+func.func @stream_unaligned_start(%b: memref<584xi8>) {
+  %out = memref.alloca() : memref<64xi8>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %c8 = arith.constant 8 : index
+  %c80 = arith.constant 80 : index
+  %c144 = arith.constant 144 : index
+  scf.for %k = %c0 to %c4 step %c1 {
+    %base = arith.muli %k, %c144 : index
+    %o0 = arith.addi %base, %c8 : index
+    %m0, %e0 = aievec.load_bfp16 %b[%o0] : memref<584xi8> -> vector<64xi8>, vector<8xi8>
+    %o1 = arith.addi %base, %c80 : index
+    %m1, %e1 = aievec.load_bfp16 %b[%o1] : memref<584xi8> -> vector<64xi8>, vector<8xi8>
+    %x = arith.xori %m0, %m1 : vector<64xi8>
+    vector.transfer_write %x, %out[%c0] {in_bounds = [true]} : vector<64xi8>, memref<64xi8>
+  }
+  return
+}
