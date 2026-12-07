@@ -82,6 +82,13 @@ def MacConfBF16I1024ACC2048AIE2pIntrOp
           VectorOfLengthAndType<[64], [BF16]>:$rhs,
           VectorOfLengthAndType<[64], [F32]>:$acc, I32:$conf)>;
 
+def MscConfBF16I1024ACC2048AIE2pIntrOp
+    : AIEVec2p_IntrOp<"I1024.I1024.ACC2048.bf.msc.conf",
+                      [TypeIs<"res", VectorOfLengthAndType<[64], [F32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[64], [BF16]>:$lhs,
+          VectorOfLengthAndType<[64], [BF16]>:$rhs,
+          VectorOfLengthAndType<[64], [F32]>:$acc, I32:$conf)>;
+
 def MacConfBF16I512ACC2048AIE2pIntrOp
     : AIEVec2p_IntrOp<"I512.I512.ACC2048.bf.mac.conf",
                       [TypeIs<"res", VectorOfLengthAndType<[64], [F32]>>]>,
@@ -105,6 +112,13 @@ def MscConfBF16I512ACC1024AIE2pIntrOp
 
 def MacConfBF16I512ACC512AIE2pIntrOp
     : AIEVec2p_IntrOp<"I512.I512.ACC512.bf.mac.conf",
+                      [TypeIs<"res", VectorOfLengthAndType<[16], [F32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[32], [BF16]>:$lhs,
+          VectorOfLengthAndType<[32], [BF16]>:$rhs,
+          VectorOfLengthAndType<[16], [F32]>:$acc, I32:$conf)>;
+
+def MscConfBF16I512ACC512AIE2pIntrOp
+    : AIEVec2p_IntrOp<"I512.I512.ACC512.bf.msc.conf",
                       [TypeIs<"res", VectorOfLengthAndType<[16], [F32]>>]>,
       Arguments<(ins VectorOfLengthAndType<[32], [BF16]>:$lhs,
           VectorOfLengthAndType<[32], [BF16]>:$rhs,

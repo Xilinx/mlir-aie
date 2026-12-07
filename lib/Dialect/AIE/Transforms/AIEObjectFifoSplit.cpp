@@ -182,7 +182,7 @@ struct AIEObjectFifoSplitPass
         names.push_back(SymbolRefAttr::get(external.getSymNameAttr()));
         // The registered buffer's own extent is what the DMA moves, which need
         // not be the fifo's object size.
-        elemType = cast<MemRefType>(external.getType());
+        elemType = external.getType();
       }
     }
     if (names.empty()) {
@@ -477,8 +477,7 @@ LogicalResult AIEObjectFifoSplitPass::createLinkPools() {
         timeLinkOf[out] = linkOp;
     }
 
-    auto elemType = cast<MemRefType>(
-        cast<AIEObjectFifoType>(owner.getElemType()).getElementType());
+    auto elemType = owner.getElemType().getElementType();
     builder.setInsertionPoint(owner);
 
     SmallVector<std::pair<int64_t, int64_t>> extents = linkOp.getPoolSegments();
@@ -649,11 +648,11 @@ void AIEObjectFifoSplitPass::runOnOperation() {
     builder.setInsertionPoint(fifo);
     Location loc = fifo.getLoc();
     StringRef fifoName = fifo.name().getValue();
-    auto fifoType = cast<AIEObjectFifoType>(fifo.getElemType());
-    auto elemType = cast<MemRefType>(fifoType.getElementType());
-    auto consElemType = cast<MemRefType>(
+    auto fifoType = fifo.getElemType();
+    auto elemType = fifoType.getElementType();
+    auto consElemType =
         cast<AIEObjectFifoType>(fifo.getConsumerElemTypeOrDefault())
-            .getElementType());
+            .getElementType();
 
     auto sharedModule = AIETargetModel::SharedMemory::None;
     std::optional<StringRef> needsDMAs = fifo.placedDmaReason(sharedModule);

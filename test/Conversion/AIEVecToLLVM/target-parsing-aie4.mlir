@@ -5,8 +5,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-// AIE4 (and its alias "aie4b") has no AIEVec-to-LLVM lowering: AIEVec ops are
-// diagnosed, and a module without them is left unchanged.
+// convert-aievec-to-llvm lowers only the AIE4 AIEVec ops. It diagnoses any
+// other AIEVec op, and leaves the rest of the module to the generic lowering,
+// except vector f32 divf. "aie4b", the AIE4 core that Peano selects, is an
+// alias of "aie4".
 
 // RUN: aie-opt %s --split-input-file --verify-diagnostics --convert-aievec-to-llvm="aie-target=aie4" | FileCheck %s
 // RUN: aie-opt %s --split-input-file --verify-diagnostics --convert-aievec-to-llvm="aie-target=aie4b" | FileCheck %s
@@ -39,12 +41,37 @@ func.func @aie1_mac(%a : vector<32xi16>, %b : vector<16xi16>, %acc : vector<16xi
 
 // -----
 
-// The vector divf, which the AIE2 patterns unroll into helper calls, is kept.
+// AIE2 and AIE2P patterns do not fire on AIE4. A vector divf unrolls into the
+// AIE4 scalar helper, not the AIE2 one, and a one-lane broadcast is kept
+// rather than turned into a bitcast.
+// CHECK: llvm.func @__aie4_scalar_fdiv(
+// CHECK-NOT: __aie2
 // CHECK-LABEL: func.func @no_aievec
-// CHECK-NEXT: arith.divf %{{.*}}, %{{.*}} : vector<4xf32>
-// CHECK-NEXT: return
-// CHECK-NOT: llvm.
+// CHECK-COUNT-4: llvm.call @__aie4_scalar_fdiv(
+// CHECK-NOT: __aie2
+// CHECK: return
 func.func @no_aievec(%a : vector<4xf32>, %b : vector<4xf32>) -> vector<4xf32> {
   %0 = arith.divf %a, %b : vector<4xf32>
   return %0 : vector<4xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @one_lane_broadcast
+// CHECK-NEXT: vector.broadcast %{{.*}} : f32 to vector<1xf32>
+// CHECK-NEXT: return
+func.func @one_lane_broadcast(%a : f32) -> vector<1xf32> {
+  %0 = vector.broadcast %a : f32 to vector<1xf32>
+  return %0 : vector<1xf32>
+}
+
+// -----
+
+// AIE4 XLLVM intrinsic ops are already lowered, and are kept.
+// CHECK-LABEL: func.func @xllvm
+// CHECK-NEXT: "xllvm.intr.aie4.add.reduce.FP1024"
+// CHECK-NEXT: return
+func.func @xllvm(%a : vector<32xf32>) -> f32 {
+  %0 = "xllvm.intr.aie4.add.reduce.FP1024"(%a) : (vector<32xf32>) -> f32
+  return %0 : f32
 }

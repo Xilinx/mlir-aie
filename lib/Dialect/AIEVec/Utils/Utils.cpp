@@ -13,6 +13,7 @@
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include <numeric>
 
@@ -26,7 +27,7 @@ static std::optional<int64_t> getLowerBoundValue(Value idx) {
   if (auto blkArg = dyn_cast<BlockArgument>(idx)) {
     auto *parentOp = blkArg.getOwner()->getParentOp();
     return TypeSwitch<Operation *, std::optional<int64_t>>(parentOp)
-        .Case<affine::AffineForOp>([&blkArg](affine::AffineForOp forOp) {
+        .Case([&blkArg](affine::AffineForOp forOp) {
           if (forOp.getInductionVar() == blkArg &&
               forOp.hasConstantLowerBound())
             return std::optional<int64_t>(forOp.getConstantLowerBound());
@@ -39,11 +40,11 @@ static std::optional<int64_t> getLowerBoundValue(Value idx) {
         .Default([](auto) { return std::optional<int64_t>(); });
   }
   return TypeSwitch<Operation *, std::optional<int64_t>>(idx.getDefiningOp())
-      .Case<arith::ConstantOp>([](auto constantOp) {
+      .Case([](arith::ConstantOp constantOp) {
         return std::optional<int64_t>(
             cast<IntegerAttr>(constantOp.getValue()).getInt());
       })
-      .Case<affine::AffineApplyOp>([](auto applyOp) {
+      .Case([](affine::AffineApplyOp applyOp) {
         if (applyOp.getAffineMap().getNumResults() == 1) {
           auto affineMap = applyOp.getAffineMap();
 
@@ -73,7 +74,7 @@ static std::optional<int64_t> getLowerBoundValue(Value idx) {
 
             // Manually replace and constant fold
             auto expr = affineMap.getResult(0);
-            auto ctx = affineMap.getContext();
+            auto *ctx = affineMap.getContext();
 
             // Convert int64_t values to AffineConstantExpr
             SmallVector<AffineExpr, 4> dimExprs;
@@ -144,9 +145,8 @@ VectorType getFlattenedVectorType(VectorType vecTy) {
   if (vecTy.getRank() == 1)
     return vecTy;
   auto shape = vecTy.getShape();
-  return VectorType::get(
-      {std::accumulate(shape.begin(), shape.end(), 1, std::multiplies<>())},
-      vecTy.getElementType());
+  return VectorType::get({llvm::accumulate(shape, 1, std::multiplies<>())},
+                         vecTy.getElementType());
 }
 
 } // namespace xilinx::aievec

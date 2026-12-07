@@ -122,7 +122,7 @@ struct ConvertSplatTransferReadToBroadcastPattern
     : public OpConversionPattern<vector::TransferReadOp> {
   using OpConversionPattern<vector::TransferReadOp>::OpConversionPattern;
 
-  ConvertSplatTransferReadToBroadcastPattern(MLIRContext *context)
+  explicit ConvertSplatTransferReadToBroadcastPattern(MLIRContext *context)
       : OpConversionPattern<vector::TransferReadOp>(context) {}
 
   LogicalResult
@@ -318,8 +318,7 @@ struct FlattenMultDimTransferReadPattern
     auto vecShape = vectorTy.getShape();
 
     auto newVectorTy =
-        VectorType::get({std::accumulate(vecShape.begin(), vecShape.end(), 1,
-                                         std::multiplies<>())},
+        VectorType::get({llvm::accumulate(vecShape, 1, std::multiplies<>())},
                         vectorTy.getElementType());
     if (!hasContiguousRowMajorStrides(memRefTy))
       return failure();
@@ -381,8 +380,7 @@ struct FlattenMultDimTransferWritePattern
       return failure();
 
     auto newVectorTy =
-        VectorType::get({std::accumulate(vecShape.begin(), vecShape.end(), 1,
-                                         std::multiplies<>())},
+        VectorType::get({llvm::accumulate(vecShape, 1, std::multiplies<>())},
                         vectorTy.getElementType());
     AffineMap layout = memRefTy.getLayout().getAffineMap();
     auto newVector =
@@ -887,11 +885,13 @@ static bool contracts(arith::FastMathFlagsAttr flags) {
 }
 
 /// Whether `op` may take a multiply into a vector.fma: it allows contraction
-/// and has a type the FMA lowerings take, a 1-D f32 vector of 16 or 32 lanes.
-static bool fusesIntoFMA(arith::AddFOp op) {
+/// and has a type the FMA lowerings take, a 1-D f32 vector of 16 or 32 lanes,
+/// or 64 with `wide` (AIE2P's bf16 multiplier takes 64 lanes).
+static bool fusesIntoFMA(arith::AddFOp op, bool wide = false) {
   auto type = dyn_cast<VectorType>(op.getType());
   return isF32Vector(op.getType()) && type.getRank() == 1 &&
-         (type.getNumElements() == 16 || type.getNumElements() == 32) &&
+         (type.getNumElements() == 16 || type.getNumElements() == 32 ||
+          (wide && type.getNumElements() == 64)) &&
          contracts(op.getFastmathAttr());
 }
 
@@ -929,7 +929,8 @@ struct FuseExactMulAddFPattern : public OpRewritePattern<arith::AddFOp> {
 
   LogicalResult matchAndRewrite(arith::AddFOp op,
                                 PatternRewriter &rewriter) const override {
-    if (!fusesIntoFMA(op))
+    // (registered for AIE2P only)
+    if (!fusesIntoFMA(op, /*wide=*/true))
       return failure();
     for (auto [mulOperand, acc] : {std::pair(op.getLhs(), op.getRhs()),
                                    std::pair(op.getRhs(), op.getLhs())}) {
@@ -1060,7 +1061,7 @@ struct BroadcastLeadingDimsToRepeatPattern
 
 struct VectorBroadcastLoweringPass
     : public PassWrapper<VectorBroadcastLoweringPass, OperationPass<>> {
-  VectorBroadcastLoweringPass(bool aie2p = false) : aie2p(aie2p) {}
+  explicit VectorBroadcastLoweringPass(bool aie2p = false) : aie2p(aie2p) {}
 
   void runOnOperation() override {
     auto *op = getOperation();
@@ -1101,7 +1102,7 @@ struct CanonicalizeVectorForAIEVecPass
   CanonicalizeVectorForAIEVecPass(const CanonicalizeVectorForAIEVecPass &pass)
       : PassWrapper(pass) {}
 
-  CanonicalizeVectorForAIEVecPass(
+  explicit CanonicalizeVectorForAIEVecPass(
       const CanonicalizeVectorForAIEVecOptions &options)
       : CanonicalizeVectorForAIEVecPass() {
     aieTarget = options.aieTarget;
@@ -1126,8 +1127,8 @@ struct CanonicalizeVectorForAIEVecPass
   Option<std::string> aieTarget{
       *this, "aie-target",
       llvm::cl::desc(
-          "Select AIE version: \"aie\", \"aie2\", or \"aie2p\". This will "
-          "determine the vector size and available operations."),
+          "Select AIE version: \"aie\", \"aie2\", \"aie2p\", or \"aie4\". This "
+          "will determine the vector size and available operations."),
       llvm::cl::init("aie")};
 
   void runOnOperation() override {
@@ -1148,9 +1149,12 @@ struct CanonicalizeVectorForAIEVecPass
     if (targetInfo->isAIE1()) {
       populateAIEv1CanonicalizeConversionPatterns(patterns);
       configureAIEv1CanonicalizeLegalizations(target);
-    } else {
+    } else if (targetInfo->isAIE2() || targetInfo->isAIE2P() ||
+               targetInfo->isAIE4()) {
       populateAIE2CanonicalizeConversionPatterns(patterns);
       configureAIE2CanonicalizeLegalizations(target);
+    } else {
+      llvm_unreachable("AIE version is misconfigured");
     }
 
     {
@@ -1211,14 +1215,16 @@ void xilinx::aievec::buildCanonicalizeVectorForAIEVec(
   // TODO: Add passes to unroll vector with unsupported types
   // TODO: Add passes to split vectors that won't fit in registers
 
+  std::optional<AIEVecTargetInfo> targetInfo =
+      parseAIEVecTarget(options.aieTarget);
+
   // If bf16-emulation is enabled, demote f32 vector arithmetic to bf16 first.
-  if (options.enableBF16Emulation)
+  // Not on AIE4: it has native f32 vector add/sub/mul but no bf16 vector add.
+  if (options.enableBF16Emulation && !(targetInfo && targetInfo->isAIE4()))
     pm.addPass(createBF16EmulationPass());
 
   pm.addPass(createReorderOperationsPass());
   pm.addPass(createCopyRemovalPass());
-  std::optional<AIEVecTargetInfo> targetInfo =
-      parseAIEVecTarget(options.aieTarget);
   pm.addPass(
       createVectorBroadcastLoweringPass(targetInfo && targetInfo->isAIE2P()));
   pm.addPass(createCanonicalizeVectorForAIEVecPass(options));

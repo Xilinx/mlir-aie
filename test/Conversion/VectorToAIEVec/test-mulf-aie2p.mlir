@@ -68,3 +68,19 @@ func.func @mulf_f32_scalable(%a: vector<[32]xf32>, %b: vector<[32]xf32>) -> vect
   %0 = arith.mulf %a, %b : vector<[32]xf32>
   return %0 : vector<[32]xf32>
 }
+
+// -----
+
+// 16 f32 lanes, one a widened bf16: both multiplied as f32.
+// CHECK-LABEL: func.func @mulf_f32_16_one_bf16
+// CHECK-SAME: (%[[A:.*]]: vector<16xbf16>, %[[S:.*]]: f32)
+// CHECK: %[[UPS:.*]] = aievec.ups %[[A]] {{.*}} : vector<16xbf16>, vector<16xf32>
+// CHECK: %[[AF:.*]] = aievec.cast %[[UPS]]
+// CHECK: %[[SV:.*]] = aievec.broadcast_scalar %[[S]]
+// CHECK: aievec.mul_elem %[[AF]], %[[SV]] : vector<16xf32>, vector<16xf32>, vector<16xf32>
+func.func @mulf_f32_16_one_bf16(%a: vector<16xbf16>, %s: f32) -> vector<16xf32> {
+  %0 = arith.extf %a : vector<16xbf16> to vector<16xf32>
+  %1 = vector.broadcast %s : f32 to vector<16xf32>
+  %2 = arith.mulf %0, %1 : vector<16xf32>
+  return %2 : vector<16xf32>
+}

@@ -102,7 +102,7 @@ struct DMAStartBdChainForOpPattern : RewritePattern {
 
 struct DMAInlineBDChainPattern : RewritePattern {
 
-  DMAInlineBDChainPattern(MLIRContext *ctx)
+  explicit DMAInlineBDChainPattern(MLIRContext *ctx)
       : RewritePattern(DMAStartBdChainOp::getOperationName(), PatternBenefit(1),
                        ctx) {}
 

@@ -21,14 +21,15 @@
 // RUN: not aie-opt %s --convert-vector-to-aievec="aie-target=aie2ps" 2>&1 | FileCheck %s --check-prefix=AIE2PS
 // AIE2PS: error: AIEVec has no vector lowering for target 'aie2ps'
 
-// AIE4 (alias "aie4b") has no AIEVec lowering; "aie4a" is not accepted.
-// RUN: not aie-opt %s --canonicalize-vector-for-aievec="aie-target=aie4" 2>&1 | FileCheck %s --check-prefix=AIE4
-// RUN: not aie-opt %s --lower-vector-to-aievec="aie-target=aie4" 2>&1 | FileCheck %s --check-prefix=AIE4
-// RUN: not aie-opt %s --optimize-aievec="aie-target=aie4" 2>&1 | FileCheck %s --check-prefix=AIE4
-// RUN: not aie-opt %s --convert-vector-to-aievec="aie-target=aie4" 2>&1 | FileCheck %s --check-prefix=AIE4
-// RUN: not aie-opt %s --convert-vector-to-aievec="aie-target=aie4b" 2>&1 | FileCheck %s --check-prefix=AIE4
+// AIE4 runs each pass; "aie4b" is an alias and "aie4a" is rejected.
+// RUN: aie-opt %s --canonicalize-vector-for-aievec="aie-target=aie4" | FileCheck %s --check-prefix=CANON-AIE2
+// RUN: aie-opt %s --canonicalize-vector-for-aievec="aie-target=aie4b" | FileCheck %s --check-prefix=CANON-AIE2
+// RUN: aie-opt %s --lower-vector-to-aievec="aie-target=aie4" | FileCheck %s --check-prefix=AIE4
+// RUN: aie-opt %s --lower-vector-to-aievec="aie-target=aie4b" | FileCheck %s --check-prefix=AIE4
+// RUN: aie-opt %s --optimize-aievec="aie-target=aie4" | FileCheck %s --check-prefix=AIE4
+// RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4" | FileCheck %s --check-prefix=AIE4
+// RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4b" | FileCheck %s --check-prefix=AIE4
 // RUN: not aie-opt %s --convert-vector-to-aievec="aie-target=aie4a" 2>&1 | FileCheck %s --check-prefix=AIE4A
-// AIE4: error: AIEVec has no vector lowering for target 'aie4'
 // AIE4A: error: unknown AIE target 'aie4a'
 
 // "aieml" is "aie2", and an empty value is "aie" (the default).
@@ -39,12 +40,15 @@
 // RUN: aie-opt %s --canonicalize-vector-for-aievec="aie-target=" | FileCheck %s --check-prefix=CANON-AIE
 // RUN: aie-opt %s --canonicalize-vector-for-aievec="aie-target=aie2" | FileCheck %s --check-prefix=CANON-AIE2
 
-// math.exp becomes aievec.exp only on AIE2P.
+// math.exp becomes aievec.exp only on AIE2P. AIE4 has no lowering for it
+// yet, and keeps it.
 // AIE2-LABEL: func.func @exp
 // AIE2-NOT: aievec.exp
 // AIE2: call @getExpBf16
 // AIE2P-LABEL: func.func @exp
 // AIE2P: aievec.exp
+// AIE4-LABEL: func.func @exp
+// AIE4-NEXT: math.exp %{{.*}} : vector<16xbf16>
 func.func @exp(%a: vector<16xbf16>) -> vector<16xbf16> {
   %0 = math.exp %a : vector<16xbf16>
   return %0 : vector<16xbf16>

@@ -62,6 +62,179 @@ func.func @stream8(%b: memref<2304xi8>) {
 
 // -----
 
+// 16 blocks an iteration: the pops go in two groups of 8, each where the
+// first load of its group was, so that the second group's blocks are not
+// held in registers while the first group's are used.
+// CHECK-LABEL: func.func @stream16_groups
+// CHECK: scf.for {{.*}} iter_args
+// CHECK-COUNT-8: aievec.fifo_ld_pop_bfp16
+// CHECK-NOT: aievec.fifo_ld_pop_bfp16
+// CHECK: arith.xori
+// CHECK-COUNT-8: aievec.fifo_ld_pop_bfp16
+// CHECK-NOT: aievec.load_bfp16
+func.func @stream16_groups(%b: memref<4608xi8>) {
+  %out = memref.alloca() : memref<64xi8>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %c1152 = arith.constant 1152 : index
+  %c72 = arith.constant 72 : index
+  %c144 = arith.constant 144 : index
+  %c216 = arith.constant 216 : index
+  %c288 = arith.constant 288 : index
+  %c360 = arith.constant 360 : index
+  %c432 = arith.constant 432 : index
+  %c504 = arith.constant 504 : index
+  %c576 = arith.constant 576 : index
+  %c648 = arith.constant 648 : index
+  %c720 = arith.constant 720 : index
+  %c792 = arith.constant 792 : index
+  %c864 = arith.constant 864 : index
+  %c936 = arith.constant 936 : index
+  %c1008 = arith.constant 1008 : index
+  %c1080 = arith.constant 1080 : index
+  scf.for %k = %c0 to %c4 step %c1 {
+    %base = arith.muli %k, %c1152 : index
+    %o0 = arith.addi %base, %c0 : index
+    %m0, %e0 = aievec.load_bfp16 %b[%o0] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %o1 = arith.addi %base, %c72 : index
+    %m1, %e1 = aievec.load_bfp16 %b[%o1] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x1 = arith.xori %m0, %m1 : vector<64xi8>
+    %o2 = arith.addi %base, %c144 : index
+    %m2, %e2 = aievec.load_bfp16 %b[%o2] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x2 = arith.xori %x1, %m2 : vector<64xi8>
+    %o3 = arith.addi %base, %c216 : index
+    %m3, %e3 = aievec.load_bfp16 %b[%o3] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x3 = arith.xori %x2, %m3 : vector<64xi8>
+    %o4 = arith.addi %base, %c288 : index
+    %m4, %e4 = aievec.load_bfp16 %b[%o4] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x4 = arith.xori %x3, %m4 : vector<64xi8>
+    %o5 = arith.addi %base, %c360 : index
+    %m5, %e5 = aievec.load_bfp16 %b[%o5] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x5 = arith.xori %x4, %m5 : vector<64xi8>
+    %o6 = arith.addi %base, %c432 : index
+    %m6, %e6 = aievec.load_bfp16 %b[%o6] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x6 = arith.xori %x5, %m6 : vector<64xi8>
+    %o7 = arith.addi %base, %c504 : index
+    %m7, %e7 = aievec.load_bfp16 %b[%o7] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x7 = arith.xori %x6, %m7 : vector<64xi8>
+    %o8 = arith.addi %base, %c576 : index
+    %m8, %e8 = aievec.load_bfp16 %b[%o8] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x8 = arith.xori %x7, %m8 : vector<64xi8>
+    %o9 = arith.addi %base, %c648 : index
+    %m9, %e9 = aievec.load_bfp16 %b[%o9] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x9 = arith.xori %x8, %m9 : vector<64xi8>
+    %o10 = arith.addi %base, %c720 : index
+    %m10, %e10 = aievec.load_bfp16 %b[%o10] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x10 = arith.xori %x9, %m10 : vector<64xi8>
+    %o11 = arith.addi %base, %c792 : index
+    %m11, %e11 = aievec.load_bfp16 %b[%o11] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x11 = arith.xori %x10, %m11 : vector<64xi8>
+    %o12 = arith.addi %base, %c864 : index
+    %m12, %e12 = aievec.load_bfp16 %b[%o12] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x12 = arith.xori %x11, %m12 : vector<64xi8>
+    %o13 = arith.addi %base, %c936 : index
+    %m13, %e13 = aievec.load_bfp16 %b[%o13] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x13 = arith.xori %x12, %m13 : vector<64xi8>
+    %o14 = arith.addi %base, %c1008 : index
+    %m14, %e14 = aievec.load_bfp16 %b[%o14] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x14 = arith.xori %x13, %m14 : vector<64xi8>
+    %o15 = arith.addi %base, %c1080 : index
+    %m15, %e15 = aievec.load_bfp16 %b[%o15] : memref<4608xi8> -> vector<64xi8>, vector<8xi8>
+    %x15 = arith.xori %x14, %m15 : vector<64xi8>
+    vector.transfer_write %x15, %out[%c0] {in_bounds = [true]} : vector<64xi8>, memref<64xi8>
+  }
+  return
+}
+
+// -----
+
+// Each iteration re-reads the same 8 blocks (a tile read again for every
+// output block), so they are not consecutive across iterations: a stream is
+// started in the body, at the first load, every iteration. Only its first pop
+// fills the FIFO, and the loop carries nothing.
+// CHECK-LABEL: func.func @restart8
+// CHECK: scf.for
+// CHECK-NOT: iter_args
+// CHECK: aievec.fifo_start %{{.*}}[%c0]
+// CHECK: aievec.fifo_ld_pop_bfp16 %{{.*}}, %{{.*}}, %{{.*}} :
+// CHECK-COUNT-7: aievec.fifo_ld_pop_bfp16 {{.*}} no_fill
+// CHECK-NOT: aievec.load_bfp16
+func.func @restart8(%b: memref<576xi8>) {
+  %out = memref.alloca() : memref<64xi8>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %c72 = arith.constant 72 : index
+  %c144 = arith.constant 144 : index
+  %c216 = arith.constant 216 : index
+  %c288 = arith.constant 288 : index
+  %c360 = arith.constant 360 : index
+  %c432 = arith.constant 432 : index
+  %c504 = arith.constant 504 : index
+  scf.for %k = %c0 to %c4 step %c1 {
+    %m0, %e0 = aievec.load_bfp16 %b[%c0] : memref<576xi8> -> vector<64xi8>, vector<8xi8>
+    %m1, %e1 = aievec.load_bfp16 %b[%c72] : memref<576xi8> -> vector<64xi8>, vector<8xi8>
+    %x1 = arith.xori %m0, %m1 : vector<64xi8>
+    %m2, %e2 = aievec.load_bfp16 %b[%c144] : memref<576xi8> -> vector<64xi8>, vector<8xi8>
+    %x2 = arith.xori %x1, %m2 : vector<64xi8>
+    %m3, %e3 = aievec.load_bfp16 %b[%c216] : memref<576xi8> -> vector<64xi8>, vector<8xi8>
+    %x3 = arith.xori %x2, %m3 : vector<64xi8>
+    %m4, %e4 = aievec.load_bfp16 %b[%c288] : memref<576xi8> -> vector<64xi8>, vector<8xi8>
+    %x4 = arith.xori %x3, %m4 : vector<64xi8>
+    %m5, %e5 = aievec.load_bfp16 %b[%c360] : memref<576xi8> -> vector<64xi8>, vector<8xi8>
+    %x5 = arith.xori %x4, %m5 : vector<64xi8>
+    %m6, %e6 = aievec.load_bfp16 %b[%c432] : memref<576xi8> -> vector<64xi8>, vector<8xi8>
+    %x6 = arith.xori %x5, %m6 : vector<64xi8>
+    %m7, %e7 = aievec.load_bfp16 %b[%c504] : memref<576xi8> -> vector<64xi8>, vector<8xi8>
+    %x7 = arith.xori %x6, %m7 : vector<64xi8>
+    vector.transfer_write %x7, %out[%c0] {in_bounds = [true]} : vector<64xi8>, memref<64xi8>
+  }
+  return
+}
+
+// -----
+
+// Each iteration re-reads 8 blocks, but the 5th is not the one after the 4th:
+// not consecutive within an iteration either, so the loads stay.
+// CHECK-LABEL: func.func @restart8_gap
+// CHECK-NOT: aievec.fifo_start
+// CHECK: aievec.load_bfp16
+func.func @restart8_gap(%b: memref<648xi8>) {
+  %out = memref.alloca() : memref<64xi8>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %c72 = arith.constant 72 : index
+  %c144 = arith.constant 144 : index
+  %c216 = arith.constant 216 : index
+  %c360 = arith.constant 360 : index
+  %c432 = arith.constant 432 : index
+  %c504 = arith.constant 504 : index
+  %c576 = arith.constant 576 : index
+  scf.for %k = %c0 to %c4 step %c1 {
+    %m0, %e0 = aievec.load_bfp16 %b[%c0] : memref<648xi8> -> vector<64xi8>, vector<8xi8>
+    %m1, %e1 = aievec.load_bfp16 %b[%c72] : memref<648xi8> -> vector<64xi8>, vector<8xi8>
+    %x1 = arith.xori %m0, %m1 : vector<64xi8>
+    %m2, %e2 = aievec.load_bfp16 %b[%c144] : memref<648xi8> -> vector<64xi8>, vector<8xi8>
+    %x2 = arith.xori %x1, %m2 : vector<64xi8>
+    %m3, %e3 = aievec.load_bfp16 %b[%c216] : memref<648xi8> -> vector<64xi8>, vector<8xi8>
+    %x3 = arith.xori %x2, %m3 : vector<64xi8>
+    %m4, %e4 = aievec.load_bfp16 %b[%c360] : memref<648xi8> -> vector<64xi8>, vector<8xi8>
+    %x4 = arith.xori %x3, %m4 : vector<64xi8>
+    %m5, %e5 = aievec.load_bfp16 %b[%c432] : memref<648xi8> -> vector<64xi8>, vector<8xi8>
+    %x5 = arith.xori %x4, %m5 : vector<64xi8>
+    %m6, %e6 = aievec.load_bfp16 %b[%c504] : memref<648xi8> -> vector<64xi8>, vector<8xi8>
+    %x6 = arith.xori %x5, %m6 : vector<64xi8>
+    %m7, %e7 = aievec.load_bfp16 %b[%c576] : memref<648xi8> -> vector<64xi8>, vector<8xi8>
+    %x7 = arith.xori %x6, %m7 : vector<64xi8>
+    vector.transfer_write %x7, %out[%c0] {in_bounds = [true]} : vector<64xi8>, memref<64xi8>
+  }
+  return
+}
+
+// -----
+
 // Each iteration loads 2 blocks but advances by 3, so the blocks are not
 // consecutive and the loads stay.
 // CHECK-LABEL: func.func @gaps
@@ -215,6 +388,115 @@ func.func @outer_start(%b: memref<1152xi8>) {
 
 // -----
 
+// @outer_start with the row's offset carried by the outer loop, as pointer
+// hoisting leaves it: an iter_arg that starts at 0 and advances by 576 a
+// trip is the outer induction variable times 576. The blocks are in order
+// for each of its values.
+// CHECK-LABEL: func.func @outer_carried
+// CHECK: scf.for %{{.*}} = %{{.*}} to %{{.*}} step %{{.*}} iter_args(%[[ROW:.*]] = %{{.*}})
+// CHECK: aievec.fifo_start %{{.*}}[%[[ROW]]]
+// CHECK: scf.for
+// CHECK-COUNT-2: aievec.fifo_ld_pop_bfp16
+// CHECK-NOT: aievec.load_bfp16
+func.func @outer_carried(%b: memref<1152xi8>) {
+  %out = memref.alloca() : memref<64xi8>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c4 = arith.constant 4 : index
+  %c72 = arith.constant 72 : index
+  %c144 = arith.constant 144 : index
+  %c576 = arith.constant 576 : index
+  %r = scf.for %z = %c0 to %c2 step %c1 iter_args(%row = %c0) -> (index) {
+    scf.for %k = %c0 to %c4 step %c1 {
+      %o = arith.muli %k, %c144 : index
+      %o0 = arith.addi %row, %o : index
+      %o1 = arith.addi %o0, %c72 : index
+      %m0, %e0 = aievec.load_bfp16 %b[%o0] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
+      %m1, %e1 = aievec.load_bfp16 %b[%o1] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
+      %x = arith.xori %m0, %m1 : vector<64xi8>
+      vector.transfer_write %x, %out[%c0] {in_bounds = [true]} : vector<64xi8>, memref<64xi8>
+    }
+    %next = arith.addi %row, %c576 : index
+    scf.yield %next : index
+  }
+  return
+}
+
+// -----
+
+// A carried offset that does not advance by a constant (here it doubles) is
+// no function of the outer induction variable: the order of the blocks
+// cannot be checked, and the loads stay.
+// CHECK-LABEL: func.func @outer_carried_not_stepped
+// CHECK-NOT: aievec.fifo_start
+// CHECK: aievec.load_bfp16
+func.func @outer_carried_not_stepped(%b: memref<1152xi8>) {
+  %out = memref.alloca() : memref<64xi8>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c4 = arith.constant 4 : index
+  %c72 = arith.constant 72 : index
+  %c144 = arith.constant 144 : index
+  %c288 = arith.constant 288 : index
+  %r = scf.for %z = %c0 to %c2 step %c1 iter_args(%row = %c288) -> (index) {
+    scf.for %k = %c0 to %c4 step %c1 {
+      %o = arith.muli %k, %c144 : index
+      %o0 = arith.addi %row, %o : index
+      %o1 = arith.addi %o0, %c72 : index
+      %m0, %e0 = aievec.load_bfp16 %b[%o0] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
+      %m1, %e1 = aievec.load_bfp16 %b[%o1] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
+      %x = arith.xori %m0, %m1 : vector<64xi8>
+      vector.transfer_write %x, %out[%c0] {in_bounds = [true]} : vector<64xi8>, memref<64xi8>
+    }
+    %next = arith.muli %row, %c2 : index
+    scf.yield %next : index
+  }
+  return
+}
+
+// -----
+
+// @outer_start under one more loop: the row is computed in the outer
+// loop's body, two loops out, as a function the core calls computes a block
+// pair's start. It still evaluates for each value of the outer induction
+// variable, and the stream starts before the inner loop.
+// CHECK-LABEL: func.func @start_two_loops_out
+// CHECK: scf.for
+// CHECK: scf.for
+// CHECK: aievec.fifo_start
+// CHECK: scf.for
+// CHECK-COUNT-2: aievec.fifo_ld_pop_bfp16
+// CHECK-NOT: aievec.load_bfp16
+func.func @start_two_loops_out(%b: memref<1152xi8>) {
+  %out = memref.alloca() : memref<64xi8>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c4 = arith.constant 4 : index
+  %c72 = arith.constant 72 : index
+  %c144 = arith.constant 144 : index
+  %c576 = arith.constant 576 : index
+  scf.for %z = %c0 to %c2 step %c1 {
+    %row = arith.muli %z, %c576 : index
+    scf.for %y = %c0 to %c2 step %c1 {
+      scf.for %k = %c0 to %c4 step %c1 {
+        %o = arith.muli %k, %c144 : index
+        %o0 = arith.addi %row, %o : index
+        %o1 = arith.addi %o0, %c72 : index
+        %m0, %e0 = aievec.load_bfp16 %b[%o0] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
+        %m1, %e1 = aievec.load_bfp16 %b[%o1] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
+        %x = arith.xori %m0, %m1 : vector<64xi8>
+        vector.transfer_write %x, %out[%c0] {in_bounds = [true]} : vector<64xi8>, memref<64xi8>
+      }
+    }
+  }
+  return
+}
+
+// -----
+
 // The first block depends on a value that is not the induction variable of a
 // loop with static bounds, so the order of the blocks cannot be checked and
 // the loads stay.
@@ -234,6 +516,87 @@ func.func @unknown_start(%b: memref<1152xi8>, %row: index) {
     %o1 = arith.addi %o0, %c72 : index
     %m0, %e0 = aievec.load_bfp16 %b[%o0] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
     %m1, %e1 = aievec.load_bfp16 %b[%o1] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
+    %x = arith.xori %m0, %m1 : vector<64xi8>
+    vector.transfer_write %x, %out[%c0] {in_bounds = [true]} : vector<64xi8>, memref<64xi8>
+  }
+  return
+}
+
+// -----
+
+// Every offset adds the same argument of the function (as a decode in a
+// called function adds its view's offset): the blocks are consecutive whatever
+// it is, and the stream starts at the first offset with it.
+// CHECK-LABEL: func.func @func_arg_offset
+// CHECK-SAME: %[[B:.*]]: memref<1152xi8>, %[[OFF:.*]]: index
+// CHECK-DAG: %[[C144:.*]] = arith.constant 144 : index
+// CHECK: %[[S:.*]] = arith.addi %[[OFF]], %[[C144]] : index
+// CHECK: aievec.fifo_start %[[B]][%[[S]]]
+// CHECK: scf.for
+// CHECK-COUNT-2: aievec.fifo_ld_pop_bfp16
+// CHECK-NOT: aievec.load_bfp16
+func.func @func_arg_offset(%b: memref<1152xi8>, %off: index) {
+  %out = memref.alloca() : memref<64xi8>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c5 = arith.constant 5 : index
+  %c72 = arith.constant 72 : index
+  %c144 = arith.constant 144 : index
+  scf.for %k = %c1 to %c5 step %c1 {
+    %o = arith.muli %k, %c144 : index
+    %p = arith.addi %o, %c72 : index
+    %o0 = arith.addi %o, %off : index
+    %o1 = arith.addi %p, %off : index
+    %m0, %e0 = aievec.load_bfp16 %b[%o0] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
+    %m1, %e1 = aievec.load_bfp16 %b[%o1] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
+    %x = arith.xori %m0, %m1 : vector<64xi8>
+    vector.transfer_write %x, %out[%c0] {in_bounds = [true]} : vector<64xi8>, memref<64xi8>
+  }
+  return
+}
+
+// -----
+
+// The offsets add different arguments, or only one adds one: their order
+// depends on the arguments, and the loads stay.
+// CHECK-LABEL: func.func @func_arg_offsets_differ
+// CHECK-NOT: aievec.fifo_start
+// CHECK-COUNT-2: aievec.load_bfp16
+// CHECK-LABEL: func.func @func_arg_offset_once
+// CHECK-NOT: aievec.fifo_start
+// CHECK-COUNT-2: aievec.load_bfp16
+func.func @func_arg_offsets_differ(%b: memref<1152xi8>, %off: index, %off2: index) {
+  %out = memref.alloca() : memref<64xi8>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %c72 = arith.constant 72 : index
+  %c144 = arith.constant 144 : index
+  scf.for %k = %c0 to %c4 step %c1 {
+    %o = arith.muli %k, %c144 : index
+    %p = arith.addi %o, %c72 : index
+    %o0 = arith.addi %o, %off : index
+    %o1 = arith.addi %p, %off2 : index
+    %m0, %e0 = aievec.load_bfp16 %b[%o0] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
+    %m1, %e1 = aievec.load_bfp16 %b[%o1] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
+    %x = arith.xori %m0, %m1 : vector<64xi8>
+    vector.transfer_write %x, %out[%c0] {in_bounds = [true]} : vector<64xi8>, memref<64xi8>
+  }
+  return
+}
+func.func @func_arg_offset_once(%b: memref<1152xi8>, %off: index) {
+  %out = memref.alloca() : memref<64xi8>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %c72 = arith.constant 72 : index
+  %c144 = arith.constant 144 : index
+  scf.for %k = %c0 to %c4 step %c1 {
+    %o = arith.muli %k, %c144 : index
+    %p = arith.addi %o, %c72 : index
+    %o0 = arith.addi %o, %off : index
+    %m0, %e0 = aievec.load_bfp16 %b[%o0] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
+    %m1, %e1 = aievec.load_bfp16 %b[%p] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
     %x = arith.xori %m0, %m1 : vector<64xi8>
     vector.transfer_write %x, %out[%c0] {in_bounds = [true]} : vector<64xi8>, memref<64xi8>
   }
@@ -393,6 +756,219 @@ func.func @carried_handle() {
     %m1, %e1 = aievec.load_bfp16 %b[%o1] : memref<1152xi8> -> vector<64xi8>, vector<8xi8>
     vector.transfer_write %m1, %w[%o0] {in_bounds = [true]} : vector<64xi8>, memref<1152xi8>
     scf.yield %w : memref<1152xi8>
+  }
+  return
+}
+
+// -----
+
+// Each iteration stores the next 2 blocks in order, each through its own
+// stream. They become one store stream started before the loop.
+// CHECK-LABEL: func.func @store_stream
+// CHECK: %[[A:.*]], %[[S:.*]], %[[N:.*]] = aievec.fifo_start %{{.*}}[%c0]
+// CHECK: scf.for {{.*}} iter_args(%[[X:.*]] = %[[A]], %[[Y:.*]] = %[[S]], %[[Z:.*]] = %[[N]]) -> (!llvm.ptr, vector<32xi32>, i32)
+// CHECK-NOT: aievec.fifo_start
+// CHECK: %[[A1:.*]], %[[S1:.*]], %[[N1:.*]] = aievec.fifo_st_push_bfp16 %[[X]], %[[Y]], %[[Z]],
+// CHECK: %[[A2:.*]], %[[S2:.*]], %[[N2:.*]] = aievec.fifo_st_push_bfp16 %[[A1]], %[[S1]], %[[N1]],
+// CHECK: scf.yield %[[A2]], %[[S2]], %[[N2]]
+func.func @store_stream(%b: memref<576xi8>, %m: vector<64xi8>, %e: vector<8xi8>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %c72 = arith.constant 72 : index
+  %c144 = arith.constant 144 : index
+  scf.for %k = %c0 to %c4 step %c1 {
+    %o0 = arith.muli %k, %c144 : index
+    %a0, %s0, %n0 = aievec.fifo_start %b[%o0] : memref<576xi8> -> vector<32xi32>
+    %x0:3 = aievec.fifo_st_push_bfp16 %a0, %s0, %n0, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+    %o1 = arith.addi %o0, %c72 : index
+    %a1, %s1, %n1 = aievec.fifo_start %b[%o1] : memref<576xi8> -> vector<32xi32>
+    %x1:3 = aievec.fifo_st_push_bfp16 %a1, %s1, %n1, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+  }
+  return
+}
+
+// -----
+
+// The blocks come out consecutive through a division and a remainder (as a
+// block order other than the tiles' makes them): iteration k stores blocks
+// 2k and 2k + 1.
+// CHECK-LABEL: func.func @store_stream_div
+// CHECK: aievec.fifo_start
+// CHECK: scf.for {{.*}} -> (!llvm.ptr, vector<32xi32>, i32)
+// CHECK-NOT: aievec.fifo_start
+// CHECK-COUNT-2: aievec.fifo_st_push_bfp16
+func.func @store_stream_div(%b: memref<576xi8>, %m: vector<64xi8>, %e: vector<8xi8>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c4 = arith.constant 4 : index
+  %c72 = arith.constant 72 : index
+  scf.for %k = %c0 to %c4 step %c1 {
+    %hi = arith.divui %k, %c2 : index
+    %lo = arith.remui %k, %c2 : index
+    %h4 = arith.muli %hi, %c4 : index
+    %l2 = arith.muli %lo, %c2 : index
+    %blk = arith.addi %h4, %l2 : index
+    %o0 = arith.muli %blk, %c72 : index
+    %a0, %s0, %n0 = aievec.fifo_start %b[%o0] : memref<576xi8> -> vector<32xi32>
+    %x0:3 = aievec.fifo_st_push_bfp16 %a0, %s0, %n0, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+    %o1 = arith.addi %o0, %c72 : index
+    %a1, %s1, %n1 = aievec.fifo_start %b[%o1] : memref<576xi8> -> vector<32xi32>
+    %x1:3 = aievec.fifo_st_push_bfp16 %a1, %s1, %n1, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+  }
+  return
+}
+
+// -----
+
+// The first block depends on an outer loop: a stream starts in each of its
+// iterations, at the block the first inner iteration stores.
+// CHECK-LABEL: func.func @store_outer
+// CHECK: scf.for %[[J:.*]] =
+// CHECK: %[[O:.*]] = arith.muli %[[J]], %c288
+// CHECK: aievec.fifo_start %{{.*}}[%[[O]]]
+// CHECK: scf.for {{.*}} -> (!llvm.ptr, vector<32xi32>, i32)
+// CHECK-NOT: aievec.fifo_start
+func.func @store_outer(%b: memref<576xi8>, %m: vector<64xi8>, %e: vector<8xi8>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c4 = arith.constant 4 : index
+  %c72 = arith.constant 72 : index
+  %c288 = arith.constant 288 : index
+  scf.for %j = %c0 to %c2 step %c1 {
+    %base = arith.muli %j, %c288 : index
+    scf.for %k = %c0 to %c4 step %c1 {
+      %ko = arith.muli %k, %c72 : index
+      %o = arith.addi %base, %ko : index
+      %a0, %s0, %n0 = aievec.fifo_start %b[%o] : memref<576xi8> -> vector<32xi32>
+      %x0:3 = aievec.fifo_st_push_bfp16 %a0, %s0, %n0, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+    }
+  }
+  return
+}
+
+// -----
+
+// Each iteration stores 2 blocks but advances by 3: the stores stay.
+// CHECK-LABEL: func.func @store_gaps
+// CHECK: scf.for
+// CHECK-COUNT-2: aievec.fifo_start
+func.func @store_gaps(%b: memref<864xi8>, %m: vector<64xi8>, %e: vector<8xi8>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %c72 = arith.constant 72 : index
+  %c216 = arith.constant 216 : index
+  scf.for %k = %c0 to %c4 step %c1 {
+    %o0 = arith.muli %k, %c216 : index
+    %a0, %s0, %n0 = aievec.fifo_start %b[%o0] : memref<864xi8> -> vector<32xi32>
+    %x0:3 = aievec.fifo_st_push_bfp16 %a0, %s0, %n0, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+    %o1 = arith.addi %o0, %c72 : index
+    %a1, %s1, %n1 = aievec.fifo_start %b[%o1] : memref<864xi8> -> vector<32xi32>
+    %x1:3 = aievec.fifo_st_push_bfp16 %a1, %s1, %n1, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+  }
+  return
+}
+
+// -----
+
+// The stores go to two buffers, at offsets that would follow each other in
+// one: they stay.
+// CHECK-LABEL: func.func @store_two_buffers
+// CHECK: scf.for {{.*}} step %c1 {
+// CHECK-COUNT-2: aievec.fifo_start
+func.func @store_two_buffers(%b: memref<576xi8>, %c: memref<576xi8>, %m: vector<64xi8>, %e: vector<8xi8>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %c72 = arith.constant 72 : index
+  %c144 = arith.constant 144 : index
+  scf.for %k = %c0 to %c4 step %c1 {
+    %o0 = arith.muli %k, %c144 : index
+    %a0, %s0, %n0 = aievec.fifo_start %b[%o0] : memref<576xi8> -> vector<32xi32>
+    %x0:3 = aievec.fifo_st_push_bfp16 %a0, %s0, %n0, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+    %o1 = arith.addi %o0, %c72 : index
+    %a1, %s1, %n1 = aievec.fifo_start %c[%o1] : memref<576xi8> -> vector<32xi32>
+    %x1:3 = aievec.fifo_st_push_bfp16 %a1, %s1, %n1, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+  }
+  return
+}
+
+// -----
+
+// A push in the loop continues another one's stream: the loop already has a
+// stream, so its stores stay.
+// CHECK-LABEL: func.func @store_chained
+// CHECK: scf.for {{.*}} step %c1 {
+// CHECK: aievec.fifo_start
+// CHECK: aievec.fifo_st_push_bfp16
+// CHECK: aievec.fifo_st_push_bfp16
+func.func @store_chained(%b: memref<576xi8>, %m: vector<64xi8>, %e: vector<8xi8>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %c144 = arith.constant 144 : index
+  scf.for %k = %c0 to %c4 step %c1 {
+    %o0 = arith.muli %k, %c144 : index
+    %a0, %s0, %n0 = aievec.fifo_start %b[%o0] : memref<576xi8> -> vector<32xi32>
+    %x0:3 = aievec.fifo_st_push_bfp16 %a0, %s0, %n0, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+    %x1:3 = aievec.fifo_st_push_bfp16 %x0#0, %x0#1, %x0#2, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+  }
+  return
+}
+
+// -----
+
+// Besides the single-block stores, the loop pushes through a stream of its
+// own. A core has one store FIFO, so the stores stay.
+// CHECK-LABEL: func.func @store_other_stream
+// CHECK: scf.for {{.*}} step %c1 {
+// CHECK-COUNT-2: aievec.fifo_start
+func.func @store_other_stream(%b: memref<288xi8>, %c: memref<576xi8>, %m: vector<64xi8>, %e: vector<8xi8>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %c72 = arith.constant 72 : index
+  %c144 = arith.constant 144 : index
+  scf.for %k = %c0 to %c4 step %c1 {
+    %o0 = arith.muli %k, %c72 : index
+    %a0, %s0, %n0 = aievec.fifo_start %b[%o0] : memref<288xi8> -> vector<32xi32>
+    %x0:3 = aievec.fifo_st_push_bfp16 %a0, %s0, %n0, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+    %o1 = arith.muli %k, %c144 : index
+    %a1, %s1, %n1 = aievec.fifo_start %c[%o1] : memref<576xi8> -> vector<32xi32>
+    %x1:3 = aievec.fifo_st_push_bfp16 %a1, %s1, %n1, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+    %x2:3 = aievec.fifo_st_push_bfp16 %x1#0, %x1#1, %x1#2, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+  }
+  return
+}
+
+// -----
+
+// Blocks from byte 8 on, 72 bytes apart: consecutive from the first one, so
+// one stream, started at byte 8.
+// CHECK-LABEL: func.func @stream_unaligned_start
+// CHECK: aievec.fifo_start %{{.*}}[%c8]
+// CHECK: scf.for {{.*}} iter_args
+// CHECK-COUNT-2: aievec.fifo_ld_pop_bfp16
+// CHECK-NOT: aievec.load_bfp16
+func.func @stream_unaligned_start(%b: memref<584xi8>) {
+  %out = memref.alloca() : memref<64xi8>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %c8 = arith.constant 8 : index
+  %c80 = arith.constant 80 : index
+  %c144 = arith.constant 144 : index
+  scf.for %k = %c0 to %c4 step %c1 {
+    %base = arith.muli %k, %c144 : index
+    %o0 = arith.addi %base, %c8 : index
+    %m0, %e0 = aievec.load_bfp16 %b[%o0] : memref<584xi8> -> vector<64xi8>, vector<8xi8>
+    %o1 = arith.addi %base, %c80 : index
+    %m1, %e1 = aievec.load_bfp16 %b[%o1] : memref<584xi8> -> vector<64xi8>, vector<8xi8>
+    %x = arith.xori %m0, %m1 : vector<64xi8>
+    vector.transfer_write %x, %out[%c0] {in_bounds = [true]} : vector<64xi8>, memref<64xi8>
   }
   return
 }

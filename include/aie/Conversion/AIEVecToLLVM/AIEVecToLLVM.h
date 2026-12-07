@@ -25,9 +25,12 @@ namespace aievec {
 
 enum class Aie2Fp32Emulation : uint32_t;
 
+/// `aie4FlushSubnormals` lets AIE4 use INV and INVSQRT, which flush
+/// subnormals.
 void populateAIEVecToLLVMConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns,
-    Aie2Fp32Emulation aie2Fp32EmulationOption, AIEVecTargetInfo aieTarget);
+    Aie2Fp32Emulation aie2Fp32EmulationOption, AIEVecTargetInfo aieTarget,
+    bool aie4FlushSubnormals = false);
 
 void populateAIEVecToLLVMCommonConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns);
@@ -37,6 +40,10 @@ void populateAIEVecToLLVMAIE2ConversionPatterns(
 
 void populateAIEVecToLLVMAIE2pConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns);
+
+void populateAIEVecToLLVMAIE4ConversionPatterns(
+    mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns,
+    bool flushSubnormals);
 
 std::unique_ptr<mlir::OperationPass<mlir::ModuleOp>>
 createConvertAIEVecToLLVMPass();

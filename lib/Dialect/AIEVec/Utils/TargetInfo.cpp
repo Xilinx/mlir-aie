@@ -39,7 +39,7 @@ std::optional<AIEVecTargetInfo> parseAIEVecLoweringTarget(StringRef spelling,
   std::optional<AIEVecTargetInfo> info = parseAIEVecTarget(spelling, op);
   if (!info)
     return std::nullopt;
-  if (!info->hasAIEVecLowering()) {
+  if (!info->hasVectorToAIEVecLowering()) {
     op->emitError() << "AIEVec has no vector lowering for target '"
                     << getAIEVecTargetName(*info) << "'";
     return std::nullopt;

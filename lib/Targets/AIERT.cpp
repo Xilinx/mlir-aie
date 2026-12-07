@@ -365,8 +365,9 @@ xilinx::AIE::AIERTControl::AIERTControl(const AIE::AIETargetModel &tm)
       /*PartProp*/ {},
       /*ShimTileNumRowsNorth*/ 0,
       /*ShimTileNumRowsSouth*/ 0};
-  XAie_InstDeclare(_devInst, &aiert->configPtr);
-  aiert->devInst = _devInst;
+  // Value-initialize instead of using XAie_InstDeclare, whose `= { 0 }`
+  // trips -Wmissing-field-initializers. Both zero every field.
+  aiert->devInst = XAie_DevInst{};
   TRY_XAIE_API_FATAL_ERROR(XAie_SetupPartitionConfig, &aiert->devInst,
                            partBaseAddr, partitionStartCol, partitionNumCols);
   TRY_XAIE_API_FATAL_ERROR(XAie_CfgInitialize, &aiert->devInst,

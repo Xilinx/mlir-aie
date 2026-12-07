@@ -78,9 +78,9 @@ func.func @invalidElementTypeMulElem(%arg0 : vector<32xi8>, %arg1 : vector<32xi8
 
 // -----
 
-func.func @invalidMulElem64LanesInt(%arg0 : vector<64xi16>, %arg1 : vector<64xi16>) -> vector<64xi32> {
-  // expected-error @+1 {{64 lanes are supported only for bf16 operands with an f32 result}}
-  %0 = aievec.mul_elem %arg0, %arg1 : vector<64xi16>, vector<64xi16>, vector<64xi32>
+func.func @invalidMulElem64LanesInt(%arg0 : vector<64xi8>, %arg1 : vector<64xi8>) -> vector<64xi32> {
+  // expected-error @+1 {{64 lanes are supported only for bf16 operands with an f32 result or i16 operands with an i32 result}}
+  %0 = aievec.mul_elem %arg0, %arg1 : vector<64xi8>, vector<64xi8>, vector<64xi32>
   return %0 : vector<64xi32>
 }
 
@@ -133,4 +133,12 @@ func.func @tanh_scalable(%a: vector<[32]xf32>) -> vector<32xbf16> {
   // expected-error @+1 {{result shape must match the source's}}
   %r = aievec.tanh %a : vector<[32]xf32> -> vector<32xbf16>
   return %r : vector<32xbf16>
+}
+
+// -----
+
+func.func @srs_rounding_mode(%v: vector<16xf32>, %c0: i32) -> vector<16xbf16> {
+  // expected-error@+1 {{roundingmode is not an arith rounding mode}}
+  %0 = aievec.srs %v, %c0 {roundingmode = 7 : i32} : vector<16xf32>, i32, vector<16xbf16>
+  return %0 : vector<16xbf16>
 }

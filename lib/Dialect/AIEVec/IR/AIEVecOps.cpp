@@ -11,10 +11,12 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/IR/DialectImplementation.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Transforms/FoldUtils.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/CheckedArithmetic.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIEVec/AIEVecUtils.h"
@@ -70,7 +72,7 @@ void UPDOp::print(OpAsmPrinter &p) {
 LogicalResult UPDOp::verify() {
   // Verify the types: source is memref, and result is vector
   MemRefType sourceType = llvm::dyn_cast<MemRefType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType resultType = getResult().getType();
   if (!sourceType)
     return emitError("requires memref type");
   if (!resultType)
@@ -81,7 +83,7 @@ LogicalResult UPDOp::verify() {
   // If this UPD op is linked to another UPD op, then verify that the linked
   // vector and the result vector match.
   if (getVector()) {
-    Type vecType = llvm::dyn_cast<VectorType>(getVector().getType());
+    Type vecType = getVector().getType();
     if (vecType != resultType)
       return emitError("result types of linked UPD ops do not match");
   }
@@ -162,8 +164,8 @@ void CastOp::print(OpAsmPrinter &p) {
 // Verify Cast op.
 LogicalResult CastOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType sourceType = getSource().getType();
+  VectorType resultType = getResult().getType();
   if (!sourceType)
     return emitError("requires source vector type");
   if (!resultType)
@@ -284,8 +286,8 @@ void SRSOp::print(OpAsmPrinter &p) {
 // Verify SRS op.
 LogicalResult SRSOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType sourceType = getSource().getType();
+  VectorType resultType = getResult().getType();
   if (!sourceType)
     return emitError("requires accumulator type");
   if (!resultType)
@@ -326,8 +328,13 @@ ParseResult SRSOp::parse(OpAsmParser &parser, OperationState &result) {
     return failure();
 
   // Parse optional attributes (e.g., {sign = 0 : i32})
+  llvm::SMLoc attrsLoc = parser.getCurrentLocation();
   if (parser.parseOptionalAttrDict(result.attributes))
     return failure();
+  if (Attribute mode = result.attributes.get("roundingmode");
+      mode && !isa<arith::RoundingModeAttr>(mode))
+    return parser.emitError(attrsLoc,
+                            "roundingmode is not an arith rounding mode");
 
   // Parse types
   if (parser.getCurrentLocation(&typesLoc) || parser.parseColonTypeList(types))
@@ -392,8 +399,8 @@ void UPSOp::print(OpAsmPrinter &p) {
 // Verify UPS op.
 LogicalResult UPSOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType sourceType = getSource().getType();
+  VectorType resultType = getResult().getType();
   if (!sourceType)
     return emitError("requires vector type");
   if (!resultType)
@@ -475,8 +482,8 @@ void BroadcastOp::print(OpAsmPrinter &p) {
 // Verify Broadcast op.
 LogicalResult BroadcastOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType sourceType = getSource().getType();
+  VectorType resultType = getResult().getType();
 
   if (!sourceType)
     return emitError("requires vector type");
@@ -561,7 +568,7 @@ void BroadcastScalarOp::print(OpAsmPrinter &p) {
 LogicalResult BroadcastScalarOp::verify() {
   // Verify the types
   Type sourceType = getSource().getType();
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType resultType = getResult().getType();
 
   if (!resultType)
     return emitError("requires vector type");
@@ -731,11 +738,13 @@ static LogicalResult verifyMulFMAElemOp(T op) {
 }
 
 LogicalResult aievec::MulElemOp::verify() {
-  if (getVectorLaneSize(cast<VectorType>(getLhs().getType())) == 64 &&
-      (!getElementTypeOrSelf(getLhs().getType()).isBF16() ||
-       !getElementTypeOrSelf(getResult().getType()).isF32()))
+  Type lhsElem = getElementTypeOrSelf(getLhs().getType());
+  Type resElem = getElementTypeOrSelf(getResult().getType());
+  if (getVectorLaneSize(getLhs().getType()) == 64 &&
+      !(lhsElem.isBF16() && resElem.isF32()) &&
+      !(lhsElem.isInteger(16) && resElem.isInteger(32)))
     return emitError("64 lanes are supported only for bf16 operands with an "
-                     "f32 result");
+                     "f32 result or i16 operands with an i32 result");
   return verifyMulFMAElemOp<aievec::MulElemOp>(*this);
 }
 
@@ -833,7 +842,7 @@ LogicalResult ConcatOp::verify() {
   // Verify the types
   VectorType sourceType =
       llvm::dyn_cast<VectorType>(getSources().getTypes().front());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType resultType = getResult().getType();
   if (!sourceType || !resultType)
     return emitError("requires vector type");
 
@@ -935,8 +944,8 @@ void ExtOp::print(OpAsmPrinter &p) {
 // Verify Ext op.
 LogicalResult ExtOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType sourceType = getSource().getType();
+  VectorType resultType = getResult().getType();
   if (!sourceType || !resultType)
     return emitError("requires vector type");
 
@@ -1129,7 +1138,7 @@ ParseResult UnpackOp::parse(OpAsmParser &parser, OperationState &result) {
 // Verify Extract Element op.
 LogicalResult ExtElemOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
+  VectorType sourceType = getSource().getType();
 
   if (!sourceType)
     return emitError("source requires vector type");
@@ -1169,21 +1178,18 @@ void ShiftOp::print(OpAsmPrinter &p) {
 // Verify Shift op.
 LogicalResult ShiftOp::verify() {
   // Verify the types
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType resultType = getResult().getType();
   if (!resultType)
     return emitError("requires vector type");
 
   // lhs, rhs and result must have the same type
-  VectorType lhsType = llvm::dyn_cast<VectorType>(getLhs().getType());
-  VectorType rhsType = llvm::dyn_cast<VectorType>(getRhs().getType());
+  VectorType lhsType = getLhs().getType();
+  VectorType rhsType = getRhs().getType();
 
   if (!lhsType || !rhsType)
     return emitError("requires vector type");
   if (lhsType != resultType || rhsType != resultType)
     return emitError("All vectors must have same type");
-
-  if (!isa<IntegerType>(getShift().getType()))
-    return emitError("requires integer type");
 
   return success();
 }
@@ -1302,8 +1308,15 @@ std::optional<MatMulRecipe>
 xilinx::aievec::getMatMulRecipe(bool aie2p, Type lhsElemTy, Type rhsElemTy,
                                 Type accElemTy, int64_t m, int64_t k,
                                 int64_t n) {
-  auto lhsWidth = getRecipeOperandWidth(lhsElemTy);
-  auto rhsWidth = getRecipeOperandWidth(rhsElemTy);
+  // An f32 operand is rounded to bfp16 as a bf16 one is, so it is taken by
+  // the bfp16 multiplies alone.
+  bool f32Operand = aie2p && (lhsElemTy.isF32() || rhsElemTy.isF32());
+  auto operandWidth = [&](Type t) {
+    return aie2p && t.isF32() ? std::optional<unsigned>(0u)
+                              : getRecipeOperandWidth(t);
+  };
+  auto lhsWidth = operandWidth(lhsElemTy);
+  auto rhsWidth = operandWidth(rhsElemTy);
   auto accWidth = getRecipeAccWidth(accElemTy);
   if (!lhsWidth || !rhsWidth || !accWidth)
     return std::nullopt;
@@ -1314,7 +1327,9 @@ xilinx::aievec::getMatMulRecipe(bool aie2p, Type lhsElemTy, Type rhsElemTy,
   for (const MatMulRecipeEntry &e : getMatMulRecipeTable())
     if (e.aie2p == aie2p && e.lhsWidth == *lhsWidth &&
         e.rhsWidth == *rhsWidth && e.accWidth == *accWidth && e.m == m &&
-        e.k == k && e.n == n)
+        e.k == k && e.n == n &&
+        (!f32Operand || e.recipe.kind == MatMulRecipeKind::AIE2P_BFP16_8x8x8 ||
+         e.recipe.kind == MatMulRecipeKind::AIE2P_BFP16_4x8x8))
       return e.recipe;
   return std::nullopt;
 }
@@ -1457,6 +1472,62 @@ LogicalResult ToBFP16Op::verify() {
   if (cols != 8 || (rows != 8 && rows != 4))
     return emitOpError("expects a tile of 8 or 4 rows of 8 values, got ")
            << rows << "x" << cols;
+  Type elemTy = getSource().getType().getElementType();
+  if (getTranspose() &&
+      !getTileTransposeModes(/*aie2p=*/true, elemTy, shape[0], shape[1]))
+    return emitOpError("cannot transpose a ")
+           << shape[0] << "x" << shape[1] << " " << elemTy << " tile";
+  return success();
+}
+
+LogicalResult EncodeBFP16BlocksOp::verify() {
+  MemRefType srcTy = getSource().getType();
+  if (!srcTy.hasStaticShape() ||
+      !srcTy.areTrailingDimsContiguous(srcTy.getRank()))
+    return emitOpError("expects a source of static shape with contiguous "
+                       "values, got ")
+           << srcTy;
+  MemRefType dstTy = getDest().getType();
+  if (!dstTy.getLayout().isIdentity())
+    return emitOpError("expects a destination with an identity layout, got ")
+           << dstTy;
+  // The values one run spans and the bytes the blocks take, which must not
+  // overflow (getRunStride and getNumTiles rely on it).
+  std::optional<int64_t> stride;
+  if (std::optional<uint64_t> s = getStride())
+    stride = *s;
+  else
+    stride = llvm::checkedMul<int64_t>(getInner(), 64);
+  std::optional<int64_t> runs, run, span, tiles, bytes;
+  if (stride)
+    runs = llvm::checkedMul<int64_t>(getBlocks() - 1, *stride);
+  run = llvm::checkedMul<int64_t>(getInner(), 64);
+  if (runs && run)
+    span = llvm::checkedAdd<int64_t>(*runs, *run);
+  tiles = llvm::checkedMul<int64_t>(getBlocks(), getInner());
+  if (tiles)
+    bytes = llvm::checkedMul<int64_t>(*tiles, 72);
+  if (!span || !bytes)
+    return emitOpError("spans more values or bytes than an index holds");
+  APInt from;
+  if (matchPattern(getFrom(), m_ConstantInt(&from))) {
+    std::optional<int64_t> end =
+        llvm::checkedAdd<int64_t>(from.getSExtValue(), *span);
+    if (from.isNegative() || !end || *end > srcTy.getNumElements())
+      return emitOpError("reads past the source: values from ")
+             << from.getSExtValue() << ", " << *span << " of them, of "
+             << srcTy.getNumElements();
+  }
+  APInt offset;
+  if (dstTy.hasStaticShape() &&
+      matchPattern(getOffset(), m_ConstantInt(&offset))) {
+    std::optional<int64_t> end =
+        llvm::checkedAdd<int64_t>(offset.getSExtValue(), *bytes);
+    if (offset.isNegative() || !end || *end > dstTy.getNumElements())
+      return emitOpError("writes past the destination: bytes from ")
+             << offset.getSExtValue() << ", " << *bytes << " of them, of "
+             << dstTy.getNumElements();
+  }
   return success();
 }
 
@@ -1479,9 +1550,9 @@ bool xilinx::aievec::isBFP16MatMulRhsOnly(ToBFP16Op op) {
 
 LogicalResult xilinx::aievec::expandBFP16MatMul(RewriterBase &rewriter,
                                                 MatMulOp_AIE2P op) {
-  auto lhsTy = cast<VectorType>(op.getLhs().getType());
-  auto rhsTy = cast<VectorType>(op.getRhs().getType());
-  auto accTy = cast<VectorType>(op.getAcc().getType());
+  auto lhsTy = op.getLhs().getType();
+  auto rhsTy = op.getRhs().getType();
+  auto accTy = op.getAcc().getType();
   std::optional<MatMulRecipe> recipe =
       checkMatMulTile(/*aie2p=*/true, lhsTy, rhsTy, accTy,
                       op.getLhsTransposed(), op.getRhsTransposed());
@@ -1600,8 +1671,8 @@ void LegacyShuffleOp::print(OpAsmPrinter &p) {
 // Verify Shuffle op.
 LogicalResult LegacyShuffleOp::verify() {
   // Verify the types
-  VectorType sourceType = llvm::dyn_cast<VectorType>(getSource().getType());
-  VectorType resultType = llvm::dyn_cast<VectorType>(getResult().getType());
+  VectorType sourceType = getSource().getType();
+  VectorType resultType = getResult().getType();
   if (!sourceType || !resultType)
     return emitError("requires vector type");
 
@@ -1906,6 +1977,127 @@ ParseResult Exp2Op::parse(OpAsmParser &parser, OperationState &result) {
 }
 void Exp2Op::print(OpAsmPrinter &p) { printAccFloatUnaryOp(p, *this); }
 LogicalResult Exp2Op::verify() { return verifyAccFloatUnaryOp(*this); }
+
+//===----------------------------------------------------------------------===//
+// AIE4 min/max/compare/select
+//===----------------------------------------------------------------------===//
+
+// Mask carrier width for supported shapes, or zero for unsupported types.
+// Integer and float shapes share carriers; 16-lane shapes use only 16 bits.
+static unsigned getAIE4MaskCarrierBits(VectorType vecTy) {
+  Type elemTy = vecTy.getElementType();
+  if (vecTy.isScalable() || vecTy.getRank() != 1 ||
+      !(elemTy.isSignlessInteger() || elemTy.isBF16() || elemTy.isF16() ||
+        elemTy.isF32()))
+    return 0;
+  unsigned elWidth = vecTy.getElementType().getIntOrFloatBitWidth();
+  int64_t lanes = vecTy.getShape()[0];
+  if (elWidth == 8 && lanes == 64)
+    return 64; // i8@512
+  if (elWidth == 16 && lanes == 32)
+    return 32; // i16@512, bf16@512, fp16@512
+  if (elWidth == 16 && lanes == 64)
+    return 64; // i16@1024, bf16@1024, fp16@1024
+  if (elWidth == 32 && lanes == 16)
+    return 32; // i32@512, fp32@512
+  if (elWidth == 32 && lanes == 32)
+    return 32; // i32@1024, fp32@1024
+  return 0;
+}
+
+// Checks that `mask` is the packed mask carrier of `vecTy`.
+static LogicalResult verifyAIE4MaskCarrier(Operation *op, Type vecTy, Type mask,
+                                           StringRef maskName) {
+  auto vectorType = cast<VectorType>(vecTy);
+  unsigned maskBits = getAIE4MaskCarrierBits(vectorType);
+  if (maskBits == 0)
+    return op->emitOpError("unsupported AIE4 vector shape for lhs/rhs: ")
+           << vectorType;
+  unsigned bits = mask.getIntOrFloatBitWidth();
+  if (bits != maskBits)
+    return op->emitOpError() << maskName << " mask width (" << bits
+                             << " bits) does not match the AIE4 mask carrier ("
+                             << maskBits << " bits) for " << vectorType;
+  return success();
+}
+
+LogicalResult AIE4CmpOp::verify() {
+  return verifyAIE4MaskCarrier(*this, getLhs().getType(), getResult().getType(),
+                               "result");
+}
+
+LogicalResult AIE4SelOp::verify() {
+  return verifyAIE4MaskCarrier(*this, getLhs().getType(), getSel().getType(),
+                               "sel");
+}
+
+LogicalResult AIE4FCmpOp::verify() {
+  return verifyAIE4MaskCarrier(*this, getLhs().getType(), getResult().getType(),
+                               "result");
+}
+
+//===----------------------------------------------------------------------===//
+// AIE4ReduceOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult AIE4ReduceOp::verify() {
+  auto sourceType = cast<VectorType>(getSource().getType());
+  Type elemType = sourceType.getElementType();
+  Type resultType = getResult().getType();
+  if (elemType != resultType)
+    return emitOpError("result type (")
+           << resultType << ") must match the source vector's element type ("
+           << elemType << ")";
+
+  if (Value seed = getSeed(); seed && seed.getType() != resultType)
+    return emitOpError("seed type (")
+           << seed.getType() << ") must match the result type (" << resultType
+           << ")";
+
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// AIE4ShuffleOp
+//===----------------------------------------------------------------------===//
+
+// Check the element width and second-operand requirement for each mode.
+LogicalResult AIE4ShuffleOp::verify() {
+  unsigned modeBitWidth;
+  bool requireRhs;
+  auto mode = getMode();
+  switch (mode) {
+  case AIE4ShuffleMode::T32_4X4:
+    modeBitWidth = 32;
+    requireRhs = false;
+    break;
+  case AIE4ShuffleMode::T8_8X8:
+    modeBitWidth = 8;
+    requireRhs = false;
+    break;
+  case AIE4ShuffleMode::T32_2X16_LO:
+  case AIE4ShuffleMode::T32_2X16_HI:
+    modeBitWidth = 32;
+    requireRhs = true;
+    break;
+  }
+
+  if (requireRhs && !getRhs())
+    return emitOpError() << "shuffle mode '" << stringifyEnum(mode)
+                         << "' requires a second operand";
+  if (!requireRhs && getRhs())
+    return emitOpError() << "shuffle mode '" << stringifyEnum(mode)
+                         << "' does not admit a second operand";
+
+  auto elemBitWidth =
+      cast<VectorType>(getLhs().getType()).getElementTypeBitWidth();
+  if (modeBitWidth != elemBitWidth)
+    return emitOpError() << "shuffle mode '" << stringifyEnum(mode)
+                         << "' requires vectors of " << modeBitWidth
+                         << "-bit elements";
+
+  return success();
+}
 
 #define GET_ATTRDEF_CLASSES
 #include "aie/Dialect/AIEVec/IR/AIEVecAttributes.cpp.inc"

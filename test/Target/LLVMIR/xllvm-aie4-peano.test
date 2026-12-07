@@ -1,0 +1,15 @@
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+// Check the XLLVM translation tests against Peano's intrinsic table: the
+// verifier rejects wrong signatures and attaches attributes to known
+// intrinsics, so an unknown llvm.aie4.* name shows up without attributes.
+
+// REQUIRES: peano_aie4
+// RUN: cat %S/xllvm-aie4.mlir %S/xllvm-aie4-ewise.mlir %S/xllvm-aie4-getss-srs-dynconf.mlir %S/xllvm-aie4-mmac.mlir %S/xllvm-aie4-shuffle.mlir \
+// RUN:   | grep -v '^//' | aie-translate --mlir-to-llvmir \
+// RUN:   | %PEANO_INSTALL_DIR/bin/opt -S -mtriple=aie4 | FileCheck %s
+
+// CHECK-NOT: declare {{.*}}@llvm.aie4.{{.*}}){{$}}
+// CHECK: declare {{.*}}@llvm.aie4.{{.*}}) #
+// CHECK-NOT: declare {{.*}}@llvm.aie4.{{.*}}){{$}}

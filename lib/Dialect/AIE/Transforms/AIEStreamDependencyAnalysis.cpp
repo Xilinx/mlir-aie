@@ -572,7 +572,7 @@ StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
                      .getPacket();
       if (!stream.carries(packet))
         continue;
-      auto type = dyn_cast<BaseMemRefType>(memcpy.getMemref().getType());
+      auto type = memcpy.getMemref().getType();
       if (memcpy->getParentOfType<LoopLikeOpInterface>() || !type ||
           !type.getElementType().isIntOrFloat())
         return std::nullopt;

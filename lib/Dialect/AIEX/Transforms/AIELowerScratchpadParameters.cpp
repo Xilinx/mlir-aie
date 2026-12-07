@@ -145,7 +145,7 @@ getOffsetRange(Value offset, int64_t bufferElems, DataFlowSolver *solver) {
 static std::optional<TransferExtent>
 getTransferExtent(AIE::DMABDOp op, std::optional<int64_t> lengthUnit,
                   DataFlowSolver *solver) {
-  auto buffer = llvm::cast<BaseMemRefType>(op.getBuffer().getType());
+  auto buffer = op.getBuffer().getType();
   std::optional<int64_t> offset = 0, offsetMin = 0;
   if (op.hasOffset()) {
     offset = offsetMin = op.getConstantOffset();

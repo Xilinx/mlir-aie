@@ -27,6 +27,16 @@ func.func @convert_and_multiply(%a: vector<8x8xbf16>, %b: vector<8x8xbf16>,
   return %r8, %r4 : vector<8x8xf32>, vector<4x8xf32>
 }
 
+// CHECK-LABEL: func.func @convert_f32
+// CHECK: aievec.to_bfp16 %{{.*}} : vector<8x8xf32> -> vector<64xi8>, vector<8xi8>
+// CHECK: aievec.to_bfp16 %{{.*}} : vector<4x8xf32> -> vector<64xi8>, vector<8xi8>
+func.func @convert_f32(%a: vector<8x8xf32>, %c: vector<4x8xf32>)
+    -> (vector<64xi8>, vector<64xi8>) {
+  %am, %ae = aievec.to_bfp16 %a : vector<8x8xf32> -> vector<64xi8>, vector<8xi8>
+  %cm, %ce = aievec.to_bfp16 %c : vector<4x8xf32> -> vector<64xi8>, vector<8xi8>
+  return %am, %cm : vector<64xi8>, vector<64xi8>
+}
+
 // CHECK-LABEL: func.func @blocks
 // CHECK: aievec.load_bfp16 %{{.*}}[%{{.*}}] : memref<576xi8> -> vector<64xi8>, vector<8xi8>
 // CHECK: aievec.fifo_start %{{.*}}[%{{.*}}] : memref<576xi8> -> vector<32xi32>
@@ -60,3 +70,13 @@ func.func @stream_through_loop(%a: !llvm.ptr, %s: vector<32xi32>, %n: i32, %m: v
   return %r#0 : !llvm.ptr
 }
 
+// CHECK-LABEL: func.func @encode_blocks
+// CHECK: aievec.encode_bfp16_blocks %{{.*}}[%{{.*}}], %{{.*}}[%{{.*}}] {blocks = 64 : i64} : memref<64x8x8xbf16>, memref<4608xi8>
+// CHECK: aievec.encode_bfp16_blocks %{{.*}}[%{{.*}}], %{{.*}}[%{{.*}}] {blocks = 2 : i64, inner = 2 : i64, stride = 256 : i64} : memref<2048xf32>, memref<4608xi8>
+func.func @encode_blocks(%a: memref<64x8x8xbf16>, %b: memref<2048xf32>, %d: memref<4608xi8>, %o: index) {
+  %c0 = arith.constant 0 : index
+  %c64 = arith.constant 64 : index
+  aievec.encode_bfp16_blocks %a[%c0], %d[%c0] {blocks = 64 : i64} : memref<64x8x8xbf16>, memref<4608xi8>
+  aievec.encode_bfp16_blocks %b[%c64], %d[%o] {blocks = 2 : i64, inner = 2 : i64, stride = 256 : i64} : memref<2048xf32>, memref<4608xi8>
+  return
+}
