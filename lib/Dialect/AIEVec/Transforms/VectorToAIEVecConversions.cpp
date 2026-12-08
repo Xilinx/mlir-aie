@@ -3007,25 +3007,22 @@ struct LowerVectorReductionAddBfloat16OpAIE2
           aievec::UPSOp::create(rewriter, loc, accType, lowerHalf.getResult());
       auto rUpsOp =
           aievec::UPSOp::create(rewriter, loc, accType, upperHalf.getResult());
-      auto addElemOp = aievec::AddElemOp::create(
-          rewriter, loc, accType, lUpsOp.getResult(), rUpsOp.getResult());
-      auto shiftParamOp = arith::ConstantOp::create(
-          rewriter, loc, rewriter.getI32IntegerAttr(0));
-      auto srsOp =
-          aievec::SRSOp::create(rewriter, loc, halfType, addElemOp.getResult(),
-                                shiftParamOp.getResult());
-      curValue = srsOp.getResult();
+      // The halves' sum stays in the accumulator for the rest of the tree.
+      curValue =
+          aievec::AddElemOp::create(rewriter, loc, accType, lUpsOp.getResult(),
+                                    rUpsOp.getResult())
+              .getResult();
       currentVType = halfType; // Update to v16bf16 after split
     }
 
     int shiftIndex = 8; // Always 8 since we work with v16bf16
-    Type accType = getVectorOpDestType(cast<VectorType>(curValue.getType()),
-                                       /*AIE2 =*/true);
+    Type accType = getVectorOpDestType(currentVType, /*AIE2 =*/true);
     unsigned accWidth =
         cast<VectorType>(accType).getElementType().getIntOrFloatBitWidth();
 
-    auto upsOp = aievec::UPSOp::create(rewriter, loc, accType, curValue);
-    curValue = upsOp.getResult();
+    if (curValue.getType() != accType)
+      curValue =
+          aievec::UPSOp::create(rewriter, loc, accType, curValue).getResult();
 
     aievec::AddElemOp curOp = nullptr;
 
@@ -3091,6 +3088,7 @@ struct LowerVectorReductionAddBfloat16OpAIE2P
     Location loc = srcOp.getLoc();
     int shiftIndex = laneSize / 2;
     Value inputToReduce = srcOp.getVector();
+    VectorType reduceVType = vType;
 
     // For lane=32, split into two v16bf16 halves, add them, then reduce
     if (laneSize == 32) {
@@ -3108,26 +3106,24 @@ struct LowerVectorReductionAddBfloat16OpAIE2P
           aievec::UPSOp::create(rewriter, loc, accType, lowerHalf.getResult());
       auto rUpsOp =
           aievec::UPSOp::create(rewriter, loc, accType, upperHalf.getResult());
-      auto addElemOp = aievec::AddElemOp::create(
-          rewriter, loc, accType, lUpsOp.getResult(), rUpsOp.getResult());
-      auto shiftParamOp = arith::ConstantOp::create(
-          rewriter, loc, rewriter.getI32IntegerAttr(0));
-      auto srsOp =
-          aievec::SRSOp::create(rewriter, loc, halfType, addElemOp.getResult(),
-                                shiftParamOp.getResult());
-
-      inputToReduce = srsOp.getResult();
+      // The halves' sum stays in the accumulator for the rest of the tree.
+      inputToReduce =
+          aievec::AddElemOp::create(rewriter, loc, accType, lUpsOp.getResult(),
+                                    rUpsOp.getResult())
+              .getResult();
+      reduceVType = halfType;
       shiftIndex = 8;
     }
 
     // Perform reduction using utility
-    Type accType = getVectorOpDestType(
-        cast<VectorType>(inputToReduce.getType()), /*AIE2 =*/true);
+    Type accType = getVectorOpDestType(reduceVType, /*AIE2 =*/true);
     unsigned accWidth =
         cast<VectorType>(accType).getElementType().getIntOrFloatBitWidth();
 
-    auto upsOp = aievec::UPSOp::create(rewriter, loc, accType, inputToReduce);
-    Value curValue = upsOp.getResult();
+    Value curValue = inputToReduce;
+    if (curValue.getType() != accType)
+      curValue =
+          aievec::UPSOp::create(rewriter, loc, accType, curValue).getResult();
 
     aievec::AddElemOp curOp = nullptr;
     for (int id = shiftIndex; id > 0; id /= 2) {
