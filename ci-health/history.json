@@ -2811,37 +2811,37 @@
   {
    "date": "2026-12-08",
    "merge": {
-    "merged": 48,
+    "merged": 49,
     "hours_median": 38.8,
     "hours_p90": 621.1,
-    "open": 48
+    "open": 46
    },
    "critical": {
     "buildAndTestRyzenAI.yml": {
      "main": 0.929,
-     "pull_requests": 0.828,
-     "flaky": 0.078,
+     "pull_requests": 0.837,
+     "flaky": 0.076,
      "minutes_median": 73.2,
      "queued_median": 0.3
     },
     "buildAndTestRyzenAIWindows.yml": {
      "main": 0.929,
-     "pull_requests": 0.77,
-     "flaky": 0.071,
+     "pull_requests": 0.772,
+     "flaky": 0.069,
      "minutes_median": 60.9,
      "queued_median": 0.4
     },
     "buildAndTestMulti.yml": {
      "main": 1.0,
      "pull_requests": 0.873,
-     "flaky": 0.077,
+     "flaky": 0.076,
      "minutes_median": 33.5,
      "queued_median": 0.2
     },
     "buildAndTestPythons.yml": {
      "main": 1.0,
      "pull_requests": 0.931,
-     "flaky": 0.073,
+     "flaky": 0.072,
      "minutes_median": 31.6,
      "queued_median": 0.2
     },
