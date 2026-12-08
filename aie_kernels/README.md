@@ -148,6 +148,11 @@ Kernels extracted from FastFlowLM's Gemma 4 implementation, each one core's kern
 | [reduce_min.cc](./reduce/reduce_min.cc) | Intrinsics | Min value across a tensor | `int32_t` |
 | [maxpool2d.cc](./reduce/maxpool2d.cc) | AIE API | 5x5, stride-1 max pool of one row, padded with -inf (YOLO's SPPF) | `int8_t` |
 
+## rng
+| Name | Coding style | Purpose | Datatypes |
+|-|-|-|-|
+| [xoshiro128pp.cc](./rng/xoshiro128pp.cc) | AIE API | xoshiro128++ 1.0, one stream per lane: `WORDS` outputs per lane a call, then the advanced states, through [xoshiro128pp.h](./rng/xoshiro128pp.h) | `uint32_t` |
+
 ## sample
 | Name | Coding style | Purpose | Datatypes |
 |-|-|-|-|
