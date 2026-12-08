@@ -49,7 +49,7 @@ runs:
 
     - name: Set up Visual Studio shell
       if: ${{ inputs.MATRIX_OS == 'windows-2022' }}
-      uses: egor-tensin/vs-shell@4aeb75bee0819569f52574f0f79f7da47d48c8e9  # v2
+      uses: egor-tensin/vs-shell@f2a4066a7e38709b9a5f254f4a2da2421af01551  # v2
       with:
         arch: x64
 
