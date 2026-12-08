@@ -93,7 +93,7 @@ jobs:
           python -m pip install --require-hashes -r python/requirements_dev.lock
 
       - name: Setup Cpp
-        uses: aminya/setup-cpp@15a6bd8cf39030f88b5da3d203a829ec4eea4955  # v1.10.1
+        uses: aminya/setup-cpp@3006fc52cbd7f8c3cfe211a20e77b9c096d0a010  # v1.11.0
         with:
           compiler: ${{ matrix.COMPILER }}
           vcvarsall: ${{ contains(matrix.OS, 'windows') }}
