@@ -1334,6 +1334,7 @@ public:
       BF16_BF16_FP32_64x1x2x1, // 64-lane bf16 -> 64-lane f32
       FP32_FP32_FP32_16x1x1x1, // 16-lane f32 -> 16-lane f32, emulated
       FP32_FP32_FP32_32x1x2x1, // 32-lane f32 -> 32-lane f32, emulated
+      I16_I16_I32_64x1x1x1,    // 64-lane i16 -> 64-lane acc32
       UNSUPPORTED
     };
     Kind kind;
@@ -1347,8 +1348,17 @@ public:
     unsigned lhsBitWidth = lhsScaTy.getIntOrFloatBitWidth();
     int lhsLanes = getVectorLaneSize(lhsVecTy);
 
-    // Integer types - not supported for AIE2p elementwise mul
+    // Integer types: 64 lanes of signed i16 into acc32, the multiply of
+    // aie::mul on int16 vectors (I1024.I1024.ACC2048 with the accumulator
+    // zeroed)
     if (llvm::isa<IntegerType>(lhsScaTy)) {
+      if (lhsBitWidth == 16 && lhsLanes == 64)
+        return {DecodedMulElemOp::Kind::I16_I16_I32_64x1x1x1,
+                aiev2_vmac_compute_control(
+                    /*sgn_x=*/1, /*sgn_y=*/1, /*amode=*/0, /*bmode=*/3,
+                    /*variant=*/1, /*zero_acc=*/1, /*shift16=*/0,
+                    /*sub_mul=*/0, /*sub_acc1=*/0, /*sub_acc2=*/0,
+                    /*sub_mask=*/0)};
       return {DecodedMulElemOp::Kind::UNSUPPORTED, -1};
     } // Float types
     if (lhsBitWidth == 16) {
@@ -1512,6 +1522,21 @@ public:
                VectorType::get({32}, rewriter.getBF16Type()),
                rewriter.getI32Type()}));
     } else if (decodedMulElemOp.kind ==
+               DecodedMulElemOp::Kind::I16_I16_I32_64x1x1x1) {
+      // <64 x i16> x <64 x i16> -> 64 lanes of acc32 (as <32 x i64>)
+      auto v32i64Ty = VectorType::get({32}, rewriter.getI64Type());
+      Value zeroAcc = LLVM::ConstantOp::create(
+          rewriter, loc, v32i64Ty,
+          DenseElementsAttr::get(v32i64Ty, rewriter.getI64IntegerAttr(0)));
+      mulElemOp = xllvm::MacConfI1024ACC2048AIE2pIntrOp::create(
+          rewriter, loc, v32i64Ty,
+          forceCastOperandsToSignature(
+              rewriter, loc,
+              {adaptor.getLhs(), adaptor.getRhs(), zeroAcc, confCst},
+              {VectorType::get({32}, rewriter.getI32Type()),
+               VectorType::get({64}, rewriter.getI16Type()), v32i64Ty,
+               rewriter.getI32Type()}));
+    } else if (decodedMulElemOp.kind ==
                    DecodedMulElemOp::Kind::FP32_FP32_FP32_16x1x1x1 ||
                decodedMulElemOp.kind ==
                    DecodedMulElemOp::Kind::FP32_FP32_FP32_32x1x2x1) {
@@ -1625,6 +1650,19 @@ public:
       else
         macIntrOp = xllvm::MacConfBF16I512ACC1024AIE2pIntrOp::create(
             rewriter, loc, v32f32Ty, operands);
+    } else if (lhsLanes == 64) {
+      // 64-lane bf16: direct, use I1024.I1024.ACC2048 intrinsic
+      auto v64bf16Ty = VectorType::get({64}, rewriter.getBF16Type());
+      auto v64f32Ty = VectorType::get({64}, rewriter.getF32Type());
+      SmallVector<Value> operands =
+          forceCastOperandsToSignature(rewriter, loc, {lhs, rhs, acc, confCst},
+                                       {v64bf16Ty, v64bf16Ty, v64f32Ty, i32ty});
+      if (fmaOp.getFmsub())
+        macIntrOp = xllvm::MscConfBF16I1024ACC2048AIE2pIntrOp::create(
+            rewriter, loc, v64f32Ty, operands);
+      else
+        macIntrOp = xllvm::MacConfBF16I1024ACC2048AIE2pIntrOp::create(
+            rewriter, loc, v64f32Ty, operands);
     } else {
       fmaOp.emitWarning()
           << "aievec.mac_elem AIE2p conversion: unsupported lane count "

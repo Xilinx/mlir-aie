@@ -11,10 +11,12 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/IR/DialectImplementation.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Transforms/FoldUtils.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/CheckedArithmetic.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIEVec/AIEVecUtils.h"
@@ -379,6 +381,14 @@ OpFoldResult UPSOp::fold(FoldAdaptor adaptor) {
   auto srsOp = llvm::dyn_cast<SRSOp>(srcDefOp);
   if (!srsOp)
     return nullptr;
+  // An SRS to a float narrower than the accumulator rounds; the value it
+  // feeds back is not the accumulator it came from.
+  Type srsElemTy = getElementTypeOrSelf(srsOp.getResult().getType());
+  if (isa<FloatType>(srsElemTy) &&
+      srsElemTy.getIntOrFloatBitWidth() <
+          getElementTypeOrSelf(srsOp.getSource().getType())
+              .getIntOrFloatBitWidth())
+    return nullptr;
   return srsOp.getSource();
 }
 
@@ -736,11 +746,13 @@ static LogicalResult verifyMulFMAElemOp(T op) {
 }
 
 LogicalResult aievec::MulElemOp::verify() {
+  Type lhsElem = getElementTypeOrSelf(getLhs().getType());
+  Type resElem = getElementTypeOrSelf(getResult().getType());
   if (getVectorLaneSize(getLhs().getType()) == 64 &&
-      (!getElementTypeOrSelf(getLhs().getType()).isBF16() ||
-       !getElementTypeOrSelf(getResult().getType()).isF32()))
+      !(lhsElem.isBF16() && resElem.isF32()) &&
+      !(lhsElem.isInteger(16) && resElem.isInteger(32)))
     return emitError("64 lanes are supported only for bf16 operands with an "
-                     "f32 result");
+                     "f32 result or i16 operands with an i32 result");
   return verifyMulFMAElemOp<aievec::MulElemOp>(*this);
 }
 
@@ -1473,6 +1485,57 @@ LogicalResult ToBFP16Op::verify() {
       !getTileTransposeModes(/*aie2p=*/true, elemTy, shape[0], shape[1]))
     return emitOpError("cannot transpose a ")
            << shape[0] << "x" << shape[1] << " " << elemTy << " tile";
+  return success();
+}
+
+LogicalResult EncodeBFP16BlocksOp::verify() {
+  MemRefType srcTy = getSource().getType();
+  if (!srcTy.hasStaticShape() ||
+      !srcTy.areTrailingDimsContiguous(srcTy.getRank()))
+    return emitOpError("expects a source of static shape with contiguous "
+                       "values, got ")
+           << srcTy;
+  MemRefType dstTy = getDest().getType();
+  if (!dstTy.getLayout().isIdentity())
+    return emitOpError("expects a destination with an identity layout, got ")
+           << dstTy;
+  // The values one run spans and the bytes the blocks take, which must not
+  // overflow (getRunStride and getNumTiles rely on it).
+  std::optional<int64_t> stride;
+  if (std::optional<uint64_t> s = getStride())
+    stride = *s;
+  else
+    stride = llvm::checkedMul<int64_t>(getInner(), 64);
+  std::optional<int64_t> runs, run, span, tiles, bytes;
+  if (stride)
+    runs = llvm::checkedMul<int64_t>(getBlocks() - 1, *stride);
+  run = llvm::checkedMul<int64_t>(getInner(), 64);
+  if (runs && run)
+    span = llvm::checkedAdd<int64_t>(*runs, *run);
+  tiles = llvm::checkedMul<int64_t>(getBlocks(), getInner());
+  if (tiles)
+    bytes = llvm::checkedMul<int64_t>(*tiles, 72);
+  if (!span || !bytes)
+    return emitOpError("spans more values or bytes than an index holds");
+  APInt from;
+  if (matchPattern(getFrom(), m_ConstantInt(&from))) {
+    std::optional<int64_t> end =
+        llvm::checkedAdd<int64_t>(from.getSExtValue(), *span);
+    if (from.isNegative() || !end || *end > srcTy.getNumElements())
+      return emitOpError("reads past the source: values from ")
+             << from.getSExtValue() << ", " << *span << " of them, of "
+             << srcTy.getNumElements();
+  }
+  APInt offset;
+  if (dstTy.hasStaticShape() &&
+      matchPattern(getOffset(), m_ConstantInt(&offset))) {
+    std::optional<int64_t> end =
+        llvm::checkedAdd<int64_t>(offset.getSExtValue(), *bytes);
+    if (offset.isNegative() || !end || *end > dstTy.getNumElements())
+      return emitOpError("writes past the destination: bytes from ")
+             << offset.getSExtValue() << ", " << *bytes << " of them, of "
+             << dstTy.getNumElements();
+  }
   return success();
 }
 

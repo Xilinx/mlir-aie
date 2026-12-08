@@ -1393,6 +1393,48 @@ def AIEVec_FifoStPushBFP16Op
   let hasVerifier = 0;
 }
 
+def AIEVec_EncodeBFP16BlocksOp
+    : AIEVec_Op<"encode_bfp16_blocks">,
+      Arguments<(ins Arg<MemRefOf<[BF16, F32]>, "", [MemRead]>:$source,
+          Index:$from, Arg<MemRefRankOf<[I8], [1]>, "", [MemWrite]>:$dest,
+          Index:$offset, ConfinedAttr<I64Attr, [IntMinValue<1>]>:$blocks,
+          DefaultValuedAttr<ConfinedAttr<I64Attr, [IntMinValue<1>]>,
+                            "1">:$inner,
+          OptionalAttr<ConfinedAttr<I64Attr, [IntMinValue<0>]>>:$stride)> {
+  let summary = "AIE2P conversion of 8x8 tiles in memory to bfp16ebs8 blocks";
+  let description = [{
+    AMD AIEv2P-specific conversion of 8x8 tiles of `source` to bfp16ebs8
+    blocks in `dest`. A tile is 64 consecutive values of `source`, 8 rows of
+    8, converted as `aievec.to_bfp16` converts it. The op converts `blocks`
+    runs of `inner` consecutive tiles: the first run starts at value `from`,
+    and each next one `stride` values after the previous one (by default
+    `inner` tiles after it, so that the runs follow each other). The blocks
+    are written one after the other, 72 bytes each, from byte `offset` of
+    `dest`, which has an identity layout.
+
+    `-optimize-aievec` expands the op on AIE2P into a loop over the tiles
+    that writes the blocks through a block-vector store stream.
+
+    Example: two runs of two tiles each, 256 values apart, out of a buffer of
+    32 tiles, written as 4 blocks from byte 1152 of `dst`:
+
+    ```mlir
+    aievec.encode_bfp16_blocks %src[%c64], %dst[%c1152]
+        {blocks = 2 : i64, inner = 2 : i64, stride = 256 : i64}
+        : memref<2048xbf16>, memref<4608xi8>
+    ```
+  }];
+  let assemblyFormat = [{$source `[` $from `]` `,` $dest `[` $offset `]`
+                         attr-dict `:` type($source) `,` type($dest)}];
+  let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    /// The values from the start of one run to the start of the next.
+    int64_t getRunStride() { return getStride().value_or(getInner() * 64); }
+    /// The number of tiles, and of blocks written.
+    int64_t getNumTiles() { return getBlocks() * getInner(); }
+  }];
+}
+
 def AIEVec_FifoLdPopBFP16Op
     : AIEVec_Op<"fifo_ld_pop_bfp16", [MemoryEffects<[MemRead]>]>,
       Arguments<(ins LLVM_DefaultPointer:$addr,

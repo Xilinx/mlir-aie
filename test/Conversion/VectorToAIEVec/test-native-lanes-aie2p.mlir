@@ -668,3 +668,79 @@ func.func @cmpi_two_users(%d: vector<64xi32>, %k: vector<64xi32>, %s: vector<64x
   %o = arith.select %m, %s, %t : vector<64xi1>, vector<64xbf16>
   return %o, %m : vector<64xbf16>, vector<64xi1>
 }
+
+// -----
+
+// Signed i16 min and max take one 512-bit register (32 lanes): a 64-lane one
+// is two. AIE2 leaves them.
+// CHECK-LABEL: func.func @minmax_v64i16
+// CHECK-SAME: (%[[A:.*]]: vector<64xi16>, %[[B:.*]]: vector<64xi16>)
+// CHECK-DAG: %[[A0:.*]] = aievec.ext %[[A]] {index = 0 : i8} : vector<64xi16>, vector<32xi16>
+// CHECK-DAG: %[[A1:.*]] = aievec.ext %[[A]] {index = 1 : i8} : vector<64xi16>, vector<32xi16>
+// CHECK-DAG: %[[B0:.*]] = aievec.ext %[[B]] {index = 0 : i8} : vector<64xi16>, vector<32xi16>
+// CHECK-DAG: %[[B1:.*]] = aievec.ext %[[B]] {index = 1 : i8} : vector<64xi16>, vector<32xi16>
+// CHECK-DAG: %[[N0:.*]] = aievec.min %[[A0]], %[[B0]] : vector<32xi16>
+// CHECK-DAG: %[[N1:.*]] = aievec.min %[[A1]], %[[B1]] : vector<32xi16>
+// CHECK-DAG: %[[X0:.*]] = aievec.max %[[A0]], %[[B0]] : vector<32xi16>
+// CHECK-DAG: %[[X1:.*]] = aievec.max %[[A1]], %[[B1]] : vector<32xi16>
+// CHECK-DAG: %[[N:.*]] = aievec.concat %[[N0]], %[[N1]] : vector<32xi16>, vector<64xi16>
+// CHECK-DAG: %[[X:.*]] = aievec.concat %[[X0]], %[[X1]] : vector<32xi16>, vector<64xi16>
+// CHECK: return %[[N]], %[[X]]
+// AIE2-LABEL: func.func @minmax_v64i16
+// AIE2: arith.minsi %{{.*}}, %{{.*}} : vector<64xi16>
+// AIE2: arith.maxsi %{{.*}}, %{{.*}} : vector<64xi16>
+func.func @minmax_v64i16(%a: vector<64xi16>, %b: vector<64xi16>) -> (vector<64xi16>, vector<64xi16>) {
+  %0 = arith.minsi %a, %b : vector<64xi16>
+  %1 = arith.maxsi %a, %b : vector<64xi16>
+  return %0, %1 : vector<64xi16>, vector<64xi16>
+}
+
+// -----
+
+// A 64-lane i16 multiply: one 64-lane mul_elem into acc32, then srs back to
+// i16; lowered whatever its users (AIE2P has no 64-lane i16 MAC to fuse into).
+// CHECK-LABEL: func.func @muli_v64i16
+// CHECK-SAME: (%[[A:.*]]: vector<64xi16>, %[[B:.*]]: vector<64xi16>, %[[C:.*]]: vector<64xi16>)
+// CHECK: %[[P:.*]] = aievec.mul_elem %[[A]], %[[B]] : vector<64xi16>, vector<64xi16>, vector<64xi32>
+// CHECK: %[[S:.*]] = aievec.srs %[[P]], %{{.*}} : vector<64xi32>, i32, vector<64xi16>
+// CHECK: %[[Q:.*]] = aievec.mul_elem %[[A]], %[[C]] : vector<64xi16>, vector<64xi16>, vector<64xi32>
+// CHECK: %[[T:.*]] = aievec.srs %[[Q]], %{{.*}} : vector<64xi32>, i32, vector<64xi16>
+// CHECK-NOT: arith.muli
+// AIE2-LABEL: func.func @muli_v64i16
+// AIE2-COUNT-2: arith.muli
+func.func @muli_v64i16(%a: vector<64xi16>, %b: vector<64xi16>, %c: vector<64xi16>) -> (vector<64xi16>, vector<64xi16>) {
+  %0 = arith.muli %a, %b : vector<64xi16>
+  %1 = arith.muli %a, %c : vector<64xi16>
+  %2 = arith.addi %1, %b : vector<64xi16>
+  return %0, %2 : vector<64xi16>, vector<64xi16>
+}
+
+// -----
+
+// A clamp into a trunci that is not an SRS chain (bounds not constant, no
+// shift) is split like any other i16 min and max.
+// CHECK-LABEL: func.func @clamp_v64i16_not_srs
+// CHECK-COUNT-2: aievec.max {{.*}} : vector<32xi16>
+// CHECK-COUNT-2: aievec.min {{.*}} : vector<32xi16>
+// CHECK-NOT: arith.maxsi
+// CHECK-NOT: arith.minsi
+func.func @clamp_v64i16_not_srs(%a: vector<64xi16>, %lo: vector<64xi16>, %hi: vector<64xi16>) -> vector<64xi8> {
+  %0 = arith.maxsi %a, %lo : vector<64xi16>
+  %1 = arith.minsi %0, %hi : vector<64xi16>
+  %2 = arith.trunci %1 : vector<64xi16> to vector<64xi8>
+  return %2 : vector<64xi8>
+}
+
+// -----
+
+// The operands of a 64-lane i16 multiply stay i16 when they are widened from
+// i8: there is no 64-lane i8 multiply.
+// CHECK-LABEL: func.func @muli_v64i16_widened
+// CHECK: aievec.mul_elem %{{.*}}, %{{.*}} : vector<64xi16>, vector<64xi16>, vector<64xi32>
+// CHECK-NOT: arith.muli
+func.func @muli_v64i16_widened(%a: vector<64xi8>, %b: vector<64xi8>) -> vector<64xi16> {
+  %0 = arith.extsi %a : vector<64xi8> to vector<64xi16>
+  %1 = arith.extsi %b : vector<64xi8> to vector<64xi16>
+  %2 = arith.muli %0, %1 : vector<64xi16>
+  return %2 : vector<64xi16>
+}
