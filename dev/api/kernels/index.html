@@ -3654,6 +3654,50 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#random-numbers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Random numbers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#aie.iron.kernels.rng" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        rng
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#aie.iron.kernels.rng.xoshiro128pp_ref" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        xoshiro128pp_ref
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#aie.iron.kernels.rng.xoshiro128pp" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        xoshiro128pp
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#core-state" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -9377,6 +9421,50 @@
     <span class="md-ellipsis">
       
         q4nx_dequant
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#random-numbers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Random numbers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#aie.iron.kernels.rng" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        rng
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#aie.iron.kernels.rng.xoshiro128pp_ref" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        xoshiro128pp_ref
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#aie.iron.kernels.rng.xoshiro128pp" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        xoshiro128pp
       
     </span>
   </a>
@@ -20412,6 +20500,210 @@ selects and restores floor rounding itself; no setup kernel is needed.</p>
 <a id="aie.iron.kernels.quant.q4nx_dequant--source--__codelineno-0-218" name="aie.iron.kernels.quant.q4nx_dequant--source--__codelineno-0-218"></a>            <span class="n">reduction</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
 <a id="aie.iron.kernels.quant.q4nx_dequant--source--__codelineno-0-219" name="aie.iron.kernels.quant.q4nx_dequant--source--__codelineno-0-219"></a>        <span class="p">),</span>
 <a id="aie.iron.kernels.quant.q4nx_dequant--source--__codelineno-0-220" name="aie.iron.kernels.quant.q4nx_dequant--source--__codelineno-0-220"></a>    <span class="p">)</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+
+
+  </div>
+
+    </div>
+
+</div><h2 id="random-numbers">Random numbers<a class="headerlink" href="#random-numbers" title="Permanent link">&para;</a></h2>
+
+
+<div class="doc doc-object doc-module">
+
+
+
+<a id="aie.iron.kernels.rng"></a>
+    <div class="doc doc-contents first">
+
+        <p>Random number kernel factory and its bit-exact host reference.</p>
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-object doc-function">
+
+
+<h2 id="aie.iron.kernels.rng.xoshiro128pp_ref" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">xoshiro128pp_ref</span>
+
+
+<a href="#aie.iron.kernels.rng.xoshiro128pp_ref" class="headerlink" title="Permanent link">&para;</a></h2>
+<div class="doc-signature highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">xoshiro128pp_ref</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">lanes</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">words</span><span class="o">=</span><span class="mi">32</span><span class="p">)</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Run xoshiro128++ 1.0 <code>words</code> steps on every lane.</p>
+<p>Input has shape <code>(..., 4 * lanes)</code>: <code>s0</code>, <code>s1</code>, <code>s2</code>, <code>s3</code> of
+the lanes. Output has shape <code>(..., (words + 4) * lanes)</code>: output <code>k</code>
+of lane <code>l</code> at <code>k * lanes + l</code>, then the advanced state in the
+input's layout.</p>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>utils/pyright_stubs/aie/iron/kernels/rng.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-35">35</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-36">36</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-37">37</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-38">38</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-39">39</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-40">40</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-41">41</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-42">42</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-43">43</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-44">44</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-45">45</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-46">46</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-47">47</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-48">48</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-49">49</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-50">50</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-51">51</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-52">52</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-53">53</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-54">54</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-55">55</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-56">56</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-57">57</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-58">58</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-59">59</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-60">60</a></span></pre></div></td><td class="code"><div><pre><span></span><code><a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-35" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-35"></a><span class="k">def</span><span class="w"> </span><span class="nf">xoshiro128pp_ref</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">lanes</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">words</span><span class="o">=</span><span class="mi">32</span><span class="p">):</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-36" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-36"></a><span class="w">    </span><span class="sd">"""Run xoshiro128++ 1.0 ``words`` steps on every lane.</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-37" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-37"></a>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-38" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-38"></a><span class="sd">    Input has shape ``(..., 4 * lanes)``: ``s0``, ``s1``, ``s2``, ``s3`` of</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-39" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-39"></a><span class="sd">    the lanes. Output has shape ``(..., (words + 4) * lanes)``: output ``k``</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-40" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-40"></a><span class="sd">    of lane ``l`` at ``k * lanes + l``, then the advanced state in the</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-41" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-41"></a><span class="sd">    input's layout.</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-42" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-42"></a><span class="sd">    """</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-43" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-43"></a>    <span class="n">lanes</span><span class="p">,</span> <span class="n">words</span> <span class="o">=</span> <span class="n">_geometry</span><span class="p">(</span><span class="n">lanes</span><span class="p">,</span> <span class="n">words</span><span class="p">)</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-44" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-44"></a>    <span class="n">state</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">uint32</span><span class="p">)</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-45" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-45"></a>    <span class="k">if</span> <span class="n">state</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">or</span> <span class="n">state</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="mi">4</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">:</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-46" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-46"></a>        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"xoshiro128pp_ref: expected </span><span class="si">{</span><span class="mi">4</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="n">lanes</span><span class="si">}</span><span class="s2"> words per tile"</span><span class="p">)</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-47" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-47"></a>    <span class="n">lead</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-48" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-48"></a>    <span class="n">s0</span><span class="p">,</span> <span class="n">s1</span><span class="p">,</span> <span class="n">s2</span><span class="p">,</span> <span class="n">s3</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">moveaxis</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">*</span><span class="n">lead</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="n">lanes</span><span class="p">),</span> <span class="o">-</span><span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-49" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-49"></a>    <span class="n">out</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="o">*</span><span class="n">lead</span><span class="p">,</span> <span class="n">words</span> <span class="o">+</span> <span class="mi">4</span><span class="p">,</span> <span class="n">lanes</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">uint32</span><span class="p">)</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-50" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-50"></a>    <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">words</span><span class="p">):</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-51" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-51"></a>        <span class="n">out</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">k</span><span class="p">,</span> <span class="p">:]</span> <span class="o">=</span> <span class="n">_rotl</span><span class="p">(</span><span class="n">s0</span> <span class="o">+</span> <span class="n">s3</span><span class="p">,</span> <span class="mi">7</span><span class="p">)</span> <span class="o">+</span> <span class="n">s0</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-52" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-52"></a>        <span class="n">t</span> <span class="o">=</span> <span class="n">s1</span> <span class="o">&lt;&lt;</span> <span class="mi">9</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-53" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-53"></a>        <span class="n">s2</span> <span class="o">^=</span> <span class="n">s0</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-54" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-54"></a>        <span class="n">s3</span> <span class="o">^=</span> <span class="n">s1</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-55" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-55"></a>        <span class="n">s1</span> <span class="o">^=</span> <span class="n">s2</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-56" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-56"></a>        <span class="n">s0</span> <span class="o">^=</span> <span class="n">s3</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-57" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-57"></a>        <span class="n">s2</span> <span class="o">^=</span> <span class="n">t</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-58" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-58"></a>        <span class="n">s3</span> <span class="o">=</span> <span class="n">_rotl</span><span class="p">(</span><span class="n">s3</span><span class="p">,</span> <span class="mi">11</span><span class="p">)</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-59" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-59"></a>    <span class="n">out</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">words</span><span class="p">:,</span> <span class="p">:]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">s0</span><span class="p">,</span> <span class="n">s1</span><span class="p">,</span> <span class="n">s2</span><span class="p">,</span> <span class="n">s3</span><span class="p">],</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">2</span><span class="p">)</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-60" name="aie.iron.kernels.rng.xoshiro128pp_ref--source--__codelineno-0-60"></a>    <span class="k">return</span> <span class="n">out</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">*</span><span class="n">lead</span><span class="p">,</span> <span class="p">(</span><span class="n">words</span> <span class="o">+</span> <span class="mi">4</span><span class="p">)</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">)</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h2 id="aie.iron.kernels.rng.xoshiro128pp" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">xoshiro128pp</span>
+
+
+<a href="#aie.iron.kernels.rng.xoshiro128pp" class="headerlink" title="Permanent link">&para;</a></h2>
+<div class="doc-signature highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">xoshiro128pp</span><span class="p">(</span><span class="o">*</span><span class="p">,</span> <span class="n">lanes</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">words</span><span class="o">=</span><span class="mi">32</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n"><a class="autorefs autorefs-internal" title="ExternalFunction (aie.iron.kernel.ExternalFunction)" href="../iron/#aie.iron.kernel.ExternalFunction">ExternalFunction</a></span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>AIE2P-only xoshiro128++ 1.0 (Blackman and Vigna), one stream per lane.</p>
+<p><code>lanes</code> is a multiple of 16, the lanes of one vector. Each call reads
+the lanes' states, writes <code>words</code> outputs per lane and then the
+advanced states, so the next call continues every stream. See
+<code>xoshiro128pp_ref</code> for the input and output layouts.</p>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>utils/pyright_stubs/aie/iron/kernels/rng.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-63">63</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-64">64</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-65">65</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-66">66</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-67">67</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-68">68</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-69">69</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-70">70</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-71">71</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-72">72</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-73">73</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-74">74</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-75">75</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-76">76</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-77">77</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-78">78</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-79">79</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-80">80</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-81">81</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-82">82</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-83">83</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-84">84</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-85">85</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-86">86</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-87">87</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-88">88</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-89">89</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-90">90</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-91">91</a></span>
+<span class="normal"><a href="#aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-92">92</a></span></pre></div></td><td class="code"><div><pre><span></span><code><a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-63" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-63"></a><span class="k">def</span><span class="w"> </span><span class="nf">xoshiro128pp</span><span class="p">(</span><span class="o">*</span><span class="p">,</span> <span class="n">lanes</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">words</span><span class="o">=</span><span class="mi">32</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ExternalFunction</span><span class="p">:</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-64" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-64"></a><span class="w">    </span><span class="sd">"""AIE2P-only xoshiro128++ 1.0 (Blackman and Vigna), one stream per lane.</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-65" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-65"></a>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-66" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-66"></a><span class="sd">    ``lanes`` is a multiple of 16, the lanes of one vector. Each call reads</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-67" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-67"></a><span class="sd">    the lanes' states, writes ``words`` outputs per lane and then the</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-68" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-68"></a><span class="sd">    advanced states, so the next call continues every stream. See</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-69" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-69"></a><span class="sd">    ``xoshiro128pp_ref`` for the input and output layouts.</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-70" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-70"></a><span class="sd">    """</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-71" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-71"></a>    <span class="n">lanes</span><span class="p">,</span> <span class="n">words</span> <span class="o">=</span> <span class="n">_geometry</span><span class="p">(</span><span class="n">lanes</span><span class="p">,</span> <span class="n">words</span><span class="p">)</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-72" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-72"></a>    <span class="k">if</span> <span class="n">_detect_arch</span><span class="p">()</span> <span class="o">!=</span> <span class="s2">"aie2p"</span><span class="p">:</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-73" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-73"></a>        <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span><span class="s2">"xoshiro128pp() is only available on aie2p."</span><span class="p">)</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-74" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-74"></a>    <span class="k">return</span> <span class="n">_make_extern</span><span class="p">(</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-75" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-75"></a>        <span class="s2">"xoshiro_rng"</span><span class="p">,</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-76" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-76"></a>        <span class="n">_kernel_source</span><span class="p">(</span><span class="s2">"rng/xoshiro128pp.cc"</span><span class="p">),</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-77" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-77"></a>        <span class="p">[</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-78" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-78"></a>            <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">[(</span><span class="mi">4</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">,),</span> <span class="n">np</span><span class="o">.</span><span class="n">dtype</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">uint32</span><span class="p">]],</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-79" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-79"></a>            <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">[((</span><span class="n">words</span> <span class="o">+</span> <span class="mi">4</span><span class="p">)</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">,),</span> <span class="n">np</span><span class="o">.</span><span class="n">dtype</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">uint32</span><span class="p">]],</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-80" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-80"></a>        <span class="p">],</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-81" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-81"></a>        <span class="n">compile_flags</span><span class="o">=</span><span class="p">[</span><span class="sa">f</span><span class="s2">"-DLANES=</span><span class="si">{</span><span class="n">lanes</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"-DWORDS=</span><span class="si">{</span><span class="n">words</span><span class="si">}</span><span class="s2">"</span><span class="p">],</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-82" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-82"></a>        <span class="n">contract</span><span class="o">=</span><span class="n">KernelContract</span><span class="p">(</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-83" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-83"></a>            <span class="n">trace</span><span class="o">=</span><span class="n">Trace</span><span class="o">.</span><span class="n">whole_call</span><span class="p">(),</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-84" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-84"></a>            <span class="n">roles</span><span class="o">=</span><span class="p">(</span><span class="n">In</span><span class="p">,</span> <span class="n">Out</span><span class="p">),</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-85" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-85"></a>            <span class="n">reference</span><span class="o">=</span><span class="n">partial</span><span class="p">(</span><span class="n">xoshiro128pp_ref</span><span class="p">,</span> <span class="n">lanes</span><span class="o">=</span><span class="n">lanes</span><span class="p">,</span> <span class="n">words</span><span class="o">=</span><span class="n">words</span><span class="p">),</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-86" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-86"></a>            <span class="n">tolerance</span><span class="o">=</span><span class="n">Tolerance</span><span class="o">.</span><span class="n">exact</span><span class="p">(</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-87" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-87"></a>                <span class="n">note</span><span class="o">=</span><span class="s2">"32-bit adds, xors and shifts, word for word"</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-88" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-88"></a>            <span class="p">),</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-89" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-89"></a>            <span class="c1"># Per output: two adds, five xors, a shift and two rotates of three.</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-90" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-90"></a>            <span class="n">ops_per_call</span><span class="o">=</span><span class="mi">14</span> <span class="o">*</span> <span class="n">words</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">,</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-91" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-91"></a>        <span class="p">),</span>
+<a id="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-92" name="aie.iron.kernels.rng.xoshiro128pp--source--__codelineno-0-92"></a>    <span class="p">)</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
