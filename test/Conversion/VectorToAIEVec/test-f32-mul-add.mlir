@@ -5,15 +5,16 @@
 //
 //===----------------------------------------------------------------------===//
 
+// RUN: aie-opt %s -split-input-file --convert-vector-to-aievec="aie-target=aie2" | FileCheck %s
 // RUN: aie-opt %s -split-input-file --convert-vector-to-aievec="aie-target=aie2p" | FileCheck %s
 
 // Test: f32 mulf→addf should NOT be deferred to FMA (FMA only handles bf16).
-// The addf should be independently converted to aievec.add_elem instead of
-// failing to legalize.
+// The mulf and the addf are converted on their own.
 
 // CHECK-LABEL: func @test_f32_mul_add
-// CHECK: arith.mulf
-// CHECK: aievec.add_elem
+// CHECK-NOT: arith.mulf
+// CHECK: %[[MUL:.*]] = aievec.mul_elem
+// CHECK: aievec.add_elem %[[MUL]],
 func.func @test_f32_mul_add(%a: vector<16xf32>, %b: vector<16xf32>, %c: vector<16xf32>) -> vector<16xf32> {
   %0 = arith.mulf %a, %b : vector<16xf32>
   %1 = arith.addf %0, %c : vector<16xf32>

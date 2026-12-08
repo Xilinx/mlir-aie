@@ -8410,9 +8410,10 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
     if (isAIE2PF32MulF(op))
       return false; // illegal - f32 inputs, emulated
 
+    // Left for the bf16 FMA pattern; nothing fuses an f32 one.
     auto isAddOp = [](Operation *user) { return isa<arith::AddFOp>(user); };
-    if (resultType.getRank() == 1 && op->hasOneUse() &&
-        llvm::any_of(op->getUsers(), isAddOp) &&
+    if (resultType.getRank() == 1 && resultType.getElementType().isBF16() &&
+        op->hasOneUse() && llvm::any_of(op->getUsers(), isAddOp) &&
         !(holdsBF16(op.getLhs()) && holdsBF16(op.getRhs())))
       return true;
 
@@ -8521,8 +8522,9 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
       return true;
 
     auto isAddOp = [&](Operation *op) { return isa<arith::AddFOp>(op); };
-    // Verify it is not a part of FMA
-    if (op->hasOneUse() && llvm::any_of(op->getUsers(), isAddOp) &&
+    // Left for the bf16 FMA pattern; nothing fuses an f32 one.
+    if (resultType.getElementType().isBF16() && op->hasOneUse() &&
+        llvm::any_of(op->getUsers(), isAddOp) &&
         !(holdsBF16(op.getLhs()) && holdsBF16(op.getRhs())))
       return true;
 
