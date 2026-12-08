@@ -1407,6 +1407,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "allocator",
+   "id": "47978194169",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47978194169",
+   "date": "2026-12-08T03:21:43+00:00",
+   "commit": {
+    "id": "0b57a9b5050108637e3e94e7b239968707ae26ab",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/0b57a9b5050108637e3e94e7b239968707ae26ab",
+    "message": "[AIEVec] AIE2P: split wide vector loads again, but not stores (#4155)",
+    "timestamp": "2026-12-08T00:26:44Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 7763 64-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "0b57a9b505",
+    "cpu": "AMD EPYC 7763 64-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 6,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }

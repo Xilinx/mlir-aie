@@ -1,21 +1,21 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "47742145581",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47742145581",
- "date": "2026-12-07T03:24:16+00:00",
+ "id": "47978194169",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47978194169",
+ "date": "2026-12-08T03:21:43+00:00",
  "commit": {
-  "id": "882dbec12e3dad1353076d09516db2e4cf698208",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/882dbec12e3dad1353076d09516db2e4cf698208",
-  "message": "[AIEVec] AIE2P: 64-lane bf16 multiply-accumulate (#4150)",
-  "timestamp": "2026-12-06T23:14:07Z"
+  "id": "0b57a9b5050108637e3e94e7b239968707ae26ab",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/0b57a9b5050108637e3e94e7b239968707ae26ab",
+  "message": "[AIEVec] AIE2P: split wide vector loads again, but not stores (#4155)",
+  "timestamp": "2026-12-08T00:26:44Z"
  },
  "event": "schedule",
  "pmode": null,
  "device": "AMD EPYC 7763 64-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "882dbec12e",
+  "commit": "0b57a9b505",
   "cpu": "AMD EPYC 7763 64-Core Processor"
  },
  "sane": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 210.1,
+    "value": 176.6,
     "unit": "s"
    }
   }
@@ -102,7 +102,7 @@
   {
    "name": "stress",
    "ok": true,
-   "detail": "300/300 placed in 0.1s (max 30s)"
+   "detail": "300/300 placed in 0.0s (max 30s)"
   }
  ]
 }
