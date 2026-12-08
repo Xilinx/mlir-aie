@@ -8,7 +8,8 @@
 // value is widened or narrowed one half at a time on AIE2P: vector.load +
 // aievec.ups, aievec.srs + vector.store, and bf16 tile loads that are the lhs
 // of bfp16 matmuls. Each half then maps to its own memory access instead of
-// a shuffle of the full-width value.
+// a shuffle of the full-width value. Then, on request, any other 1024- or
+// 2048-bit load or store into 512-bit ones.
 //===----------------------------------------------------------------------===//
 
 #include "aie/Dialect/AIEVec/IR/AIEVecMatMul.h"
@@ -355,10 +356,131 @@ struct SplitVectorLoadMatMulLhsPattern
   }
 };
 
+// An AIE2P load moves at most 512 bits. llc loads a 1024- or 2048-bit vector
+// whole, so a 512-bit half that is then widened (bf16 to fp32) is converted
+// on its own instead of by the load. Splitting the load here lets each half
+// be loaded and converted at once. Stores are left whole: splitting them
+// costs more than it saves.
+//
+// The parts of a wide load of vector type `type`: consecutive 512-bit runs
+// of its elements in row-major order, each a box of the vector (1 in the
+// dimensions before `dim`, a slice of `dim`, whole after it). Empty if the
+// load is not split.
+struct WideAccessParts {
+  VectorType partType;
+  SmallVector<SmallVector<int64_t>> offsets;
+};
+
+static std::optional<WideAccessParts> wideAccessParts(VectorType type) {
+  if (type.isScalable() || !type.getElementType().isIntOrFloat())
+    return std::nullopt;
+  int64_t bits = type.getNumElements() * type.getElementTypeBitWidth();
+  if (bits != 1024 && bits != 2048)
+    return std::nullopt;
+  int64_t partLanes = type.getNumElements() / (bits / 512);
+  ArrayRef<int64_t> shape = type.getShape();
+  for (int64_t dim = 0; dim < type.getRank(); ++dim) {
+    int64_t inner = 1;
+    for (int64_t n : shape.drop_front(dim + 1))
+      inner *= n;
+    if (partLanes % inner || shape[dim] % (partLanes / inner))
+      continue;
+    int64_t slice = partLanes / inner;
+    WideAccessParts parts;
+    SmallVector<int64_t> partShape(shape);
+    for (int64_t k = 0; k < dim; ++k)
+      partShape[k] = 1;
+    partShape[dim] = slice;
+    parts.partType = VectorType::get(partShape, type.getElementType());
+    for (int64_t i = 0; i < bits / 512; ++i) {
+      // Part i: chunk i % (shape[dim] / slice) of `dim`, at the row-major
+      // position i / (shape[dim] / slice) of the dimensions before it.
+      SmallVector<int64_t> at(type.getRank(), 0);
+      int64_t chunks = shape[dim] / slice;
+      at[dim] = (i % chunks) * slice;
+      for (int64_t k = dim - 1, outer = i / chunks; k >= 0; --k) {
+        at[k] = outer % shape[k];
+        outer /= shape[k];
+      }
+      parts.offsets.push_back(at);
+    }
+    return parts;
+  }
+  return std::nullopt;
+}
+
+// The indices of the part at `offsets` of the split access `op`.
+template <typename OpTy>
+static SmallVector<Value> partIndices(PatternRewriter &rewriter, OpTy op,
+                                      ArrayRef<int64_t> offsets) {
+  SmallVector<Value> indices(op.getIndices());
+  int64_t first = op.getMemRefType().getRank() - op.getVectorType().getRank();
+  for (auto [k, offset] : llvm::enumerate(offsets)) {
+    if (offset == 0)
+      continue;
+    Value step = arith::ConstantIndexOp::create(rewriter, op.getLoc(), offset);
+    indices[first + k] =
+        arith::AddIOp::create(rewriter, op.getLoc(), indices[first + k], step);
+  }
+  return indices;
+}
+
+static SmallVector<int64_t> iota(int64_t from, int64_t count) {
+  return llvm::to_vector(llvm::seq<int64_t>(from, from + count));
+}
+
+struct SplitWideLoadPattern : public OpRewritePattern<vector::LoadOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(vector::LoadOp op,
+                                PatternRewriter &rewriter) const override {
+    VectorType type = op.getVectorType();
+    auto split = wideAccessParts(type);
+    if (!split)
+      return failure();
+    Location loc = op.getLoc();
+    SmallVector<Value> parts;
+    for (ArrayRef<int64_t> at : split->offsets)
+      parts.push_back(vector::LoadOp::create(rewriter, loc, split->partType,
+                                             op.getBase(),
+                                             partIndices(rewriter, op, at)));
+    if (type.getRank() == 1) {
+      // Concatenate pairwise until one vector is left.
+      while (parts.size() > 1) {
+        SmallVector<Value> next;
+        for (size_t i = 0; i < parts.size(); i += 2) {
+          int64_t m = cast<VectorType>(parts[i].getType()).getNumElements();
+          next.push_back(vector::ShuffleOp::create(
+              rewriter, loc, parts[i], parts[i + 1], iota(0, 2 * m)));
+        }
+        parts = std::move(next);
+      }
+      rewriter.replaceOp(op, parts.front());
+      return success();
+    }
+    Value whole = arith::ConstantOp::create(rewriter, loc, type,
+                                            rewriter.getZeroAttr(type));
+    SmallVector<int64_t> strides(type.getRank(), 1);
+    for (auto [part, at] : llvm::zip(parts, split->offsets))
+      whole = vector::InsertStridedSliceOp::create(rewriter, loc, part, whole,
+                                                   at, strides);
+    rewriter.replaceOp(op, whole);
+    return success();
+  }
+};
+
 /// Pass to split vector.load + aievec.ups chains for better performance
 struct SplitVectorLoadUpsChainsPass
     : public PassWrapper<SplitVectorLoadUpsChainsPass, OperationPass<>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SplitVectorLoadUpsChainsPass)
+
+  SplitVectorLoadUpsChainsPass() = default;
+  SplitVectorLoadUpsChainsPass(const SplitVectorLoadUpsChainsPass &other)
+      : PassWrapper(other) {}
+  SplitVectorLoadUpsChainsPass(bool chains, bool wideLoads) {
+    this->chains = chains;
+    this->wideLoads = wideLoads;
+  }
 
   StringRef getArgument() const final { return "aievec-split-load-ups-chains"; }
 
@@ -376,16 +498,33 @@ struct SplitVectorLoadUpsChainsPass
   void runOnOperation() override {
     Operation *op = getOperation();
     MLIRContext *context = &getContext();
-    RewritePatternSet patterns(context);
 
-    patterns
-        .add<SplitVectorLoadUpsChainPattern, SplitVectorSrsStoreChainPattern,
-             SplitVectorLoadMatMulLhsPattern>(context);
+    if (chains) {
+      RewritePatternSet patterns(context);
+      patterns
+          .add<SplitVectorLoadUpsChainPattern, SplitVectorSrsStoreChainPattern,
+               SplitVectorLoadMatMulLhsPattern>(context);
+      if (failed(applyPatternsGreedily(op, std::move(patterns))))
+        return signalPassFailure();
+    }
 
-    if (failed(applyPatternsGreedily(op, std::move(patterns)))) {
-      signalPassFailure();
+    if (wideLoads) {
+      RewritePatternSet loads(context);
+      loads.add<SplitWideLoadPattern>(context);
+      if (failed(applyPatternsGreedily(op, std::move(loads))))
+        signalPassFailure();
     }
   }
+
+  Option<bool> chains{*this, "chains",
+                      llvm::cl::desc("Split the loads and stores of ups, srs "
+                                     "and bfp16 matmul lhs chains"),
+                      llvm::cl::init(true)};
+  Option<bool> wideLoads{
+      *this, "wide-loads",
+      llvm::cl::desc("Split every other 1024- and 2048-bit load into 512-bit "
+                     "ones (AIE2P)"),
+      llvm::cl::init(false)};
 };
 
 } // namespace
@@ -395,6 +534,11 @@ namespace aievec {
 
 std::unique_ptr<::mlir::Pass> createSplitVectorLoadUpsChainsPass() {
   return std::make_unique<SplitVectorLoadUpsChainsPass>();
+}
+
+std::unique_ptr<::mlir::Pass>
+createSplitVectorLoadUpsChainsPass(bool chains, bool wideLoads) {
+  return std::make_unique<SplitVectorLoadUpsChainsPass>(chains, wideLoads);
 }
 
 } // namespace aievec

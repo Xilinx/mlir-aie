@@ -62,6 +62,10 @@ namespace aievec {
 #include "aie/Dialect/AIEVec/Transforms/Passes.h.inc"
 
 std::unique_ptr<mlir::Pass> createSplitVectorLoadUpsChainsPass();
+// `chains`: the ups, srs and bfp16 matmul lhs chains; `wideLoads`: then
+// every other 1024- and 2048-bit load (AIE2P).
+std::unique_ptr<mlir::Pass> createSplitVectorLoadUpsChainsPass(bool chains,
+                                                               bool wideLoads);
 
 // Lower masked vector operations for AIE4 targets; other targets are left
 // untouched. The default target is AIE4.
