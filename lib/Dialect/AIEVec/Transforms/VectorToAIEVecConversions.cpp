@@ -7618,6 +7618,24 @@ static SmallVector<int64_t, 5> getAIE2PNativeLanes(Operation *op) {
       return {16, 32};
     return {};
   }
+  // LLVM cannot lower a float multiply of fewer than 16 lanes; it is done in
+  // 16, the narrowest aievec.mul_elem takes.
+  if (isa<arith::MulFOp>(op)) {
+    if (type.getNumElements() < 16 && (elemType.isF32() || elemType.isBF16()))
+      return {16};
+    return {};
+  }
+  // LLVM cannot lower a bf16 <-> f32 conversion of fewer than 16 lanes
+  // either; it is done in 16 (aievec.ups / aievec.srs).
+  if (isa<arith::ExtFOp, arith::TruncFOp>(op)) {
+    auto srcType = cast<VectorType>(op->getOperand(0).getType());
+    Type srcElem = srcType.getElementType();
+    bool bf16f32 = (srcElem.isBF16() && elemType.isF32()) ||
+                   (srcElem.isF32() && elemType.isBF16());
+    if (type.getNumElements() < 16 && bf16f32)
+      return {16};
+    return {};
+  }
   // Integer adds and subtracts are left to LLVM, which takes one 512-bit
   // register or less. Splitting wider ones here rather than in LLVM lets the
   // parts feed the parts of a split compare directly.
@@ -7728,8 +7746,9 @@ static std::optional<int64_t> getAIE2PPartLanes(Operation *op) {
   for (int64_t part : llvm::reverse(native))
     if (part < lanes && lanes % part == 0 && lanes / part <= kAIE2PMaxParts)
       return part;
-  if (isa<arith::SelectOp>(op))
-    return std::nullopt;
+  // LLVM cannot lower a select narrower than its native widths: it is repeated
+  // to the smallest native width it divides, and getAIE2PMaskPart builds its
+  // compare on the repeated operands.
   for (int64_t part : native)
     if (part > lanes && part % lanes == 0)
       return part;
@@ -7834,6 +7853,70 @@ struct NormalizeLanesAIE2PPattern : OpConversionPattern<OpTy> {
   }
 };
 
+// One 512-bit register's lanes, for a reduction NormalizeReductionLanesAIE2P
+// pads; none otherwise. AIE2P lowers bf16 add, max and min reductions of a
+// full register, and of f32 only add.
+static std::optional<int64_t> getAIE2PReductionLanes(vector::ReductionOp op) {
+  VectorType type = op.getSourceVectorType();
+  Type elemType = type.getElementType();
+  if (type.getRank() != 1 || type.isScalable())
+    return std::nullopt;
+  switch (op.getKind()) {
+  case vector::CombiningKind::ADD:
+    if (!elemType.isBF16() && !elemType.isF32())
+      return std::nullopt;
+    break;
+  case vector::CombiningKind::MAXIMUMF:
+  case vector::CombiningKind::MAXNUMF:
+  case vector::CombiningKind::MINIMUMF:
+  case vector::CombiningKind::MINNUMF:
+    if (!elemType.isBF16())
+      return std::nullopt;
+    break;
+  default:
+    return std::nullopt;
+  }
+  int64_t lanes = type.getNumElements();
+  int64_t full = 512 / elemType.getIntOrFloatBitWidth();
+  if (lanes >= 16 || full % lanes != 0)
+    return std::nullopt;
+  return full;
+}
+
+// The AIE2P reduction lowering takes whole registers, so a narrower float
+// reduction is padded to one. An add is padded with -0. A max or min is
+// padded with copies of its own lanes, which keeps its NaN behavior: padding
+// with an infinity would turn an all-NaN maxnumf into -inf.
+struct NormalizeReductionLanesAIE2PPattern
+    : OpConversionPattern<vector::ReductionOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(vector::ReductionOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    std::optional<int64_t> full = getAIE2PReductionLanes(op);
+    if (!full)
+      return failure();
+    VectorType type = op.getSourceVectorType();
+    auto elemType = cast<FloatType>(type.getElementType());
+    Value src = adaptor.getVector();
+    Value fill = src;
+    if (op.getKind() == vector::CombiningKind::ADD)
+      fill = arith::ConstantOp::create(
+          rewriter, op.getLoc(),
+          DenseElementsAttr::get(type,
+                                 APFloat::getZero(elemType.getFloatSemantics(),
+                                                  /*Negative=*/true)));
+    SmallVector<Value> sources{src};
+    sources.append(*full / type.getNumElements() - 1, fill);
+    Value padded = aievec::ConcatOp::create(
+        rewriter, op.getLoc(), VectorType::get({*full}, elemType), sources);
+    rewriter.replaceOpWithNewOp<vector::ReductionOp>(
+        op, op.getKind(), padded, adaptor.getAcc(), op.getFastmath());
+    return success();
+  }
+};
+
 // The elementwise ops AIE2P flattens to rank 1 and, for those with an entry
 // in getAIE2PNativeLanes, brings to a lane count its lowering takes. An n-D
 // op the rank-1 patterns would leave alone is flattened all the same: the
@@ -7905,6 +7988,8 @@ static void populateAIEVecV2PConversionPatterns(
   // Higher benefit than the AIE2P-specific patterns below, which would
   // otherwise take an n-D op before it has been flattened.
   AIE2PElementwise::addPatterns(patterns, /*benefit=*/3);
+  patterns.add<NormalizeReductionLanesAIE2PPattern>(patterns.getContext(),
+                                                    /*benefit=*/3);
   // Higher benefit to take priority over the AIE2 LUT-based tanh and the
   // emitc-based erf patterns registered in the common patterns.
   patterns.add<
@@ -9085,6 +9170,12 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
         configureAIEVecV2PLegalizations(target, planner);
         // Last, as it overrides the predicates above for the ops it rewrites.
         AIE2PElementwise::markIllegal(target, &getContext());
+        target.addDynamicallyLegalOp<vector::ReductionOp>(
+            [](vector::ReductionOp op) -> std::optional<bool> {
+              if (getAIE2PReductionLanes(op))
+                return false;
+              return std::nullopt;
+            });
       } else {
         llvm_unreachable("AIE version is misconfigured");
       }
