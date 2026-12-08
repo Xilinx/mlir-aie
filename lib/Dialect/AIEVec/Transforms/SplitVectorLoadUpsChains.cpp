@@ -18,6 +18,7 @@
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/MemRef/Utils/MemRefUtils.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
@@ -360,7 +361,8 @@ struct SplitVectorLoadMatMulLhsPattern
 // whole, so a 512-bit half that is then widened (bf16 to fp32) is converted
 // on its own instead of by the load. Splitting the load here lets each half
 // be loaded and converted at once. Stores are left whole: splitting them
-// costs more than it saves.
+// costs more than it saves, except for the stores splitRoundTripStores
+// takes.
 //
 // The parts of a wide load of vector type `type`: consecutive 512-bit runs
 // of its elements in row-major order, each a box of the vector (1 in the
@@ -411,16 +413,16 @@ static std::optional<WideAccessParts> wideAccessParts(VectorType type) {
 
 // The indices of the part at `offsets` of the split access `op`.
 template <typename OpTy>
-static SmallVector<Value> partIndices(PatternRewriter &rewriter, OpTy op,
+static SmallVector<Value> partIndices(OpBuilder &builder, OpTy op,
                                       ArrayRef<int64_t> offsets) {
   SmallVector<Value> indices(op.getIndices());
   int64_t first = op.getMemRefType().getRank() - op.getVectorType().getRank();
   for (auto [k, offset] : llvm::enumerate(offsets)) {
     if (offset == 0)
       continue;
-    Value step = arith::ConstantIndexOp::create(rewriter, op.getLoc(), offset);
+    Value step = arith::ConstantIndexOp::create(builder, op.getLoc(), offset);
     indices[first + k] =
-        arith::AddIOp::create(rewriter, op.getLoc(), indices[first + k], step);
+        arith::AddIOp::create(builder, op.getLoc(), indices[first + k], step);
   }
   return indices;
 }
@@ -469,6 +471,59 @@ struct SplitWideLoadPattern : public OpRewritePattern<vector::LoadOp> {
   }
 };
 
+// A value kept in memory across loop iterations (load, update, store back) is
+// loaded part by part. If its store stays whole, the backend picks the order
+// of the parts, and the next iteration's first load can read the part stored
+// last, which costs cycles. Such a store is split here like the load, in the
+// same order. A wide store is taken as one when a wide load of its block reads
+// the same memory.
+static void splitRoundTripStores(Operation *root) {
+  SmallVector<std::pair<vector::StoreOp, WideAccessParts>> stores;
+  root->walk([&](vector::StoreOp store) {
+    auto split = wideAccessParts(store.getVectorType());
+    if (!split)
+      return;
+    // The load can go through a view of the memory the store writes, and
+    // two memref.get_global of one global are different values.
+    auto sameMemory = [](Value a, Value b) {
+      a = memref::skipViewLikeOps(cast<MemrefValue>(a));
+      b = memref::skipViewLikeOps(cast<MemrefValue>(b));
+      auto ga = a.getDefiningOp<memref::GetGlobalOp>();
+      auto gb = b.getDefiningOp<memref::GetGlobalOp>();
+      return a == b || (ga && gb && ga.getName() == gb.getName());
+    };
+    auto readsSame = [&](Operation &op) {
+      auto load = dyn_cast<vector::LoadOp>(op);
+      return load && wideAccessParts(load.getVectorType()) &&
+             sameMemory(load.getBase(), store.getBase());
+    };
+    if (llvm::any_of(*store->getBlock(), readsSame))
+      stores.push_back({store, *split});
+  });
+  IRRewriter rewriter(root->getContext());
+  for (auto &[op, split] : stores) {
+    rewriter.setInsertionPoint(op);
+    Location loc = op.getLoc();
+    VectorType type = op.getVectorType();
+    Value value = op.getValueToStore();
+    SmallVector<int64_t> strides(type.getRank(), 1);
+    for (ArrayRef<int64_t> at : split.offsets) {
+      Value part = type.getRank() == 1
+                       ? vector::ShuffleOp::create(
+                             rewriter, loc, value, value,
+                             iota(at[0], split.partType.getNumElements()))
+                             .getResult()
+                       : vector::ExtractStridedSliceOp::create(
+                             rewriter, loc, value, at,
+                             split.partType.getShape(), strides)
+                             .getResult();
+      vector::StoreOp::create(rewriter, loc, part, op.getBase(),
+                              partIndices(rewriter, op, at));
+    }
+    rewriter.eraseOp(op);
+  }
+}
+
 /// Pass to split vector.load + aievec.ups chains for better performance
 struct SplitVectorLoadUpsChainsPass
     : public PassWrapper<SplitVectorLoadUpsChainsPass, OperationPass<>> {
@@ -509,6 +564,8 @@ struct SplitVectorLoadUpsChainsPass
     }
 
     if (wideLoads) {
+      // Runs first: it looks for the wide loads the pattern below splits.
+      splitRoundTripStores(op);
       RewritePatternSet loads(context);
       loads.add<SplitWideLoadPattern>(context);
       if (failed(applyPatternsGreedily(op, std::move(loads))))
@@ -522,8 +579,9 @@ struct SplitVectorLoadUpsChainsPass
                       llvm::cl::init(true)};
   Option<bool> wideLoads{
       *this, "wide-loads",
-      llvm::cl::desc("Split every other 1024- and 2048-bit load into 512-bit "
-                     "ones (AIE2P)"),
+      llvm::cl::desc("Split every other 1024- and 2048-bit load, and a store "
+                     "into memory such a load of its block reads, into "
+                     "512-bit ones (AIE2P)"),
       llvm::cl::init(false)};
 };
 
