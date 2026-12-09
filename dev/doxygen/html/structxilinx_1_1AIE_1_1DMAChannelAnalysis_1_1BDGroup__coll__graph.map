@@ -1,0 +1,7 @@
+<map id="xilinx::AIE::DMAChannelAnalysis::BDGroup" name="xilinx::AIE::DMAChannelAnalysis::BDGroup">
+<area shape="rect" id="Node000001" title="The channels among 0..numChannels&#45;1 at (col, row), per direction, grouped by BD pool; size is the poo..." alt="" coords="5,106,239,151"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="16,5,82,33"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="68,44,110,105,104,106,65,48"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="106,5,284,33"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="180,45,139,107,135,104,175,47"/>
+</map>
