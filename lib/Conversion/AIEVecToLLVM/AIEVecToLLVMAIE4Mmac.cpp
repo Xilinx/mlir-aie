@@ -471,7 +471,8 @@ struct AIEVecAIE4ExpandMatMulPass
 };
 } // namespace
 
-std::unique_ptr<mlir::Pass> createAIEVecAIE4ExpandMatMulPass() {
+std::unique_ptr<mlir::OperationPass<mlir::ModuleOp>>
+createAIEVecAIE4ExpandMatMulPass() {
   return std::make_unique<AIEVecAIE4ExpandMatMulPass>();
 }
 
@@ -486,7 +487,8 @@ struct AIEVecAIE4ExpandMatrixRegionPass
 };
 } // namespace
 
-std::unique_ptr<mlir::Pass> createAIEVecAIE4ExpandMatrixRegionPass() {
+std::unique_ptr<mlir::OperationPass<mlir::ModuleOp>>
+createAIEVecAIE4ExpandMatrixRegionPass() {
   return std::make_unique<AIEVecAIE4ExpandMatrixRegionPass>();
 }
 

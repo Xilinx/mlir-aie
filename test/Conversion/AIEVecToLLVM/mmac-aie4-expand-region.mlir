@@ -158,6 +158,38 @@ func.func @k_loop_row_loop(%a: vector<4x32xbf16>, %bt: vector<64x32xbf16>, %c: v
 
 // -----
 
+// Every region is checked before any is expanded: expanding the callee first
+// must not make the caller's region look like it sits next to flat state.
+// CHECK-LABEL: func.func @callee_first_helper
+// CHECK: aievec.aie4.commit bf16
+// CHECK: aievec.aie4.mmac_active bf16
+// CHECK-LABEL: func.func @callee_first_caller
+// CHECK: aievec.aie4.commit bf16
+// CHECK: aievec.aie4.mmac_active bf16
+// CHECK: call @callee_first_helper
+// CHECK-NOT: aievec.aie4.matrix_region
+func.func @callee_first_helper(%bt: vector<64x32xbf16>, %a: vector<32xbf16>, %c: vector<64xf32>) -> vector<64xf32> {
+  %b = vector.transpose %bt, [1, 0] : vector<64x32xbf16> to vector<32x64xbf16>
+  %r = aievec.aie4.matrix_region bf16 %b : vector<32x64xbf16>, %c : vector<64xf32> -> vector<64xf32> {
+  ^bb0(%x: vector<64xf32>):
+    %y = aievec.aie4.mmac bf16 %a, %x : vector<32xbf16>, vector<64xf32> -> vector<64xf32>
+    aievec.aie4.matrix_yield %y : vector<64xf32>
+  }
+  return %r : vector<64xf32>
+}
+func.func @callee_first_caller(%bt: vector<64x32xbf16>, %a: vector<32xbf16>, %c: vector<64xf32>) -> vector<64xf32> {
+  %b = vector.transpose %bt, [1, 0] : vector<64x32xbf16> to vector<32x64xbf16>
+  %r = aievec.aie4.matrix_region bf16 %b : vector<32x64xbf16>, %c : vector<64xf32> -> vector<64xf32> {
+  ^bb0(%x: vector<64xf32>):
+    %y = aievec.aie4.mmac bf16 %a, %x : vector<32xbf16>, vector<64xf32> -> vector<64xf32>
+    aievec.aie4.matrix_yield %y : vector<64xf32>
+  }
+  %s = func.call @callee_first_helper(%bt, %a, %r) : (vector<64x32xbf16>, vector<32xbf16>, vector<64xf32>) -> vector<64xf32>
+  return %s : vector<64xf32>
+}
+
+// -----
+
 // matmul is left alone; it is expanded by aievec-aie4-expand-matmul.
 // CHECK-LABEL: func.func @matmul_untouched
 // CHECK: aievec.aie4.matmul

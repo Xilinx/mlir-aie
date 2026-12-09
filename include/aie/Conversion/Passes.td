@@ -63,20 +63,24 @@ def ConvertAIEVecToLLVM : Pass<"convert-aievec-to-llvm", "mlir::ModuleOp"> {
               )}]>];
 }
 
-def AIEVecAIE4ExpandMatMul : Pass<"aievec-aie4-expand-matmul"> {
+def AIEVecAIE4ExpandMatMul
+    : Pass<"aievec-aie4-expand-matmul", "mlir::ModuleOp"> {
   let summary = "Expand aievec.aie4.matmul into a matrix region of row MMACs";
   let description = [{
     Rewrites each `aievec.aie4.matmul` into an `aievec.aie4.matrix_region`
     that holds the B tile and issues one `aievec.aie4.mmac` per output row.
     `convert-aievec-to-llvm` runs the same expansion for AIE4 before
-    lowering; this pass exposes the intermediate form.
+    lowering; this pass exposes the intermediate form. It runs on the module
+    so that matrix-state coexistence is checked across functions before
+    any op is expanded.
   }];
   let constructor = "xilinx::aievec::createAIEVecAIE4ExpandMatMulPass()";
   let dependentDialects = ["mlir::vector::VectorDialect",
                            "xilinx::aievec::AIEVecDialect"];
 }
 
-def AIEVecAIE4ExpandMatrixRegion : Pass<"aievec-aie4-expand-matrix-region"> {
+def AIEVecAIE4ExpandMatrixRegion
+    : Pass<"aievec-aie4-expand-matrix-region", "mlir::ModuleOp"> {
   let summary = "Expand aievec.aie4.matrix_region into staging, commit and "
                 "mmac_active";
   let description = [{
@@ -85,7 +89,8 @@ def AIEVecAIE4ExpandMatrixRegion : Pass<"aievec-aie4-expand-matrix-region"> {
     `aievec.aie4.commit`, and its body inlined at the region's position with
     every `aievec.aie4.mmac` replaced by `aievec.aie4.mmac_active`. Warns
     when B is not supplied column-major, because staging then transposes it
-    element by element.
+    element by element. It runs on the module so that matrix-state
+    coexistence is checked across functions before any op is expanded.
 
     `convert-aievec-to-llvm` runs the same expansion for AIE4 after
     `aievec-aie4-expand-matmul`.
