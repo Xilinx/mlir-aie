@@ -1,0 +1,11 @@
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+// Package the two coreless CERT readback designs on hosts with an AIE4 assembler.
+// Their npu-xrt tests dispatch the resulting programs and verify the output.
+// REQUIRES: aiebu_aie4
+// RUN: rm -rf aie4_cert_jobs && mkdir -p aie4_cert_jobs
+// RUN: %aiecc --get-full-elf --tmpdir=aie4_cert_jobs/reg --full-elf-name=aie4_cert_jobs/reg.elf %S/../npu-xrt/npu3_cert_read_write32d/cert_read_write32d.mlir
+// RUN: test -s aie4_cert_jobs/reg.elf
+// RUN: %aiecc --get-full-elf --tmpdir=aie4_cert_jobs/dma --full-elf-name=aie4_cert_jobs/dma.elf %S/../npu-xrt/npu3_cert_ucdma/cert_ucdma.mlir
+// RUN: test -s aie4_cert_jobs/dma.elf
