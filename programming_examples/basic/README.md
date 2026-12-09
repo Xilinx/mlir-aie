@@ -28,6 +28,7 @@ These programming examples provide a good starting point to illustrate how to bu
 * [Matrix Scalar Add](./matrix_scalar_add) - Single tile adds a scalar constant to every element of a `16x128` matrix (processed in `8x16` tiles).
 * [Matrix Multiplication](./matrix_multiplication) - Single-core, multi-core (whole array), and matrix-vector multiply designs, plus sweep benchmarking infrastructure.
 * [Row Wise Bias Add](./row_wise_bias_add) - Adds a bias vector to each row of a matrix using DMA tiling.
+* [xoshiro128++ RNG](./xoshiro_rng) - 32 tiles (8 columns x 4 rows) each run 128 xoshiro128++ streams, checked bit for bit against a CPU reference (NPU2 only).
 * [Event Trace](./event_trace) - Demonstrates the AIE hardware trace unit for measuring kernel cycle counts and stall events. See also [Section 4b](../../programming_guide/section-4/section-4b/) of the programming guide.
 * [Packet Switch](./packet_switch) - Demonstrates packet-switched routing for multiplexing multiple data streams over shared interconnect.
 * [Route Vias](./route_vias) - Pins selected stream-switch ports while the router assigns the remaining route.

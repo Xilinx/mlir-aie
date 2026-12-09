@@ -44,3 +44,19 @@ func.func @test_cast_fold(%in : vector<16xi16>) -> (vector<16xi16>, vector<16xi1
     return %1, %3, %5, %7 : vector<16xi16>, vector<16xi16>, vector<16xi16>, vector<16xi16>
 }
 
+
+// -----
+
+// An SRS to bf16 rounds, so the UPS back does not recover the accumulator.
+
+// CHECK-LABEL: func.func @test_srs_ups_bf16_no_fold(
+// CHECK-SAME: %[[IN:.*]]: vector<16xf32>
+func.func @test_srs_ups_bf16_no_fold(%in : vector<16xf32>) -> vector<16xf32> {
+    %c0 = arith.constant 0 : i32
+    // CHECK: %[[SRS:.*]] = aievec.srs %[[IN]]
+    // CHECK: %[[UPS:.*]] = aievec.ups %[[SRS]]
+    // CHECK: return %[[UPS]] : vector<16xf32>
+    %0 = aievec.srs %in, %c0 : vector<16xf32>, i32, vector<16xbf16>
+    %1 = aievec.ups %0 {shift = 0 : i8} : vector<16xbf16>, vector<16xf32>
+    return %1 : vector<16xf32>
+}
