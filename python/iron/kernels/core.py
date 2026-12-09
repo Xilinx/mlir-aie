@@ -52,6 +52,7 @@ def set_rounding(mode: RoundingMode = RoundingMode.CONV_EVEN) -> ExternalFunctio
         [],
         compile_flags=[f"-DROUNDING_MODE={mode}"],
         inline=True,
+        no_lock_acquires=True,
         # Sets core state and has no data arguments.
         contract=KernelContract(
             roles=(), trace=Trace.none("runs once before the calls; nothing to time")

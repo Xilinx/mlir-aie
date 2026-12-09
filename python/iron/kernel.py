@@ -293,6 +293,7 @@ class KernelObject:
         *,
         link_with_mode: str | None = None,
         stack_size_override: int | None = None,
+        no_lock_acquires: bool = False,
     ) -> "Kernel":
         """Bind a source-level symbol while retaining this artifact's ownership."""
         return Kernel(
@@ -301,6 +302,7 @@ class KernelObject:
             arg_types,
             link_with_mode=link_with_mode,
             stack_size_override=stack_size_override,
+            no_lock_acquires=no_lock_acquires,
         )
 
 
@@ -350,6 +352,7 @@ class Kernel(Declared, Resolvable):
         *,
         link_with_mode: str | None = None,
         stack_size_override: int | None = None,
+        no_lock_acquires: bool = False,
     ) -> None:
         """Construct a Kernel backed by a pre-compiled object file.
 
@@ -368,6 +371,8 @@ class Kernel(Declared, Resolvable):
                 which aiecc's stack analysis reads as part of the core rather
                 than as a separate object. See
                 [`Kernel.stack_size_override`][aie.iron.kernel.Kernel.stack_size_override].
+            no_lock_acquires: The function and every function it calls acquire
+                no AIE locks. False leaves the lock effects unknown.
         """
         self._init_identity(name, arg_types)
         if isinstance(object_file_name, KernelObject):
@@ -382,6 +387,7 @@ class Kernel(Declared, Resolvable):
         else:
             self._object_file = KernelObject(object_file_name, link_with_mode)
         self._stack_size_override = stack_size_override
+        self._no_lock_acquires = no_lock_acquires
 
     @property
     def object_file(self) -> KernelObject:
@@ -417,6 +423,11 @@ class Kernel(Declared, Resolvable):
         """
         return self._stack_size_override
 
+    @property
+    def no_lock_acquires(self) -> bool:
+        """Whether the function declares that its call tree acquires no AIE locks."""
+        return self._no_lock_acquires
+
     def resolve(
         self,
         loc: ir.Location | None = None,
@@ -439,7 +450,7 @@ class Kernel(Declared, Resolvable):
             self._check_declaration(table[self._name])
             return
         with point:
-            external_func(
+            declaration = external_func(
                 self._name,
                 inputs=self._arg_types,
                 link_with=self._object_file_name,
@@ -448,6 +459,8 @@ class Kernel(Declared, Resolvable):
                 loc=loc or self._site.location(self._name),
                 ip=ip,
             )
+            if self.no_lock_acquires:
+                declaration.attributes["aie.no_lock_acquires"] = ir.UnitAttr.get()
 
     def _check_declaration(self, existing) -> None:
         op_name = existing.operation.name
@@ -468,6 +481,7 @@ class Kernel(Declared, Resolvable):
                 if "stack_size_override" in attrs
                 else None
             ),
+            "no_lock_acquires": "aie.no_lock_acquires" in attrs,
         }
         wanted = {
             "signature": str(
@@ -478,6 +492,7 @@ class Kernel(Declared, Resolvable):
             "link_with": self._object_file_name,
             "link_with_mode": self._link_with_mode,
             "stack_size_override": self._stack_size_override,
+            "no_lock_acquires": self.no_lock_acquires,
         }
         differences = [
             f"{key}: {found[key]!r} vs {wanted[key]!r}"
@@ -691,6 +706,7 @@ class ExternalFunction(Kernel):
         binding._init_identity(kernel.name, kernel.arg_types())
         binding._object_file = kernel.object_file
         binding._stack_size_override = kernel.stack_size_override
+        binding._no_lock_acquires = kernel.no_lock_acquires
         recipe = binding._recipe
         prefix = f"{recipe.symbol_prefix}_" if recipe.symbol_prefix else ""
         binding._original_name = recipe.inline_symbol or kernel.name.removeprefix(
@@ -1010,6 +1026,7 @@ class ExternalFunction(Kernel):
         inline: bool = False,
         stack_size_override: int | None = None,
         contract: Any = None,
+        no_lock_acquires: bool = False,
     ) -> None:
         """Construct an ExternalFunction compiled from C/C++ source at JIT time.
 
@@ -1061,6 +1078,8 @@ class ExternalFunction(Kernel):
                 reference, a tolerance and the operand layouts. The library
                 factories always give one; a hand-built kernel may leave it
                 ``None`` and then cannot be built or judged generically.
+            no_lock_acquires: The function and every function it calls acquire
+                no AIE locks. False leaves the lock effects unknown.
         """
         if inline and use_chess:
             raise ValueError(
@@ -1102,6 +1121,7 @@ class ExternalFunction(Kernel):
             arg_types,
             link_with_mode="merge" if inline else None,
             stack_size_override=stack_size_override,
+            no_lock_acquires=no_lock_acquires,
         )
 
         if source_file is None and source_string is None:
@@ -1422,6 +1442,8 @@ class ExternalFunction(Kernel):
             f"chess={self._use_chess}",
             f"inline={self._inline}",
         ]
+        if self.no_lock_acquires:
+            parts.append("no_lock_acquires")
         parts.extend([str(self._source_file), self._recipe.source_digest])
         self._cached_digest = hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
         return self._cached_digest

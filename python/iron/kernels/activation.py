@@ -338,6 +338,7 @@ def _create_lut_kernel(
     compile_flags: list[str] | None = None,
     contract: KernelContract | None = None,
     use_lut_tanh: bool = False,
+    no_lock_acquires: bool = False,
 ) -> ExternalFunction:
     """Create an ExternalFunction for a LUT-dependent kernel.
 
@@ -376,6 +377,7 @@ def _create_lut_kernel(
         compile_flags=flags,
         contract=contract,
         include_dirs=include,
+        no_lock_acquires=no_lock_acquires,
     )
 
 
@@ -876,6 +878,7 @@ def silu(tile_size: int = 1024, use_lut: bool = False) -> ExternalFunction:
         "silu_bf16_size",
         "silu.cc",
         [tile_ty, tile_ty, np.int32],
+        no_lock_acquires=True,
         compile_flags=[f"-DSILU_ELEMS={tile_size}"],
         contract=_unary_lut_contract(
             silu_ref,

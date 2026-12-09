@@ -82,6 +82,7 @@ def _norm_extern(
         arg_types,
         compile_flags=[f"-I{runtime_dir}", f"-DNORM_COLS={row}"],
         contract=contract,
+        no_lock_acquires=True,
     )
 
 

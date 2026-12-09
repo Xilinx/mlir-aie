@@ -690,6 +690,7 @@ def rope(
         func,
         _kernel_source("datamovement/rope.cc"),
         [tile_ty, tile_ty, tile_ty, np.int32],
+        no_lock_acquires=True,
         contract=KernelContract(
             trace=Trace.whole_call(),
             setup=conv_even,
@@ -813,6 +814,7 @@ def row_addresses(
             f"-DLOW_BITS={low_bits}",
             f"-DAPERTURE={aperture:#x}",
         ],
+        no_lock_acquires=True,
         contract=KernelContract(
             trace=Trace.whole_call(),
             roles=(In, Out, Param, Param),
