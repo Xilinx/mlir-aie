@@ -2857,44 +2857,44 @@
   {
    "date": "2026-12-09",
    "merge": {
-    "merged": 51,
-    "hours_median": 35.6,
+    "merged": 55,
+    "hours_median": 34.1,
     "hours_p90": 619.6,
-    "open": 46
+    "open": 44
    },
    "critical": {
     "buildAndTestRyzenAI.yml": {
      "main": 0.929,
-     "pull_requests": 0.852,
-     "flaky": 0.092,
+     "pull_requests": 0.857,
+     "flaky": 0.094,
      "minutes_median": 73.2,
      "queued_median": 6.5
     },
     "buildAndTestRyzenAIWindows.yml": {
      "main": 1.0,
-     "pull_requests": 0.788,
-     "flaky": 0.085,
+     "pull_requests": 0.795,
+     "flaky": 0.087,
      "minutes_median": 60.8,
      "queued_median": 0.4
     },
     "buildAndTestMulti.yml": {
      "main": 1.0,
-     "pull_requests": 0.879,
-     "flaky": 0.092,
+     "pull_requests": 0.877,
+     "flaky": 0.093,
      "minutes_median": 33.5,
      "queued_median": 0.2
     },
     "buildAndTestPythons.yml": {
      "main": 1.0,
-     "pull_requests": 0.934,
-     "flaky": 0.088,
+     "pull_requests": 0.936,
+     "flaky": 0.09,
      "minutes_median": 31.6,
      "queued_median": 0.2
     },
     "lintAndFormat.yml": {
      "main": 1.0,
-     "pull_requests": 0.772,
-     "flaky": 0.088,
+     "pull_requests": 0.781,
+     "flaky": 0.093,
      "minutes_median": 2.5,
      "queued_median": 0.2
     }
