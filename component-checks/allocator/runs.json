@@ -1434,6 +1434,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "allocator",
+   "id": "48220885911",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48220885911",
+   "date": "2026-12-09T03:26:26+00:00",
+   "commit": {
+    "id": "eff37ab2d62ca355120fe1b08bae8526ee210ef0",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/eff37ab2d62ca355120fe1b08bae8526ee210ef0",
+    "message": "Update Peano version (#4154)",
+    "timestamp": "2026-12-08T16:54:05Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V74 80-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "eff37ab2d6",
+    "cpu": "AMD EPYC 9V74 80-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 6,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
