@@ -1,0 +1,31 @@
+<map id="AIE4FloatPattern&lt; SrcOpTy &gt;" name="AIE4FloatPattern&lt; SrcOpTy &gt;">
+<area shape="rect" id="Node000001" title="Base for the AIE4 float patterns, which lower only where the caller accepts the native semantics (all..." alt="" coords="213,239,424,266"/>
+<area shape="rect" id="Node000003" href="$structAIE4FloatPattern.html" title=" " alt="" coords="606,21,792,66"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="345,226,391,188,447,149,542,100,635,65,630,67,544,105,450,153,394,192,348,230"/>
+<area shape="rect" id="Node000005" href="$structAIE4FloatPattern.html" title=" " alt="" coords="612,126,786,171"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="386,232,617,170,612,173,388,237"/>
+<area shape="rect" id="Node000008" href="$structAIE4FloatPattern.html" title=" " alt="" coords="612,230,786,275"/>
+<area shape="poly" id="edge7_Node000001_Node000008" title=" " alt="" coords="439,250,614,252,609,253,440,255"/>
+<area shape="rect" id="Node000011" href="$structAIE4FloatPattern.html" title=" " alt="" coords="612,334,786,379"/>
+<area shape="poly" id="edge10_Node000001_Node000011" title=" " alt="" coords="387,268,617,333,612,335,387,274"/>
+<area shape="rect" id="Node000014" href="$structAIE4FloatPattern.html" title=" " alt="" coords="612,433,786,478"/>
+<area shape="poly" id="edge13_Node000001_Node000014" title=" " alt="" coords="347,274,394,313,450,351,541,396,630,432,624,432,539,401,447,356,391,317,346,280"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,230,164,275"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="178,250,215,251,210,254,180,255"/>
+<area shape="rect" id="Node000004" href="$structConvertBF16FMAToAIE4F32Pattern.html" title=" " alt="" coords="841,5,1087,33"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="807,31,843,30,838,31,808,36"/>
+<area shape="rect" id="Node000006" href="$structConvertMacFToAIE4MacEwiseBf16Pattern.html" title=" " alt="" coords="857,57,1071,102"/>
+<area shape="poly" id="edge5_Node000005_Node000006" title=" " alt="" coords="800,119,879,101,874,103,802,124"/>
+<area shape="rect" id="Node000007" href="$structConvertMacFToAIE4MacEwiseF32Pattern.html" title=" " alt="" coords="857,126,1071,171"/>
+<area shape="poly" id="edge6_Node000005_Node000007" title=" " alt="" coords="801,146,859,148,854,149,802,151"/>
+<area shape="rect" id="Node000009" href="$structConvertMscFToAIE4MscEwiseBf16Pattern.html" title=" " alt="" coords="858,196,1070,240"/>
+<area shape="poly" id="edge8_Node000008_Node000009" title=" " alt="" coords="801,236,860,231,855,232,802,242"/>
+<area shape="rect" id="Node000010" href="$structConvertMscFToAIE4MscEwiseF32Pattern.html" title=" " alt="" coords="858,265,1070,310"/>
+<area shape="poly" id="edge9_Node000008_Node000010" title=" " alt="" coords="802,263,860,273,855,274,802,269"/>
+<area shape="rect" id="Node000012" href="$structConvertMulFToAIE4MulEwiseBf16Pattern.html" title=" " alt="" coords="860,334,1068,379"/>
+<area shape="poly" id="edge11_Node000011_Node000012" title=" " alt="" coords="801,354,862,356,857,357,802,359"/>
+<area shape="rect" id="Node000013" href="$structConvertMulFToAIE4MulEwiseF32Pattern.html" title=" " alt="" coords="860,404,1068,448"/>
+<area shape="poly" id="edge12_Node000011_Node000013" title=" " alt="" coords="802,381,879,403,873,403,801,386"/>
+<area shape="rect" id="Node000015" href="$structLowerAIE4ReciprocalOp.html" title=" " alt="" coords="876,472,1052,500"/>
+<area shape="poly" id="edge14_Node000014_Node000015" title=" " alt="" coords="802,464,879,476,873,476,802,470"/>
+</map>
