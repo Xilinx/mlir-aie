@@ -316,9 +316,10 @@ def AIECoreToStandard : Pass<"aie-standard-lowering", "mlir::ModuleOp"> {
     Optionally, tileCol and tileRow can specify a single core to export
 
     On AIE4, each core function writes the rounding, saturation and float
-    mode registers at entry and after each external call, using any crRnd or
-    crSat that an op in the core states (e.g. aievec.aie4.srs). Called
-    functions must leave these registers as they found them.
+    mode registers once at entry, using any crRnd or crSat that an op in the
+    core states (e.g. aievec.aie4.srs). As on AIE2, nothing is written after
+    calls: a called function that changes these registers without restoring
+    them changes them for the rest of the core.
 
   }];
   let options =

@@ -871,9 +871,9 @@ LogicalResult verifyAIE4StatedModes(ModuleOp module,
   bool ok = true;
   bool haveAssumed = assumed.rnd || assumed.sat;
 
-  // An assumption covers a function without aie4.entry_modes. Any function
-  // that reaches it, and everything they call, must leave the modes alone.
-  // Record the first possible mode write seen by each stated-mode op.
+  // An assumption covers a function without aie4.entry_modes. Record the
+  // first possible mode write (see mayWriteAIE4Modes; calls are not) in any
+  // function that reaches each stated-mode op.
   llvm::DenseMap<Operation *, Operation *> assumedClobbers;
   if (haveAssumed) {
     module.walk([&](FunctionOpInterface root) {

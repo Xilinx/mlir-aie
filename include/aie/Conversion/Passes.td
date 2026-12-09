@@ -69,8 +69,8 @@ def ConvertAIEVecToLLVM : Pass<"convert-aievec-to-llvm", "mlir::ModuleOp"> {
               "rnd:9,sat:1. An op that states a mode in such a function is "
               "rejected without it, or when a function that reaches the op "
               "may write the modes. A function assumed to run with a crRnd "
-              "other than 12 must not round to bf16/f16. Called functions "
-              "must leave the modes as they found them.">];
+              "other than 12 must not round to bf16/f16. Calls are not "
+              "mode writes.">];
 }
 
 def AIEVecAIE4ExpandMatMul
