@@ -18,7 +18,9 @@
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/MemRef/Utils/MemRefUtils.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "mlir/Dialect/Vector/Transforms/VectorRewritePatterns.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -360,7 +362,8 @@ struct SplitVectorLoadMatMulLhsPattern
 // whole, so a 512-bit half that is then widened (bf16 to fp32) is converted
 // on its own instead of by the load. Splitting the load here lets each half
 // be loaded and converted at once. Stores are left whole: splitting them
-// costs more than it saves.
+// costs more than it saves, except for the stores splitRoundTripStores
+// takes.
 //
 // The parts of a wide load of vector type `type`: consecutive 512-bit runs
 // of its elements in row-major order, each a box of the vector (1 in the
@@ -469,6 +472,48 @@ struct SplitWideLoadPattern : public OpRewritePattern<vector::LoadOp> {
   }
 };
 
+// A value kept in memory across loop iterations (load, update, store back) is
+// loaded part by part. If its store stays whole, the backend picks the order
+// of the parts, and the next iteration's first load can read the part stored
+// last, which costs cycles. Such a store is unrolled into the load's parts, in
+// the same order. A wide store is taken as one when a wide load of its block
+// reads the same memory.
+static bool isRoundTripStore(Operation *op) {
+  auto store = dyn_cast<vector::StoreOp>(op);
+  if (!store || !wideAccessParts(store.getVectorType()))
+    return false;
+  // The load can go through a view of the memory the store writes, and two
+  // memref.get_global of one global are different values.
+  auto sameMemory = [](Value a, Value b) {
+    a = memref::skipViewLikeOps(cast<MemrefValue>(a));
+    b = memref::skipViewLikeOps(cast<MemrefValue>(b));
+    auto ga = a.getDefiningOp<memref::GetGlobalOp>();
+    auto gb = b.getDefiningOp<memref::GetGlobalOp>();
+    return a == b || (ga && gb && ga.getName() == gb.getName());
+  };
+  return llvm::any_of(*store->getBlock(), [&](Operation &other) {
+    auto load = dyn_cast<vector::LoadOp>(other);
+    return load && wideAccessParts(load.getVectorType()) &&
+           sameMemory(load.getBase(), store.getBase());
+  });
+}
+
+static LogicalResult splitRoundTripStores(Operation *root) {
+  auto options =
+      vector::UnrollVectorOptions()
+          .setFilterConstraint(
+              [](Operation *op) { return success(isRoundTripStore(op)); })
+          .setNativeShapeFn(
+              [](Operation *op) -> std::optional<SmallVector<int64_t>> {
+                VectorType type = cast<vector::StoreOp>(op).getVectorType();
+                return llvm::to_vector(
+                    wideAccessParts(type)->partType.getShape());
+              });
+  RewritePatternSet patterns(root->getContext());
+  vector::populateVectorUnrollPatterns(patterns, options);
+  return applyPatternsGreedily(root, std::move(patterns));
+}
+
 /// Pass to split vector.load + aievec.ups chains for better performance
 struct SplitVectorLoadUpsChainsPass
     : public PassWrapper<SplitVectorLoadUpsChainsPass, OperationPass<>> {
@@ -509,6 +554,9 @@ struct SplitVectorLoadUpsChainsPass
     }
 
     if (wideLoads) {
+      // Runs first: it looks for the wide loads the pattern below splits.
+      if (failed(splitRoundTripStores(op)))
+        return signalPassFailure();
       RewritePatternSet loads(context);
       loads.add<SplitWideLoadPattern>(context);
       if (failed(applyPatternsGreedily(op, std::move(loads))))
@@ -522,8 +570,9 @@ struct SplitVectorLoadUpsChainsPass
                       llvm::cl::init(true)};
   Option<bool> wideLoads{
       *this, "wide-loads",
-      llvm::cl::desc("Split every other 1024- and 2048-bit load into 512-bit "
-                     "ones (AIE2P)"),
+      llvm::cl::desc("Split every other 1024- and 2048-bit load, and a store "
+                     "into memory such a load of its block reads, into "
+                     "512-bit ones (AIE2P)"),
       llvm::cl::init(false)};
 };
 
