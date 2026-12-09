@@ -38,7 +38,7 @@ module {
       aie.packet_dest<%shim, Controller32 : 0>
     } {keep_pkt_header = true, priority_route = true}
 
-    %obuf = aie.buffer(%core) {sym_name = "obuf", address = 1024 : i32} : memref<512xi32>
+    %obuf = aie.buffer(%core) {sym_name = "obuf", address = 1024 : i32} : memref<512xi32> = dense<0>
 
     %lock_go = aie.lock(%core, 0) {init = 0 : i32, sym_name = "lock_go"}
     %lock_done = aie.lock(%core, 1) {init = 0 : i32, sym_name = "lock_done"}
