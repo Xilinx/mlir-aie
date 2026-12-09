@@ -30,7 +30,7 @@ header via `-DGEN_HDR`), reporting the first divergent word on mismatch.
 Two DMA lowering paths are covered because they converge on the same terminal
 ops but reach them differently:
 
-- `memcpy_nd.mlir` — the `aiex.npu.dma_memcpy_nd` path (`--aie-dma-to-npu`).
+- `memcpy_nd.mlir` — the `aiex.npu.dma_memcpy_nd` path (`--aie-dma-to-npu`; deprecated, kept as a regression fixture).
 - `dma_task.mlir` — the DMA-task path
   (`dma_configure_task_for` / `dma_start_task` / `dma_await_task`, carrying the
   SSA `bd_id`), which needs `--aie-substitute-shim-dma-allocations
@@ -64,7 +64,7 @@ emitter run on all-constant fields.)
 
 ## Adding a new DMA pattern
 
-Add another `aiex.npu.dma_memcpy_nd` (or another BD in a `dma_configure_task_for`)
+Add another BD in a `dma_configure_task_for` (preferred) or `aiex.npu.dma_memcpy_nd` (deprecated)
 to *both* the static and dynamic sequences, keeping them structurally identical
 apart from the runtime argument. Remember the `aie.dma_bd` length is the product
 of the lowest three dimension sizes — the highest dimension is the BD repeat

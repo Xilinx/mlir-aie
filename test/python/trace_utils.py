@@ -126,19 +126,18 @@ def passthroughKernel():
             def sequence(inTensor, outTensor, notUsed):
                 trace_utils.start_trace(trace_size=8192)
 
-                npu_dma_memcpy_nd(
-                    metadata=of_in,
-                    bd_id=0,
-                    mem=inTensor,
-                    sizes=[1, 1, 1, tensorSizeInInt32s],
+                in_task = shim_dma_single_bd_task(
+                    of_in, inTensor, sizes=[1, 1, 1, tensorSizeInInt32s]
                 )
-                npu_dma_memcpy_nd(
-                    metadata=of_out,
-                    bd_id=1,
-                    mem=outTensor,
+                out_task = shim_dma_single_bd_task(
+                    of_out,
+                    outTensor,
                     sizes=[1, 1, 1, tensorSizeInInt32s],
+                    issue_token=True,
                 )
-                dma_wait(of_out)
+                dma_start_task(in_task, out_task)
+                dma_free_task(in_task)
+                dma_await_task(out_task)
 
     print(ctx.module)
 
