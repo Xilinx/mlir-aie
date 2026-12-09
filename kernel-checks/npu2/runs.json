@@ -3897,6 +3897,53 @@
     "offered": 149,
     "checked": 127
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu2",
+   "id": "48242134644",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48242134644",
+   "date": "2026-12-09T06:14:11+00:00",
+   "commit": {
+    "id": "eff37ab2d62ca355120fe1b08bae8526ee210ef0",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/eff37ab2d62ca355120fe1b08bae8526ee210ef0",
+    "message": "Update Peano version (#4154)",
+    "timestamp": "2026-12-08T16:54:05Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "eff37ab2d6",
+    "peano": "22.0.0+1ebbbcbd",
+    "kernels": "b52df5cd3a13",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2734,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 1007,
+    "failed": 0,
+    "timed": 462,
+    "timing_failed": 0,
+    "untimed": 549,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 150,
+    "checked": 128
+   }
   }
  ]
 }

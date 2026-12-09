@@ -1,8 +1,8 @@
 {
  "npu": "npu2",
  "arch": "aie2p",
- "commit": "0b57a9b5050108637e3e94e7b239968707ae26ab",
- "date": "2026-12-08T09:55:01.304066+00:00",
+ "commit": "eff37ab2d62ca355120fe1b08bae8526ee210ef0",
+ "date": "2026-12-09T06:58:29.409926+00:00",
  "swept": true,
  "kernels": [
   {
@@ -244,6 +244,25 @@
    "untimed": [
     "q4nx_dequant/1536x2/uint8/ct_k=16/group=24/k_tile=48/m_tile=48",
     "q4nx_dequant/512x2/uint8/ct_k=16/group=8/k_tile=32/m_tile=16"
+   ],
+   "flaky": []
+  },
+  {
+   "factory": "xoshiro128pp",
+   "family": "rng",
+   "summary": "AIE2P-only xoshiro128++ 1.0 (Blackman and Vigna), one stream per lane.",
+   "sources": [
+    "rng/xoshiro128pp.cc"
+   ],
+   "builds": [
+    "xoshiro128pp"
+   ],
+   "passed": 2,
+   "failed": [],
+   "timed": 1,
+   "timing_failed": [],
+   "untimed": [
+    "xoshiro128pp/64x4/uint32/lanes=16/words=1/edge-one-vector"
    ],
    "flaky": []
   },

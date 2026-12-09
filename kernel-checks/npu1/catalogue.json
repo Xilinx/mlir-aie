@@ -1,8 +1,8 @@
 {
  "npu": "npu1",
  "arch": "aie2",
- "commit": "0b57a9b5050108637e3e94e7b239968707ae26ab",
- "date": "2026-12-08T08:55:16.156228+00:00",
+ "commit": "eff37ab2d62ca355120fe1b08bae8526ee210ef0",
+ "date": "2026-12-09T06:58:40.950857+00:00",
  "swept": true,
  "kernels": [
   {
@@ -228,6 +228,19 @@
    "factory": "q4nx_dequant",
    "family": "quant",
    "summary": "AIE2P-only q4nx dequantization into GEMM B-operand BFP storage.",
+   "sources": [],
+   "builds": [],
+   "passed": 0,
+   "failed": [],
+   "timed": 0,
+   "timing_failed": [],
+   "untimed": [],
+   "flaky": []
+  },
+  {
+   "factory": "xoshiro128pp",
+   "family": "rng",
+   "summary": "AIE2P-only xoshiro128++ 1.0 (Blackman and Vigna), one stream per lane.",
    "sources": [],
    "builds": [],
    "passed": 0,
