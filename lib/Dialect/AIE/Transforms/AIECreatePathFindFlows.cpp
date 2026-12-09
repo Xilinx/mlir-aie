@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIE/Transforms/AIEPacketIdSpace.h"
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h"
 #include "aie/Dialect/AIE/Transforms/AIEPathFinder.h"
 #include "aie/Dialect/AIE/Transforms/AIERoutingDiagnostics.h"
@@ -3288,6 +3289,8 @@ void AIEPathfinderPass::runOnOperation() {
 
   DeviceOp d = getOperation();
   if (failed(verifyDMAChannelsResolved(d)))
+    return signalPassFailure();
+  if (clRoutePacket && failed(verifyPacketIdDomains(d)))
     return signalPassFailure();
   OpBuilder builder = OpBuilder::atBlockTerminator(d.getBody());
   if (clRoutePacket)

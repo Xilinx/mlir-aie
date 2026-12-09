@@ -27,27 +27,9 @@ namespace {
 // A tile's Control32 port, as (column, row, channel).
 using Source = std::tuple<int, int, int>;
 
-// The packet ids a flow's switchbox rules match: its ID, or with a mask every
-// id that agrees with the ID on the masked bits.
-static std::set<int> matchedIds(PacketFlowOp flow, int maxId) {
-  int id = flow.IDInt();
-  std::optional<uint8_t> mask = flow.getMask();
-  if (!mask)
-    return {id};
-  std::set<int> ids;
-  for (int other = 0; other <= maxId; ++other)
-    if ((other & *mask) == (id & *mask))
-      ids.insert(other);
-  return ids;
-}
-
-// What the device already routes from Control32 ports to Controller32 ports:
-// the Control32 ports it routes there, the packet ids those routes match, and
-// for each tile the ids each of its packet routes match. A packet flow counts
-// only if all its sources are Control32 ports and all its destinations
-// Controller32 ports; `otherIds` holds the ids all other packet flows match.
-// A masked flow matches every id that agrees with its ID on the masked bits.
-// An aie.route cannot name either port.
+// Existing `Control32 -> Controller32` routes on the device, their matched
+// packet ids (`matchedPacketIds`), and per-tile route sets. Non-token packet
+// flows go into `otherIds`. An `aie.route` cannot name either port.
 struct ExistingRoutes {
   std::set<Source> sources;
   std::set<int> ids;
@@ -70,7 +52,8 @@ struct ExistingRoutes {
           llvm::all_of(flow.getOps<PacketDestOp>(), [](PacketDestOp dest) {
             return dest.getBundle() == WireBundle::Controller32;
           });
-      std::set<int> matched = matchedIds(flow, maxId);
+      SmallVector<int> flowIds = matchedPacketIds(flow, maxId);
+      std::set<int> matched(flowIds.begin(), flowIds.end());
       if (!isToken) {
         otherIds.insert(matched.begin(), matched.end());
         continue;

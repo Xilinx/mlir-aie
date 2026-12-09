@@ -312,6 +312,9 @@ struct AIEInsertTraceFlowsPass
           return signalPassFailure();
         }
       }
+      // Check packet-id domain separation before auto-allocating trace ids.
+      if (failed(verifyPacketIdDomains(device)))
+        return signalPassFailure();
       // stable_sort so that multiple traces on the same tile (e.g. core
       // + mem trace on the same core tile) get ids in their IR-emission
       // order rather than an unspecified order.
