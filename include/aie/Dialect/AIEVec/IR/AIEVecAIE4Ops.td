@@ -114,7 +114,8 @@ def AIEVec_AIE4MatrixRegionOp
       `AIE4StagingWriter` or `AIE4MatrixCommit` are forbidden at every
       depth: they may clobber the resident matrix. `aievec.aie4.matmul` is
       also forbidden because its lowering stages another B tile, and
-      `aievec.aie4.mmac_active` because bodies use `aievec.aie4.mmac`.
+      `aievec.aie4.mmac_active` and XLLVM MMAC intrinsics because bodies use
+      `aievec.aie4.mmac`.
     * Unregistered operations are rejected because their effects are
       unknown. Isolated-from-above operations are rejected because their
       bodies may execute outside the region.

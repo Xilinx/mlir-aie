@@ -311,12 +311,11 @@ func.func @module_in_region(%b: vector<32x64xbf16>) {
 
 // -----
 
-// Accepted forms.
-
-// XLLVM MMACs only read the matrix. They are allowed so that the body can
-// be lowered in place before the region is erased.
+// Region bodies use row MMACs; XLLVM MMACs belong to already-expanded code.
 func.func @xllvm_mmac_in_region(%b: vector<32x64xbf16>, %a: vector<32xbf16>, %c: vector<64xf32>) -> vector<64xf32> {
+  // expected-error @+1 {{body must not contain XLLVM MMAC intrinsics; region bodies use 'aievec.aie4.mmac'}}
   %r = aievec.aie4.matrix_region bf16 %b : vector<32x64xbf16> -> vector<64xf32> {
+    // expected-note @+1 {{XLLVM MMAC here}}
     %x = "xllvm.intr.aie4.bf16.I512.ACC2048.mmac"(%c, %a) : (vector<64xf32>, vector<32xbf16>) -> vector<64xf32>
     aievec.aie4.matrix_yield %x : vector<64xf32>
   }
@@ -324,6 +323,8 @@ func.func @xllvm_mmac_in_region(%b: vector<32x64xbf16>, %a: vector<32xbf16>, %c:
 }
 
 // -----
+
+// Accepted forms.
 
 // Staging before the region and one region per K tile is the intended use.
 func.func @regions_in_k_loop(%bs: vector<4x32x64xbf16>, %a: vector<4x32xbf16>, %c: vector<64xf32>) -> vector<64xf32> {

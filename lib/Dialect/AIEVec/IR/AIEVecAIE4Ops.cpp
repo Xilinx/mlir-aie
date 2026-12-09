@@ -261,8 +261,8 @@ LogicalResult AIE4MatrixRegionOp::verifyRegions() {
     return emitOpError("yielded types must match the result types");
 
   // Reject nested operations that may clobber the matrix or execute outside
-  // this region. Match LLVM ops by name and XLLVM writers by trait to avoid
-  // linking those dialects into AIEVec.
+  // this region. Match LLVM ops by name and XLLVM matrix-state ops by trait
+  // to avoid linking those dialects into AIEVec.
   WalkResult walk = body.walk([&](Operation *op) {
     auto reject = [&](StringRef what, StringRef note) {
       InFlightDiagnostic diag = emitOpError("body must not contain ");
@@ -290,6 +290,14 @@ LogicalResult AIE4MatrixRegionOp::verifyRegions() {
           "body must not contain 'aievec.aie4.mmac_active'; region bodies use "
           "'aievec.aie4.mmac'");
       diag.attachNote(op->getLoc()) << "flat MMAC here";
+      return WalkResult::interrupt();
+    }
+    // Regions expand before XLLVM conversion; nothing lowers a body in place.
+    if (op->hasTrait<xllvm::AIE4MatrixReader>()) {
+      InFlightDiagnostic diag =
+          emitOpError("body must not contain XLLVM MMAC intrinsics; region "
+                      "bodies use 'aievec.aie4.mmac'");
+      diag.attachNote(op->getLoc()) << "XLLVM MMAC here";
       return WalkResult::interrupt();
     }
     if (isa<AIE4MatMulOp>(op))
