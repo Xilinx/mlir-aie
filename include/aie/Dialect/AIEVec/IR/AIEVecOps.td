@@ -285,8 +285,9 @@ def AIEVec_AIE4SRSOp
     core lowering puts on the enclosing function, or, for a function not
     reached from a core, against its `aie4-assume-modes` option.
 
-    Functions, including hand-written kernels, must leave the mode
-    registers as they found them.
+    Calls are not treated as mode writes. A called function, such as a
+    hand-written kernel, that changes the modes without restoring them
+    changes them for this op too.
 
     Lowers to `llvm.aie4.I512.v64.acc32.srs` or
     `llvm.aie4.I512.v32.acc32.srs`.

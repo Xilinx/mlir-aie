@@ -5,8 +5,8 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// AIE4 cores write their mode registers at entry (stated SRS/conversion
-// modes override the defaults) and again after each external call.
+// AIE4 cores write their mode registers once at entry (stated SRS/conversion
+// modes override the defaults); nothing is written after calls.
 //
 // RUN: aie-opt --aie-standard-lowering --split-input-file %s | FileCheck %s
 // RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=3" --split-input-file %s | FileCheck %s --check-prefix=FILTER
@@ -228,7 +228,6 @@ module @modeless {
 // CHECK:       func.func @core_0_2() attributes {aie4.entry_modes = {rnd = 12 : i32, sat = 0 : i32}} {
 // CHECK-COUNT-6: call @llvm.aie4.set.ctrl.reg
 // CHECK:         call @kernel() : () -> ()
-// CHECK-COUNT-6: call @llvm.aie4.set.ctrl.reg
 // CHECK-NOT:     call @llvm.aie4.set.ctrl.reg
 // CHECK:         return
 module @stated_default {
@@ -266,29 +265,23 @@ module @npu2 {
 
 // -----
 
-// Writes follow every external call, in any block; internal calls and
-// intrinsics are not followed by writes.
-// CHECK-LABEL: module @rewrite_after_calls
+// No writes follow calls, external or internal, in any block.
+// CHECK-LABEL: module @no_writes_after_calls
 // CHECK:       func.func private @helper()
 // CHECK-NOT:     llvm.aie4.set.ctrl.reg
 // CHECK:       func.func @core_0_2()
 // CHECK-COUNT-6: call @llvm.aie4.set.ctrl.reg
+// CHECK-NOT:     call @llvm.aie4.set.ctrl.reg
 // CHECK:         call @helper() : () -> ()
 // CHECK-NEXT:    call @kernel() : () -> ()
-// CHECK-COUNT-4: call @llvm.aie4.set.ctrl.reg
-// CHECK-NEXT:    %[[R:.*]] = arith.constant 46 : i32
-// CHECK-NEXT:    %[[V:.*]] = arith.constant 2 : i32
-// CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg(%[[R]], %[[V]])
-// CHECK-NEXT:    arith.constant 47 : i32
-// CHECK-NEXT:    arith.constant 0 : i32
-// CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg
+// CHECK-NOT:     call @llvm.aie4.set.ctrl.reg
 // CHECK:       ^bb1:
 // CHECK-NEXT:    call @kernel() : () -> ()
-// CHECK-COUNT-6: call @llvm.aie4.set.ctrl.reg
+// CHECK-NOT:     call @llvm.aie4.set.ctrl.reg
 // CHECK:         aievec.aie4.conv_f32_i32
 // CHECK-NOT:     call @llvm.aie4.set.ctrl.reg
 // CHECK:         cf.br ^bb1
-module @rewrite_after_calls {
+module @no_writes_after_calls {
   aie.device(npu3) {
     %t = aie.tile(0, 2)
     %f = aie.buffer(%t) {sym_name = "f"} : memref<32xf32>

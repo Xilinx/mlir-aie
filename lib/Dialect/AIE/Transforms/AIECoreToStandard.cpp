@@ -701,12 +701,11 @@ struct AIEBufferToStandard : OpConversionPattern<BufferOp> {
 // saturation, IEEE float order and conversion overflow, unless an op in the
 // core states another crRnd/crSat. A core has one value per register. The
 // modes are set once rather than around each op because Peano moves a
-// conversion into its store across a later control-register write. Callees
-// must leave the modes as they found them, but Peano does not save them, so
-// they are rewritten after each external call in the core function (not in its
-// callees, which cores with different modes may share). Rewriting the same
-// values is safe even if Peano moves a conversion across them. Sign registers
-// and those Peano sets before each use are left alone.
+// conversion into its store across a later control-register write. As on
+// AIE2, calls are not mode writes and nothing is written after them: a called
+// function that changes the modes without restoring them changes them for the
+// rest of the core. Sign registers and those Peano sets before each use are
+// left alone.
 
 namespace {
 struct AIE4CoreEntryModes {
@@ -884,53 +883,28 @@ static void dropAIE4RNETruncAttrs(CoreOp core,
   });
 }
 
-// A call to a non-intrinsic declaration or an indirect call. Callees are
-// looked up from `symbolScope`, the core's device, since the outlined core
-// function is no longer inside it.
-static bool isExternalAIE4Call(Operation *op, Operation *symbolScope) {
-  if (isa<func::CallIndirectOp>(op))
-    return true;
-  auto call = dyn_cast<func::CallOp>(op);
-  if (!call || call.getCallee().starts_with("llvm."))
-    return false;
-  auto callee = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
-      symbolScope, call.getCalleeAttr());
-  return !callee || callee.isExternal();
-}
-
 static void emitAIE4CoreEntryModes(func::FuncOp coreFunc,
                                    const AIE4CoreEntryModes &modes,
-                                   Operation *symbolScope, ModuleOp module,
+                                   ModuleOp module,
                                    ConversionPatternRewriter &rewriter) {
   auto setCtrlReg = module.lookupSymbol<func::FuncOp>("llvm.aie4.set.ctrl.reg");
   assert(setCtrlReg && "AIE4 intrinsics are declared before outlining");
-  SmallVector<Operation *> externalCalls;
-  coreFunc.walk([&](Operation *op) {
-    if (isExternalAIE4Call(op, symbolScope))
-      externalCalls.push_back(op);
-  });
   OpBuilder::InsertionGuard guard(rewriter);
-  auto writeAll = [&](Location loc) {
-    auto write = [&](int32_t reg, int32_t value) {
-      Value r = arith::ConstantOp::create(rewriter, loc,
-                                          rewriter.getI32IntegerAttr(reg));
-      Value v = arith::ConstantOp::create(rewriter, loc,
-                                          rewriter.getI32IntegerAttr(value));
-      func::CallOp::create(rewriter, loc, setCtrlReg, ValueRange{r, v});
-    };
-    write(aievec::kAIE4CrVecSat, aievec::kAIE4DefaultVecSat);
-    write(aievec::kAIE4CrVecRnd, aievec::kAIE4DefaultVecRnd);
-    write(aievec::kAIE4CrFPConvSat, aievec::kAIE4DefaultFPConvSat);
-    write(aievec::kAIE4CrSat, modes.sat);
-    write(aievec::kAIE4CrRnd, modes.rnd);
-    write(aievec::kAIE4CrFPOrder, aievec::kAIE4DefaultFPOrder);
-  };
   rewriter.setInsertionPointToStart(&coreFunc.getBody().front());
-  writeAll(coreFunc.getLoc());
-  for (Operation *call : externalCalls) {
-    rewriter.setInsertionPointAfter(call);
-    writeAll(call->getLoc());
-  }
+  Location loc = coreFunc.getLoc();
+  auto write = [&](int32_t reg, int32_t value) {
+    Value r = arith::ConstantOp::create(rewriter, loc,
+                                        rewriter.getI32IntegerAttr(reg));
+    Value v = arith::ConstantOp::create(rewriter, loc,
+                                        rewriter.getI32IntegerAttr(value));
+    func::CallOp::create(rewriter, loc, setCtrlReg, ValueRange{r, v});
+  };
+  write(aievec::kAIE4CrVecSat, aievec::kAIE4DefaultVecSat);
+  write(aievec::kAIE4CrVecRnd, aievec::kAIE4DefaultVecRnd);
+  write(aievec::kAIE4CrFPConvSat, aievec::kAIE4DefaultFPConvSat);
+  write(aievec::kAIE4CrSat, modes.sat);
+  write(aievec::kAIE4CrRnd, modes.rnd);
+  write(aievec::kAIE4CrFPOrder, aievec::kAIE4DefaultFPOrder);
 }
 
 struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
@@ -1151,7 +1125,7 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
     }
 
     if (isAIE4)
-      emitAIE4CoreEntryModes(coreFunc, aie4Modes, coreDevice, module, rewriter);
+      emitAIE4CoreEntryModes(coreFunc, aie4Modes, module, rewriter);
 
     // Rewrite the AIE.end() op
     coreFunc.getBody().walk([&](Operation *childOp) {

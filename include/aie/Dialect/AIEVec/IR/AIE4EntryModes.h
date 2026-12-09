@@ -113,7 +113,8 @@ inline bool isGenericAIE4RndReader(mlir::Operation *op) {
 }
 
 /// Whether `op` may write crRnd or crSat: inline asm, or set.ctrl.reg of those
-/// or an unknown register. Calls are excluded: callees restore the modes.
+/// or an unknown register. Calls are excluded, as on AIE2: a callee that
+/// changes the modes without restoring them changes them for its caller.
 inline bool mayWriteAIE4Modes(mlir::Operation *op) {
   if (llvm::isa<mlir::LLVM::InlineAsmOp>(op))
     return true;
