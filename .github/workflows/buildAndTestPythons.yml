@@ -49,6 +49,12 @@ jobs:
         build_type: [ Assert, Release ]
         ubuntu_version: [ 24.04 ]
         python_version: [ "3.11", "3.12", "3.13", "3.14" ]
+        # One Assert leg also runs the Peano-gated lit tests, which no other
+        # hosted leg runs; they otherwise run only in non-assert builds.
+        include:
+          - build_type: Assert
+            python_version: "3.12"
+            peano: true
 
     steps:
       # Clone the repo and its submodules. Do shallow clone to save clone
@@ -116,6 +122,14 @@ jobs:
         run: |
           ccache --set-config=compiler_check=content
           ccache --set-config=sloppiness=locale,time_macros
+
+      # lit enables the `peano` and `peano_aie4` features by probing the
+      # compiler that PEANO_INSTALL_DIR points at.
+      - name: Install Peano
+        if: matrix.peano
+        run: |
+          python -m pip install -r utils/peano-requirements.txt
+          echo "PEANO_INSTALL_DIR=$(python -m pip show llvm-aie | awk '/^Location:/ {print $2 "/llvm-aie"}')" >> "$GITHUB_ENV"
 
       # Build the repo test target with assertions on to build and test.
       - name: Build and test (Assert)
