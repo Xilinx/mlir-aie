@@ -245,14 +245,21 @@ def _run_and_verify(opts):
         input_dtype=dtype_in,
         output_dtype=dtype_out,
         b_col_maj=bool(opts.b_col_maj),
+        use_chess=bool(opts.use_chess),
+        emulate_bf16_mmul_with_bfp16=bool(opts.emulate_bf16_mmul_with_bfp16),
     )
+    # A bound tolerance judges one call from that call's inputs. C accumulates
+    # K // k calls, so it is held to the float comparison's defaults instead.
+    tolerance = kernel.contract.tolerance
+    if tolerance.kind == "bound":
+        tolerance = None
 
     assert_close_with_benchmark(
         actual,
         expected,
         bench=bench,
         ops=2.0 * opts.M * opts.K * opts.N,
-        tolerance=kernel.contract.tolerance,
+        tolerance=tolerance,
         fail_msg="output does not match A @ B",
     )
 
