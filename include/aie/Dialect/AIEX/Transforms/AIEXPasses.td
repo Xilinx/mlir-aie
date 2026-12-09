@@ -388,12 +388,12 @@ def AIEAssignRuntimeSequenceBDIDs
     `#aie.consumed_by` proofs cover; a task carries its allocation's proofs
     through `alloc`.
 
-    A sequence that ends with another device's PDI loaded leaves that array to
-    the next dispatch, whose proofs count on a clean start, so the stretch
-    since the latest load must balance under that device's proofs: no more
-    through an input than its output proves taken, the output not partway
-    through a granule, no other traffic on their channels, and transfer sizes
-    the pass can count. Otherwise the `aiex.npu.load_pdi` is an error.
+    The programmer must ensure quiescence when a runtime sequence returns
+    with another device's PDI loaded. All transfers must complete. No residual
+    data or completion tokens may affect the next invocation. The pass trusts
+    this contract. It warns when the loaded device's consumption proofs cannot
+    establish quiescence (`warn-unproven-quiescence`). An inconclusive proof
+    does not establish a contract violation.
 
     Before allocating, the pass checks each channel's completion tokens (an
     await with no token to take would deadlock the host) and task queue
@@ -440,6 +440,11 @@ def AIEAssignRuntimeSequenceBDIDs
               "neither awaited nor freed. Completion established indirectly "
               "through "
               "computation or other channels may not be visible.">,
+       Option<"warnUnprovenQuiescence", "warn-unproven-quiescence", "bool",
+              /*default=*/"true",
+              "Warn when consumption proofs cannot establish quiescence at a "
+              "retained foreign-PDI boundary. The programmer must ensure "
+              "quiescence regardless of this option.">,
        Option<"reclaimBds", "reclaim-bds", "bool",
               /*default=*/"false",
               "When a tile runs out of BD ids, take them back from a started "

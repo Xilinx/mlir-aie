@@ -1406,18 +1406,15 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     return why;
   }
 
-  // Ending on another device's PDI hands that array on as leavesNothing
-  // describes, so the last stretch is held to the loaded device's own proofs,
-  // read off it as seedFromStaticBds reads its BDs: pushes on a proof's
-  // channels count through the copies materialization stamped with it, and
-  // any other there is traffic the proof does not describe.
-  LogicalResult checkForeignTail(AIE::RuntimeSequenceOp seq) {
+  void warnForeignTail(AIE::RuntimeSequenceOp seq) {
+    if (!warnUnprovenQuiescence)
+      return;
     NpuLoadPdiOp last;
     for (auto load : seq.getOps<NpuLoadPdiOp>())
       last = load;
     AIE::DeviceOp loaded = last ? loadedBy(last) : AIE::DeviceOp();
     if (!loaded || loaded == getOperation())
-      return success();
+      return;
     SmallVector<std::tuple<AIE::ShimDMAAllocationOp, AIE::ShimDMAAllocationOp,
                            Unbalanced>>
         unbalanced;
@@ -1464,28 +1461,24 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                        DmaQueueModel::keyOf(std::get<1>(b)));
     });
     for (auto [input, output, why] : unbalanced) {
-      auto diag = last.emitOpError()
-                  << "leaves " << last.getDeviceRefAttr()
-                  << " loaded, and its next dispatch, whose proof that @"
-                  << input.getSymName() << " is consumed by @"
-                  << output.getSymName()
-                  << " counts on a clean start, finds what this "
-                     "sequence's last stretch left: it ";
+      auto diag = mlir::emitWarning(last.getLoc())
+                  << "cannot prove quiescence of " << last.getDeviceRefAttr()
+                  << " at the end of this runtime sequence: the consumption "
+                     "proof from @"
+                  << input.getSymName() << " to @" << output.getSymName()
+                  << " ";
       if (why == Unbalanced::Excess)
-        diag << "moves more through that input than the output proves "
-                "taken";
+        diag << "does not cover all input bytes";
       else if (why == Unbalanced::PartGranule)
-        diag << "may end with the output partway through an object of the "
-                "join the proof passes";
+        diag << "does not cover a partial output granule";
       else if (why == Unbalanced::Traffic)
-        diag << "has other traffic on their channels";
+        diag << "does not describe all traffic on these channels";
       else
-        diag << "moves bytes on their channels whose count is not known, "
-                "so cannot be proven balanced";
-      diag << ". Balance them before the sequence ends, or load this "
-              "device's PDI again.";
+        diag << "has transfer sizes the compiler cannot determine";
+      diag << ". The programmer must ensure that all transfers complete and "
+              "no residual data or completion tokens affect the next "
+              "invocation.";
     }
-    return failure(!unbalanced.empty());
   }
 
   // `output`'s pushes up to `order` have finished; see recordConsumption in
@@ -2240,8 +2233,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     WalkResult wr = device.walk([&](AIE::RuntimeSequenceOp seq) -> WalkResult {
       if (seq.getBody().empty())
         return WalkResult::advance();
-      if (failed(checkForeignTail(seq)))
-        return WalkResult::interrupt();
+      warnForeignTail(seq);
       // Skip sequences already handled by the dynamic free-list pool path
       // (aie-lower-dynamic-bd-pool): they draw BD ids at runtime via
       // dma_bd_pool_pop and keep their scf.for rolled, which the static

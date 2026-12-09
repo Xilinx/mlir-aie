@@ -104,6 +104,12 @@ inline cl::opt<bool> warnUnreleasedTransfers(
              "awaited nor freed (enabled by default)"),
     cl::init(true));
 
+inline cl::opt<bool> warnUnprovenQuiescence(
+    "warn-unproven-quiescence",
+    cl::desc("Warn when consumption proofs cannot establish quiescence at a "
+             "retained foreign-PDI boundary (enabled by default)"),
+    cl::init(true));
+
 inline cl::opt<bool> verifyEach(
     "verify-each",
     cl::desc("Verify the IR after every pass, not once per pass pipeline "

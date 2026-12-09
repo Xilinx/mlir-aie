@@ -3,14 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 
-// RUN: aie-opt --pass-pipeline='builtin.module(aie.device(aie-substitute-shim-dma-allocations,aie-assign-runtime-sequence-bd-ids))' \
-// RUN:         --verify-diagnostics --split-input-file %s
-
-// A dispatch loads its own device first, so only a sequence that ends on
-// another device's PDI leaves that array to a later dispatch, whose proofs
-// count on a clean start. The last stretch is held to the loaded device's
-// own proofs. Inputs using aiex.configure are given materialized, their
-// copies' proofs naming the device they describe.
+// RUN: aie-opt --pass-pipeline='builtin.module(aie.device(aie-substitute-shim-dma-allocations,aie-assign-runtime-sequence-bd-ids{warn-unsafe-bd-reuse=false warn-unreleased-transfers=false}))' \
+// RUN:         --verify-diagnostics --split-input-file %s -o %t.enabled
+// RUN: sed '/expected-/d' %s | aie-opt --pass-pipeline='builtin.module(aie.device(aie-substitute-shim-dma-allocations,aie-assign-runtime-sequence-bd-ids{warn-unproven-quiescence=false warn-unsafe-bd-reuse=false warn-unreleased-transfers=false}))' \
+// RUN:         --verify-diagnostics --split-input-file -o %t.disabled
+// RUN: diff %t.enabled %t.disabled
 
 // @main runs @a's balanced round, then @b's, both on shim (0,0) channel 0,
 // and ends with @b loaded. @b's proof holds over the last stretch; @a's copy
@@ -163,7 +160,7 @@ module {
     aie.shim_dma_allocation @in(%shim_noc_tile_0_0, MM2S, 0) {consumed_by = [#aie.consumed_by<output = @out, input_bytes = 1, output_bytes = 1, device = @a>]}
     aie.shim_dma_allocation @out(%shim_noc_tile_0_0, S2MM, 0)
     aie.runtime_sequence @main_seq(%arg0: memref<512xi32>, %arg1: memref<512xi32>) {
-      // expected-error@+1 {{moves more through that input than the output proves taken}}
+      // expected-warning@+1 {{cannot prove quiescence of @a at the end of this runtime sequence: the consumption proof from @in to @out does not cover all input bytes}}
       aiex.npu.load_pdi {device_ref = @a}
       %0 = aiex.dma_configure_task_for @in {
         aie.dma_bd(%arg0 : memref<512xi32> offset = 0 len = 64)
@@ -240,7 +237,7 @@ module {
     aie.shim_dma_allocation @in(%t, MM2S, 0) {consumed_by = [#aie.consumed_by<output = @out, input_bytes = 1, output_bytes = 1>]}
     aie.shim_dma_allocation @out(%t, S2MM, 0)
     aie.runtime_sequence @main_seq(%arg0: memref<4096xi32>, %arg1: memref<4096xi32>) {
-      // expected-error@+1 {{moves bytes on their channels whose count is not known, so cannot be proven balanced}}
+      // expected-warning@+1 {{the consumption proof from @in to @out has transfer sizes the compiler cannot determine}}
       aiex.npu.load_pdi {device_ref = @a}
       %0 = aiex.dma_configure_task_for @in {
         aie.dma_bd(%arg0 : memref<4096xi32> offset = 0 len = 0) {length_state_table_idx = 0 : ui8, length_unit = 64 : i32}
@@ -275,8 +272,8 @@ module {
     aie.shim_dma_allocation @in1(%t, MM2S, 1) {consumed_by = [#aie.consumed_by<output = @out1, input_bytes = 1, output_bytes = 1, device = @a>]}
     aie.shim_dma_allocation @out1(%t, S2MM, 1)
     aie.runtime_sequence @main_seq(%arg0: memref<4096xi32>, %arg1: memref<4096xi32>) {
-      // expected-error@+2 {{whose proof that @in0 is consumed by @out0 counts on a clean start, finds what this sequence's last stretch left: it moves more through that input than the output proves taken}}
-      // expected-error@+1 {{whose proof that @in1 is consumed by @out1 counts on a clean start, finds what this sequence's last stretch left: it moves more through that input than the output proves taken}}
+      // expected-warning@+2 {{the consumption proof from @in0 to @out0 does not cover all input bytes}}
+      // expected-warning@+1 {{the consumption proof from @in1 to @out1 does not cover all input bytes}}
       aiex.npu.load_pdi {device_ref = @a}
       %i0 = aiex.dma_configure_task_for @in0 {
         aie.dma_bd(%arg0 : memref<4096xi32> offset = 0 len = 128)
@@ -323,8 +320,8 @@ module {
     aie.shim_dma_allocation @in1(%t, MM2S, 1) {consumed_by = [#aie.consumed_by<output = @out1, input_bytes = 1, output_bytes = 1, device = @a>]}
     aie.shim_dma_allocation @out1(%t, S2MM, 1)
     aie.runtime_sequence @main_seq(%arg0: memref<4096xi32>, %arg1: memref<4096xi32>) {
-      // expected-error@+2 {{whose proof that @in0 is consumed by @out0 counts on a clean start, finds what this sequence's last stretch left: it moves more through that input than the output proves taken}}
-      // expected-error@+1 {{whose proof that @in1 is consumed by @out1 counts on a clean start, finds what this sequence's last stretch left: it moves more through that input than the output proves taken}}
+      // expected-warning@+2 {{the consumption proof from @in0 to @out0 does not cover all input bytes}}
+      // expected-warning@+1 {{the consumption proof from @in1 to @out1 does not cover all input bytes}}
       aiex.npu.load_pdi {device_ref = @a}
       %i0 = aiex.dma_configure_task_for @in0 {
         aie.dma_bd(%arg0 : memref<4096xi32> offset = 0 len = 128)
@@ -371,7 +368,7 @@ module {
     aie.shim_dma_allocation @in(%t, MM2S, 0) {consumed_by = [#aie.consumed_by<output = @out, input_bytes = 1, output_bytes = 1, device = @a>]}
     aie.shim_dma_allocation @out(%t, S2MM, 0)
     aie.runtime_sequence @main_seq(%arg0: memref<4096xi32>, %arg1: memref<4096xi32>) {
-      // expected-error@+1 {{has other traffic on their channels}}
+      // expected-warning@+1 {{the consumption proof from @in to @out does not describe all traffic on these channels}}
       aiex.npu.load_pdi {device_ref = @a}
       %i0 = aiex.dma_configure_task_for @in {
         aie.dma_bd(%arg0 : memref<4096xi32> offset = 0 len = 64)
@@ -407,7 +404,7 @@ module {
     aie.shim_dma_allocation @in(%t, MM2S, 0) {consumed_by = [#aie.consumed_by<output = @out, input_bytes = 1, output_bytes = 1, granule_bytes = 512, device = @a>]}
     aie.shim_dma_allocation @out(%t, S2MM, 0)
     aie.runtime_sequence @main_seq(%arg0: memref<4096xi32>, %arg1: memref<4096xi32>) {
-      // expected-error@+1 {{may end with the output partway through an object of the join the proof passes}}
+      // expected-warning@+1 {{the consumption proof from @in to @out does not cover a partial output granule}}
       aiex.npu.load_pdi {device_ref = @a}
       %i0 = aiex.dma_configure_task_for @in {
         aie.dma_bd(%arg0 : memref<4096xi32> offset = 0 len = 64)

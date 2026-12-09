@@ -94,6 +94,15 @@ For the two configurations of `test/npu-xrt/reconfigure_loadpdi/aie.mlir`:
 
 `--sequence-name` always keeps the `reconfig_init` entry.
 
+The programmer must ensure quiescence before each configured runtime sequence
+returns. All transfers must complete. No residual stream data or completion
+tokens may affect the next invocation. The compiler trusts this contract even
+when the same device configuration remains loaded.
+
+`--warn-unproven-quiescence=false` suppresses the warning when consumption proofs
+cannot establish quiescence at a retained foreign-PDI boundary. This option
+changes diagnostics only. It adds no synchronization or reset.
+
 ### Control packet reconfiguration
 
 `aie-generate-column-control-overlay` creates a standalone overlay device on
