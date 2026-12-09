@@ -552,11 +552,13 @@ def AIE_RunOp : AIEX_Op<"run", [HasParent<"ConfigureOp">]> {
   let summary = "Execute a runtime sequence";
   let description = [{
     Executes the named `aie.runtime_sequence` with the given arguments.
-    The callee is assumed to be self-contained: when it returns, its transfers
-    must have completed and it may no longer use its DMA channels.
+    The programmer must ensure quiescence before the callee returns. All of
+    the callee's transfers must complete. The callee must cease use of its DMA
+    channels. No residual stream data or completion tokens may affect a later
+    invocation, including one that retains the same device configuration.
 
-    Lowering inlines the callee's instructions without adding synchronization;
-    the callee must fulfill this contract.
+    Lowering trusts this contract and inlines the callee's instructions
+    without adding synchronization.
   }];
 }
 
