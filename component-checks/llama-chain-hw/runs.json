@@ -1678,6 +1678,40 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "llama-chain-hw",
+   "id": "48246562958",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48246562958",
+   "date": "2026-12-09T06:47:37+00:00",
+   "commit": {
+    "id": "a2bacd2086035b371428e25a16e9499241bde5e2",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/a2bacd2086035b371428e25a16e9499241bde5e2",
+    "message": "Fix numpy py3.11 pin in mlir_wheels and resync lockfiles (#4167)",
+    "timestamp": "2026-12-09T05:48:03Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "a2bacd2086",
+    "peano": "22.0.0+1ebbbcbd",
+    "kernels": "b52df5cd3a13",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 71,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }

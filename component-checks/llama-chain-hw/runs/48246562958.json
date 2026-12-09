@@ -1,0 +1,552 @@
+{
+ "schema": 1,
+ "target": "llama-chain-hw",
+ "id": "48246562958",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48246562958",
+ "date": "2026-12-09T06:47:37+00:00",
+ "commit": {
+  "id": "a2bacd2086035b371428e25a16e9499241bde5e2",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/a2bacd2086035b371428e25a16e9499241bde5e2",
+  "message": "Fix numpy py3.11 pin in mlir_wheels and resync lockfiles (#4167)",
+  "timestamp": "2026-12-09T05:48:03Z"
+ },
+ "event": "schedule",
+ "pmode": "turbo",
+ "device": "Krackan",
+ "device_raw": "NPU Krackan 1",
+ "provenance": {
+  "commit": "a2bacd2086",
+  "peano": "22.0.0+1ebbbcbd",
+  "kernels": "b52df5cd3a13",
+  "runtime": "CachedXRTRuntime",
+  "xdna": "2.25.0_20260902",
+  "xrt": "2.25.0",
+  "host": "aie8",
+  "device": "NPU Krackan 1",
+  "pmode": "turbo"
+ },
+ "sane": true,
+ "published": true,
+ "n_rows": 71,
+ "exitstatus": 0,
+ "failed": [],
+ "truncated": [],
+ "rows": {
+  "llama/persist_grow/N=16": {
+   "tokens_passed": {
+    "value": 36,
+    "unit": "tokens",
+    "range": "of 36"
+   },
+   "ms_per_token": {
+    "value": 30.82,
+    "unit": "ms",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   },
+   "tok_s": {
+    "value": 32.45,
+    "unit": "tok/s",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   },
+   "ttft_ms": {
+    "value": 103.7,
+    "unit": "ms",
+    "range": "median of 5"
+   },
+   "ttft_min_ms": {
+    "value": 101.7,
+    "unit": "ms",
+    "range": "fastest of 5"
+   },
+   "ttft_npu_dispatch_ms": {
+    "value": 101.3,
+    "unit": "ms",
+    "range": "median of 5"
+   },
+   "ttft_host_ms": {
+    "value": 2.4,
+    "unit": "ms",
+    "range": "median of 5"
+   },
+   "decode_tok_s": {
+    "value": 31.89,
+    "unit": "tok/s",
+    "range": "median of 5"
+   },
+   "greedy_agree": {
+    "value": 32,
+    "unit": "tokens",
+    "range": "of 32 vs numpy_llama_ref"
+   },
+   "kl_bf16": {
+    "value": 0.0225,
+    "unit": "nats",
+    "range": "24 tokens, teacher-forced"
+   },
+   "top1_bf16": {
+    "value": 91.7,
+    "unit": "%",
+    "range": "24 tokens, teacher-forced"
+   },
+   "elf_bytes": {
+    "value": 2632684,
+    "unit": "bytes"
+   },
+   "compile_s": {
+    "value": 94.1,
+    "unit": "s"
+   },
+   "compile_peak_mib": {
+    "value": 1314.4,
+    "unit": "MiB"
+   },
+   "compile_peak_rss_mb": {
+    "value": 507.6,
+    "unit": "MiB"
+   },
+   "compile_s_warm": {
+    "value": 89.07,
+    "unit": "s"
+   },
+   "compile_peak_mib_warm": {
+    "value": 563.9,
+    "unit": "MiB"
+   },
+   "compile_peak_rss_mb_warm": {
+    "value": 525.6,
+    "unit": "MiB"
+   },
+   "compile_place_s": {
+    "value": 72.31,
+    "unit": "s"
+   },
+   "compile_route_s": {
+    "value": 2.92,
+    "unit": "s"
+   },
+   "compile_lower_s": {
+    "value": 2.59,
+    "unit": "s"
+   },
+   "compile_kernels_s": {
+    "value": 0.0,
+    "unit": "s"
+   },
+   "compile_codegen_s": {
+    "value": 0.14,
+    "unit": "s"
+   },
+   "compile_link_s": {
+    "value": 0.48,
+    "unit": "s"
+   },
+   "compile_package_s": {
+    "value": 0.03,
+    "unit": "s"
+   },
+   "compile_other_s": {
+    "value": 0.01,
+    "unit": "s"
+   },
+   "compile_aiecc_wall_s": {
+    "value": 78.34,
+    "unit": "s"
+   },
+   "compile_outside_aiecc_s": {
+    "value": 1.81,
+    "unit": "s"
+   },
+   "compile_place_s_warm": {
+    "value": 72.05,
+    "unit": "s"
+   },
+   "compile_route_s_warm": {
+    "value": 2.88,
+    "unit": "s"
+   },
+   "compile_lower_s_warm": {
+    "value": 2.58,
+    "unit": "s"
+   },
+   "compile_kernels_s_warm": {
+    "value": 0.0,
+    "unit": "s"
+   },
+   "compile_codegen_s_warm": {
+    "value": 0.14,
+    "unit": "s"
+   },
+   "compile_link_s_warm": {
+    "value": 0.47,
+    "unit": "s"
+   },
+   "compile_package_s_warm": {
+    "value": 0.03,
+    "unit": "s"
+   },
+   "compile_other_s_warm": {
+    "value": 0.01,
+    "unit": "s"
+   },
+   "compile_aiecc_wall_s_warm": {
+    "value": 78.04,
+    "unit": "s"
+   },
+   "compile_outside_aiecc_s_warm": {
+    "value": 1.78,
+    "unit": "s"
+   },
+   "compile_aiecc_outside_graph_s": {
+    "value": 13.97,
+    "unit": "s"
+   },
+   "compile_aiecc_outside_graph_s_warm": {
+    "value": 9.25,
+    "unit": "s"
+   }
+  },
+  "llama/persist_grow/N=16/ctx=1024": {
+   "ms_per_token": {
+    "value": 32.13,
+    "unit": "ms",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   },
+   "tok_s": {
+    "value": 31.13,
+    "unit": "tok/s",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   }
+  },
+  "llama/persist_grow/N=16/ctx=2048": {
+   "ms_per_token": {
+    "value": 33.44,
+    "unit": "ms",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   },
+   "tok_s": {
+    "value": 29.91,
+    "unit": "tok/s",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   }
+  },
+  "llama/persist_grow/N=16/ctx=4096": {
+   "ms_per_token": {
+    "value": 35.82,
+    "unit": "ms",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   },
+   "tok_s": {
+    "value": 27.91,
+    "unit": "tok/s",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   }
+  },
+  "llama/persist_grow/N=16/ctx=8192": {
+   "ms_per_token": {
+    "value": 40.78,
+    "unit": "ms",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   },
+   "tok_s": {
+    "value": 24.52,
+    "unit": "tok/s",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   }
+  },
+  "llama/persist_grow/N=16/ctx=16384": {
+   "ms_per_token": {
+    "value": 50.46,
+    "unit": "ms",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   },
+   "tok_s": {
+    "value": 19.82,
+    "unit": "tok/s",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   }
+  },
+  "llama/persist_grow/N=16/ctx=32768": {
+   "ms_per_token": {
+    "value": 70.0,
+    "unit": "ms",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   },
+   "tok_s": {
+    "value": 14.29,
+    "unit": "tok/s",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   }
+  },
+  "llama/persist_grow/N=16/ctx=65536": {
+   "ms_per_token": {
+    "value": 109.1,
+    "unit": "ms",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   },
+   "tok_s": {
+    "value": 9.17,
+    "unit": "tok/s",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   }
+  },
+  "llama/persist_grow/N=16/ctx=131068": {
+   "ms_per_token": {
+    "value": 187.24,
+    "unit": "ms",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   },
+   "tok_s": {
+    "value": 5.34,
+    "unit": "tok/s",
+    "range": "fastest of 20, 4 tokens/dispatch"
+   }
+  },
+  "llama/persist_grow/N=16/prompt=512": {
+   "ttft_ms": {
+    "value": 1007.4,
+    "unit": "ms",
+    "range": "median of 5"
+   },
+   "ttft_min_ms": {
+    "value": 1007.0,
+    "unit": "ms",
+    "range": "fastest of 5"
+   },
+   "ttft_npu_dispatch_ms": {
+    "value": 1005.0,
+    "unit": "ms",
+    "range": "median of 5"
+   },
+   "ttft_host_ms": {
+    "value": 2.4,
+    "unit": "ms",
+    "range": "median of 5"
+   },
+   "prefill_tok_s": {
+    "value": 509.2,
+    "unit": "tok/s",
+    "range": "prompt tokens over the median of 5 TTFTs"
+   }
+  },
+  "llama/persist_grow/N=16/prompt=1024": {
+   "ttft_ms": {
+    "value": 2266.3,
+    "unit": "ms",
+    "range": "median of 5"
+   },
+   "ttft_min_ms": {
+    "value": 2265.7,
+    "unit": "ms",
+    "range": "fastest of 5"
+   },
+   "ttft_npu_dispatch_ms": {
+    "value": 2264.0,
+    "unit": "ms",
+    "range": "median of 5"
+   },
+   "ttft_host_ms": {
+    "value": 2.3,
+    "unit": "ms",
+    "range": "median of 5"
+   },
+   "prefill_tok_s": {
+    "value": 452.3,
+    "unit": "tok/s",
+    "range": "prompt tokens over the median of 5 TTFTs"
+   }
+  },
+  "llama/persist_grow/N=16/prompt=2048": {
+   "ttft_ms": {
+    "value": 5716.8,
+    "unit": "ms",
+    "range": "median of 5"
+   },
+   "ttft_min_ms": {
+    "value": 5714.0,
+    "unit": "ms",
+    "range": "fastest of 5"
+   },
+   "ttft_npu_dispatch_ms": {
+    "value": 5714.3,
+    "unit": "ms",
+    "range": "median of 5"
+   },
+   "ttft_host_ms": {
+    "value": 2.6,
+    "unit": "ms",
+    "range": "median of 5"
+   },
+   "prefill_tok_s": {
+    "value": 358.4,
+    "unit": "tok/s",
+    "range": "prompt tokens over the median of 5 TTFTs"
+   }
+  }
+ },
+ "builds": {},
+ "detail": [
+  {
+   "case": "llama/persist_grow/N=16",
+   "passed": true,
+   "tokens_passed": 36,
+   "tokens_total": 36,
+   "timing": {
+    "64": {
+     "n_iters": 20,
+     "min_ms": 123.28,
+     "median_ms": 123.81,
+     "mad_ms": 0.04,
+     "tokens_per_dispatch": 4,
+     "ms_per_token": 30.82,
+     "tok_s": 32.45
+    },
+    "1024": {
+     "n_iters": 20,
+     "min_ms": 128.5,
+     "median_ms": 128.9,
+     "mad_ms": 0.04,
+     "tokens_per_dispatch": 4,
+     "ms_per_token": 32.13,
+     "tok_s": 31.13
+    },
+    "2048": {
+     "n_iters": 20,
+     "min_ms": 133.75,
+     "median_ms": 133.84,
+     "mad_ms": 0.04,
+     "tokens_per_dispatch": 4,
+     "ms_per_token": 33.44,
+     "tok_s": 29.91
+    },
+    "4096": {
+     "n_iters": 20,
+     "min_ms": 143.29,
+     "median_ms": 143.63,
+     "mad_ms": 0.05,
+     "tokens_per_dispatch": 4,
+     "ms_per_token": 35.82,
+     "tok_s": 27.91
+    },
+    "8192": {
+     "n_iters": 20,
+     "min_ms": 163.12,
+     "median_ms": 163.21,
+     "mad_ms": 0.06,
+     "tokens_per_dispatch": 4,
+     "ms_per_token": 40.78,
+     "tok_s": 24.52
+    },
+    "16384": {
+     "n_iters": 20,
+     "min_ms": 201.83,
+     "median_ms": 202.25,
+     "mad_ms": 0.07,
+     "tokens_per_dispatch": 4,
+     "ms_per_token": 50.46,
+     "tok_s": 19.82
+    },
+    "32768": {
+     "n_iters": 20,
+     "min_ms": 280.01,
+     "median_ms": 280.48,
+     "mad_ms": 0.04,
+     "tokens_per_dispatch": 4,
+     "ms_per_token": 70.0,
+     "tok_s": 14.29
+    },
+    "65536": {
+     "n_iters": 20,
+     "min_ms": 436.41,
+     "median_ms": 436.87,
+     "mad_ms": 0.03,
+     "tokens_per_dispatch": 4,
+     "ms_per_token": 109.1,
+     "tok_s": 9.17
+    },
+    "131068": {
+     "n_iters": 20,
+     "min_ms": 748.96,
+     "median_ms": 749.44,
+     "mad_ms": 0.04,
+     "tokens_per_dispatch": 4,
+     "ms_per_token": 187.24,
+     "tok_s": 5.34
+    }
+   },
+   "generate_passed": true,
+   "oracle_passed": 32,
+   "oracle_total": 32,
+   "ttft_runs": 5,
+   "ttft_ms": 103.7,
+   "ttft_min_ms": 101.7,
+   "ttft_npu_dispatch_ms": 101.3,
+   "ttft_host_ms": 2.4,
+   "decode_tok_s": 31.89,
+   "greedy_agree": 32,
+   "greedy_total": 32,
+   "prefill": {
+    "512": {
+     "prefill_passed": true,
+     "prompt_tokens": 513,
+     "ttft_runs": 5,
+     "ttft_ms": 1007.4,
+     "ttft_min_ms": 1007.0,
+     "ttft_npu_dispatch_ms": 1005.0,
+     "ttft_host_ms": 2.4
+    },
+    "1024": {
+     "prefill_passed": true,
+     "prompt_tokens": 1025,
+     "ttft_runs": 5,
+     "ttft_ms": 2266.3,
+     "ttft_min_ms": 2265.7,
+     "ttft_npu_dispatch_ms": 2264.0,
+     "ttft_host_ms": 2.3
+    },
+    "2048": {
+     "prefill_passed": true,
+     "prompt_tokens": 2049,
+     "ttft_runs": 5,
+     "ttft_ms": 5716.8,
+     "ttft_min_ms": 5714.0,
+     "ttft_npu_dispatch_ms": 5714.3,
+     "ttft_host_ms": 2.6
+    }
+   },
+   "accuracy_passed": true,
+   "top1_bf16": 91.7,
+   "kl_bf16": 0.0225,
+   "elf_bytes": 2632684,
+   "pdi_bytes": null,
+   "compile_place_s": 72.31,
+   "compile_route_s": 2.92,
+   "compile_lower_s": 2.59,
+   "compile_kernels_s": 0.0,
+   "compile_codegen_s": 0.14,
+   "compile_link_s": 0.48,
+   "compile_package_s": 0.03,
+   "compile_other_s": 0.01,
+   "compile_aiecc_wall_s": 78.34,
+   "compile_outside_aiecc_s": 1.81,
+   "compile_aiecc_outside_graph_s": 13.97,
+   "compile_place_s_warm": 72.05,
+   "compile_route_s_warm": 2.88,
+   "compile_lower_s_warm": 2.58,
+   "compile_kernels_s_warm": 0.0,
+   "compile_codegen_s_warm": 0.14,
+   "compile_link_s_warm": 0.47,
+   "compile_package_s_warm": 0.03,
+   "compile_other_s_warm": 0.01,
+   "compile_aiecc_wall_s_warm": 78.04,
+   "compile_outside_aiecc_s_warm": 1.78,
+   "compile_aiecc_outside_graph_s_warm": 9.25,
+   "compile_peak_unavailable": null,
+   "compile_s": 94.1,
+   "compile_peak_mib": 1314.4,
+   "compile_peak_rss_mb": 507.6,
+   "compile_s_warm": 89.07,
+   "compile_peak_mib_warm": 563.9,
+   "compile_peak_rss_mb_warm": 525.6
+  }
+ ]
+}
