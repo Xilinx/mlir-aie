@@ -381,6 +381,14 @@ OpFoldResult UPSOp::fold(FoldAdaptor adaptor) {
   auto srsOp = llvm::dyn_cast<SRSOp>(srcDefOp);
   if (!srsOp)
     return nullptr;
+  // An SRS to a float narrower than the accumulator rounds; the value it
+  // feeds back is not the accumulator it came from.
+  Type srsElemTy = getElementTypeOrSelf(srsOp.getResult().getType());
+  if (isa<FloatType>(srsElemTy) &&
+      srsElemTy.getIntOrFloatBitWidth() <
+          getElementTypeOrSelf(srsOp.getSource().getType())
+              .getIntOrFloatBitWidth())
+    return nullptr;
   return srsOp.getSource();
 }
 
