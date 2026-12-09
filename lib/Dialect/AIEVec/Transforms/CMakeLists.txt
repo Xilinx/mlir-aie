@@ -29,5 +29,7 @@ add_mlir_dialect_library(MLIRAIEVecTransforms
   LINK_LIBS PUBLIC
   AIE
   MLIRIR
+  MLIRMemRefUtils
   MLIRPass
+  MLIRVectorTransforms
   MLIRAIEVecUtils)

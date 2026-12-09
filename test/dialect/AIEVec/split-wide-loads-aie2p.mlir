@@ -27,22 +27,22 @@
 // CHECK: %[[L1:.*]] = vector.load %[[A]][%[[I16]]] : memref<64xf32>, vector<16xf32>
 // CHECK: %[[V:.*]] = vector.shuffle %[[L0]], %[[L1]] [0, 1, {{.*}}, 31] : vector<16xf32>, vector<16xf32>
 // CHECK: %[[W:.*]] = arith.addf %[[V]], %[[V]] : vector<32xf32>
-// CHECK: %[[S0:.*]] = vector.shuffle %[[W]], %[[W]] [0, 1, {{.*}}, 15] : vector<32xf32>, vector<32xf32>
+// CHECK: %[[S0:.*]] = vector.extract_strided_slice %[[W]] offsets = [0], sizes = [16], strides = [1]
 // CHECK: vector.store %[[S0]], %[[A]][%[[I]]] : memref<64xf32>, vector<16xf32>
-// CHECK: %[[S1:.*]] = vector.shuffle %[[W]], %[[W]] [16, 17, {{.*}}, 31] : vector<32xf32>, vector<32xf32>
 // CHECK: %[[J16:.*]] = arith.addi %[[I]], %{{.*}} : index
+// CHECK: %[[S1:.*]] = vector.extract_strided_slice %[[W]] offsets = [16], sizes = [16], strides = [1]
 // CHECK: vector.store %[[S1]], %[[A]][%[[J16]]] : memref<64xf32>, vector<16xf32>
 // CHECK-NOT: vector.store
 
 // CHECK-LABEL: func.func @load_store_2048
 // CHECK-COUNT-4: vector.load {{.*}} : memref<64xf32>, vector<16xf32>
-// CHECK: vector.shuffle {{.*}} [0, 1, {{.*}}, 15] : vector<64xf32>, vector<64xf32>
+// CHECK: vector.extract_strided_slice {{.*}} offsets = [0], sizes = [16], strides = [1]
 // CHECK: vector.store {{.*}} : memref<64xf32>, vector<16xf32>
-// CHECK: vector.shuffle {{.*}} [16, 17, {{.*}}, 31] : vector<64xf32>, vector<64xf32>
+// CHECK: vector.extract_strided_slice {{.*}} offsets = [16], sizes = [16], strides = [1]
 // CHECK: vector.store {{.*}} : memref<64xf32>, vector<16xf32>
-// CHECK: vector.shuffle {{.*}} [32, 33, {{.*}}, 47] : vector<64xf32>, vector<64xf32>
+// CHECK: vector.extract_strided_slice {{.*}} offsets = [32], sizes = [16], strides = [1]
 // CHECK: vector.store {{.*}} : memref<64xf32>, vector<16xf32>
-// CHECK: vector.shuffle {{.*}} [48, 49, {{.*}}, 63] : vector<64xf32>, vector<64xf32>
+// CHECK: vector.extract_strided_slice {{.*}} offsets = [48], sizes = [16], strides = [1]
 // CHECK: vector.store {{.*}} : memref<64xf32>, vector<16xf32>
 // CHECK-NOT: vector.store
 

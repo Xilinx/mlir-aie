@@ -20,6 +20,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/Utils/MemRefUtils.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "mlir/Dialect/Vector/Transforms/VectorRewritePatterns.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -413,16 +414,16 @@ static std::optional<WideAccessParts> wideAccessParts(VectorType type) {
 
 // The indices of the part at `offsets` of the split access `op`.
 template <typename OpTy>
-static SmallVector<Value> partIndices(OpBuilder &builder, OpTy op,
+static SmallVector<Value> partIndices(PatternRewriter &rewriter, OpTy op,
                                       ArrayRef<int64_t> offsets) {
   SmallVector<Value> indices(op.getIndices());
   int64_t first = op.getMemRefType().getRank() - op.getVectorType().getRank();
   for (auto [k, offset] : llvm::enumerate(offsets)) {
     if (offset == 0)
       continue;
-    Value step = arith::ConstantIndexOp::create(builder, op.getLoc(), offset);
+    Value step = arith::ConstantIndexOp::create(rewriter, op.getLoc(), offset);
     indices[first + k] =
-        arith::AddIOp::create(builder, op.getLoc(), indices[first + k], step);
+        arith::AddIOp::create(rewriter, op.getLoc(), indices[first + k], step);
   }
   return indices;
 }
@@ -474,54 +475,43 @@ struct SplitWideLoadPattern : public OpRewritePattern<vector::LoadOp> {
 // A value kept in memory across loop iterations (load, update, store back) is
 // loaded part by part. If its store stays whole, the backend picks the order
 // of the parts, and the next iteration's first load can read the part stored
-// last, which costs cycles. Such a store is split here like the load, in the
-// same order. A wide store is taken as one when a wide load of its block reads
-// the same memory.
-static void splitRoundTripStores(Operation *root) {
-  SmallVector<std::pair<vector::StoreOp, WideAccessParts>> stores;
-  root->walk([&](vector::StoreOp store) {
-    auto split = wideAccessParts(store.getVectorType());
-    if (!split)
-      return;
-    // The load can go through a view of the memory the store writes, and
-    // two memref.get_global of one global are different values.
-    auto sameMemory = [](Value a, Value b) {
-      a = memref::skipViewLikeOps(cast<MemrefValue>(a));
-      b = memref::skipViewLikeOps(cast<MemrefValue>(b));
-      auto ga = a.getDefiningOp<memref::GetGlobalOp>();
-      auto gb = b.getDefiningOp<memref::GetGlobalOp>();
-      return a == b || (ga && gb && ga.getName() == gb.getName());
-    };
-    auto readsSame = [&](Operation &op) {
-      auto load = dyn_cast<vector::LoadOp>(op);
-      return load && wideAccessParts(load.getVectorType()) &&
-             sameMemory(load.getBase(), store.getBase());
-    };
-    if (llvm::any_of(*store->getBlock(), readsSame))
-      stores.push_back({store, *split});
+// last, which costs cycles. Such a store is unrolled into the load's parts, in
+// the same order. A wide store is taken as one when a wide load of its block
+// reads the same memory.
+static bool isRoundTripStore(Operation *op) {
+  auto store = dyn_cast<vector::StoreOp>(op);
+  if (!store || !wideAccessParts(store.getVectorType()))
+    return false;
+  // The load can go through a view of the memory the store writes, and two
+  // memref.get_global of one global are different values.
+  auto sameMemory = [](Value a, Value b) {
+    a = memref::skipViewLikeOps(cast<MemrefValue>(a));
+    b = memref::skipViewLikeOps(cast<MemrefValue>(b));
+    auto ga = a.getDefiningOp<memref::GetGlobalOp>();
+    auto gb = b.getDefiningOp<memref::GetGlobalOp>();
+    return a == b || (ga && gb && ga.getName() == gb.getName());
+  };
+  return llvm::any_of(*store->getBlock(), [&](Operation &other) {
+    auto load = dyn_cast<vector::LoadOp>(other);
+    return load && wideAccessParts(load.getVectorType()) &&
+           sameMemory(load.getBase(), store.getBase());
   });
-  IRRewriter rewriter(root->getContext());
-  for (auto &[op, split] : stores) {
-    rewriter.setInsertionPoint(op);
-    Location loc = op.getLoc();
-    VectorType type = op.getVectorType();
-    Value value = op.getValueToStore();
-    SmallVector<int64_t> strides(type.getRank(), 1);
-    for (ArrayRef<int64_t> at : split.offsets) {
-      Value part = type.getRank() == 1
-                       ? vector::ShuffleOp::create(
-                             rewriter, loc, value, value,
-                             iota(at[0], split.partType.getNumElements()))
-                             .getResult()
-                       : vector::ExtractStridedSliceOp::create(
-                             rewriter, loc, value, at,
-                             split.partType.getShape(), strides)
-                             .getResult();
-      vector::StoreOp::create(rewriter, loc, part, op.getBase(),
-                              partIndices(rewriter, op, at));
-    }
-    rewriter.eraseOp(op);
-  }
+}
+
+static LogicalResult splitRoundTripStores(Operation *root) {
+  auto options =
+      vector::UnrollVectorOptions()
+          .setFilterConstraint(
+              [](Operation *op) { return success(isRoundTripStore(op)); })
+          .setNativeShapeFn(
+              [](Operation *op) -> std::optional<SmallVector<int64_t>> {
+                VectorType type = cast<vector::StoreOp>(op).getVectorType();
+                return llvm::to_vector(
+                    wideAccessParts(type)->partType.getShape());
+              });
+  RewritePatternSet patterns(root->getContext());
+  vector::populateVectorUnrollPatterns(patterns, options);
+  return applyPatternsGreedily(root, std::move(patterns));
 }
 
 /// Pass to split vector.load + aievec.ups chains for better performance
@@ -565,7 +555,8 @@ struct SplitVectorLoadUpsChainsPass
 
     if (wideLoads) {
       // Runs first: it looks for the wide loads the pattern below splits.
-      splitRoundTripStores(op);
+      if (failed(splitRoundTripStores(op)))
+        return signalPassFailure();
       RewritePatternSet loads(context);
       loads.add<SplitWideLoadPattern>(context);
       if (failed(applyPatternsGreedily(op, std::move(loads))))
