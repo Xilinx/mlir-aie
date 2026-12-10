@@ -333,11 +333,23 @@ lookupRegisterByAddress(uint64_t address, const AIETargetModel &tm,
   return {};
 }
 
+// Names the register `e` writes, if the regdb has it.
+static void nameRegister(TxnLocEntry &e, const AIETargetModel &tm) {
+  if (!e.address)
+    return;
+  if (auto regName = lookupRegisterByAddress(*e.address, tm, getRegDB(tm),
+                                             e.registerModule);
+      !regName.empty())
+    e.registerName = regName.str();
+}
+
+// With `tm` null the entry is left unnamed: the regdb is large and only a
+// locmap that gets written needs the names.
 static void pushLocEntry(std::vector<TxnLocEntry> *locmap,
                          uint32_t byteOffsetBefore, uint32_t byteOffsetAfter,
                          StringRef opcodeName, StringRef sourceOpName,
                          std::optional<uint64_t> address, mlir::Operation *op,
-                         const AIETargetModel &tm) {
+                         const AIETargetModel *tm) {
   if (!locmap)
     return;
   TxnLocEntry e;
@@ -347,13 +359,8 @@ static void pushLocEntry(std::vector<TxnLocEntry> *locmap,
   e.sourceOpName = sourceOpName.str();
   e.address = address;
   e.loc = op->getLoc();
-  if (address) {
-    if (auto regName = lookupRegisterByAddress(*address, tm, getRegDB(tm),
-                                               e.registerModule);
-        !regName.empty()) {
-      e.registerName = regName.str();
-    }
-  }
+  if (tm)
+    nameRegister(e, *tm);
   locmap->push_back(std::move(e));
 }
 
@@ -385,6 +392,9 @@ struct TxnEncoder {
   std::vector<uint32_t> &instructions;
   std::vector<TxnLocEntry> *locmap;
   bool foldDDRAddrOffset;
+  // A cached configuration's locmap is named when it is appended to one.
+  bool nameRegisters = true;
+  const AIETargetModel *namer() const { return nameRegisters ? &tm : nullptr; }
   uint32_t count = 0;
   // Accumulates failure from the per-op append helpers (e.g. a non-constant
   // operand that cannot be encoded into a static TXN binary). The walk
@@ -431,6 +441,7 @@ LogicalResult TxnEncoder::encodeConfig(DeviceOp configured,
   // sharing the cache may.
   TxnEncoder encoder(holder, config.words, &config.locmap, foldDDRAddrOffset,
                      configs);
+  encoder.nameRegisters = false;
   for (Operation &op : *body)
     encoder.encode(op);
   config.count = encoder.count;
@@ -469,6 +480,7 @@ void TxnEncoder::appendConfig(Operation *op, FlatSymbolRefAttr deviceRef,
   if (locmap)
     for (TxnLocEntry entry : config->locmap) {
       entry.byteOffset += base;
+      nameRegister(entry, configured.getTargetModel());
       locmap->push_back(std::move(entry));
     }
 }
@@ -501,7 +513,7 @@ void TxnEncoder::encode(Operation &o) {
         if (failed(appendSync(instructions, op)))
           result = failure();
         pushLocEntry(locmap, before, byteOffset(), "TCT",
-                     op->getName().getStringRef(), std::nullopt, op, tm);
+                     op->getName().getStringRef(), std::nullopt, op, namer());
       })
       .Case([&](NpuWrite32Op op) {
         count++;
@@ -510,7 +522,7 @@ void TxnEncoder::encode(Operation &o) {
         if (failed(appendWrite32(instructions, op)))
           result = failure();
         pushLocEntry(locmap, before, byteOffset(), "WRITE32",
-                     op->getName().getStringRef(), addr, op, tm);
+                     op->getName().getStringRef(), addr, op, namer());
       })
       .Case([&](NpuBlockWriteOp op) {
         count++;
@@ -520,7 +532,8 @@ void TxnEncoder::encode(Operation &o) {
                                     blockWriteDataCache)))
           result = failure();
         pushLocEntry(locmap, before, byteOffset(), "BLOCKWRITE",
-                     op->getName().getStringRef(), addr.value_or(0), op, tm);
+                     op->getName().getStringRef(), addr.value_or(0), op,
+                     namer());
       })
       .Case([&](NpuBlockWriteValuesOp op) {
         // A runtime-computed blockwrite payload has no static encoding;
@@ -538,7 +551,7 @@ void TxnEncoder::encode(Operation &o) {
         if (failed(appendMaskWrite32(instructions, op)))
           result = failure();
         pushLocEntry(locmap, before, byteOffset(), "MASKWRITE",
-                     op->getName().getStringRef(), addr, op, tm);
+                     op->getName().getStringRef(), addr, op, namer());
       })
       .Case([&](NpuMaskPollOp op) {
         count++;
@@ -547,14 +560,14 @@ void TxnEncoder::encode(Operation &o) {
         if (failed(appendMaskPoll(instructions, op)))
           result = failure();
         pushLocEntry(locmap, before, byteOffset(), "MASKPOLL",
-                     op->getName().getStringRef(), addr, op, tm);
+                     op->getName().getStringRef(), addr, op, namer());
       })
       .Case([&](NpuLoadPdiOp op) {
         count++;
         uint32_t before = byteOffset();
         appendLoadPdi(instructions, op);
         pushLocEntry(locmap, before, byteOffset(), "LOAD_PDI",
-                     op->getName().getStringRef(), std::nullopt, op, tm);
+                     op->getName().getStringRef(), std::nullopt, op, namer());
       })
       .Case([&](NpuAddressPatchOp op) {
         count++;
@@ -562,21 +575,21 @@ void TxnEncoder::encode(Operation &o) {
         if (failed(appendAddressPatch(instructions, op, foldDDRAddrOffset)))
           result = failure();
         pushLocEntry(locmap, before, byteOffset(), "ADDRESS_PATCH",
-                     op->getName().getStringRef(), op.getAddr(), op, tm);
+                     op->getName().getStringRef(), op.getAddr(), op, namer());
       })
       .Case([&](NpuPreemptOp op) {
         count++;
         uint32_t before = byteOffset();
         appendPreempt(instructions, op);
         pushLocEntry(locmap, before, byteOffset(), "PREEMPT",
-                     op->getName().getStringRef(), std::nullopt, op, tm);
+                     op->getName().getStringRef(), std::nullopt, op, namer());
       })
       .Case([&](NpuCreateScratchpadOp op) {
         count++;
         uint32_t before = byteOffset();
         appendCreateScratchpad(instructions, op);
         pushLocEntry(locmap, before, byteOffset(), "CREATE_SCRATCHPAD",
-                     op->getName().getStringRef(), std::nullopt, op, tm);
+                     op->getName().getStringRef(), std::nullopt, op, namer());
       })
       .Case([&](NpuUpdateFromScratchpadOp op) {
         count++;
@@ -584,7 +597,7 @@ void TxnEncoder::encode(Operation &o) {
         if (failed(appendUpdateRegFromScratchpad(instructions, op, names)))
           result = failure();
         pushLocEntry(locmap, before, byteOffset(), "UPDATE_FROM_SCRATCHPAD",
-                     op->getName().getStringRef(), std::nullopt, op, tm);
+                     op->getName().getStringRef(), std::nullopt, op, namer());
       })
       .Case([&](NpuWriteConfigOp op) {
         appendConfig(op, op.getDeviceRefAttr(), NpuConfigCache::Configuration);
@@ -804,7 +817,7 @@ LogicalResult xilinx::AIE::AIETranslateControlPacketsToUI32Vec(
         static_cast<uint32_t>(instructions.size() * sizeof(uint32_t));
     pushLocEntry(locmap, before, after, "CONTROL_PACKET",
                  packetOp->getName().getStringRef(), packetOp.getAddress(),
-                 packetOp, tm);
+                 packetOp, &tm);
   }
   return success();
 }
