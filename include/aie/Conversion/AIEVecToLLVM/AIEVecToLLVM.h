@@ -50,8 +50,7 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(
 /// Make illegal the arith ops that the AIE4 patterns claim.
 void configureAIEVecToLLVMAIE4Legalizations(mlir::ConversionTarget &target);
 
-/// The crRnd / crSat values that `aie4-assume-modes` states for functions
-/// without `aie4.entry_modes`.
+/// The parsed `aie4-assume-modes` option.
 struct AIE4AssumedModes {
   std::optional<int32_t> rnd, sat;
 };
@@ -61,10 +60,7 @@ struct AIE4AssumedModes {
 mlir::FailureOr<AIE4AssumedModes> parseAIE4AssumeModes(llvm::StringRef spec,
                                                        mlir::ModuleOp module);
 
-/// Check every op that states a mode (aievec.aie4.srs, a rounding
-/// aievec.aie4.conv_f32_i32) against the `aie4.entry_modes` of its function,
-/// or, for a function without it, against `assumed`. An assumption also
-/// requires that no function reaching the op may write the modes.
+/// The check described under `aie4-assume-modes` in convert-aievec-to-llvm.
 mlir::LogicalResult verifyAIE4StatedModes(mlir::ModuleOp module,
                                           const AIE4AssumedModes &assumed);
 
