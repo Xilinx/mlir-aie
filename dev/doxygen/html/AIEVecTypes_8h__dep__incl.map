@@ -1,0 +1,81 @@
+<map id="include/aie/Dialect/AIEVec/IR/AIEVecTypes.h" name="include/aie/Dialect/AIEVec/IR/AIEVecTypes.h">
+<area shape="rect" id="Node000001" title=" " alt="" coords="1464,5,1648,50"/>
+<area shape="rect" id="Node000002" href="$AIEVecUtils_8h.html" title=" " alt="" coords="596,283,756,328"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1565,63,1571,105,1570,152,1559,198,1548,219,1532,237,1515,247,1488,255,1409,267,1306,275,1191,279,968,283,835,286,757,295,756,290,834,281,968,277,1190,274,1306,269,1409,262,1487,250,1513,242,1529,233,1543,216,1554,196,1565,151,1566,106,1562,67"/>
+<area shape="rect" id="Node000011" href="$AIEVecDialect_8h.html" title=" " alt="" coords="837,98,1030,143"/>
+<area shape="poly" id="edge10_Node000001_Node000011" title=" " alt="" coords="1446,45,1031,108,1030,102,1451,44"/>
+<area shape="rect" id="Node000031" href="$AIEVecTypes_8cpp.html" title=" " alt="" coords="1593,98,1743,143"/>
+<area shape="poly" id="edge48_Node000001_Node000031" title=" " alt="" coords="1595,57,1644,98,1639,97,1594,62"/>
+<area shape="rect" id="Node000003" href="$AIEVecToLLVM_8cpp.html" title=" " alt="" coords="2231,384,2441,429"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="771,316,870,325,1062,337,1224,343,1501,346,1778,350,1940,358,2132,373,2233,388,2228,388,2132,379,1940,364,1777,355,1501,351,1224,348,1061,342,869,331,771,321"/>
+<area shape="rect" id="Node000004" href="$AIEVecAIE1Ops_8cpp.html" title=" " alt="" coords="528,384,728,429"/>
+<area shape="poly" id="edge3_Node000002_Node000004" title=" " alt="" coords="661,340,640,386,637,382,657,343"/>
+<area shape="rect" id="Node000005" href="$AIEVecOps_8cpp.html" title=" " alt="" coords="2466,384,2604,429"/>
+<area shape="poly" id="edge4_Node000002_Node000005" title=" " alt="" coords="771,316,870,325,1024,332,1216,334,1663,334,1893,335,2109,341,2301,353,2454,373,2486,384,2480,384,2453,379,2300,359,2109,347,1893,341,1663,339,1216,339,1024,337,869,331,771,322"/>
+<area shape="rect" id="Node000006" href="$AIEVecOptimizations_8cpp.html" title=" " alt="" coords="2628,384,2892,429"/>
+<area shape="poly" id="edge5_Node000002_Node000006" title=" " alt="" coords="771,316,870,325,1135,339,1361,343,1744,336,1929,333,2127,336,2351,348,2616,373,2669,384,2664,384,2616,379,2351,353,2126,341,1929,338,1744,341,1361,348,1135,344,869,331,771,322"/>
+<area shape="rect" id="Node000007" href="$DynamicSizeNoImplicitBroadcast_8cpp.html" title=" " alt="" coords="251,376,504,438"/>
+<area shape="poly" id="edge6_Node000002_Node000007" title=" " alt="" coords="599,333,469,378,468,373,594,334"/>
+<area shape="rect" id="Node000008" href="$FoldMulAddChainToConvOp_8cpp.html" title=" " alt="" coords="753,376,967,438"/>
+<area shape="poly" id="edge7_Node000002_Node000008" title=" " alt="" coords="730,333,806,376,801,375,729,338"/>
+<area shape="rect" id="Node000009" href="$VectorToAIEVecConversions_8cpp.html" title=" " alt="" coords="1358,376,1559,438"/>
+<area shape="poly" id="edge8_Node000002_Node000009" title=" " alt="" coords="771,318,826,325,1361,393,1356,394,825,331,771,323"/>
+<area shape="rect" id="Node000010" href="$VectorToVectorConversions_8cpp.html" title=" " alt="" coords="5,376,203,438"/>
+<area shape="poly" id="edge9_Node000002_Node000010" title=" " alt="" coords="578,329,484,346,409,355,333,364,239,379,204,385,203,380,238,373,333,359,408,350,484,341,583,328"/>
+<area shape="poly" id="edge11_Node000011_Node000002" title=" " alt="" coords="819,135,717,159,676,174,650,192,642,213,643,237,652,261,663,284,658,282,647,263,638,238,636,212,646,189,673,169,716,154,824,134"/>
+<area shape="rect" id="Node000012" href="$AIEVecOps_8h.html" title=" " alt="" coords="1705,191,1876,235"/>
+<area shape="poly" id="edge12_Node000011_Node000012" title=" " alt="" coords="1045,131,1707,202,1702,204,1045,136"/>
+<area shape="rect" id="Node000023" href="$Dialect_2AIEVec_2Transforms_2Passes_8h.html" title=" " alt="" coords="144,191,349,235"/>
+<area shape="poly" id="edge38_Node000011_Node000023" title=" " alt="" coords="819,134,610,161,366,193,350,196,349,191,365,188,609,155,824,133"/>
+<area shape="rect" id="Node000026" href="$InitialAllDialect_8h.html" title=" " alt="" coords="377,199,586,227"/>
+<area shape="poly" id="edge42_Node000011_Node000026" title=" " alt="" coords="820,145,548,201,547,196,825,143"/>
+<area shape="rect" id="Node000027" href="$Dialects_8cpp.html" title=" " alt="" coords="660,199,815,227"/>
+<area shape="poly" id="edge44_Node000011_Node000027" title=" " alt="" coords="875,149,767,201,765,196,870,150"/>
+<area shape="rect" id="Node000028" href="$AIECoreToStandard_8cpp.html" title=" " alt="" coords="839,191,1028,235"/>
+<area shape="poly" id="edge45_Node000011_Node000028" title=" " alt="" coords="935,156,935,192,931,189,932,160"/>
+<area shape="rect" id="Node000029" href="$DialectExtension_8cpp.html" title=" " alt="" coords="1052,191,1308,235"/>
+<area shape="poly" id="edge46_Node000011_Node000029" title=" " alt="" coords="1007,146,1124,190,1118,190,1006,151"/>
+<area shape="rect" id="Node000030" href="$AIETargets_8cpp.html" title=" " alt="" coords="1332,199,1519,227"/>
+<area shape="poly" id="edge47_Node000011_Node000030" title=" " alt="" coords="1045,138,1320,188,1363,199,1358,199,1320,193,1045,144"/>
+<area shape="poly" id="edge13_Node000012_Node000002" title=" " alt="" coords="1687,225,1575,238,1350,251,1174,255,999,262,775,286,757,289,756,284,774,281,998,257,1174,249,1349,245,1574,233,1692,225"/>
+<area shape="poly" id="edge25_Node000012_Node000003" title=" " alt="" coords="1892,213,2083,218,2306,229,2410,238,2499,249,2565,263,2588,272,2602,281,2610,293,2612,305,2602,330,2536,354,2419,387,2418,381,2534,349,2598,326,2607,305,2605,295,2598,285,2585,277,2564,268,2498,254,2409,243,2305,234,2083,223,1892,218"/>
+<area shape="poly" id="edge29_Node000012_Node000005" title=" " alt="" coords="1892,214,2151,223,2467,237,2740,256,2829,268,2857,274,2871,281,2916,321,2946,340,2955,344,2948,343,2914,337,2850,336,2752,348,2617,379,2591,386,2590,381,2615,373,2751,343,2850,331,2914,332,2950,338,2960,346,2944,344,2912,326,2868,286,2855,279,2828,273,2739,262,2466,242,2150,228,1892,220"/>
+<area shape="poly" id="edge33_Node000012_Node000006" title=" " alt="" coords="1892,214,2160,222,2490,236,2776,256,2870,268,2899,274,2914,281,2924,297,2924,313,2917,328,2904,342,2867,367,2823,387,2822,381,2865,362,2901,338,2913,325,2919,312,2919,299,2910,285,2897,279,2869,273,2776,261,2490,242,2160,228,1892,220"/>
+<area shape="poly" id="edge35_Node000012_Node000008" title=" " alt="" coords="1687,225,1575,238,1436,240,1205,242,1086,247,979,255,899,267,872,276,857,285,845,305,842,328,845,353,850,377,846,374,839,354,837,328,840,303,853,281,870,271,897,262,979,249,1085,241,1205,237,1436,235,1575,233,1692,225"/>
+<area shape="poly" id="edge37_Node000012_Node000009" title=" " alt="" coords="1687,225,1575,238,1439,240,1213,243,1096,247,991,255,912,268,886,276,871,285,864,295,862,305,864,316,871,326,894,339,937,350,1066,371,1219,386,1361,399,1356,399,1219,391,1065,376,936,356,892,343,868,330,859,318,857,306,859,293,867,281,884,271,911,262,991,250,1095,242,1213,238,1439,235,1575,233,1692,224"/>
+<area shape="rect" id="Node000013" href="$AIEVecMatMul_8h.html" title=" " alt="" coords="2662,283,2858,328"/>
+<area shape="poly" id="edge14_Node000012_Node000013" title=" " alt="" coords="1892,217,2227,239,2435,257,2644,281,2665,286,2659,286,2644,286,2435,262,2226,244,1892,222"/>
+<area shape="rect" id="Node000014" href="$SplitVectorLoadUpsChains_8cpp.html" title=" " alt="" coords="2916,376,3118,438"/>
+<area shape="poly" id="edge36_Node000012_Node000014" title=" " alt="" coords="1892,213,2154,217,2479,229,2636,237,2773,249,2877,263,2913,272,2937,281,2962,300,2982,325,3009,377,3004,374,2978,328,2958,304,2935,286,2912,277,2876,268,2772,254,2636,243,2479,234,2154,223,1892,218"/>
+<area shape="rect" id="Node000015" href="$AIEVecShuffleModes_8h.html" title=" " alt="" coords="2354,283,2588,328"/>
+<area shape="poly" id="edge20_Node000012_Node000015" title=" " alt="" coords="1892,223,2342,281,2356,285,2350,285,2341,286,1892,229"/>
+<area shape="rect" id="Node000017" href="$AIEVecAIE4CheckStaging_8cpp.html" title=" " alt="" coords="881,283,1095,328"/>
+<area shape="poly" id="edge24_Node000012_Node000017" title=" " alt="" coords="1687,225,1107,286,1096,288,1095,282,1106,281,1692,224"/>
+<area shape="rect" id="Node000018" href="$AIEVecToLLVMAIE4_8cpp.html" title=" " alt="" coords="1119,283,1329,328"/>
+<area shape="poly" id="edge26_Node000012_Node000018" title=" " alt="" coords="1692,229,1342,286,1330,288,1329,283,1341,281,1687,229"/>
+<area shape="rect" id="Node000019" href="$AIEVecToLLVMAIE4Mmac_8cpp.html" title=" " alt="" coords="1353,283,1567,328"/>
+<area shape="poly" id="edge27_Node000012_Node000019" title=" " alt="" coords="1700,239,1540,285,1539,280,1694,240"/>
+<area shape="rect" id="Node000020" href="$AIEVecAIE4Ops_8cpp.html" title=" " alt="" coords="1591,283,1758,328"/>
+<area shape="poly" id="edge28_Node000012_Node000020" title=" " alt="" coords="1754,244,1703,285,1701,280,1749,246"/>
+<area shape="rect" id="Node000021" href="$AIE2PShufflePlanner_8h.html" title=" " alt="" coords="1782,283,2026,328"/>
+<area shape="poly" id="edge30_Node000012_Node000021" title=" " alt="" coords="1830,243,1880,284,1874,282,1829,248"/>
+<area shape="rect" id="Node000022" href="$BFP16MatMulOperands_8cpp.html" title=" " alt="" coords="2049,283,2330,328"/>
+<area shape="poly" id="edge34_Node000012_Node000022" title=" " alt="" coords="1891,234,2096,283,2091,283,1891,240"/>
+<area shape="poly" id="edge15_Node000013_Node000003" title=" " alt="" coords="2650,331,2454,379,2421,387,2420,381,2453,373,2644,332"/>
+<area shape="poly" id="edge16_Node000013_Node000005" title=" " alt="" coords="2699,334,2585,387,2583,381,2694,335"/>
+<area shape="poly" id="edge17_Node000013_Node000006" title=" " alt="" coords="2762,342,2762,386,2758,382,2758,345"/>
+<area shape="poly" id="edge19_Node000013_Node000009" title=" " alt="" coords="2650,323,2600,331,2389,349,2225,358,1850,379,1560,400,1559,395,1849,373,2225,353,2389,343,2600,325,2644,323"/>
+<area shape="poly" id="edge18_Node000013_Node000014" title=" " alt="" coords="2831,331,2941,376,2936,375,2830,337"/>
+<area shape="poly" id="edge21_Node000015_Node000003" title=" " alt="" coords="2432,337,2366,387,2364,382,2427,338"/>
+<area shape="poly" id="edge22_Node000015_Node000005" title=" " alt="" coords="2494,339,2523,385,2518,383,2491,343"/>
+<area shape="rect" id="Node000016" href="$AIE2PShufflePlanner_8cpp.html" title=" " alt="" coords="1862,384,2120,429"/>
+<area shape="poly" id="edge23_Node000015_Node000016" title=" " alt="" coords="2353,331,2097,386,2096,381,2348,332"/>
+<area shape="poly" id="edge32_Node000021_Node000009" title=" " alt="" coords="1794,332,1560,386,1559,381,1789,332"/>
+<area shape="poly" id="edge31_Node000021_Node000016" title=" " alt="" coords="1934,337,1974,385,1969,383,1932,342"/>
+<area shape="poly" id="edge41_Node000023_Node000010" title=" " alt="" coords="149,245,126,262,106,285,97,306,94,330,98,376,93,375,89,330,92,305,102,282,123,258,152,241"/>
+<area shape="rect" id="Node000024" href="$Registration_8cpp.html" title=" " alt="" coords="391,292,572,320"/>
+<area shape="poly" id="edge39_Node000023_Node000024" title=" " alt="" coords="317,239,450,290,444,292,317,244"/>
+<area shape="rect" id="Node000025" href="$AIE4MaskLowering_8cpp.html" title=" " alt="" coords="116,283,367,328"/>
+<area shape="poly" id="edge40_Node000023_Node000025" title=" " alt="" coords="246,249,245,284,240,282,243,253"/>
+<area shape="poly" id="edge43_Node000026_Node000024" title=" " alt="" coords="483,240,484,293,479,290,480,244"/>
+</map>
