@@ -181,7 +181,10 @@ def assert_close_with_benchmark(
         fail_msg: Optional context appended to the ``FAIL!`` line on
             mismatch.
         tolerance: The kernel's declared ``Tolerance``; when given it
-            replaces the dtype-selected comparator above.
+            replaces the dtype-selected comparator above. A **bound**
+            tolerance is a function of one call's inputs, which are not
+            passed here, so it is judged as a relative tolerance of
+            ``float_rtol`` / ``float_atol``.
         mismatch_indices: When True (and the integer branch detects a
             mismatch), append the first five mismatch ``np.argwhere``
             indices to the ``FAIL!`` line — useful for matmul-style
@@ -190,6 +193,10 @@ def assert_close_with_benchmark(
     Raises:
         SystemExit: On mismatch (via `assert_pass`).
     """
+    if tolerance is not None and tolerance.kind == "bound":
+        tolerance = Tolerance.relative(
+            float_rtol, float_atol, note="float_rtol / float_atol stand in for a bound"
+        )
     if tolerance is not None:
         verdict = compare(np.asarray(actual), np.asarray(expected), tolerance)
         if not verdict:

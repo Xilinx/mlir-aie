@@ -114,7 +114,13 @@ def test_works_on_2d_arrays_via_ravel():
 # Tolerance / compare: the kernel-owned contract
 # ---------------------------------------------------------------------------
 
-from aie.utils.verify import Tolerance, bf16_ulp_distance, compare  # noqa: E402
+from aie.utils.benchmark import BenchmarkResult, Stats  # noqa: E402
+from aie.utils.verify import (  # noqa: E402
+    Tolerance,
+    assert_close_with_benchmark,
+    bf16_ulp_distance,
+    compare,
+)
 from ml_dtypes import bfloat16  # noqa: E402
 
 _REF = np.array([1.0, 2.5, -3.0, 1e-3, np.nan, np.inf, -np.inf, 0.0], np.float32)
@@ -408,6 +414,24 @@ def test_a_bound_tolerance_needs_its_bound_and_stands_alone():
         compare(np.zeros(2, np.int32), np.zeros(2, np.int32), tol, bound=1)
     with pytest.raises(ValueError, match="whole comparison"):
         Tolerance(bound=np.abs, atol=1e-3)
+
+
+def test_assert_close_with_benchmark_judges_a_bound_tolerance_as_relative(capsys):
+    """A design's whole output has no one call's inputs to evaluate a bound on."""
+    tol = Tolerance.bounded(np.abs)
+    bench = BenchmarkResult(e2e=Stats.from_samples([1.0]))
+    ref = np.array([1.0, 8.0, -4.0], np.float32).astype(bfloat16)
+    got = (ref.astype(np.float32) * np.float32(1.01)).astype(bfloat16)
+    assert_close_with_benchmark(got, ref, bench=bench, tolerance=tol)
+    assert capsys.readouterr().out.endswith("PASS!\n")
+    with pytest.raises(SystemExit, match="stand in for a bound"):
+        assert_close_with_benchmark(
+            got, ref, bench=bench, tolerance=tol, float_rtol=0, float_atol=0
+        )
+    # The float branch stops at the first non-finite value; compare does not.
+    got[0] = np.nan
+    with pytest.raises(SystemExit, match="FAIL!"):
+        assert_close_with_benchmark(got, ref, bench=bench, tolerance=tol)
 
 
 def test_integers_honor_an_lsb_slack_only_under_a_relative_tolerance():
