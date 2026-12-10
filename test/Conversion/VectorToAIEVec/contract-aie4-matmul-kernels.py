@@ -6,7 +6,7 @@
 # aievec.aie4.matmul that stages, commits and issues one MMAC per row.
 
 # RUN: rm -rf contract_aie4_matmul_kernels && mkdir -p contract_aie4_matmul_kernels
-#
+
 # B column-major, loaded by column: inserts concatenate two columns, with
 # no transpose and no warning.
 # RUN: %python %s > contract_aie4_matmul_kernels/columns.mlir
@@ -16,7 +16,7 @@
 # RUN:   2> contract_aie4_matmul_kernels/columns.diag \
 # RUN:   | FileCheck %s --check-prefix=COLUMNS
 # RUN: FileCheck %s --check-prefix=NOWARN --allow-empty < contract_aie4_matmul_kernels/columns.diag
-#
+
 # B stored row-major: the staging transpose remains, and the lowering warns
 # once per matmul.
 # RUN: %python %s int8 --b-rows > contract_aie4_matmul_kernels/rows.mlir
@@ -24,7 +24,7 @@
 # RUN:   --convert-vector-to-aievec="aie-target=aie4 aie4-flush-subnormals" \
 # RUN:   --convert-aievec-to-llvm="aie-target=aie4" -canonicalize -cse \
 # RUN:   2>&1 >/dev/null | FileCheck %s --check-prefix=ROWS
-#
+
 # The column-major kernels to LLVM IR, then through Peano if available.
 # RUN: aie-opt contract_aie4_matmul_kernels/columns.mlir \
 # RUN:   --convert-vector-to-aievec="aie-target=aie4 aie4-flush-subnormals" \
@@ -33,6 +33,7 @@
 # RUN:   2> contract_aie4_matmul_kernels/llvm.diag \
 # RUN:   | aie-translate --mlir-to-llvmir -o contract_aie4_matmul_kernels/in.ll
 # RUN: FileCheck %s --check-prefix=NOWARN --allow-empty < contract_aie4_matmul_kernels/llvm.diag
+
 # RUN: %if peano_aie4 %{ %PEANO_INSTALL_DIR/bin/opt -S -O2 -mtriple=aie4 contract_aie4_matmul_kernels/in.ll -o contract_aie4_matmul_kernels/opt.ll %}
 # RUN: %if peano_aie4 %{ FileCheck %s --check-prefix=IR < contract_aie4_matmul_kernels/opt.ll %}
 # RUN: %if peano_aie4 %{ %PEANO_INSTALL_DIR/bin/llc -O2 -mtriple=aie4 -mcpu=aie4b -filetype=obj contract_aie4_matmul_kernels/opt.ll -o contract_aie4_matmul_kernels/out.o %}
@@ -46,6 +47,7 @@
 # COLUMNS: %[[C0:.*]] = vector.shuffle %{{.*}}, %{{.*}} [0, 1, {{.*}}, 63] : vector<32xbf16>, vector<32xbf16>
 # COLUMNS: "xllvm.intr.aie4.insert.staging.bf16.I1024"(%[[C0]], %{{.*}})
 # COLUMNS-COUNT-63: "xllvm.intr.aie4.insert.staging.bf16.I1024"(
+
 # COLUMNS-LABEL: func.func @int8()
 # COLUMNS-COUNT-64: "xllvm.intr.aie4.insert.staging.int.I1024"(
 # COLUMNS-LABEL: func.func @int4()
@@ -118,18 +120,21 @@
 # ASM-DAG: vmov{{[[:blank:]]+}}zb, za{{([[:blank:]]|;|$)}}
 # ASM-COUNT-4: mmac.f{{[[:blank:]]+}}dm{{[a-z]*[0-9]+}}, dm{{[a-z]*[0-9]+}}, x{{[0-9]+}}, zb, r{{[0-9]+}}
 # ASM-NOT: vst{{.*}}[sp
+
 # ASM-LABEL: <int8>:
 # ASM-DAG: movx{{[[:blank:]]+}}crintmmode, #0x3{{([[:blank:]]|;|$)}}
 # ASM-DAG: mov{{[a-z]*}}{{[[:blank:]]+}}r{{[0-9]+}}, #0x108{{([[:blank:]]|;|$)}}
 # ASM-DAG: vmov{{[[:blank:]]+}}zb, za{{([[:blank:]]|;|$)}}
 # ASM-COUNT-4: mmac.i{{[[:blank:]]+}}dm{{[a-z]*[0-9]+}}, dm{{[a-z]*[0-9]+}}, x{{[0-9]+}}, zb, r{{[0-9]+}}
 # ASM-NOT: vst{{.*}}[sp
+
 # ASM-LABEL: <int4>:
 # ASM-DAG: movx{{[[:blank:]]+}}crintmmode, #0x1{{([[:blank:]]|;|$)}}
 # ASM-DAG: mov{{[a-z]*}}{{[[:blank:]]+}}r{{[0-9]+}}, #0x300{{([[:blank:]]|;|$)}}
 # ASM-DAG: vmov{{[[:blank:]]+}}i4_zb, i4_za{{([[:blank:]]|;|$)}}
 # ASM-COUNT-4: mmac.i{{[[:blank:]]+}}dm{{[a-z]*[0-9]+}}, dm{{[a-z]*[0-9]+}}, x{{[0-9]+}}, zb, r{{[0-9]+}}
 # ASM-NOT: vst{{.*}}[sp
+
 # ASM-LABEL: <fp8>:
 # ASM-NOT: crintmmode
 # ASM-DAG: vmov{{[[:blank:]]+}}f_za[i{{[0-9]+}}], y{{[0-9]+}}
