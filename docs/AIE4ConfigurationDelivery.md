@@ -51,7 +51,10 @@ not use, in this order:
    the cores it loads.
 
 Registers and channel counts come from the AIE4 register database; the
-writes come from aie-codegen (`AIERTControl::addPartitionReset`).
+writes come from aie-codegen (`AIERTControl::addPartitionReset`). Every write
+is a plain write of a known value (`Core_Control` and each channel's control
+register are written whole), so in CERT the writes are uC-DMA chains; only the
+`Core_Control` readbacks are register polls.
 
 The configuration that follows also zeroes every declared memtile lock without
 an initializer (tiles with a core already zero all their locks), so a lock does

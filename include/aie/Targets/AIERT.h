@@ -122,7 +122,9 @@ struct AIERTControl {
 
   // Emit the AIE4 partition reset that aiex.npu.write_reset writes. With
   // `incoming` (the next configuration), packet slots are cleared only on
-  // tiles where it has packet rules; otherwise everywhere.
+  // tiles where it has packet rules; otherwise everywhere. Every write is a
+  // plain write of a known value, so the writes can go through uC DMA; only
+  // the readbacks are polls.
   mlir::LogicalResult addPartitionReset(DeviceOp &targetOp,
                                         DeviceOp incoming = {});
 
