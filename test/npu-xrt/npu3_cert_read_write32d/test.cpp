@@ -28,11 +28,13 @@ int main(int argc, char **argv) {
       0x55556666,
       0x77778888,
       21,
-      // Pointer table followed by four untouched words (zero-initialized).
+      // Pointer table, the MASK_WRITE_32 result, then three untouched words
+      // (zero-initialized).
       0x00600404,
       0x00600410,
       0x00600414,
       0x006ae010,
+      0x1bc45f08,
   };
 
   const char *elfPath = argv[1];
