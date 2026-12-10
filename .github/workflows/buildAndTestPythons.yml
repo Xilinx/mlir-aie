@@ -159,6 +159,10 @@ jobs:
           fi
           echo "$HOME/aiebu/bin" >> "$GITHUB_PATH"
           echo "PEANO_LEG_CMAKE_ARGS=-DAIE_BUILD_HRXXCLBINUTIL=ON -Daiebu_DIR=$HOME/aiebu/share/cmake/AIEBU" >> "$GITHUB_ENV"
+          # test_arch_traits.py syntax-checks every library kernel per
+          # architecture, about 30 CPU-minutes: past the 600 s timeout on this
+          # runner. It still runs in the Vitis job.
+          echo 'PEANO_LEG_LIT_FILTER_OUT=|python/test_arch_traits\.py' >> "$GITHUB_ENV"
 
       # Build the repo test target with assertions on to build and test.
       - name: Build and test (Assert)
@@ -194,7 +198,7 @@ jobs:
 
           ninja
           # filter out slow tests (e.g. create-flows/vecmul_4x4_slow_test.mlir) due to timeout.
-          export LIT_OPTS="-sv --timeout 600 --filter-out slow_test"
+          export LIT_OPTS="-sv --timeout 600 --filter-out slow_test$PEANO_LEG_LIT_FILTER_OUT"
           ninja check-aie
           ninja check-reference-designs
           ninja check-programming-guide
