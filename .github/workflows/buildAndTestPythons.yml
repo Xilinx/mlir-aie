@@ -39,9 +39,6 @@ jobs:
     # The hosted runners have node: test the kernel checks page, don't skip it.
     env:
       MLIR_AIE_REQUIRE_NODE: 1
-      # aiebu for the Peano leg, at the commit the wheel builds use
-      # (buildRyzenWheelsLinux.yml).
-      AIEBU_COMMIT: c108cc4bc7d68021b53bac08235258512d24188c
 
     strategy:
       # Run all the test even if there are some which fail
@@ -126,13 +123,21 @@ jobs:
           ccache --set-config=compiler_check=content
           ccache --set-config=sloppiness=locale,time_macros
 
+      # utils/build-aiebu.sh picks the aiebu version; key the cache on it.
+      - name: Resolve aiebu commit
+        if: matrix.peano
+        id: aiebu
+        run: |
+          commit=$(utils/build-aiebu.sh --print-commit)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
       - name: Cache aiebu
         if: matrix.peano
         id: aiebu-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/aiebu
-          key: aiebu-${{ env.AIEBU_COMMIT }}-${{ runner.os }}-${{ matrix.ubuntu_version }}
+          key: aiebu-${{ steps.aiebu.outputs.commit }}-${{ runner.os }}-${{ matrix.ubuntu_version }}
 
       # lit enables the `peano` and `peano_aie4` features by probing the
       # compiler that PEANO_INSTALL_DIR points at. The Peano-gated aiecc tests
@@ -148,12 +153,7 @@ jobs:
           echo "PEANO_INSTALL_DIR=$(python -m pip show llvm-aie | awk '/^Location:/ {print $2 "/llvm-aie"}')" >> "$GITHUB_ENV"
           if [ "$AIEBU_CACHE_HIT" != "true" ]; then
             sudo apt-get install -y --no-install-recommends libboost-dev
-            git clone --filter=blob:none https://github.com/Xilinx/aiebu.git /tmp/aiebu-src
-            git -C /tmp/aiebu-src checkout -q "$AIEBU_COMMIT"
-            git -C /tmp/aiebu-src submodule update --init --recursive --depth 1
-            cmake -S /tmp/aiebu-src -B /tmp/aiebu-build -G Ninja \
-              -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/aiebu"
-            cmake --build /tmp/aiebu-build --target install
+            utils/build-aiebu.sh "$HOME/aiebu"
           fi
           echo "$HOME/aiebu/bin" >> "$GITHUB_PATH"
           echo "PEANO_LEG_CMAKE_ARGS=-DAIE_BUILD_HRXXCLBINUTIL=ON -Daiebu_DIR=$HOME/aiebu/share/cmake/AIEBU" >> "$GITHUB_ENV"
