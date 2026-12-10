@@ -1,9 +1,0 @@
-<map id="xilinx::aievec::LowerVectorToAIEVecOptions" name="xilinx::aievec::LowerVectorToAIEVecOptions">
-<area shape="rect" id="Node000001" title="Options for the &quot;lower&#45;vector&#45;to&#45;aievec&quot; pipeline." alt="" coords="441,65,637,110"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,245,50"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="260,34,417,54,457,65,451,65,416,60,260,40"/>
-<area shape="rect" id="Node000003" title=" " alt="" coords="45,74,205,102"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="220,85,442,86,438,90,220,90"/>
-<area shape="rect" id="Node000004" title=" " alt="" coords="64,130,186,158"/>
-<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="202,138,304,130,416,115,451,111,456,110,417,121,304,135,202,143"/>
-</map>
