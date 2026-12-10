@@ -152,6 +152,8 @@ jobs:
           python -m pip install -r utils/peano-requirements.txt
           echo "PEANO_INSTALL_DIR=$(python -m pip show llvm-aie | awk '/^Location:/ {print $2 "/llvm-aie"}')" >> "$GITHUB_ENV"
           if [ "$AIEBU_CACHE_HIT" != "true" ]; then
+            # The runner image's package index can be stale.
+            sudo apt-get update
             sudo apt-get install -y --no-install-recommends libboost-dev
             utils/build-aiebu.sh "$HOME/aiebu"
           fi
