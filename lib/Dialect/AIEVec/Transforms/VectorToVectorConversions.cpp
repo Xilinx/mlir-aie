@@ -294,6 +294,45 @@ static bool hasContiguousRowMajorStrides(MemRefType memRefTy) {
   return true;
 }
 
+/// Whether a multi-dimensional transfer can become a 1-D transfer on the
+/// memref with its innermost dims, one per vector dim, collapsed into one.
+/// The elements it accesses must be contiguous: every vector dim inside the
+/// outermost non-unit one spans the whole memref dim. Out-of-bounds lanes must
+/// keep their meaning, so every other dim must be in bounds, except that the
+/// outermost non-unit dim may run past the end when it is the outermost
+/// collapsed dim, which the collapsed dim then also runs past. Masked
+/// transfers and other permutation maps stay as they are.
+template <typename TransferOpTy>
+static bool canFlattenTransfer(TransferOpTy op) {
+  if (op.getMask() || !op.getPermutationMap().isMinorIdentity())
+    return false;
+  VectorType vecTy = op.getVectorType();
+  int64_t rank = vecTy.getRank();
+  if (rank < 2 || vecTy.isScalable())
+    return false;
+  auto memRefTy = dyn_cast<MemRefType>(op.getBase().getType());
+  if (!memRefTy || !hasContiguousRowMajorStrides(memRefTy))
+    return false;
+  ArrayRef<int64_t> vecShape = vecTy.getShape();
+  ArrayRef<int64_t> memShape = memRefTy.getShape().take_back(rank);
+  if (llvm::any_of(memShape, ShapedType::isDynamic))
+    return false;
+  int64_t outer = 0;
+  while (outer < rank - 1 && vecShape[outer] == 1)
+    ++outer;
+  ValueRange indices = op.getIndices().take_back(rank);
+  for (int64_t dim = 0; dim < rank; ++dim) {
+    if (dim > outer && vecShape[dim] != memShape[dim])
+      return false;
+    if (op.isDimInBounds(dim) || (dim == outer && outer == 0))
+      continue;
+    std::optional<int64_t> idx = getConstantIntValue(indices[dim]);
+    if (!idx || *idx < 0 || *idx + vecShape[dim] > memShape[dim])
+      return false;
+  }
+  return true;
+}
+
 // This pattern flatten multidimensional `vector.transfer_read` operations
 // replacing them with a `memref.collapse_shape`, a 1D `vector.transfer_read`,
 // and a `vector.shape_cast`.
@@ -304,25 +343,16 @@ struct FlattenMultDimTransferReadPattern
   LogicalResult
   matchAndRewrite(vector::TransferReadOp readOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    // We can only deal with unmasked transfer ops with an identity permutation
-    // map.
-    if (!adaptor.getPermutationMap().isMinorIdentity() || adaptor.getMask())
+    if (!canFlattenTransfer(readOp))
       return failure();
     VectorType vectorTy = readOp.getVector().getType();
-    if (vectorTy.getRank() < 2)
-      return failure();
-    // Work only on bufferized reads
-    MemRefType memRefTy = dyn_cast<MemRefType>(adaptor.getBase().getType());
-    if (!memRefTy)
-      return failure();
+    auto memRefTy = cast<MemRefType>(adaptor.getBase().getType());
     auto memRefShape = memRefTy.getShape();
     auto vecShape = vectorTy.getShape();
 
     auto newVectorTy =
         VectorType::get({llvm::accumulate(vecShape, 1, std::multiplies<>())},
                         vectorTy.getElementType());
-    if (!hasContiguousRowMajorStrides(memRefTy))
-      return failure();
 
     AffineMap layout = memRefTy.getLayout().getAffineMap();
     auto newIndices =
@@ -332,9 +362,7 @@ struct FlattenMultDimTransferReadPattern
         rewriter, readOp.getLoc(), vecShape.size(), adaptor.getBase());
     auto newVector = vector::TransferReadOp::create(
         rewriter, readOp.getLoc(), newVectorTy, newSource, newIndices,
-        /*padding*/
-        arith::getZeroConstant(rewriter, readOp.getLoc(),
-                               newVectorTy.getElementType()));
+        adaptor.getPadding());
 
     auto inBoundsArrayAttrOpt = adaptor.getInBounds();
     if (inBoundsArrayAttrOpt) {
@@ -363,22 +391,12 @@ struct FlattenMultDimTransferWritePattern
   LogicalResult
   matchAndRewrite(vector::TransferWriteOp writeOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    // We can only deal with unmasked transfer ops with an identity permutation
-    // map.
-    if (!adaptor.getPermutationMap().isMinorIdentity() || adaptor.getMask())
+    if (!canFlattenTransfer(writeOp))
       return failure();
     VectorType vectorTy = cast<VectorType>(adaptor.getValueToStore().getType());
-    if (vectorTy.getRank() < 2)
-      return failure();
-    // Work only on bufferized reads
-    MemRefType memRefTy = dyn_cast<MemRefType>(adaptor.getBase().getType());
-    if (!memRefTy)
-      return failure();
+    auto memRefTy = cast<MemRefType>(adaptor.getBase().getType());
     auto memRefShape = memRefTy.getShape();
     auto vecShape = vectorTy.getShape();
-
-    if (!hasContiguousRowMajorStrides(memRefTy))
-      return failure();
 
     auto newVectorTy =
         VectorType::get({llvm::accumulate(vecShape, 1, std::multiplies<>())},
@@ -649,17 +667,21 @@ populateAIEv1CanonicalizeConversionPatterns(RewritePatternSet &patterns) {
 //============== AIE2-specific canonicalization configuration ===============//
 //============================================================================//
 
+// Multi-dimensional transfers that cannot be flattened stay as they are.
 static void configureAIE2CanonicalizeLegalizations(ConversionTarget &target) {
   target.addDynamicallyLegalOp<vector::TransferReadOp>(
       [](vector::TransferReadOp op) {
-        return !op.getPermutationMap().isConstant() &&
-               getTransferReadAlignmentOffset(op, op.getVectorType(), 256)
-                       .value_or(0) == 0 &&
-               op.getVector().getType().getRank() < 2;
+        if (op.getPermutationMap().isConstant())
+          return false;
+        if (op.getVector().getType().getRank() >= 2)
+          return !canFlattenTransfer(op);
+        return getTransferReadAlignmentOffset(op, op.getVectorType(), 256)
+                   .value_or(0) == 0;
       });
   target.addDynamicallyLegalOp<vector::TransferWriteOp>(
       [](vector::TransferWriteOp op) {
-        return cast<VectorType>(op.getVector().getType()).getRank() < 2;
+        return cast<VectorType>(op.getVector().getType()).getRank() < 2 ||
+               !canFlattenTransfer(op);
       });
 }
 
