@@ -254,10 +254,11 @@ public:
   llvm::SmallVector<unsigned> drainersOf(unsigned agent) const;
 
   /// A shortest chain of waits from an agent in `from` to one in `targets`
-  /// that avoids `avoid`, both ends included; empty when there is none.
-  llvm::SmallVector<unsigned> waitChain(llvm::ArrayRef<unsigned> from,
-                                        llvm::ArrayRef<unsigned> targets,
-                                        llvm::ArrayRef<unsigned> avoid) const;
+  /// that avoids `avoid`, both ends included; empty when there is none, and
+  /// none at all when the search stops undecided (see aie-wait-chain-budget).
+  std::optional<llvm::SmallVector<unsigned>>
+  waitChain(llvm::ArrayRef<unsigned> from, llvm::ArrayRef<unsigned> targets,
+            llvm::ArrayRef<unsigned> avoid) const;
 
   /// Whether the design programs this agent, so its waits are known rather
   /// than assumed.
@@ -315,7 +316,10 @@ public:
 
 private:
   bool canStall(size_t f) const;
-  llvm::SmallVector<unsigned> blockingChain(size_t f, size_t g) const;
+  /// The chain of waits by which `f` blocks `g`, empty when there is none and
+  /// none at all when waitChain gave up.
+  const std::optional<llvm::SmallVector<unsigned>> &
+  blockingChain(size_t f, size_t g) const;
 
   llvm::ArrayRef<RoutedStream> streams;
   StreamVolumeAnalysis volumes;
@@ -323,6 +327,9 @@ private:
   /// canStall, silent and canBlock, once asked.
   mutable std::vector<std::optional<bool>> stalls, silence;
   mutable llvm::DenseMap<std::pair<size_t, size_t>, bool> blocks;
+  mutable std::map<std::pair<size_t, size_t>,
+                   std::optional<llvm::SmallVector<unsigned>>>
+      chains;
 };
 
 /// The streams a device asks for or already routes, and which pairs of them
