@@ -371,6 +371,27 @@ func.func @dynamic_same_key(%chunk: vector<64xbf16>, %a: vector<32xbf16>, %c: ve
 
 // -----
 
+// A call to a staging insert intrinsic writes only staging, unlike a generic
+// call, so the committed matrix stays defined.
+// CHECK-LABEL: func.func @intrinsic_insert_after_commit
+func.func private @llvm.aie4.insert.staging.bf16.I1024(vector<64xbf16>, i32, i32)
+func.func @intrinsic_insert_after_commit(%chunk: vector<64xbf16>, %a: vector<32xbf16>, %c: vector<64xf32>, %s: i32) -> vector<64xf32> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c32 = arith.constant 32 : index
+  scf.for %i = %c0 to %c32 step %c1 {
+    %slot = arith.index_cast %i : index to i32
+    aievec.aie4.stage bf16 %chunk, %slot : vector<64xbf16>, i32
+  }
+  aievec.aie4.commit bf16
+  %conf = arith.constant 2 : i32
+  func.call @llvm.aie4.insert.staging.bf16.I1024(%chunk, %s, %conf) : (vector<64xbf16>, i32, i32) -> ()
+  %x = aievec.aie4.mmac_active bf16 %a, %c : vector<32xbf16>, vector<64xf32> -> vector<64xf32>
+  return %x : vector<64xf32>
+}
+
+// -----
+
 // Scopes without flat ops are not analysed: a raw XLLVM MMAC alone, and a
 // matrix_region inside scf.while.
 // CHECK-LABEL: func.func @raw_mmac_only

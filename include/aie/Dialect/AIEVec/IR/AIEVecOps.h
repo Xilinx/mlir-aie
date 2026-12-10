@@ -40,8 +40,9 @@ AIE4MatrixRegionOp buildAIE4MatMulRegion(mlir::OpBuilder &b, mlir::Location loc,
                                          mlir::BoolAttr lhsSigned,
                                          mlir::BoolAttr rhsSigned);
 
-/// True for the flat AIEVec matrix ops and the XLLVM staging, commit and MMAC
-/// intrinsics, which use matrix state that persists between operations.
+/// True for the flat AIEVec matrix ops, the XLLVM staging, commit and MMAC
+/// intrinsics and direct calls to their LLVM intrinsics, which use matrix
+/// state that persists between operations.
 bool isAIE4FlatMatrixStateOp(mlir::Operation *op);
 
 /// The scope in which the matrix state of `op` is tracked: the first proper

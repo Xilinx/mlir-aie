@@ -423,8 +423,7 @@ LogicalResult AIE4MmacActiveOp::verify() {
 //===----------------------------------------------------------------------===//
 
 bool aievec::isAIE4FlatMatrixStateOp(Operation *op) {
-  return xllvm::isAIE4MatrixStateWriter(op) ||
-         op->hasTrait<xllvm::AIE4MatrixReader>();
+  return xllvm::getAIE4MatrixAccess(op) != xllvm::AIE4MatrixAccess::None;
 }
 
 Operation *aievec::getAIE4ExecutionScope(Operation *op) {

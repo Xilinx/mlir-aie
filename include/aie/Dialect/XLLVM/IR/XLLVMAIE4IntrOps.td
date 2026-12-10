@@ -836,7 +836,8 @@ def GetSsAIE4IntrOp
 
 // Every op writing staging (za) or the active matrix (zb) must carry
 // AIE4StagingWriter or AIE4MatrixCommit so code keeping a matrix resident can
-// reject clobbers. See AIE4MatrixState.h.
+// reject clobbers. Direct calls to the intrinsics are classified by name in
+// AIE4MatrixState.h; add a new op's intrinsic there for a precise effect.
 def AIE4StagingWriter : NativeOpTrait<"AIE4StagingWriter"> {
   let cppNamespace = "::xilinx::xllvm";
 }

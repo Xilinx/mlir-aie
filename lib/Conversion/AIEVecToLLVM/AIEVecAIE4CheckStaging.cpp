@@ -641,22 +641,25 @@ private:
       return;
     }
     if (!isAIEVecOp(op)) {
-      // Raw XLLVM inserts write only staging; raw commits only the matrix.
-      // Raw MMACs read without a check.
-      if (op->hasTrait<xllvm::AIE4StagingWriter>()) {
+      // Raw inserts (XLLVM ops or intrinsic calls) write only staging; raw
+      // commits only the matrix. Raw MMACs read without a check. Other
+      // matrix intrinsic calls clobber like any call.
+      switch (xllvm::getAIE4MatrixAccess(op)) {
+      case xllvm::AIE4MatrixAccess::StagingWrite:
         state.slot.fill(Cell::undef(op));
         state.pending.fill(nullptr);
         return;
-      }
-      if (op->hasTrait<xllvm::AIE4MatrixCommit>()) {
+      case xllvm::AIE4MatrixAccess::Commit:
         state.matrix = Cell::undef(op);
         state.matrixSource = State::Source::None;
         state.unreadCommit = nullptr;
         return;
-      }
-      if (op->hasTrait<xllvm::AIE4MatrixReader>()) {
+      case xllvm::AIE4MatrixAccess::Read:
         state.unreadCommit = nullptr;
         return;
+      case xllvm::AIE4MatrixAccess::Other:
+      case xllvm::AIE4MatrixAccess::None:
+        break;
       }
     }
     if (isClobber(op)) {
@@ -707,16 +710,16 @@ struct AIEVecAIE4CheckStagingPass
   using AIEVecAIE4CheckStagingBase::AIEVecAIE4CheckStagingBase;
 
   void runOnOperation() override {
-    // Per execution scope, the first flat matrix-state op, AIEVec or XLLVM,
-    // and the first XLLVM one, in walk order.
-    llvm::MapVector<Operation *, Operation *> stateScopes, xllvmScopes;
+    // Per execution scope, the first flat matrix-state op, AIEVec or raw
+    // (XLLVM or an intrinsic call), and the first raw one, in walk order.
+    llvm::MapVector<Operation *, Operation *> stateScopes, rawScopes;
     getOperation()->walk<WalkOrder::PreOrder>([&](Operation *op) {
       if (!isAIE4FlatMatrixStateOp(op))
         return;
       Operation *scope = getAIE4ExecutionScope(op);
       stateScopes.insert({scope, op});
       if (!isAIEVecFlatOp(op))
-        xllvmScopes.insert({scope, op});
+        rawScopes.insert({scope, op});
     });
     bool failed = false;
 
@@ -750,7 +753,7 @@ struct AIEVecAIE4CheckStagingPass
         return;
       Operation *scope = getAIE4ExecutionScope(op);
       if (isa<AIE4MatMulOp>(op) ? !stateScopes.contains(scope)
-                                : !xllvmScopes.contains(scope))
+                                : !rawScopes.contains(scope))
         if (Operation *call = stateCall(scope))
           return reportCall(op, call);
       if (isa<AIE4MatMulOp>(op)) {
@@ -762,11 +765,11 @@ struct AIEVecAIE4CheckStagingPass
                  "replace a primed or committed tile. Use "
                  "'aievec.aie4.matrix_region' here");
       } else if (isa<AIE4MatrixRegionOp>(op)) {
-        auto it = xllvmScopes.find(scope);
-        if (it != xllvmScopes.end())
+        auto it = rawScopes.find(scope);
+        if (it != rawScopes.end())
           report(op, it->second,
                  "'aievec.aie4.matrix_region' must not share an execution "
-                 "scope with XLLVM staging, commit or MMAC operations, whose "
+                 "scope with raw staging, commit or MMAC intrinsics, whose "
                  "matrix state is not checked");
       }
     });

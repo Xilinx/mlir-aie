@@ -332,10 +332,10 @@ static LogicalResult checkRegionScopes(ArrayRef<AIE4MatrixRegionOp> regions) {
       });
     if (!scope || raw) {
       InFlightDiagnostic d = region.emitOpError(
-          "stages and commits its own B tile next to XLLVM staging, commit or "
-          "MMAC operations, whose matrix state is not checked");
+          "stages and commits its own B tile next to raw staging, commit or "
+          "MMAC intrinsics, whose matrix state is not checked");
       if (raw)
-        d.attachNote(raw->getLoc()) << "XLLVM matrix-state operation here";
+        d.attachNote(raw->getLoc()) << "raw matrix-state intrinsic here";
       return failure();
     }
     if (Operation *call = findAIE4FlatMatrixStateCall(scope)) {

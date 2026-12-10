@@ -72,10 +72,24 @@ func.func @matmul_with_raw_mmac(%a: vector<2x32xbf16>, %b: vector<32x64xbf16>, %
 
 // A matrix_region next to XLLVM matrix-state ops is rejected: they are not
 // analysed.
-// WARN: warning: 'aievec.aie4.matrix_region' must not share an execution scope with XLLVM staging, commit or MMAC operations
+// WARN: warning: 'aievec.aie4.matrix_region' must not share an execution scope with raw staging, commit or MMAC intrinsics
 func.func @region_with_raw_commit(%b: vector<32x64xbf16>) {
   "xllvm.intr.aie4.staging.to.matrix.I32768"() : () -> ()
-  // ERROR: error: 'aievec.aie4.matrix_region' must not share an execution scope with XLLVM staging, commit or MMAC operations, whose matrix state is not checked
+  // ERROR: error: 'aievec.aie4.matrix_region' must not share an execution scope with raw staging, commit or MMAC intrinsics, whose matrix state is not checked
+  // ERROR: note: flat matrix-state operation here
+  aievec.aie4.matrix_region bf16 %b : vector<32x64xbf16> {
+    aievec.aie4.matrix_yield
+  }
+  return
+}
+
+// -----
+
+// So is a matrix_region next to a call to an LLVM matrix intrinsic.
+// WARN: warning: 'aievec.aie4.matrix_region' must not share an execution scope with raw staging, commit or MMAC intrinsics
+func.func @region_with_intrinsic_commit(%b: vector<32x64xbf16>) {
+  llvm.call_intrinsic "llvm.aie4.staging.to.matrix.I32768"() : () -> ()
+  // ERROR: error: 'aievec.aie4.matrix_region' must not share an execution scope with raw staging, commit or MMAC intrinsics
   // ERROR: note: flat matrix-state operation here
   aievec.aie4.matrix_region bf16 %b : vector<32x64xbf16> {
     aievec.aie4.matrix_yield

@@ -3,7 +3,8 @@
 
 // A matmul in a scope with flat matrix-state ops could replace the matrix
 // they use and is rejected; a matrix_region there must pass the staging
-// check and is never allowed next to XLLVM matrix-state ops.
+// check and is never allowed next to raw matrix-state intrinsics (XLLVM
+// ops or calls to their LLVM intrinsics).
 // RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie4" -verify-diagnostics
 // RUN: aie-opt %s -split-input-file -aievec-aie4-expand-matmul -aievec-aie4-expand-matrix-region -verify-diagnostics
 
@@ -74,10 +75,10 @@ func.func @region_over_primed_tile(%chunk: vector<128xi8>, %x: vector<64xi8>, %b
 // -----
 
 func.func @region_next_to_xllvm(%x: vector<64xi8>, %acc: vector<64xi32>, %bt: vector<64x64xi8>) -> vector<64xi32> {
-  // expected-note @+1 {{XLLVM matrix-state operation here}}
+  // expected-note @+1 {{raw matrix-state intrinsic here}}
   "xllvm.intr.aie4.staging.to.matrix.I32768"() : () -> ()
   %b = vector.transpose %bt, [1, 0] : vector<64x64xi8> to vector<64x64xi8>
-  // expected-error @+1 {{'aievec.aie4.matrix_region' op stages and commits its own B tile next to XLLVM staging, commit or MMAC operations, whose matrix state is not checked}}
+  // expected-error @+1 {{'aievec.aie4.matrix_region' op stages and commits its own B tile next to raw staging, commit or MMAC intrinsics, whose matrix state is not checked}}
   %r = aievec.aie4.matrix_region int8 %b : vector<64x64xi8> -> vector<64xi32> attributes {rhs_signed = true} {
     %m = aievec.aie4.mmac int8 %x {lhs_signed = true, rhs_signed = true} : vector<64xi8> -> vector<64xi32>
     aievec.aie4.matrix_yield %m : vector<64xi32>
@@ -129,4 +130,31 @@ func.func @matmul_after_call(%a: vector<2x64xi8>, %b: vector<64x64xi8>, %c: vect
   // expected-error @+1 {{'aievec.aie4.matmul' op stages and commits its own B tile}}
   %r = aievec.aie4.matmul %a, %b, %c {lhs_signed = true, rhs_signed = true} : vector<2x64xi8>, vector<64x64xi8> into vector<2x64xi32>
   return %r : vector<2x64xi32>
+}
+
+// -----
+
+// Calls to the LLVM matrix intrinsics are raw matrix state like XLLVM ops.
+func.func @matmul_next_to_intrinsic_mmac(%acc: vector<64xi32>, %row: vector<64xi8>, %a: vector<2x64xi8>, %b: vector<64x64xi8>, %c: vector<2x64xi32>) -> (vector<2x64xi32>, vector<64xi32>) {
+  // expected-error @+1 {{'aievec.aie4.matmul' op stages and commits its own B tile}}
+  %r = aievec.aie4.matmul %a, %b, %c {lhs_signed = true, rhs_signed = true} : vector<2x64xi8>, vector<64x64xi8> into vector<2x64xi32>
+  %s = arith.constant 0 : i32
+  %m = llvm.call_intrinsic "llvm.aie4.I512.ACC2048.mmac"(%acc, %row, %s) : (vector<64xi32>, vector<64xi8>, i32) -> vector<64xi32>
+  return %r, %m : vector<2x64xi32>, vector<64xi32>
+}
+
+// -----
+
+func.func private @llvm.aie4.insert.staging.int.I1024(vector<128xi8>, i32, i32)
+func.func @region_next_to_declared_insert(%chunk: vector<128xi8>, %x: vector<64xi8>, %bt: vector<64x64xi8>) -> vector<64xi32> {
+  %s = arith.constant 0 : i32
+  // expected-note @+1 {{raw matrix-state intrinsic here}}
+  func.call @llvm.aie4.insert.staging.int.I1024(%chunk, %s, %s) : (vector<128xi8>, i32, i32) -> ()
+  %b = vector.transpose %bt, [1, 0] : vector<64x64xi8> to vector<64x64xi8>
+  // expected-error @+1 {{'aievec.aie4.matrix_region' op stages and commits its own B tile next to raw staging, commit or MMAC intrinsics}}
+  %r = aievec.aie4.matrix_region int8 %b : vector<64x64xi8> -> vector<64xi32> attributes {rhs_signed = true} {
+    %m = aievec.aie4.mmac int8 %x {lhs_signed = true, rhs_signed = true} : vector<64xi8> -> vector<64xi32>
+    aievec.aie4.matrix_yield %m : vector<64xi32>
+  }
+  return %r : vector<64xi32>
 }

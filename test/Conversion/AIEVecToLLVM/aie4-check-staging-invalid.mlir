@@ -266,6 +266,31 @@ func.func @raw_commit_after_commit(%chunk: vector<64xbf16>, %a: vector<32xbf16>,
 
 // -----
 
+// Only declarations are classified by name: a definition named like an
+// insert intrinsic is an ordinary call, and this one commits.
+func.func @llvm.aie4.insert.staging.bf16.I1024(%chunk: vector<64xbf16>, %s: i32, %conf: i32) {
+  llvm.call_intrinsic "llvm.aie4.staging.to.matrix.I32768"() : () -> ()
+  return
+}
+func.func @defined_intrinsic_name(%chunk: vector<64xbf16>, %a: vector<32xbf16>, %c: vector<64xf32>, %s: i32) {
+  %pc0 = arith.constant 0 : index
+  %pc1 = arith.constant 1 : index
+  %pc32 = arith.constant 32 : index
+  scf.for %pi = %pc0 to %pc32 step %pc1 {
+    %pslot = arith.index_cast %pi : index to i32
+    aievec.aie4.stage bf16 %chunk, %pslot : vector<64xbf16>, i32
+  }
+  aievec.aie4.commit bf16
+  %conf = arith.constant 2 : i32
+  // expected-note @+1 {{clobbered here}}
+  func.call @llvm.aie4.insert.staging.bf16.I1024(%chunk, %s, %conf) : (vector<64xbf16>, i32, i32) -> ()
+  // expected-error @+1 {{'aievec.aie4.mmac_active' may read an undefined matrix}}
+  %x = aievec.aie4.mmac_active bf16 %a, %c : vector<32xbf16>, vector<64xf32> -> vector<64xf32>
+  return
+}
+
+// -----
+
 // A dynamic-slot prime does not define every slot.
 func.func @dynamic_prime(%chunk: vector<64xbf16>, %dyn: i32) {
   // expected-note @+1 {{written with a dynamic index here}}

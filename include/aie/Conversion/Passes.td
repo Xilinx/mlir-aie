@@ -112,11 +112,14 @@ def AIEVecAIE4CheckStaging
     function, or another op that is isolated from above.
 
     Co-existence within one execution scope:
-    - An `aievec.aie4.matmul` must not appear with flat matrix-state ops
-      (AIEVec or XLLVM): it is pure, so transforms may move it between a
-      prime and its commit.
-    - An `aievec.aie4.matrix_region` must not appear with the XLLVM staging,
-      commit and MMAC intrinsics, which are not analysed. It may appear with
+    - An `aievec.aie4.matmul` must not appear with flat matrix-state ops,
+      AIEVec or raw: it is pure, so transforms may move it between a prime
+      and its commit.
+    - An `aievec.aie4.matrix_region` must not appear with the raw staging,
+      commit and MMAC intrinsics, which are not analysed: the XLLVM ops and
+      direct calls (`func.call` or `llvm.call` of a declaration,
+      `llvm.call_intrinsic`) to the LLVM staging, commit and MMAC
+      intrinsics, including their MX and sparse variants. It may appear with
       flat AIEVec ops, since it is ordered by its effects and leaves its own
       tile staged and committed.
     - Neither may appear with a call to a function that uses flat matrix
@@ -132,7 +135,7 @@ def AIEVecAIE4CheckStaging
       `matrix_region` or `matmul` defines all slots and the matrix.
     - An `mmac_active` must not read a flat commit on some paths and a
       `matrix_region`'s tile on others.
-    - Calls, inline assembly, unregistered ops, the XLLVM staging and commit
+    - Other calls, inline assembly, unregistered ops, raw staging and commit
       intrinsics, and nested isolated-from-above ops holding matrix-state ops
       clobber the state.
     - Only `scf.for`, `scf.if` and `aievec.aie4.matrix_region` may surround
