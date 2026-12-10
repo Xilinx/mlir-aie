@@ -134,7 +134,9 @@ static std::set<int> computePresentUcs(AIE::DeviceOp device) {
   device.walk([&](AIEX::CertAttachToGroupOp group) {
     present.insert(group.getGroupID());
   });
-  if (!device.getBody()->getOps<AIEX::CertPageOp>().empty() ||
+  // Each runtime sequence becomes a device-level job on uC 0.
+  if (!device.getOps<AIE::RuntimeSequenceOp>().empty() ||
+      !device.getBody()->getOps<AIEX::CertPageOp>().empty() ||
       !device.getBody()->getOps<AIEX::CertJobOp>().empty() ||
       !device.getBody()->getOps<AIEX::CertSectionOp>().empty())
     present.insert(0);

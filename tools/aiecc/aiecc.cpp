@@ -2575,18 +2575,35 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
       splitPerDevice(npuLoweredFullElf, "perDeviceNPULoweredFullElf_{0}.mlir",
                      "perDeviceNPULoweredFullElfMatching");
 
+  // AIE4 full ELFs consume CERT assembly. Encode their runtime sequences as
+  // static transactions only when the caller requests a TXN artifact itself.
+  constexpr llvm::StringLiteral txnSequencesName = "fullElfTxnSequences";
+  constexpr llvm::StringLiteral programName = "npu_program_full_elf_{0}.bin";
+  constexpr llvm::StringLiteral instsName = "npu_insts_full_elf_{0}.bin";
+  auto selectsTxn = [&](const auto &names) {
+    return llvm::is_contained(names, txnSequencesName) ||
+           llvm::is_contained(names, programName) ||
+           llvm::is_contained(names, instsName);
+  };
+  auto &txnSequences = perSeqFullElf.filter(
+      txnSequencesName.str(),
+      [explicitTxn = selectsTxn(getOutputs) || selectsTxn(cutOutputs)](
+          const OpInModule<RuntimeSequenceOp> &seq) {
+        return explicitTxn || !moduleHasAie4Device(seq.module.get());
+      });
+
   // DDR-patch ABI: XRT (and CPU) consume the folded firmware ABI; HRX consumes
   // the producer-independent (unfolded) insts.bin and adds the AIE DDR aperture
   // offset for every arg itself. cl::opt defaults to true, so only pass the
   // flag when unfolding is requested.
   auto &npuProgramFullElf =
-      buildNpuProgramSubgraph(perSeqFullElf, "npu_program_full_elf_{0}.bin",
+      buildNpuProgramSubgraph(txnSequences, programName.str(),
                               /*foldDDRAddrOffset=*/false,
                               /*withLocmap=*/false, npuConfigs);
   auto &npuInstsFullElf =
       npuProgramFullElf
           .map<std::vector<char>>(
-              "npu_insts_full_elf_{0}.bin",
+              instsName.str(),
               [](auto &&item,
                  Item<std::vector<char>> &out) -> mlir::LogicalResult {
                 if constexpr (std::is_rvalue_reference_v<decltype(item)>)
