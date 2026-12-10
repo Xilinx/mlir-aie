@@ -3944,6 +3944,53 @@
     "offered": 150,
     "checked": 128
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu2",
+   "id": "48485730519",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48485730519",
+   "date": "2026-12-10T06:14:18+00:00",
+   "commit": {
+    "id": "d3a178647e83c541d51160ec1b8363d0738cf8d0",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/d3a178647e83c541d51160ec1b8363d0738cf8d0",
+    "message": "Bump the github-actions-minor-patch group across 2 directories with 5 updates (#4161)",
+    "timestamp": "2026-12-10T01:35:01Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "d3a178647e",
+    "peano": "22.0.0+1ebbbcbd",
+    "kernels": "b52df5cd3a13",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2734,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 1007,
+    "failed": 0,
+    "timed": 462,
+    "timing_failed": 0,
+    "untimed": 549,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 150,
+    "checked": 128
+   }
   }
  ]
 }

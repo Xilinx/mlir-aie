@@ -5172,6 +5172,53 @@
     "offered": 100,
     "checked": 98
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu1",
+   "id": "48485730519",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48485730519",
+   "date": "2026-12-10T06:14:18+00:00",
+   "commit": {
+    "id": "d3a178647e83c541d51160ec1b8363d0738cf8d0",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/d3a178647e83c541d51160ec1b8363d0738cf8d0",
+    "message": "Bump the github-actions-minor-patch group across 2 directories with 5 updates (#4161)",
+    "timestamp": "2026-12-10T01:35:01Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Phoenix",
+   "device_raw": "RyzenAI-npu1",
+   "provenance": {
+    "commit": "d3a178647e",
+    "peano": "22.0.0+1ebbbcbd",
+    "kernels": "b52df5cd3a13",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie1",
+    "device": "RyzenAI-npu1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2201,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 847,
+    "failed": 0,
+    "timed": 372,
+    "timing_failed": 0,
+    "untimed": 479,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 100,
+    "checked": 98
+   }
   }
  ]
 }
