@@ -109,7 +109,8 @@ inline bool isGenericAIE4RndReader(mlir::Operation *op) {
                 mlir::vector::MultiDimReductionOp, mlir::vector::ContractionOp,
                 mlir::vector::OuterProductOp, mlir::vector::ScanOp>(op))
     return true;
-  return llvm::isa<mlir::math::MathDialect>(op->getDialect());
+  return llvm::isa<mlir::math::MathDialect>(op->getDialect()) &&
+         !llvm::isa<mlir::math::AbsFOp, mlir::math::CopySignOp>(op);
 }
 
 /// Whether `op` may write crRnd or crSat: inline asm, or set.ctrl.reg of those
