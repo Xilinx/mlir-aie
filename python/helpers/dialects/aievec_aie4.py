@@ -53,8 +53,10 @@ _MMAC_COLUMNS = 64
 def _format(fmt, rhs_signed, op):
     """Resolve UINT8 and check `fmt`. Returns (format enum, rhs_signed)."""
     if fmt is UINT8:
-        if rhs_signed is True:
-            raise ValueError(f"{op}: UINT8 implies rhs_signed=False")
+        if rhs_signed is not None and rhs_signed is not False:
+            raise ValueError(
+                f"{op}: UINT8 implies rhs_signed=False, got {rhs_signed!r}"
+            )
         return AIE4MatrixFormat.Int8, False
     if not isinstance(fmt, AIE4MatrixFormat):
         raise TypeError(

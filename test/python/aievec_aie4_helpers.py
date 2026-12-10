@@ -137,7 +137,9 @@ def test_region(module):
 # CHECK-LABEL: TEST: test_errors
 # CHECK: ValueError: mmac_active: zero_if is integer-only; peel the first K tile
 # CHECK: ValueError: mmac_active: zero_if requires acc
-# CHECK: ValueError: stage: UINT8 implies rhs_signed=False
+# CHECK: ValueError: stage: UINT8 implies rhs_signed=False, got True
+# CHECK: ValueError: stage: UINT8 implies rhs_signed=False, got 1
+# CHECK: ValueError: stage: UINT8 implies rhs_signed=False, got 0
 # CHECK: ValueError: commit: int8 requires rhs_signed=True or False
 # CHECK: ValueError: mmac_active: lhs_signed applies only to integer formats
 # CHECK: TypeError: stage: slot must be an int or a Value
@@ -167,6 +169,9 @@ def test_errors(module):
             ),
         )
         expect_error(ValueError, lambda: stage(UINT8, chunk, 0, rhs_signed=True))
+        expect_error(ValueError, lambda: stage(UINT8, chunk, 0, rhs_signed=1))
+        expect_error(ValueError, lambda: stage(UINT8, chunk, 0, rhs_signed=0))
+        stage(UINT8, chunk, 0, rhs_signed=False)
         expect_error(ValueError, lambda: commit(INT8))
         expect_error(ValueError, lambda: mmac_active(BF16, a, lhs_signed=True))
         expect_error(TypeError, lambda: stage(INT8, chunk, 1.5, rhs_signed=True))
