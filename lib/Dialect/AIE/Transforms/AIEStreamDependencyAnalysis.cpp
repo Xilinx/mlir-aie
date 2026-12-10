@@ -1292,9 +1292,7 @@ std::string StreamDeadlockAnalysis::explainBlock(size_t f, size_t g) const {
   llvm::raw_string_ostream os(s);
   os << describeStream(fs) << " can fill its receiver, and draining that ";
   if (!chain) {
-    os << "may wait on " << describeStream(gs)
-       << ": the search for a chain of waits stopped after "
-       << clWaitChainBudget << " states without deciding, so one is assumed.";
+    os << "may wait on " << describeStream(gs) << '.';
   } else {
     os << "waits on ";
     for (auto [i, a] : llvm::enumerate(*chain))
@@ -1326,9 +1324,15 @@ SmallVector<std::string> StreamDeadlockAnalysis::assumptions(size_t f,
   const std::optional<SmallVector<unsigned>> &chain = blockingChain(f, g);
   std::optional<unsigned> receiver = graph.agentAt(fs.dst, false);
   assert(receiver && "a stream that can block has a receiver");
+  if (!chain) {
+    assumed.push_back("The search for a chain of waits between them stopped "
+                      "after " +
+                      std::to_string(clWaitChainBudget) +
+                      " states without deciding, so one is assumed.");
+    return assumed;
+  }
   SmallVector<unsigned> waiters{*receiver};
-  if (chain)
-    waiters.append(chain->begin(), std::prev(chain->end()));
+  waiters.append(chain->begin(), std::prev(chain->end()));
   for (auto [i, a] : llvm::enumerate(waiters))
     if (!graph.isModeled(a) &&
         !llvm::is_contained(ArrayRef(waiters).take_front(i), a))

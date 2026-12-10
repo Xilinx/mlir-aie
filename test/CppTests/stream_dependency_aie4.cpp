@@ -142,7 +142,7 @@ static bool checkWaits(MLIRContext &context) {
                "a specialized stream endpoint has no channel agent"))
     return false;
   auto waitsOn = [&](unsigned from, unsigned to) {
-    return !graph.waitChain({from}, {to}, {}).empty();
+    return graph.waitChain({from}, {to}, {}) != SmallVector<unsigned>();
   };
   bool ok = true;
   ok &= require(waitsOn(*receiver, *control) && !waitsOn(*receiver, *data),

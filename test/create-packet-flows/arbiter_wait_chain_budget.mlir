@@ -5,13 +5,16 @@
 //
 //===----------------------------------------------------------------------===//
 
-// RUN: not aie-opt --aie-create-pathfinder-flows --aie-wait-chain-budget=1 %s 2>&1 >/dev/null | FileCheck %s
+// RUN: not aie-opt --aie-create-pathfinder-flows %s 2>&1 >/dev/null | FileCheck %s --check-prefix=FULL
+// RUN: aie-opt --aie-create-pathfinder-flows --aie-wait-chain-budget=1 %s 2>&1 >/dev/null | FileCheck %s --check-prefix=CUT --allow-empty
 
-// A search for the chain of waits that stops undecided assumes the chain, so
-// the flows that arbiter_unavoidable_hazard.mlir shows can deadlock still
-// fail to route.
+// The hazard of arbiter_unavoidable_hazard.mlir. Found by a full search, the
+// chain of waits shows the flows can deadlock however they are routed. A search
+// stopped by the budget only assumes the chain, which, like any assumption,
+// does not make the hazard unavoidable.
 
-// CHECK: error: Flows can deadlock however they are routed: packet flow (0, 2) DMA:0 -> (0, 3) DMA:0 (id 1) can fill its receiver, and draining that may wait on packet flow (0, 2) DMA:0 -> (0, 3) DMA:1 (id 2): the search for a chain of waits stopped after 1 states without deciding, so one is assumed. Set allow-deadlock-prone (aiecc --allow-deadlock-prone-routing) to route them anyway.{{$}}
+// FULL: error: Flows can deadlock however they are routed: packet flow (0, 2) DMA:0 -> (0, 3) DMA:0 (id 1) can fill its receiver, and draining that waits on (0, 3) S2MM 1, which receives packet flow (0, 2) DMA:0 -> (0, 3) DMA:1 (id 2).
+// CUT-NOT: {{warning|error}}
 
 module {
   aie.device(npu1_1col) {
