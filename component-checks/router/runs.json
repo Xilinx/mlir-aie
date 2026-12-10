@@ -1506,6 +1506,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "48464443225",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48464443225",
+   "date": "2026-12-10T03:27:02+00:00",
+   "commit": {
+    "id": "4a110ca66093d469dc6dbf42863eccc5ad2eaf3f",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/4a110ca66093d469dc6dbf42863eccc5ad2eaf3f",
+    "message": "Bump torch in /python (#4162)",
+    "timestamp": "2026-12-09T23:54:56Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 7763 64-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "4a110ca660",
+    "cpu": "AMD EPYC 7763 64-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
