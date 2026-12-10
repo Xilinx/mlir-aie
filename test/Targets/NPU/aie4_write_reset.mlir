@@ -6,20 +6,18 @@
 //===----------------------------------------------------------------------===//
 
 // aiex.npu.write_reset encodes the AIE4 partition reset into the transaction
-// binary. In npu3_1col the last core-disable write, to core (0,5) (opcode 3
-// MASKWRITE, RegOff 0x9a3000, Value 0x0, Mask 0x1, Size 0x1c), is followed by
-// the first core reset readback, a MASKPOLL (opcode 4, RegOff 0x6a3000, Value
-// 0x2, Mask 0x3, Size 0x1c).
+// binary. Its writes are one-word BLOCKWRITEs: in npu3_1col the last Q0 write,
+// which holds core (0,5) in reset (opcode 1, RegOff 0x9a3000, Size 0x14,
+// Value 0x2), is followed by the first core reset readback, a MASKPOLL
+// (opcode 4, RegOff 0x6a3000, Value 0x2, Mask 0x3, Size 0x1c). No masked write
+// remains.
 
 // RUN: aie-translate --aie-npu-to-binary -aie-output-binary=false %s | FileCheck %s
 
-// The reset of core (0,5), then its disable.
+// The reset of core (0,5): address, size and the one-word payload.
 // CHECK:      009A3000
-// CHECK:      009A3000
-// CHECK-NEXT: 00000000
-// CHECK-NEXT: 00000000
-// CHECK-NEXT: 00000001
-// CHECK-NEXT: 0000001C
+// CHECK-NEXT: 00000014
+// CHECK-NEXT: 00000002
 // CHECK-NEXT: 00000004
 // CHECK-NEXT: 00000000
 // CHECK-NEXT: 006A3000
