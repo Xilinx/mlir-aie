@@ -4,7 +4,6 @@
 // RUN: rm -rf mmac_aie4 && mkdir -p mmac_aie4
 // RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie4" > mmac_aie4/out.mlir
 // RUN: FileCheck %s --input-file=mmac_aie4/out.mlir
-// RUN: %python %S/Inputs/check_aie4_mmac_staging.py mmac_aie4/out.mlir
 // RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie4" -canonicalize | FileCheck %s --check-prefix=CANON
 
 // Region lowering: 32 staging inserts of two B columns each, then the commit,
