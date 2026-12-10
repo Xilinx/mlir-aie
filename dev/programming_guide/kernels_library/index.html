@@ -2453,6 +2453,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#external-kernel-lock-effects" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        External kernel lock effects
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#a-first-example-passthrough" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3874,6 +3885,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#external-kernel-lock-effects" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        External kernel lock effects
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#a-first-example-passthrough" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4174,6 +4196,15 @@ by hand:</p>
 <p>A factory call inside an <code>@iron.jit</code> design is sufficient to compile
 the kernel <code>.o</code> into the JIT work directory automatically — there is
 no separate Makefile rule to keep in sync.</p>
+<h2 id="external-kernel-lock-effects">External kernel lock effects<a class="headerlink" href="#external-kernel-lock-effects" title="Permanent link">&para;</a></h2>
+<p><code>Kernel</code>, <code>ExternalFunction</code>, and <code>KernelObject.bind</code> accept
+<code>no_lock_acquires=True</code>. This declares that the function and every function it
+calls acquire no AIE locks. The declaration emits <code>aie.no_lock_acquires</code> so
+reconfiguration teardown can compute the worker's complete lock-acquire set.
+The default leaves external lock effects unknown.</p>
+<p>Each shared-object binding declares its own lock effects. The guarantee applies
+to the function's complete call tree, including library calls and inline
+assembly. A source override must obey the same guarantee.</p>
 <h2 id="a-first-example-passthrough">A first example: <code>passthrough</code><a class="headerlink" href="#a-first-example-passthrough" title="Permanent link">&para;</a></h2>
 <p>The simplest factory call wires straight into a <code>Worker</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
