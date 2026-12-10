@@ -1755,6 +1755,40 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "yolo26n-hw",
+   "id": "48490306513",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48490306513",
+   "date": "2026-12-10T06:48:09+00:00",
+   "commit": {
+    "id": "d3a178647e83c541d51160ec1b8363d0738cf8d0",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/d3a178647e83c541d51160ec1b8363d0738cf8d0",
+    "message": "Bump the github-actions-minor-patch group across 2 directories with 5 updates (#4161)",
+    "timestamp": "2026-12-10T01:35:01Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "d3a178647e",
+    "peano": "22.0.0+1ebbbcbd",
+    "kernels": "b52df5cd3a13",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 68,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
