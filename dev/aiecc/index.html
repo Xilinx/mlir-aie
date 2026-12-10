@@ -4461,6 +4461,13 @@ requires a full ELF:</p>
 </tbody>
 </table>
 <p><code>--sequence-name</code> always keeps the <code>reconfig_init</code> entry.</p>
+<p>The programmer must ensure quiescence before each configured runtime sequence
+returns. All transfers must complete. No residual stream data or completion
+tokens may affect the next invocation. The compiler trusts this contract even
+when the same device configuration remains loaded.</p>
+<p><code>--warn-unproven-quiescence=false</code> suppresses the warning when consumption proofs
+cannot establish quiescence at a retained foreign-PDI boundary. This option
+changes diagnostics only. It adds no synchronization or reset.</p>
 <h3 id="control-packet-reconfiguration">Control packet reconfiguration<a class="headerlink" href="#control-packet-reconfiguration" title="Permanent link">&para;</a></h3>
 <p><code>aie-generate-column-control-overlay</code> creates a standalone overlay device on
 placed, split ObjectFIFO IR. Application devices reference it using

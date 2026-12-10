@@ -5088,12 +5088,12 @@ may still have in flight.</p>
 <p>An await on an output also finishes the input pushes its
 <code>#aie.consumed_by</code> proofs cover; a task carries its allocation's proofs
 through <code>alloc</code>.</p>
-<p>A sequence that ends with another device's PDI loaded leaves that array to
-the next dispatch, whose proofs count on a clean start, so the stretch
-since the latest load must balance under that device's proofs: no more
-through an input than its output proves taken, the output not partway
-through a granule, no other traffic on their channels, and transfer sizes
-the pass can count. Otherwise the <code>aiex.npu.load_pdi</code> is an error.</p>
+<p>The programmer must ensure quiescence when a runtime sequence returns
+with another device's PDI loaded. All transfers must complete. No residual
+data or completion tokens may affect the next invocation. The pass trusts
+this contract. It warns when the loaded device's consumption proofs cannot
+establish quiescence (<code>warn-unproven-quiescence</code>). An inconclusive proof
+does not establish a contract violation.</p>
 <p>Before allocating, the pass checks each channel's completion tokens (an
 await with no token to take would deadlock the host) and task queue
 (<code>enforce-queue-depth</code>).</p>
@@ -5113,7 +5113,8 @@ handle uses remain unchanged.</p>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>-enforce-queue-depth       : Insert an aiex.npu.maskpoll before any dma_start_task that could push onto a full DMA task queue, so the sequence waits for a free slot instead of racing on drain timing. On by default: the stall only happens where the DMA cannot drain ahead of the pushes, which is exactly where the alternative is a dropped transfer. Targets that report no pollable occupancy register fall back to warning.
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>-warn-unsafe-bd-reuse      : Warn when a BD id released by aiex.dma_free_task without any completion guarantee is later reused on the same tile, or an aiex.npu.dma_memcpy_nd reprograms an id an earlier copy may still have in flight. On by default; disable when completion is guaranteed through the compute core or another tile, which the runtime sequence cannot see.
 <a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>-warn-unreleased-transfers : Warn when a straight-line runtime sequence leaves DMA transfers neither awaited nor freed. Completion established indirectly through computation or other channels may not be visible.
-<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>-reclaim-bds               : When a tile runs out of BD ids, take them back from a started task that was never released and is not started again, instead of failing: one already proven finished (by an await, a poll or a consumed_by proof), or else, inserting an aiex.npu.maskpoll that proves it finished, one on a channel whose status can be polled that waits on no lock a later task releases. Emits a remark for each inserted poll. Off by default: the poll hangs if the task's completion depends, through a core or another tile, on a push issued after it.
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>-warn-unproven-quiescence  : Warn when consumption proofs cannot establish quiescence at a retained foreign-PDI boundary. The programmer must ensure quiescence regardless of this option.
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>-reclaim-bds               : When a tile runs out of BD ids, take them back from a started task that was never released and is not started again, instead of failing: one already proven finished (by an await, a poll or a consumed_by proof), or else, inserting an aiex.npu.maskpoll that proves it finished, one on a channel whose status can be polled that waits on no lock a later task releases. Emits a remark for each inserted poll. Off by default: the poll hangs if the task's completion depends, through a core or another tile, on a push issued after it.
 </code></pre></div>
 <h3 id="-aie-cert-assign-pdi-ids"><code>-aie-cert-assign-pdi-ids</code><a class="headerlink" href="#-aie-cert-assign-pdi-ids" title="Permanent link">&para;</a></h3>
 <p><em>Derive cert.load_pdi ids from the content of their sections</em></p>

@@ -14797,10 +14797,12 @@ two ops. See the "## BD iteration" section of <code>aie.dma_bd</code> for more d
 <div class="highlight"><pre><span></span><code><a id="__codelineno-109-1" name="__codelineno-109-1" href="#__codelineno-109-1"></a>operation ::= `aiex.run` $runtime_sequence_symbol `(` $args `)` `:` `(` type($args) `)` attr-dict
 </code></pre></div>
 <p>Executes the named <code>aie.runtime_sequence</code> with the given arguments.
-The callee is assumed to be self-contained: when it returns, its transfers
-must have completed and it may no longer use its DMA channels.</p>
-<p>Lowering inlines the callee's instructions without adding synchronization;
-the callee must fulfill this contract.</p>
+The programmer must ensure quiescence before the callee returns. All of
+the callee's transfers must complete. The callee must cease use of its DMA
+channels. No residual stream data or completion tokens may affect a later
+invocation, including one that retains the same device configuration.</p>
+<p>Lowering trusts this contract and inlines the callee's instructions
+without adding synchronization.</p>
 <p>Traits: <code>HasParent&lt;ConfigureOp&gt;</code></p>
 <h4 id="attributes_61">Attributes:<a class="headerlink" href="#attributes_61" title="Permanent link">&para;</a></h4>
 <table>
