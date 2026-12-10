@@ -21,6 +21,7 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SparseBitVector.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/FormatVariadic.h"
 
@@ -34,6 +35,13 @@
 using namespace mlir;
 using namespace xilinx;
 using namespace xilinx::AIE;
+
+// waitChain's search is exponential in the worst case; past this many states
+// it stops undecided and a chain is assumed.
+static llvm::cl::opt<size_t> clWaitChainBudget(
+    "aie-wait-chain-budget", llvm::cl::Hidden, llvm::cl::init(1 << 16),
+    llvm::cl::desc("States the stream deadlock analysis explores for one "
+                   "chain of waits before it assumes one"));
 
 namespace {
 
@@ -1138,7 +1146,7 @@ SmallVector<unsigned> StreamWaitGraph::drainersOf(unsigned agent) const {
   return drainers;
 }
 
-SmallVector<unsigned>
+std::optional<SmallVector<unsigned>>
 StreamWaitGraph::waitChain(ArrayRef<unsigned> from, ArrayRef<unsigned> targets,
                            ArrayRef<unsigned> avoid) const {
   // A state is an agent plus `took`, the subset of channel agents already
@@ -1149,7 +1157,7 @@ StreamWaitGraph::waitChain(ArrayRef<unsigned> from, ArrayRef<unsigned> targets,
   // that subset lattice, so by Sperner's theorem their count can be
   // exponential in the worst case -- a known, understood limitation, not an
   // oversight. No smaller *exact* representation preserves this dominance
-  // search's soundness.
+  // search's soundness, so past clWaitChainBudget states it stops undecided.
   struct State {
     unsigned agent;
     bool taking;
@@ -1173,6 +1181,8 @@ StreamWaitGraph::waitChain(ArrayRef<unsigned> from, ArrayRef<unsigned> targets,
     if (!llvm::is_contained(avoid, a))
       visit({a, false, {}, std::nullopt});
   while (!worklist.empty()) {
+    if (states.size() >= clWaitChainBudget)
+      return std::nullopt;
     size_t index = worklist.front();
     worklist.pop_front();
     unsigned a = states[index].agent;
@@ -1198,7 +1208,7 @@ StreamWaitGraph::waitChain(ArrayRef<unsigned> from, ArrayRef<unsigned> targets,
       visit({e.to, takes, std::move(took), index});
     }
   }
-  return {};
+  return SmallVector<unsigned>{};
 }
 
 std::string StreamWaitGraph::describe(unsigned id) const {
@@ -1228,12 +1238,17 @@ bool StreamDeadlockAnalysis::canStall(size_t f) const {
   return *stall;
 }
 
-SmallVector<unsigned> StreamDeadlockAnalysis::blockingChain(size_t f,
-                                                            size_t g) const {
+const std::optional<SmallVector<unsigned>> &
+StreamDeadlockAnalysis::blockingChain(size_t f, size_t g) const {
+  auto [it, inserted] = chains.try_emplace({f, g});
+  std::optional<SmallVector<unsigned>> &chain = it->second;
+  if (!inserted)
+    return chain;
+  chain.emplace();
   const RoutedStream &fs = streams[f], &gs = streams[g];
   std::optional<unsigned> fDst = graph.agentAt(fs.dst, false);
   if (!fDst)
-    return {};
+    return chain;
   SmallVector<unsigned> own;
   if (std::optional<unsigned> fSrc = graph.agentAt(fs.src, true))
     own.push_back(*fSrc);
@@ -1248,17 +1263,23 @@ SmallVector<unsigned> StreamDeadlockAnalysis::blockingChain(size_t f,
     if (a && !llvm::is_contained(own, *a))
       targets.push_back(*a);
   if (targets.empty())
-    return {};
-  return graph.waitChain(drainers, targets, avoid);
+    return chain;
+  chain = graph.waitChain(drainers, targets, avoid);
+  return chain;
 }
 
 bool StreamDeadlockAnalysis::canBlock(size_t f, size_t g) const {
   if (auto it = blocks.find({f, g}); it != blocks.end())
     return it->second;
-  return blocks[{f, g}] = canStall(f) && !silent(f) && !silent(g) &&
-                          volumes.maySendAfter(streams[f], streams[g]) !=
-                              std::optional(false) &&
-                          !blockingChain(f, g).empty();
+  bool can =
+      canStall(f) && !silent(f) && !silent(g) &&
+      volumes.maySendAfter(streams[f], streams[g]) != std::optional(false);
+  if (can) {
+    // A search that stopped undecided assumes the chain.
+    const std::optional<SmallVector<unsigned>> &chain = blockingChain(f, g);
+    can = !chain || !chain->empty();
+  }
+  return blocks[{f, g}] = can;
 }
 
 bool StreamDeadlockAnalysis::silent(size_t f) const {
@@ -1270,16 +1291,20 @@ bool StreamDeadlockAnalysis::silent(size_t f) const {
 
 std::string StreamDeadlockAnalysis::explainBlock(size_t f, size_t g) const {
   const RoutedStream &fs = streams[f], &gs = streams[g];
-  SmallVector<unsigned> chain = blockingChain(f, g);
+  const std::optional<SmallVector<unsigned>> &chain = blockingChain(f, g);
   std::string s;
   llvm::raw_string_ostream os(s);
-  os << describeStream(fs) << " can fill its receiver, and draining that "
-     << "waits on ";
-  for (auto [i, a] : llvm::enumerate(chain))
-    os << (i ? ", then " : "") << graph.describe(a);
-  os << (graph.agentAt(gs.dst, false) == chain.back() ? ", which receives "
-                                                      : ", which sends ")
-     << describeStream(gs) << '.';
+  os << describeStream(fs) << " can fill its receiver, and draining that ";
+  if (!chain) {
+    os << "may wait on " << describeStream(gs) << '.';
+  } else {
+    os << "waits on ";
+    for (auto [i, a] : llvm::enumerate(*chain))
+      os << (i ? ", then " : "") << graph.describe(a);
+    os << (graph.agentAt(gs.dst, false) == chain->back() ? ", which receives "
+                                                         : ", which sends ")
+       << describeStream(gs) << '.';
+  }
   for (const std::string &a : assumptions(f, g))
     os << ' ' << a;
   return s;
@@ -1300,11 +1325,18 @@ SmallVector<std::string> StreamDeadlockAnalysis::assumptions(size_t f,
     assumed.push_back("Both come from " +
                       describeTilePort(fs.src.tile, fs.src.port) +
                       ", and the order it sends in is not modeled.");
-  SmallVector<unsigned> chain = blockingChain(f, g);
+  const std::optional<SmallVector<unsigned>> &chain = blockingChain(f, g);
   std::optional<unsigned> receiver = graph.agentAt(fs.dst, false);
   assert(receiver && "a stream that can block has a receiver");
+  if (!chain) {
+    assumed.push_back("The search for a chain of waits between them stopped "
+                      "after " +
+                      std::to_string(clWaitChainBudget) +
+                      " states without deciding, so one is assumed.");
+    return assumed;
+  }
   SmallVector<unsigned> waiters{*receiver};
-  waiters.append(chain.begin(), std::prev(chain.end()));
+  waiters.append(chain->begin(), std::prev(chain->end()));
   for (auto [i, a] : llvm::enumerate(waiters))
     if (!graph.isModeled(a) &&
         !llvm::is_contained(ArrayRef(waiters).take_front(i), a))

@@ -41,7 +41,7 @@ int main() {
       if (receiver != WireBundle::DMA || sender != WireBundle::DMA)
         expected = {*s, *r, *t};
       if (graph.waitChain({*s}, {*t}, {}) != expected ||
-          !graph.waitChain({*s}, {*t}, {*r}).empty() ||
+          graph.waitChain({*s}, {*t}, {*r}) != SmallVector<unsigned>() ||
           graph.waitChain({*r}, {*t}, {}) != SmallVector<unsigned>({*r, *t})) {
         llvm::errs() << "Incorrect wait chain for receiver "
                      << stringifyWireBundle(receiver) << " and sender "
@@ -131,7 +131,7 @@ int main() {
     return 1;
   if (graph.waitChain({*s}, {*t}, {}) !=
           SmallVector<unsigned>({*s, *c1, *c2, *b, *r, *t}) ||
-      !graph.waitChain({*s}, {*t}, {*c1}).empty()) {
+      graph.waitChain({*s}, {*t}, {*c1}) != SmallVector<unsigned>()) {
     llvm::errs() << "Incorrect wait chain through a receiver reached again\n";
     return 1;
   }
