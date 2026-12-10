@@ -19,6 +19,7 @@ from aie.iron import (
     Program,
     Runtime,
     Worker,
+    kernels,
 )
 from aie.iron.controlflow import range_
 
@@ -147,6 +148,58 @@ def test_same_name_different_stack_size_conflicts():
 
     with pytest.raises(ValueError, match="conflicts.*stack_size_override"):
         _module(body)
+
+
+@pytest.mark.parametrize("no_lock_acquires", [False, True])
+def test_kernel_lock_effect_contract(no_lock_acquires):
+    kernel = _add_one(no_lock_acquires=no_lock_acquires)
+    text = _module(lambda: kernel.resolve())
+    assert ("aie.no_lock_acquires" in text) == no_lock_acquires
+
+
+def test_same_name_different_lock_effects_conflict():
+    def body():
+        _add_one().resolve()
+        _add_one(no_lock_acquires=True).resolve()
+
+    with pytest.raises(ValueError, match="conflicts.*no_lock_acquires"):
+        _module(body)
+
+
+def test_lock_effects_distinguish_kernel_identity():
+    assert _add_one() != _add_one(no_lock_acquires=True)
+
+
+def test_shared_object_binding_declares_lock_effects():
+    kernel = _add_one()
+    binding = kernel.object_file.bind(
+        "add_one", kernel.arg_types(), no_lock_acquires=True
+    )
+    assert "aie.no_lock_acquires" in _module(lambda: binding.resolve())
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        kernels.core.conv_even,
+        kernels.zero,
+        kernels.norm.rms_norm_eps,
+        kernels.eltwise.add_sized,
+        kernels.eltwise.mul_sized,
+        kernels.eltwise.passthrough,
+        kernels.datamovement.rope,
+        kernels.datamovement.row_addresses,
+        kernels.activation.silu,
+        kernels.linalg.mha,
+        kernels.sample.sample_select,
+        kernels.sample.sample_combine,
+        kernels.fused_mm,
+    ],
+)
+def test_llama_kernel_factories_declare_lock_effects(factory):
+    kernel = factory()
+    assert kernel.no_lock_acquires
+    assert "aie.no_lock_acquires" in _module(lambda: kernel.resolve())
 
 
 def test_symbol_owned_by_another_op_is_rejected():

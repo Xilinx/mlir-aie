@@ -110,6 +110,7 @@ def _eltwise_bf16_kernel(
         f"eltwise_{op}_bf16_{func_variant}",
         _kernel_source(f"eltwise/{op}.cc"),
         [tile_ty, tile_ty, tile_ty],
+        no_lock_acquires=True,
         contract=KernelContract(
             trace=Trace.whole_call(),
             setup=conv_even,
@@ -154,6 +155,7 @@ def passthrough(tile_size: int = 4096, dtype: type = np.int32) -> ExternalFuncti
         "passThroughLine",
         _kernel_source("eltwise/passThrough.cc"),
         [tile_ty, tile_ty, np.int32],
+        no_lock_acquires=True,
         compile_flags=[
             f"-DBIT_WIDTH={bit_width}",
             f"-DPASSTHROUGH_ELEMS={tile_size}",
@@ -346,6 +348,7 @@ def add_sized(tile_size: int = 1024) -> ExternalFunction:
         _kernel_source("eltwise/add.cc"),
         [tile_ty, tile_ty, tile_ty, np.int32],
         compile_flags=[f"-DADD_ELEMS={tile_size}"],
+        no_lock_acquires=True,
         contract=KernelContract(
             trace=Trace.whole_call(),
             setup=conv_even,
@@ -373,6 +376,7 @@ def mul_sized(tile_size: int = 1024) -> ExternalFunction:
         _kernel_source("eltwise/mul.cc"),
         [tile_ty, tile_ty, tile_ty, np.int32],
         compile_flags=[f"-DMUL_ELEMS={tile_size}"],
+        no_lock_acquires=True,
         contract=KernelContract(
             trace=Trace.whole_call(),
             setup=conv_even,

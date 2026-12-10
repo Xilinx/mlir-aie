@@ -693,6 +693,7 @@ def mm(
         f"{prefix}_{suffix}",
         _kernel_source("linalg/mm.cc"),
         [a_ty, b_ty, c_ty],
+        no_lock_acquires=True,
         compile_flags=compile_flags,
         use_chess=use_chess,
         cls=_MatMulKernel,
@@ -997,6 +998,7 @@ def _mv_bf16(
         symbol,
         _kernel_source("linalg/mv_bf16.cc"),
         arg_types,
+        no_lock_acquires=True,
         compile_flags=flags,
         use_chess=use_chess,
         contract=KernelContract(
@@ -1740,6 +1742,7 @@ def mha(
         "matmul_bf16_bf16_rowmaj" if pv else "matmul_bf16_bf16_wrapper",
         _kernel_source("linalg/mha.cc"),
         [a_ty, b_ty, tile] if pv else [a_ty, b_ty, tile, idx],
+        no_lock_acquires=True,
         compile_flags=flags,
         cls=MatrixKernel,
         contract=KernelContract(

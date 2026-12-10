@@ -491,6 +491,7 @@ def fused_mm(
         # included init/k_step/epilogue, zero kernels and AIE2 LUT exports.
         symbol_prefix=prefix,
         contract=contract,
+        no_lock_acquires=True,
     )
     # Its source, flags and LUT includes are this arch's, as _make_extern's are.
     fn.built_for_arch = arch
@@ -502,15 +503,17 @@ def fused_mm(
     )
     bind = fn.object_file.bind
     fn.fused_mm_tile = fn
-    fn.mm_fused_acc_init = bind("mm_fused_acc_init", [acc])
+    fn.mm_fused_acc_init = bind("mm_fused_acc_init", [acc], no_lock_acquires=True)
     # The trailing int32 is the A band.
     fn.mm_fused_k_step = bind(
         "mm_fused_k_step",
         [np.ndarray[(band_m * chunk_k,), np.dtype[bfloat16]], b_chunk, acc, np.int32],
+        no_lock_acquires=True,
     )
     # outer, half, mode, clamp_min_bits, clamp_max_bits
     fn.mm_fused_epilogue_chunk = bind(
         "mm_fused_epilogue_chunk",
         [np.ndarray[(out_chunk,), np.dtype[bfloat16]], acc] + [np.int32] * 5,
+        no_lock_acquires=True,
     )
     return fn

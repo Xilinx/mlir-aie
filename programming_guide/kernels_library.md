@@ -21,6 +21,18 @@ A factory call inside an `@iron.jit` design is sufficient to compile
 the kernel `.o` into the JIT work directory automatically — there is
 no separate Makefile rule to keep in sync.
 
+## External kernel lock effects
+
+`Kernel`, `ExternalFunction`, and `KernelObject.bind` accept
+`no_lock_acquires=True`. This declares that the function and every function it
+calls acquire no AIE locks. The declaration emits `aie.no_lock_acquires` so
+reconfiguration teardown can compute the worker's complete lock-acquire set.
+The default leaves external lock effects unknown.
+
+Each shared-object binding declares its own lock effects. The guarantee applies
+to the function's complete call tree, including library calls and inline
+assembly. A source override must obey the same guarantee.
+
 ## A first example: `passthrough`
 
 The simplest factory call wires straight into a `Worker`:

@@ -692,6 +692,7 @@ def _make_extern(
     contract: KernelContract | None = None,
     cls: type[_KernelT],
     include_dirs: list[str] | None = None,
+    no_lock_acquires: bool = False,
 ) -> _KernelT: ...
 
 
@@ -707,6 +708,7 @@ def _make_extern(
     object_file_name: str | None = None,
     contract: KernelContract | None = None,
     include_dirs: list[str] | None = None,
+    no_lock_acquires: bool = False,
 ) -> ExternalFunction: ...
 
 
@@ -722,6 +724,7 @@ def _make_extern(
     contract: KernelContract | None = None,
     cls: type[ExternalFunction] = ExternalFunction,
     include_dirs: list[str] | None = None,
+    no_lock_acquires: bool = False,
 ) -> ExternalFunction:
     """Construct an ExternalFunction with the standard include_dirs.
 
@@ -839,6 +842,7 @@ def _make_extern(
         use_chess=use_chess,
         inline=inline,
         contract=contract,
+        no_lock_acquires=no_lock_acquires,
     )
     if contract is not None:
         contract.validate_types(extern.arg_types())

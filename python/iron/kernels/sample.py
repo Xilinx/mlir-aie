@@ -271,6 +271,7 @@ def sample_select(
         "sample_select",
         _kernel_source("sample/sample_select.cc"),
         arg_types,
+        no_lock_acquires=True,
         compile_flags=compile_flags,
         contract=KernelContract(
             trace=Trace.whole_call(),
@@ -368,6 +369,7 @@ def sample_combine(
         "sample_combine",
         _kernel_source("sample/sample_combine.cc"),
         arg_types,
+        no_lock_acquires=True,
         compile_flags=compile_flags,
         contract=KernelContract(
             trace=Trace.whole_call(), roles=tuple(roles), ops_per_call=0

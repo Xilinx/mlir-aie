@@ -114,6 +114,7 @@ def zero(
         arg_types,
         compile_flags=flags,
         use_chess=use_chess,
+        no_lock_acquires=True,
         contract=KernelContract(
             trace=Trace.whole_call(),
             roles=roles,
