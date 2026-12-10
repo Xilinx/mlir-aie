@@ -65,9 +65,23 @@ def AIEVec_AIE4MatMulOp
     * int8 and int4 products are exact in i32. Accumulation wraps modulo
       2^32, matching `arith.addi` and `arith.muli` on operands extended
       according to `lhs_signed` and `rhs_signed`.
-    * fp8 uses E4M3FN with `emode = all`: a NaN anywhere in the lhs row
-      propagates to every result lane. This op makes no guarantees for
-      NaNs in the matrix operand or for fp8 subnormal inputs.
+    * fp8 (E4M3FN, measured on hardware). Products are exact; subnormal
+      multiplicands are accepted in both operands. The 64 products form two
+      contiguous blocks of 32. Within each block, products are aligned to
+      the largest sum of operand exponents (a product with a zero operand
+      counts as exponent -14), individually rounded to nearest even at 23
+      fractional binary digits, and then summed without normalization. The
+      two block sums and the accumulator are aligned to their largest
+      exponent (a block that cancels to zero still counts), individually
+      rounded the same way, summed, and rounded to f32 with round to nearest
+      even. Block exponents are at least -14, so the accumulator is always
+      rounded to a multiple of 2^-37 or coarser, and accumulators below
+      2^-38 become +0. Results are never subnormal or -0. With
+      `emode = all`, a NaN anywhere in the lhs row makes every lane NaN, and
+      a NaN in `rhs[k][n]` makes lane n NaN even if `lhs[k]` is zero; a NaN
+      result can be 0x7F800001 or 0xFF800001. Rewrites must preserve this:
+      `matmul(0, b, acc)` cannot generally fold to `acc`, because for a
+      NaN-free `b` it still rounds an `acc` below 2^-14.
     * Floating-point exception flags in `srFPMFlags` are not modeled or
       preserved. Results depend only on operands and attributes, without
       reading rounding or saturation mode registers, so the op is `Pure`.
@@ -176,8 +190,7 @@ def AIEVec_AIE4MmacOp : AIEVec_Op<"aie4.mmac", []>,
     `aievec.aie4.matmul` for the selected format.
 
     Without `acc`, the hardware replaces the accumulator by zeros (conf bit 0,
-    `zero_acc`). For bf16 this equals a +0.0 accumulator, since the bf16
-    MMAC never produces -0; for fp8 the sign of zero is not characterized.
+    `zero_acc`). For bf16 and fp8 this equals an explicit +0.0 accumulator.
 
     Integer formats require `lhs_signed` (X, conf bit 9) and `rhs_signed`
     (Z, conf bit 8). `rhs_signed` must match the region, because int4
