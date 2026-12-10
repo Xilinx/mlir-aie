@@ -23,8 +23,39 @@
 #include "AIEVecDialect.h"
 
 #include "aie/Dialect/XLLVM/AIE4CtrlRegResources.h"
+#include "aie/Dialect/XLLVM/AIE4MatrixState.h"
 
 #define GET_OP_CLASSES
 #include "aie/Dialect/AIEVec/IR/AIEVecOps.h.inc"
+
+namespace xilinx::aievec {
+/// Row limit for the unrolled matmul lowering, which keeps M accumulator
+/// rows live. Larger contractions remain generic; larger matmuls are rejected.
+inline constexpr int64_t kAIE4MatMulMaxRows = 64;
+
+/// Build the matrix_region of row MMACs that aievec.aie4.matmul expands to.
+AIE4MatrixRegionOp buildAIE4MatMulRegion(mlir::OpBuilder &b, mlir::Location loc,
+                                         mlir::Value lhs, mlir::Value rhs,
+                                         mlir::Value acc,
+                                         mlir::BoolAttr lhsSigned,
+                                         mlir::BoolAttr rhsSigned);
+
+/// True for the flat AIEVec matrix ops, the XLLVM staging, commit and MMAC
+/// intrinsics and direct calls to their LLVM intrinsics, which use matrix
+/// state that persists between operations.
+bool isAIE4FlatMatrixStateOp(mlir::Operation *op);
+
+/// The scope in which the matrix state of `op` is tracked: the first proper
+/// ancestor that is an aie.core, a FunctionOpInterface or IsIsolatedFromAbove,
+/// skipping aie.device and builtin.module. nullptr if there is none.
+mlir::Operation *getAIE4ExecutionScope(mlir::Operation *op);
+
+/// The first call under `scope` that transitively reaches a flat matrix-state
+/// op, or nullptr. Only callees that resolve to a body are followed.
+mlir::Operation *findAIE4FlatMatrixStateCall(mlir::Operation *scope);
+
+/// True if the execution scope of `op` holds or calls a flat matrix-state op.
+bool hasAIE4FlatMatrixState(mlir::Operation *op);
+} // namespace xilinx::aievec
 
 #endif // AIE_DIALECT_AIEVEC_IR_AIEVECOPS_H

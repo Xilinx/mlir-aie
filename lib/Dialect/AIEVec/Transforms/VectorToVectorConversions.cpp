@@ -10,6 +10,7 @@
 
 #include "aie/Dialect/AIEVec/AIEVecUtils.h"
 #include "aie/Dialect/AIEVec/Pipelines/Passes.h"
+#include "aie/Dialect/AIEVec/Transforms/Passes.h"
 #include "aie/Dialect/AIEVec/Utils/TargetInfo.h"
 #include "aie/Dialect/AIEVec/Utils/Utils.h"
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
@@ -1209,6 +1210,34 @@ static std::unique_ptr<::mlir::Pass> createReorderOperationsPass() {
 //=============== Main Vector2Vector Pipeline Configuration ==================//
 //============================================================================//
 
+namespace xilinx::aievec {
+#define GEN_PASS_DEF_AIEVECGRANTCONTRACTAFN
+#include "aie/Dialect/AIEVec/Transforms/Passes.h.inc"
+} // namespace xilinx::aievec
+
+namespace {
+/// True if `v` is an arith.extf from a floating-point MMAC element type.
+bool isExtFromMmacFloat(Value v) {
+  auto ext = v.getDefiningOp<arith::ExtFOp>();
+  if (!ext)
+    return false;
+  Type narrow = getElementTypeOrSelf(ext.getIn().getType());
+  return narrow.isBF16() || isa<Float8E4M3FNType>(narrow);
+}
+
+/// See the `aievec-grant-contract-afn` description in Passes.td.
+struct AIEVecGrantContractAfnPass
+    : xilinx::aievec::impl::AIEVecGrantContractAfnBase<
+          AIEVecGrantContractAfnPass> {
+  void runOnOperation() override {
+    getOperation()->walk([](vector::ContractionOp op) {
+      if (isExtFromMmacFloat(op.getLhs()) && isExtFromMmacFloat(op.getRhs()))
+        op.setFastmath(op.getFastmath() | arith::FastMathFlags::afn);
+    });
+  }
+};
+} // namespace
+
 void xilinx::aievec::buildCanonicalizeVectorForAIEVec(
     OpPassManager &pm, const CanonicalizeVectorForAIEVecOptions &options) {
   // Add `Vector` code canonicalization passes
@@ -1222,6 +1251,10 @@ void xilinx::aievec::buildCanonicalizeVectorForAIEVec(
   // Not on AIE4: it has native f32 vector add/sub/mul but no bf16 vector add.
   if (options.enableBF16Emulation && !(targetInfo && targetInfo->isAIE4()))
     pm.addPass(createBF16EmulationPass());
+
+  // Grant `afn` before anything rewrites the contractions.
+  if (options.contractAfn && targetInfo && targetInfo->isAIE4())
+    pm.addPass(createAIEVecGrantContractAfn());
 
   pm.addPass(createReorderOperationsPass());
   pm.addPass(createCopyRemovalPass());

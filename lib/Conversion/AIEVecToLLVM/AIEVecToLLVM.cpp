@@ -5754,6 +5754,7 @@ void populateAIEVecToLLVMConversionPatterns(
   if (aieTarget.isAIE4()) {
     populateAIEVecToLLVMAIE4ConversionPatterns(converter, patterns,
                                                aie4FlushSubnormals);
+    populateAIEVecToLLVMAIE4MmacPatterns(converter, patterns);
     // Pairs with the divf rule in configureAIEVecToLLVMLegalizations.
     patterns.add<FdivOpConversion>(converter, "aie4", aie4FlushSubnormals);
     return;
@@ -5839,6 +5840,10 @@ struct ConvertAIEVecToLLVMPass
         signalPassFailure();
       return;
     }
+
+    if (targetInfo->isAIE4() && (failed(expandAIE4MatMulOps(module)) ||
+                                 failed(expandAIE4MatrixRegionOps(module))))
+      return signalPassFailure();
 
     RewritePatternSet patterns(&getContext());
     // Index and memref descriptor types as the later lowerings make them,
