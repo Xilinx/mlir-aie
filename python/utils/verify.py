@@ -195,7 +195,9 @@ def assert_close_with_benchmark(
     """
     if tolerance is not None and tolerance.kind == "bound":
         tolerance = Tolerance.relative(
-            float_rtol, float_atol, note="float_rtol / float_atol stand in for a bound"
+            float_rtol,
+            float_atol,
+            note="float_rtol / float_atol, in place of a bound tolerance",
         )
     if tolerance is not None:
         verdict = compare(np.asarray(actual), np.asarray(expected), tolerance)

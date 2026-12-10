@@ -424,11 +424,10 @@ def test_assert_close_with_benchmark_judges_a_bound_tolerance_as_relative(capsys
     got = (ref.astype(np.float32) * np.float32(1.01)).astype(bfloat16)
     assert_close_with_benchmark(got, ref, bench=bench, tolerance=tol)
     assert capsys.readouterr().out.endswith("PASS!\n")
-    with pytest.raises(SystemExit, match="stand in for a bound"):
+    with pytest.raises(SystemExit, match="in place of a bound tolerance"):
         assert_close_with_benchmark(
             got, ref, bench=bench, tolerance=tol, float_rtol=0, float_atol=0
         )
-    # The float branch stops at the first non-finite value; compare does not.
     got[0] = np.nan
     with pytest.raises(SystemExit, match="FAIL!"):
         assert_close_with_benchmark(got, ref, bench=bench, tolerance=tol)
