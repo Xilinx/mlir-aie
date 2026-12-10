@@ -3620,6 +3620,56 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#-aievec-aie4-check-staging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        -aievec-aie4-check-staging
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="-aievec-aie4-check-staging">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Options
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#-aievec-aie4-expand-matmul" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        -aievec-aie4-expand-matmul
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#-aievec-aie4-expand-matrix-region" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        -aievec-aie4-expand-matrix-region
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#-convert-aie-to-control-packets" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3632,7 +3682,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#options" class="md-nav__link">
+  <a href="#options_1" class="md-nav__link">
     <span class="md-ellipsis">
       
         Options
@@ -3660,7 +3710,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#options_1" class="md-nav__link">
+  <a href="#options_2" class="md-nav__link">
     <span class="md-ellipsis">
       
         Options
@@ -3688,7 +3738,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#options_2" class="md-nav__link">
+  <a href="#options_3" class="md-nav__link">
     <span class="md-ellipsis">
       
         Options
@@ -3716,7 +3766,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#options_3" class="md-nav__link">
+  <a href="#options_4" class="md-nav__link">
     <span class="md-ellipsis">
       
         Options
@@ -3776,15 +3826,74 @@ without the attribute has unknown lock effects.</p>
 <p>The teardown generator emits a warning and skips lock draining for the
 device when any core summary is incomplete. It disables cores and resets
 DMA channels.</p>
+<h3 id="-aievec-aie4-check-staging"><code>-aievec-aie4-check-staging</code><a class="headerlink" href="#-aievec-aie4-check-staging" title="Permanent link">&para;</a></h3>
+<p><em>Check AIE4 flat staging and commit provenance, and the matmuls and matrix regions next to it</em></p>
+<p>Checks programs that use the flat AIE4 matrix-state ops
+(<code>aievec.aie4.stage</code>, <code>stage_stream</code>, <code>commit</code>, <code>mmac_active</code>), whose
+state persists from op to op within an execution scope: an <code>aie.core</code>, a
+function, or another op that is isolated from above.</p>
+<p>Co-existence within one execution scope:
+- An <code>aievec.aie4.matmul</code> must not appear with flat matrix-state ops,
+  AIEVec or raw: it is pure, so transforms may move it between a prime
+  and its commit.
+- An <code>aievec.aie4.matrix_region</code> must not appear with the raw staging,
+  commit and MMAC intrinsics, which are not analysed: the XLLVM ops and
+  direct calls (<code>func.call</code> or <code>llvm.call</code> of a declaration,
+  <code>llvm.call_intrinsic</code>) to the LLVM staging, commit and MMAC
+  intrinsics, including their MX and sparse variants. It may appear with
+  flat AIEVec ops, since it is ordered by its effects and leaves its own
+  tile staged and committed.
+- Neither may appear with a call to a function that uses flat matrix
+  state, directly or through its callees (declarations without a body are
+  not followed), since the provenance analysis does not look into calls.</p>
+<p>Provenance, a must-defined dataflow analysis per scope:
+- Every <code>commit</code> must read 32 staging slots written with its format (and
+  int4 signedness), and every <code>mmac_active</code> a matrix committed with its
+  format, on every path.
+- A <code>matrix_region</code> must not overwrite staging that no commit has read on
+  some path, or a commit that no <code>mmac_active</code> has read on any path. A
+  <code>matrix_region</code> or <code>matmul</code> defines all slots and the matrix.
+- An <code>mmac_active</code> must not read a flat commit on some paths and a
+  <code>matrix_region</code>'s tile on others.
+- Other calls, inline assembly, unregistered ops, raw staging and commit
+  intrinsics, and nested isolated-from-above ops holding matrix-state ops
+  clobber the state.
+- Only <code>scf.for</code>, <code>scf.if</code> and <code>aievec.aie4.matrix_region</code> may surround
+  matrix-state ops (calls count as such).
+Formats are checked, not tile identity.</p>
+<p><code>convert-aievec-to-llvm</code> and the AIE4 expansion passes apply the same
+rules before expanding a matmul or a matrix region.</p>
+<h4 id="options">Options<a class="headerlink" href="#options" title="Permanent link">&para;</a></h4>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>-strict : Report findings as errors and fail the pass; false reports warnings
+</code></pre></div>
+<h3 id="-aievec-aie4-expand-matmul"><code>-aievec-aie4-expand-matmul</code><a class="headerlink" href="#-aievec-aie4-expand-matmul" title="Permanent link">&para;</a></h3>
+<p><em>Expand aievec.aie4.matmul into a matrix region of row MMACs</em></p>
+<p>Rewrites each <code>aievec.aie4.matmul</code> into an <code>aievec.aie4.matrix_region</code>
+that holds the B tile and issues one <code>aievec.aie4.mmac</code> per output row.
+<code>convert-aievec-to-llvm</code> runs the same expansion for AIE4 before
+lowering; this pass exposes the intermediate form. It runs on the module
+so that matrix-state coexistence is checked across functions before
+any op is expanded.</p>
+<h3 id="-aievec-aie4-expand-matrix-region"><code>-aievec-aie4-expand-matrix-region</code><a class="headerlink" href="#-aievec-aie4-expand-matrix-region" title="Permanent link">&para;</a></h3>
+<p><em>Expand aievec.aie4.matrix_region into staging, commit and mmac_active</em></p>
+<p>Rewrites each <code>aievec.aie4.matrix_region</code> into 32 <code>aievec.aie4.stage</code>
+ops that stage its B tile column pair by column pair, an
+<code>aievec.aie4.commit</code>, and its body inlined at the region's position with
+every <code>aievec.aie4.mmac</code> replaced by <code>aievec.aie4.mmac_active</code>. Warns
+when B is not supplied column-major, because staging then transposes it
+element by element. It runs on the module so that matrix-state
+coexistence is checked across functions before any op is expanded.</p>
+<p><code>convert-aievec-to-llvm</code> runs the same expansion for AIE4 after
+<code>aievec-aie4-expand-matmul</code>.</p>
 <h3 id="-convert-aie-to-control-packets"><code>-convert-aie-to-control-packets</code><a class="headerlink" href="#-convert-aie-to-control-packets" title="Permanent link">&para;</a></h3>
 <p><em>Convert AIE dialect to npu control packet operations</em></p>
 <p>This pass converts aie.device operations to a sequence of control packet
 operations (<code>npu.control_packet</code>) that can be used to configure the npu
 device. A new <code>aiex.runtime_sequence</code> operation is inserted into the
 <code>aie.device</code> to contain the new control packet sequence.</p>
-<h4 id="options">Options<a class="headerlink" href="#options" title="Permanent link">&para;</a></h4>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>-elf-dir     : Where to find ELF files
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>-device-name : Which device to generate code for; if none specified, process all devices
+<h4 id="options_1">Options<a class="headerlink" href="#options_1" title="Permanent link">&para;</a></h4>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>-elf-dir     : Where to find ELF files
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>-device-name : Which device to generate code for; if none specified, process all devices
 </code></pre></div>
 <h3 id="-convert-aie-to-transaction"><code>-convert-aie-to-transaction</code><a class="headerlink" href="#-convert-aie-to-transaction" title="Permanent link">&para;</a></h3>
 <p><em>Convert AIE dialect to npu transaction operations</em></p>
@@ -3794,17 +3903,17 @@ configure the npu device. The transaction operations are emitted as
 <code>npu.write32</code>, <code>npu.maskwrite32</code>, and <code>npu.blockwrite</code> operations. A new
 <code>aiex.runtime_sequence</code> operation is inserted into the <code>aie.device</code> to
 contain the new transaction operations sequence.</p>
-<h4 id="options_1">Options<a class="headerlink" href="#options_1" title="Permanent link">&para;</a></h4>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>-elf-dir     : Where to find ELF files
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>-device-name : Which device to generate code for; if none specified, process all devices
+<h4 id="options_2">Options<a class="headerlink" href="#options_2" title="Permanent link">&para;</a></h4>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>-elf-dir     : Where to find ELF files
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>-device-name : Which device to generate code for; if none specified, process all devices
 </code></pre></div>
 <h3 id="-convert-aievec-to-llvm"><code>-convert-aievec-to-llvm</code><a class="headerlink" href="#-convert-aievec-to-llvm" title="Permanent link">&para;</a></h3>
 <p><em>Convert AIEVec dialect to LLVM dialect</em></p>
 <p>This pass converts AIEVec dialect ops to LLVM dialect calls to builtins.</p>
-<h4 id="options_2">Options<a class="headerlink" href="#options_2" title="Permanent link">&para;</a></h4>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>-aie-target                   : Select AIE version: \"aie\", \"aie2\", \"aie2p\", \"aie2ps\", or \"aie4\". This will determine which XLLVM intrinsics to use. \"aie2ps\" has no AIEVec lowering yet, and \"aie4\" lowers only some AIEVec ops: the pass rejects any other AIEVec op.
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>-aie4-flush-subnormals        : AIE4 only: accept that INV and INVSQRT treat subnormal inputs as zero and return zero for subnormal results. Without it an arcp+afn vector division keeps a real division, and an afn rsqrt stays generic.
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>-aie2-fp32-emulation-strategy : Set the AIE2 FP32 emulation strategy. Elementwise multiplication and matrix multiplication intrinsics for FP32 input type are emulated using bfloat16 data-path.
+<h4 id="options_3">Options<a class="headerlink" href="#options_3" title="Permanent link">&para;</a></h4>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>-aie-target                   : Select AIE version: \"aie\", \"aie2\", \"aie2p\", \"aie2ps\", or \"aie4\". This will determine which XLLVM intrinsics to use. \"aie2ps\" has no AIEVec lowering yet, and \"aie4\" lowers only some AIEVec ops: the pass rejects any other AIEVec op.
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>-aie4-flush-subnormals        : AIE4 only: accept that INV and INVSQRT treat subnormal inputs as zero and return zero for subnormal results. Without it an arcp+afn vector division keeps a real division, and an afn rsqrt stays generic.
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>-aie2-fp32-emulation-strategy : Set the AIE2 FP32 emulation strategy. Elementwise multiplication and matrix multiplication intrinsics for FP32 input type are emulated using bfloat16 data-path.
 </code></pre></div>
 <h3 id="-convert-aiex-to-emitc"><code>-convert-aiex-to-emitc</code><a class="headerlink" href="#-convert-aiex-to-emitc" title="Permanent link">&para;</a></h3>
 <p><em>Convert AIEX runtime sequence ops to EmitC for C++ TXN generation</em></p>
@@ -3818,9 +3927,9 @@ binary emitter (<code>AIETargetNPU.cpp</code>) produces, but from a C++ function
 runtime-valued operands can flow through to a single compiled xclbin.</p>
 <p>Control flow (<code>scf.for</code>/<code>scf.if</code>) inside a runtime sequence is rejected with
 a diagnostic; it is handled by later passes in the dynamic-sequences work.</p>
-<h4 id="options_3">Options<a class="headerlink" href="#options_3" title="Permanent link">&para;</a></h4>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>-fold-ddr-addr-offset : Fold the AIE DDR-aperture offset into the arg_plus of DDR address patches for host arguments beyond the firmware-translated set (mirrors -aie-npu-fold-ddr-addr-offset on the static aie-npu-to-binary path). Required for the xclbin + instruction-buffer runtime; must be false for the full-ELF (xrt.ext.kernel) runtime and for HRX, which translate every host buffer address themselves.
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>-emit-dispatch-shim   : Also emit the extern "C" dispatch_abi() / dispatch_generate() entry points the JIT dispatch bridge loads via ctypes. Requires exactly one aie.runtime_sequence. Off by default: these are definitions, so a header including them twice would not link.
+<h4 id="options_4">Options<a class="headerlink" href="#options_4" title="Permanent link">&para;</a></h4>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>-fold-ddr-addr-offset : Fold the AIE DDR-aperture offset into the arg_plus of DDR address patches for host arguments beyond the firmware-translated set (mirrors -aie-npu-fold-ddr-addr-offset on the static aie-npu-to-binary path). Required for the xclbin + instruction-buffer runtime; must be false for the full-ELF (xrt.ext.kernel) runtime and for HRX, which translate every host buffer address themselves.
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>-emit-dispatch-shim   : Also emit the extern "C" dispatch_abi() / dispatch_generate() entry points the JIT dispatch bridge loads via ctypes. Requires exactly one aie.runtime_sequence. Off by default: these are definitions, so a header including them twice would not link.
 </code></pre></div>
 
 

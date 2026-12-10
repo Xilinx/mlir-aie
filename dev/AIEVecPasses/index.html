@@ -3367,6 +3367,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#-aievec-grant-contract-afn" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        -aievec-grant-contract-afn
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#-aievec-split-load-ups-chains" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3704,6 +3715,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#-aievec-grant-contract-afn" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        -aievec-grant-contract-afn
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#-aievec-split-load-ups-chains" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3823,6 +3845,22 @@ masked <code>vector.transfer_read</code>/<code>vector.transfer_write</code> (ins
 Other masked operations are left unchanged. <code>convert-vector-to-aievec</code>
 runs this pass first for AIE4 targets, before canonicalization can mark
 masked transfers in bounds. Other targets are left untouched.</p>
+<h3 id="-aievec-grant-contract-afn"><code>-aievec-grant-contract-afn</code><a class="headerlink" href="#-aievec-grant-contract-afn" title="Permanent link">&para;</a></h3>
+<p><em>Add <code>afn</code> to the fastmath flags of floating-point vector.contract ops</em></p>
+<p>Adds <code>afn</code> to the fastmath flags of every <code>vector.contract</code> whose lhs
+and rhs are both <code>arith.extf</code> from bf16 or f8E4M3FN (the floating-point
+MMAC formats), keeping the flags it already has. Other contractions,
+integer ones included, are left alone.</p>
+<p>The AIE4 conversion treats <code>afn</code> on a floating-point contraction as an
+opt-in to the MMAC hardware reduction order and rounding (see
+<code>aievec.aie4.matmul</code>); the MMAC also needs the <code>aie4-flush-subnormals</code>
+conversion option for its subnormal handling. This is an AIE4
+lowering convention; <code>afn</code> does not generally permit reassociation.
+This pass records that opt-in in the IR for sources that cannot
+annotate their contractions directly.</p>
+<p>Off by default. For AIE4 targets, the <code>contract-afn</code> option of the
+<code>canonicalize-vector-for-aievec</code> and <code>convert-vector-to-aievec</code>
+pipelines runs it first.</p>
 <h3 id="-aievec-split-load-ups-chains"><code>-aievec-split-load-ups-chains</code><a class="headerlink" href="#-aievec-split-load-ups-chains" title="Permanent link">&para;</a></h3>
 <p><em>Split 1024-bit vector loads and stores whose halves are widened or narrowed separately</em></p>
 <p>On AIE2P, splits a 1024-bit vector access into two 512-bit accesses when
