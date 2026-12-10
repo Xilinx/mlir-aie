@@ -1271,11 +1271,15 @@ StreamDeadlockAnalysis::blockingChain(size_t f, size_t g) const {
 bool StreamDeadlockAnalysis::canBlock(size_t f, size_t g) const {
   if (auto it = blocks.find({f, g}); it != blocks.end())
     return it->second;
-  return blocks[{f, g}] =
-             canStall(f) && !silent(f) && !silent(g) &&
-             volumes.maySendAfter(streams[f], streams[g]) !=
-                 std::optional(false) &&
-             (!blockingChain(f, g) || !blockingChain(f, g)->empty());
+  bool can =
+      canStall(f) && !silent(f) && !silent(g) &&
+      volumes.maySendAfter(streams[f], streams[g]) != std::optional(false);
+  if (can) {
+    // A search that stopped undecided assumes the chain.
+    const std::optional<SmallVector<unsigned>> &chain = blockingChain(f, g);
+    can = !chain || !chain->empty();
+  }
+  return blocks[{f, g}] = can;
 }
 
 bool StreamDeadlockAnalysis::silent(size_t f) const {
