@@ -32,9 +32,7 @@
 
 namespace xilinx::aiecc {
 
-// A core's linker script with the names and addresses of the symbols it
-// defines for the core replaced by placeholders, and those symbols in order.
-// Two scripts with equal shapes lay the same object out the same way.
+// shapeLdScript's result: equal shapes lay an object out alike.
 struct LdScriptShape {
   struct Symbol {
     std::string name;
@@ -46,14 +44,12 @@ struct LdScriptShape {
 
 LdScriptShape shapeLdScript(llvm::StringRef script);
 
-// What relinkCoreElf needs to turn the ELF linked with script `from`, for an
-// object whose names for the canonical symbols are `fromNames`, into the one
-// `to` and `toNames` give: the symbols that move and the names that change.
+// relinkCoreElf's arguments for going from one core's link to another's.
 struct ScriptMatch {
   llvm::StringMap<uint64_t> addresses;
   llvm::StringMap<std::string> renames;
 };
-// Nothing if the two do not pair up symbol for symbol and name for name.
+// Nothing if the two sides do not pair up one for one.
 std::optional<ScriptMatch> matchLdScripts(const LdScriptShape &from,
                                           llvm::ArrayRef<std::string> fromNames,
                                           const LdScriptShape &to,
