@@ -249,13 +249,20 @@ static auto getAIE4Intrinsics(OpBuilder &builder) {
   return functions;
 }
 
+// On AIE4, a declaration the module already holds with the same type is
+// reused.
 static void declareAIEIntrinsics(AIEArch arch, OpBuilder &builder) {
-  auto registerIntrinsics = [&builder](const IntrinsicDecls &functions) {
+  auto registerIntrinsics = [&builder, arch](const IntrinsicDecls &functions) {
+    Operation *module = builder.getInsertionBlock()->getParentOp();
     for (auto &i : functions) {
       auto [name, argTypes, retTypes] = i;
-      func::FuncOp::create(
-          builder, builder.getUnknownLoc(), name,
-          FunctionType::get(builder.getContext(), argTypes, retTypes))
+      auto type = FunctionType::get(builder.getContext(), argTypes, retTypes);
+      if (arch == AIEArch::AIE4)
+        if (auto existing = dyn_cast_or_null<func::FuncOp>(
+                SymbolTable::lookupSymbolIn(module, name)))
+          if (existing.getFunctionType() == type)
+            continue;
+      func::FuncOp::create(builder, builder.getUnknownLoc(), name, type)
           .setPrivate();
     }
   };
@@ -288,6 +295,28 @@ static void outlineOps(DeviceOp device) {
 
   for (const auto &op : ops)
     op->moveBefore(device);
+}
+
+// Move all the func.func ops inside device to just before the device. With
+// `mergeDecls` (AIE4, whose cores call llvm.aie4.set.ctrl.reg), a plain
+// declaration the module already holds with the same type, such as an
+// intrinsic this pass declares, is dropped rather than duplicated: calls refer
+// to it by name. A declaration with attributes is kept and still collides.
+static void outlineFuncs(DeviceOp device, ModuleOp module, bool mergeDecls) {
+  SmallVector<func::FuncOp, 16> funcs;
+  for (func::FuncOp f : device.getOps<func::FuncOp>())
+    funcs.push_back(f);
+
+  for (func::FuncOp f : funcs) {
+    auto existing = module.lookupSymbol<func::FuncOp>(f.getSymNameAttr());
+    if (mergeDecls && existing && existing.isExternal() && f.isExternal() &&
+        existing.getFunctionType() == f.getFunctionType() &&
+        f->getDiscardableAttrDictionary().empty() && !f.getArgAttrs() &&
+        !f.getResAttrs())
+      f.erase();
+    else
+      f->moveBefore(device);
+  }
 }
 
 // The outlined core function must not use values of the device, which is
@@ -1306,7 +1335,7 @@ struct AIECoreToStandardPass
     // Move all the func.func ops and memref.globals from the device to the
     // module
     outlineOps<memref::GlobalOp>(deviceOp);
-    outlineOps<func::FuncOp>(deviceOp);
+    outlineFuncs(deviceOp, m, targetModel.getTargetArch() == AIEArch::AIE4);
 
     RewritePatternSet removepatterns(&getContext());
     removepatterns.add<
