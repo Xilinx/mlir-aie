@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "generated_at": "2026-12-11T06:59:50+00:00",
+ "generated_at": "2026-12-11T12:54:40+00:00",
  "repo": "Xilinx/mlir-aie",
  "window_days": 14,
  "critical": [
@@ -2101,11 +2101,11 @@
     {
      "id": 48726721793,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48726721793",
-     "status": "pending",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-12-11T06:14:17Z",
      "run_started_at": "2026-12-11T06:14:17Z",
-     "updated_at": "2026-12-11T06:59:26Z",
+     "updated_at": "2026-12-11T07:02:16Z",
      "head_sha": "9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
      "title": "Nightly Kernel Checks on Ryzen AI",
      "attempt": 1
@@ -2287,11 +2287,12 @@
     {
      "name": "publish / publish",
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48726721793/job/149805388311",
-     "status": "pending",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-12-11T06:59:26Z",
-     "started_at": "2026-12-11T06:59:26Z",
-     "runner": null
+     "started_at": "2026-12-11T07:01:29Z",
+     "runner": "GitHub Actions 1013096508",
+     "outcome": "passed"
     }
    ]
   },
@@ -2305,11 +2306,11 @@
     {
      "id": 48731041876,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48731041876",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-12-11T06:47:12Z",
      "run_started_at": "2026-12-11T06:47:12Z",
-     "updated_at": "2026-12-11T06:59:52Z",
+     "updated_at": "2026-12-11T07:55:45Z",
      "head_sha": "9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
      "title": "Nightly Component Checks",
      "attempt": 1
@@ -2451,11 +2452,12 @@
     {
      "name": "SA placer seed sweep (CPU-only)",
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48731041876/job/149800169860",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-12-11T06:47:13Z",
      "started_at": "2026-12-11T06:47:23Z",
-     "runner": "GitHub Actions 1013094754"
+     "runner": "GitHub Actions 1013094754",
+     "outcome": "passed"
     },
     {
      "name": "runners / pick",
@@ -2470,11 +2472,22 @@
     {
      "name": "Design checks on hardware (mobilenet, llama, yolo26n; npu2)",
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48731041876/job/149805481159",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-12-11T06:59:39Z",
      "started_at": "2026-12-11T06:59:52Z",
-     "runner": "aie8"
+     "runner": "aie8",
+     "outcome": "passed"
+    },
+    {
+     "name": "publish",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48731041876/job/149830379657",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-11T07:54:47Z",
+     "started_at": "2026-12-11T07:55:03Z",
+     "runner": "GitHub Actions 1013100955",
+     "outcome": "passed"
     }
    ]
   },
@@ -3115,13 +3128,37 @@
    "why": "early warning that upstream LLVM broke the build",
    "runs": [
     {
-     "id": 48711701681,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48711701681",
+     "id": 48780842933,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48780842933",
      "status": "in_progress",
      "conclusion": null,
+     "created_at": "2026-12-11T12:16:42Z",
+     "run_started_at": "2026-12-11T12:16:42Z",
+     "updated_at": "2026-12-11T12:36:32Z",
+     "head_sha": "9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
+     "title": "MLIR Distro",
+     "attempt": 1
+    },
+    {
+     "id": 48743230807,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48743230807",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-11T08:15:35Z",
+     "run_started_at": "2026-12-11T08:15:35Z",
+     "updated_at": "2026-12-11T12:36:00Z",
+     "head_sha": "9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
+     "title": "MLIR Distro",
+     "attempt": 1
+    },
+    {
+     "id": 48711701681,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48711701681",
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-12-11T04:14:14Z",
      "run_started_at": "2026-12-11T04:14:14Z",
-     "updated_at": "2026-12-11T04:14:48Z",
+     "updated_at": "2026-12-11T08:41:36Z",
      "head_sha": "9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
      "title": "MLIR Distro",
      "attempt": 1
@@ -3231,30 +3268,6 @@
      "run_started_at": "2026-12-09T16:13:00Z",
      "updated_at": "2026-12-09T16:36:55Z",
      "head_sha": "a4284bb7e4e862ada46ad328c4624e2bc8026c71",
-     "title": "MLIR Distro",
-     "attempt": 1
-    },
-    {
-     "id": 48300130349,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48300130349",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-09T12:17:57Z",
-     "run_started_at": "2026-12-09T12:17:57Z",
-     "updated_at": "2026-12-09T14:03:11Z",
-     "head_sha": "a2bacd2086035b371428e25a16e9499241bde5e2",
-     "title": "MLIR Distro",
-     "attempt": 1
-    },
-    {
-     "id": 48259172707,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48259172707",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-09T08:15:35Z",
-     "run_started_at": "2026-12-09T08:15:35Z",
-     "updated_at": "2026-12-09T11:58:35Z",
-     "head_sha": "a2bacd2086035b371428e25a16e9499241bde5e2",
      "title": "MLIR Distro",
      "attempt": 1
     }
