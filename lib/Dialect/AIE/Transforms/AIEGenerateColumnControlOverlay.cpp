@@ -66,6 +66,8 @@ struct AIEGenerateColumnControlOverlayPass
   using Base::Base;
   DenseMap<std::pair<int, int>, unsigned> packetDemand;
   DenseMap<int, llvm::SmallSet<int, 2>> fixedCircuits;
+  std::map<std::pair<int, int>, ShimMM2SUses::PacketSwitchable>
+      packetSwitchable;
 
   void runOnOperation() override {
     llvm::MapVector<AIEDevice, SmallVector<DeviceOp>> groups;
@@ -153,6 +155,35 @@ struct AIEGenerateColumnControlOverlayPass
       EndOp::create(builder, packet.getLoc());
     };
     std::map<int, int> controlChannel;
+    // The allocations of the channels the overlay may share, which the
+    // transfer spans track.
+    DenseSet<std::pair<Operation *, StringAttr>> candidates;
+    for (auto &[at, shared] : packetSwitchable)
+      for (ShimDMAAllocationOp alloc : shared.allocations)
+        candidates.insert({alloc->getParentOp(), alloc.getSymNameAttr()});
+    std::map<Operation *, ShimTransferSpans> spans;
+    // Whether no transfer through `allocations` is in flight while the overlay
+    // sends control packets in column `col`.
+    auto apartFromOverlay = [&](ArrayRef<ShimDMAAllocationOp> allocations,
+                                int col) {
+      return llvm::all_of(allocations, [&](ShimDMAAllocationOp alloc) {
+        auto device = cast<DeviceOp>(alloc->getParentOp());
+        auto endOf =
+            [&](StringAttr symbol) -> std::optional<ShimTransferSpans::End> {
+          if (!candidates.contains({device, symbol}))
+            return std::nullopt;
+          return ShimTransferSpans::End{symbol, /*sends=*/true};
+        };
+        const ShimTransferSpans &deviceSpans =
+            spans
+                .try_emplace(device, device, endOf, std::nullopt,
+                             /*plannedOverlay=*/true)
+                .first->second;
+        return deviceSpans.apart(deviceSpans.overlayEnd(col),
+                                 alloc.getSymNameAttr());
+      });
+    };
+    SmallVector<std::pair<int, int>> switched;
     for (int col : columns) {
       if (col < 0 || col >= model.columns()) {
         overlay.emitOpError("control coverage column is outside the target");
@@ -181,6 +212,17 @@ struct AIEGenerateColumnControlOverlayPass
           channel = ch;
           best = packetDemand.lookup({col, ch});
         }
+      if (channel < 0 && adaptive) {
+        for (int ch = 0; ch < count; ++ch)
+          if (auto it = packetSwitchable.find({col, ch});
+              it != packetSwitchable.end() && it->second.flows < best &&
+              apartFromOverlay(it->second.allocations, col)) {
+            channel = ch;
+            best = it->second.flows;
+          }
+        if (channel >= 0)
+          switched.emplace_back(col, channel);
+      }
       if (channel < 0) {
         overlay.emitOpError("failed to generate control overlay: no available "
                             "shim MM2S channel in column ")
@@ -200,6 +242,12 @@ struct AIEGenerateColumnControlOverlayPass
              {WireBundle::TileControl, 0}, dest);
       }
     }
+    DenseMap<Operation *, std::optional<int>> switchedIds;
+    for (auto [col, channel] : switched)
+      for (DeviceOp device : users)
+        if (failed(makePacketSwitched(overlay, device, col, channel,
+                                      switchedIds[device])))
+          return failure();
     if (configuration && multicastSpan &&
         failed(addMulticasts(builder, overlay, users, controlChannel)))
       return failure();
@@ -250,6 +298,55 @@ struct AIEGenerateColumnControlOverlayPass
       if (!isa<DeviceOp, EndOp, PacketRulesOp>(op))
         marker.setAttr(op, builder.getUnitAttr());
     });
+    return success();
+  }
+
+  // Merges the logical flows from column `col`'s shim MM2S `channel` into one
+  // packet flow, whose header the channel's allocations take. Calls for one
+  // device share `id`, as in headShimSharingRoutes: no two channels' flows end
+  // at the same port, so the router keeps their packet flows apart.
+  LogicalResult makePacketSwitched(DeviceOp overlay, DeviceOp device, int col,
+                                   int channel, std::optional<int> &id) {
+    SmallVector<FlowOp> flows;
+    for (auto flow : device.getOps<FlowOp>()) {
+      auto tile = dyn_cast_or_null<TileLike>(flow.getSource().getDefiningOp());
+      if (tile && tile.isShimTile() && tile.tryGetCol() == col &&
+          flow.getSourceBundle() == WireBundle::DMA &&
+          flow.getSourceChannel() == channel)
+        flows.push_back(flow);
+    }
+    if (flows.empty())
+      return success();
+    PacketIdSpace ids(device, /*reserveControllerIds=*/true);
+    // The overlay also sends to controller ids other configurations set.
+    for (TileOp tile : overlay.getOps<TileOp>())
+      if (auto ctrl = tile->getAttrOfType<PacketInfoAttr>("controller_id");
+          ctrl && ctrl.isAssigned())
+        ids.take(ctrl.assignedId());
+    if (!id)
+      id = ids.takeLowestFrom();
+    if (!id)
+      return flows.front().emitOpError("shares the control overlay's shim "
+                                       "channel, but no packet id is left");
+    // Every flow's tiles are defined before the last flow.
+    OpBuilder builder(flows.back());
+    Location loc = flows.front().getLoc();
+    // The flows delivered no header, so no destination keeps one.
+    auto packet = PacketFlowOp::create(builder, loc, static_cast<uint8_t>(*id),
+                                       builder.getBoolAttr(false), nullptr);
+    PacketFlowOp::ensureTerminator(packet.getPorts(), builder, loc);
+    builder.setInsertionPoint(packet.getPorts().front().getTerminator());
+    PacketSourceOp::create(builder, loc, flows.front().getSource(),
+                           WireBundle::DMA, channel);
+    for (FlowOp flow : flows)
+      PacketDestOp::create(builder, flow.getLoc(), flow.getDest(),
+                           flow.getDestBundle(), flow.getDestChannel());
+    for (FlowOp flow : flows)
+      flow.erase();
+    for (ShimDMAAllocationOp alloc :
+         packetSwitchable[{col, channel}].allocations)
+      if (alloc->getParentOp() == device)
+        alloc.setPacketAttr(PacketInfoAttr::get(device.getContext(), 0, *id));
     return success();
   }
 
@@ -369,11 +466,24 @@ struct AIEGenerateColumnControlOverlayPass
   void collectShimMM2SUses(ArrayRef<DeviceOp> devices) {
     packetDemand.clear();
     fixedCircuits.clear();
+    packetSwitchable.clear();
+    std::set<std::pair<int, int>> held;
     for (DeviceOp device : devices) {
       ShimMM2SUses uses = shimMM2SUses(device, packetSwitched);
       for (auto &[tile, channels] : uses.circuits)
         if (std::optional<int> col = cast<TileLike>(tile).tryGetCol())
-          fixedCircuits[*col].insert(channels.begin(), channels.end());
+          for (int channel : channels) {
+            fixedCircuits[*col].insert(channel);
+            auto it = uses.packetSwitchable.find({tile, channel});
+            if (it == uses.packetSwitchable.end()) {
+              held.insert({*col, channel});
+              continue;
+            }
+            ShimMM2SUses::PacketSwitchable &shared =
+                packetSwitchable[{*col, channel}];
+            shared.flows += it->second.flows;
+            llvm::append_range(shared.allocations, it->second.allocations);
+          }
       for (auto &[at, ends] : uses.packetEnds)
         if (std::optional<int> col = cast<TileLike>(at.first).tryGetCol())
           packetDemand[{*col, at.second}] += ends.size();
@@ -381,6 +491,8 @@ struct AIEGenerateColumnControlOverlayPass
         if (std::optional<int> col = cast<TileLike>(at.first).tryGetCol())
           packetDemand[{*col, at.second}] += flows;
     }
+    for (std::pair<int, int> at : held)
+      packetSwitchable.erase(at);
   }
 
   static llvm::SmallSet<AIE::TileID, 4>
@@ -471,6 +583,12 @@ ShimMM2SUses AIE::shimMM2SUses(DeviceOp device, bool packetSwitched) {
                ? like.getOperation()
                : nullptr;
   };
+  DenseSet<std::pair<Operation *, int>> pinned;
+  auto hold = [&](Operation *tile, int channel, bool switchable = false) {
+    uses.circuits[tile].insert(channel);
+    if (!switchable)
+      pinned.insert({tile, channel});
+  };
   for (auto endpoint : device.getOps<RouteEndpointOp>()) {
     Operation *tile = shim(endpoint.getTile());
     std::optional<int> channel = endpoint.getChannelIndex();
@@ -485,16 +603,27 @@ ShimMM2SUses AIE::shimMM2SUses(DeviceOp device, bool packetSwitched) {
     if (packet)
       uses.packetEnds[{tile, *channel}].push_back(endpoint.getSymNameAttr());
     else
-      uses.circuits[tile].insert(*channel);
+      hold(tile, *channel);
   }
+  AIEDialect::ShareableWithAttrHelper sharing(device.getContext());
   for (auto alloc : device.getOps<ShimDMAAllocationOp>())
-    if (alloc.getChannelDir() == DMAChannelDir::MM2S)
-      uses.circuits[alloc.getTile().getDefiningOp()].insert(
-          static_cast<int>(alloc.getChannelIndex()));
+    if (alloc.getChannelDir() == DMAChannelDir::MM2S) {
+      Operation *tile = alloc.getTile().getDefiningOp();
+      int channel = static_cast<int>(alloc.getChannelIndex());
+      bool switchable = !alloc.getPacket() && !alloc.getPlio() &&
+                        !alloc.getConsumedBy() && !sharing.isAttrPresent(alloc);
+      hold(tile, channel, switchable);
+      if (switchable)
+        uses.packetSwitchable[{tile, channel}].allocations.push_back(alloc);
+    }
   for (auto flow : device.getOps<FlowOp>())
     if (flow.getSourceBundle() == WireBundle::DMA)
-      if (Operation *tile = shim(flow.getSource()))
-        uses.circuits[tile].insert(flow.getSourceChannel());
+      if (Operation *tile = shim(flow.getSource())) {
+        bool switchable = flow.getVias().empty();
+        hold(tile, flow.getSourceChannel(), switchable);
+        if (switchable)
+          ++uses.packetSwitchable[{tile, flow.getSourceChannel()}].flows;
+      }
   for (auto flow : device.getOps<PacketFlowOp>())
     for (auto src : flow.getOps<PacketSourceOp>())
       if (src.getBundle() == WireBundle::DMA)
@@ -503,8 +632,90 @@ ShimMM2SUses AIE::shimMM2SUses(DeviceOp device, bool packetSwitched) {
   for (auto mux : device.getOps<ShimMuxOp>())
     for (auto connect : mux.getConnections().front().getOps<ConnectOp>())
       if (connect.getSourceBundle() == WireBundle::DMA)
-        uses.circuits[mux.getTile().getDefiningOp()].insert(
-            connect.sourceIndex());
+        hold(mux.getTile().getDefiningOp(), connect.sourceIndex());
+  uses.packetSwitchable.remove_if([&](const auto &entry) {
+    const auto &[at, switchable] = entry;
+    return pinned.contains(at) || uses.packetEnds.contains(at) ||
+           uses.packetFlows.contains(at) || switchable.allocations.empty() ||
+           !switchable.flows;
+  });
+  if (uses.packetSwitchable.empty())
+    return uses;
+
+  // Drop channels that something other than their allocations starts.
+  auto drives = [&](Value tile, DMAChannelDir direction, int channel) {
+    if (direction == DMAChannelDir::MM2S)
+      uses.packetSwitchable.erase({tile.getDefiningOp(), channel});
+  };
+  auto drivesAt = [&](int col, int row, int channel) {
+    uses.packetSwitchable.remove_if([&](const auto &entry) {
+      auto tile = cast<TileLike>(entry.first.first);
+      return entry.first.second == channel && tile.tryGetCol() == col &&
+             tile.tryGetRow() == row;
+    });
+  };
+  for (auto program : device.getOps<DmaBody>())
+    for (Block &block : program.getDmaBody()) {
+      for (auto start : block.getOps<DMAStartOp>())
+        if (!start.getEndpoint())
+          drives(program.getTile(), start.getChannelDir(),
+                 start.getChannelIndex());
+      for (auto dma : block.getOps<DMAOp>())
+        drives(program.getTile(), dma.getChannelDir(), dma.getChannelIndex());
+    }
+  for (auto sequence : device.getOps<RuntimeSequenceOp>())
+    sequence.walk([&](Operation *op) {
+      if (auto task = dyn_cast<AIEX::DMAConfigureTaskOp>(op))
+        drives(task.getTile(), task.getDirection(), task.getChannel());
+      else if (auto start = dyn_cast<AIEX::DMAStartBdChainOp>(op))
+        drives(start.getTile(), start.getDirection(), start.getChannel());
+      else if (auto push = dyn_cast<AIEX::NpuPushQueueOp>(op)) {
+        if (push.getDirection() == DMAChannelDir::MM2S)
+          drivesAt(push.getColumn(), push.getRow(), push.getChannel());
+      } else if (auto bd = dyn_cast<AIEX::NpuWriteBdOp>(op)) {
+        if (bd.getChannel() && bd.getDirection() != DMAChannelDir::S2MM)
+          drivesAt(bd.getColumn(), bd.getRow(), *bd.getChannel());
+      }
+    });
+
+  // Drop channels whose allocations are used by anything but a wait or a
+  // transfer that sends their header.
+  auto headerless = [](Region &body) {
+    return !body.walk([](Operation *op) {
+                  auto bd = dyn_cast<DMABDOp>(op);
+                  return isa<DMABDPACKETOp>(op) || (bd && bd.getPacket())
+                             ? WalkResult::interrupt()
+                             : WalkResult::advance();
+                })
+                .wasInterrupted();
+  };
+  auto takesAllocationHeader = [&](Operation *user) {
+    if (isa<AIEX::NpuDmaWaitOp>(user))
+      return true;
+    if (auto memcpy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(user))
+      return !memcpy.getPacket();
+    if (auto task = dyn_cast<AIEX::DMAConfigureTaskForOp>(user))
+      return headerless(task.getBody());
+    if (auto start = dyn_cast<AIEX::DMAStartBdChainForOp>(user)) {
+      auto chain = device.lookupSymbol<BDChainOp>(start.getSymbol());
+      return chain && headerless(chain.getBody());
+    }
+    return false;
+  };
+  DenseMap<StringAttr, std::pair<Operation *, int>> channelOf;
+  for (auto &[at, switchable] : uses.packetSwitchable)
+    for (ShimDMAAllocationOp alloc : switchable.allocations)
+      channelOf[alloc.getSymNameAttr()] = at;
+  std::optional<SymbolTable::UseRange> refs =
+      SymbolTable::getSymbolUses(&device.getRegion());
+  if (!refs) {
+    uses.packetSwitchable.clear();
+    return uses;
+  }
+  for (const SymbolTable::SymbolUse &use : *refs)
+    if (auto at = channelOf.find(use.getSymbolRef().getRootReference());
+        at != channelOf.end() && !takesAllocationHeader(use.getUser()))
+      uses.packetSwitchable.erase(at->second);
   return uses;
 }
 

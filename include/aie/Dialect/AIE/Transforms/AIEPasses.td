@@ -956,7 +956,11 @@ def AIEGenerateColumnControlOverlay
     routes the overlay once, before importing its fixed resources.
     The overlay's packet rules avoid the application's packet ids. Adaptive
     placement also avoids application reservations; fixed placement uses shim
-    MM2S channel zero. Supplied overlays must be explicitly referenced.
+    MM2S channel zero. Where every MM2S channel in a column is reserved,
+    adaptive placement may share a channel that only unpacketed shim DMA
+    allocations drive, if their transfers are not in flight while the overlay
+    sends, and packet-switches its circuit flows. Supplied overlays must be
+    explicitly referenced.
 
     With configuration and `multicast-span=w` for `w > 0`, the pass groups core
     tiles into spans of `w` consecutive columns. The first span begins at the

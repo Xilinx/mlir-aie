@@ -35,6 +35,13 @@ struct ShimMM2SUses {
       packetEnds;
   /// Packet flows per (tile, channel).
   llvm::DenseMap<std::pair<mlir::Operation *, int>, unsigned> packetFlows;
+  /// Circuit channels whose flows the overlay may merge into one packet flow.
+  struct PacketSwitchable {
+    llvm::SmallVector<ShimDMAAllocationOp> allocations;
+    unsigned flows = 0;
+  };
+  llvm::DenseMap<std::pair<mlir::Operation *, int>, PacketSwitchable>
+      packetSwitchable;
 };
 ShimMM2SUses shimMM2SUses(DeviceOp device, bool packetSwitched);
 
