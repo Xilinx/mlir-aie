@@ -70,8 +70,9 @@ def ConvertAIEVecToLLVM : Pass<"convert-aievec-to-llvm", "mlir::ModuleOp"> {
               "including an arith.truncf to bf16/f16 that names "
               "to_nearest_even, is rejected without it, or when a function "
               "that reaches the op may write the modes. A function assumed "
-              "to run with a crRnd other than 12 must not round to bf16/f16. "
-              "Calls are not mode writes.">];
+              "to run with a crRnd other than 12 must not round to bf16/f16, "
+              "nor one with crSat = 3 convert float to signed int. Calls are "
+              "not mode writes.">];
 }
 
 def AIEVecAIE4ExpandMatMul

@@ -779,7 +779,7 @@ static FailureOr<AIE4CoreEntryModes> scanAIE4CoreEntryModes(CoreOp core) {
         satVal[1] = *sat;
       }
     }
-    if (!floatToInt && isa<aievec::AIE4ConvF32I32Op>(op))
+    if (!floatToInt && aievec::isSignedAIE4FloatToInt(op))
       floatToInt = op;
     if (!clobber && aievec::mayWriteAIE4Modes(op))
       clobber = op;
@@ -833,8 +833,8 @@ static FailureOr<AIE4CoreEntryModes> scanAIE4CoreEntryModes(CoreOp core) {
         floatToInt) {
       auto diag = core.emitOpError("holds an op that needs ")
                   << aievec::describeAIE4Sat(modes.sat)
-                  << " and a float -> int conversion, which would then clip "
-                     "-2^31";
+                  << " and a signed float -> int conversion, which would "
+                     "then clip -2^31";
       diag.attachNote(satOp[0]->getLoc())
           << "needs " << aievec::describeAIE4Sat(modes.sat);
       diag.attachNote(floatToInt->getLoc()) << "needs crSat bit 1 clear";
