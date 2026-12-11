@@ -1985,12 +1985,6 @@ struct StoreBFP16BlocksPattern : public OpRewritePattern<AIE::BufferOp> {
       AIE::BufferOp buf = bufs[i];
       if (buf.getType() != bufTy || !isTileBuffer(buf))
         return rewriter.notifyMatchFailure(root, "buffers of other types");
-      // Uses by name, such as the runtime sequence's writes, are not seen
-      // below.
-      if (StringAttr name = buf.getSymNameAttr())
-        if (!SymbolTable::symbolKnownUseEmpty(
-                name, buf->getParentOfType<AIE::DeviceOp>()))
-          return rewriter.notifyMatchFailure(root, "the buffer is named");
       BufferUses &uses = bufUses[buf];
       if (!collectBufferUses(buf.getBuffer(), uses) || !agree(uses.acc))
         return rewriter.notifyMatchFailure(root,
@@ -2010,6 +2004,12 @@ struct StoreBFP16BlocksPattern : public OpRewritePattern<AIE::BufferOp> {
             return op->getParentOfType<AIE::CoreOp>() != core;
           }))
         return rewriter.notifyMatchFailure(root, "not a buffer of one core");
+      // Uses by name, such as the runtime sequence's writes, are not seen
+      // above. Checked last: it walks the whole device.
+      if (StringAttr name = buf.getSymNameAttr())
+        if (!SymbolTable::symbolKnownUseEmpty(
+                name, buf->getParentOfType<AIE::DeviceOp>()))
+          return rewriter.notifyMatchFailure(root, "the buffer is named");
       for (auto [call, idx] : uses.calls) {
         auto callee = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
             call, call.getCalleeAttr());
