@@ -796,6 +796,38 @@ struct NpuAddressPatchToCertApplyOffset57
   }
 };
 
+// Returns the enqueue that MergeConsecutiveCertUcDmaWriteDesSyncOps would fold
+// into `op`, or null. The AIE4 page cost model calls this too, so pricing and
+// merging agree.
+//
+// Merging moves the earlier enqueue to `op`'s position, so only cert.nop (no
+// side effects) may lie between them; any other op, including ops added to the
+// dialect later, blocks the merge. Both chains must be referenced only by these
+// two enqueues, because the merge rewrites one chain and erases the other.
+static AIEX::CertUcDmaWriteDesSyncOp
+findMergeablePrevious(AIEX::CertUcDmaWriteDesSyncOp op,
+                      const SymbolTable &symbolTable,
+                      const llvm::DenseMap<StringAttr, unsigned> &useCounts) {
+  Block::iterator it(op);
+  AIEX::CertUcDmaWriteDesSyncOp prev = nullptr;
+  while (it != op->getBlock()->begin() && !prev) {
+    --it;
+    prev = dyn_cast<AIEX::CertUcDmaWriteDesSyncOp>(&*it);
+    if (!prev && !isa<AIEX::CertNopOp>(&*it))
+      return nullptr;
+  }
+  if (!prev)
+    return nullptr;
+  auto chain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(op.getSymbol());
+  auto prevChain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(prev.getSymbol());
+  if (!chain || !prevChain)
+    return nullptr;
+  if (useCounts.lookup(chain.getSymNameAttr()) != 1 ||
+      useCounts.lookup(prevChain.getSymNameAttr()) != 1)
+    return nullptr;
+  return prev;
+}
+
 struct MergeConsecutiveCertUcDmaWriteDesSyncOps
     : OpRewritePattern<AIEX::CertUcDmaWriteDesSyncOp> {
   // symbolTable is the device's. useCounts holds the symbol uses in the device,
@@ -809,66 +841,37 @@ struct MergeConsecutiveCertUcDmaWriteDesSyncOps
 
   LogicalResult matchAndRewrite(AIEX::CertUcDmaWriteDesSyncOp op,
                                 PatternRewriter &rewriter) const override {
-    // Fusing the two enqueues sinks the earlier one to the later one's position
-    // in the job, so every op scanned over is an op the earlier DMA is moved
-    // past. Only ops with no architectural effect at all may be crossed; this
-    // is an allowlist rather than a denylist so a cert op added to this dialect
-    // later blocks the merge by default instead of silently becoming
-    // reorderable with respect to a DMA enqueue. cert.nop is the only such op
-    // today: it emits padding and carries no ordering, sync or side effect.
-    auto isTransparentToMerge = [](Operation *o) {
-      return isa<AIEX::CertNopOp>(o);
-    };
-
-    // Get the previous operation in the block
-    Block::iterator it(op);
-    AIEX::CertUcDmaWriteDesSyncOp prevWriteDesSync = nullptr;
-    while (it != op->getBlock()->begin() && !prevWriteDesSync) {
-      --it;
-      Operation *prevOp = &*it;
-      prevWriteDesSync = dyn_cast<AIEX::CertUcDmaWriteDesSyncOp>(prevOp);
-      if (!prevWriteDesSync && !isTransparentToMerge(prevOp))
-        return failure();
-    }
+    auto prevWriteDesSync = findMergeablePrevious(op, symbolTable, useCounts);
     if (!prevWriteDesSync)
       return failure();
+    auto chain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(op.getSymbol());
+    auto prevChain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(
+        prevWriteDesSync.getSymbol());
 
-    // find the uc_dma_chain
-    StringRef sym_name = op.getSymbol();
-    StringRef prev_sym_name = prevWriteDesSync.getSymbol();
-    auto chain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(sym_name);
-    auto prevChain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(prev_sym_name);
-    if (!chain || !prevChain)
-      return failure();
-
-    // The merge rewrites @chain's BD list in place and deletes @prevChain, so
-    // both symbols must be private to this pair of enqueues. Cert IR that is
-    // hand-authored rather than lowered from npu ops may enqueue one chain from
-    // several places: folding into a shared @chain would silently change those
-    // other enqueues, and erasing a shared @prevChain would leave a dangling
-    // symbol reference that neither the verifier nor the page cost model
-    // notices. Decline the merge instead.
-    auto isSingleUse = [&](AIEX::CertUcDmaChainOp c) {
-      return useCounts.lookup(c.getSymNameAttr()) == 1;
-    };
-    if (!isSingleUse(chain) || !isSingleUse(prevChain))
-      return failure();
-
-    // Compute the size of the current and previous chains. If their combined
-    // data size is greater than the cert page size, then we cannot merge them.
-    //
-    // A chain costs 16 bytes of descriptor per BD on top of the BD's payload --
-    // the same accounting updateCostForOp (the page splitter's authoritative
-    // cost model) uses. Charging payload only under-reports a chain by 16 bytes
-    // per BD, which for many small BDs is most of its real size.
-    auto chainSize = [](AIEX::CertUcDmaChainOp c) {
-      uint32_t size = 0;
-      for (auto bdOp : c.getBody().front().getOps<AIEX::CertUcDmaBdOp>())
-        size += bdOp.getLength() * sizeof(int) + 16; // payload + bd descriptor
-      return size;
-    };
-    if ((chainSize(chain) + chainSize(prevChain)) >= cert_page_size)
-      return failure();
+    // On AIE4 the merge needs no size limit: it runs after page splitting,
+    // stays within one page and only removes an enqueue, and the splitter
+    // already priced the merged form.
+    if (!isa<AIE::AIE4TargetModel>(
+            op->getParentOfType<AIE::DeviceOp>().getTargetModel())) {
+      // Compute the size of the current and previous chains. If their combined
+      // data size is greater than the cert page size, then we cannot merge
+      // them.
+      //
+      // A chain costs 16 bytes of descriptor per BD on top of the BD's payload
+      // -- the same accounting updateCostForOp (the page splitter's
+      // authoritative cost model) uses. Charging payload only under-reports a
+      // chain by 16 bytes per BD, which for many small BDs is most of its real
+      // size.
+      auto chainSize = [](AIEX::CertUcDmaChainOp c) {
+        uint32_t size = 0;
+        for (auto bdOp : c.getBody().front().getOps<AIEX::CertUcDmaBdOp>())
+          size +=
+              bdOp.getLength() * sizeof(int) + 16; // payload + bd descriptor
+        return size;
+      };
+      if ((chainSize(chain) + chainSize(prevChain)) >= cert_page_size)
+        return failure();
+    }
 
     IRMapping map;
     rewriter.setInsertionPointToStart(&chain.getBody().front());
@@ -1774,6 +1777,8 @@ findLocalRegisterCrossingIn(ArrayRef<Operation *> ops) {
 struct PageDataSeen {
   llvm::DenseSet<Operation *> chains;
   llvm::DenseSet<Operation *> payloads;
+  // Use counts for findMergeablePrevious; null disables merge-aware pricing.
+  const llvm::DenseMap<StringAttr, unsigned> *useCounts = nullptr;
 };
 
 // A pushed chain's BDs and payloads, charged the first time the page names
@@ -1831,7 +1836,10 @@ static void updateCostForOp(Operation &o, const SymbolTable &symbolTable,
     text_cost += 12; // ISA_OPSIZE_LOAD_PDI
     // NOLINTEND(bugprone-branch-clone)
   } else if (auto syncOp = dyn_cast<AIEX::CertUcDmaWriteDesSyncOp>(o)) {
-    text_cost += 4; // ISA_OPSIZE_UC_DMA_WRITE_DES_SYNC
+    // The merge keeps only the last enqueue of a run, so the others are free.
+    if (!seen.useCounts ||
+        !findMergeablePrevious(syncOp, symbolTable, *seen.useCounts))
+      text_cost += 4; // ISA_OPSIZE_UC_DMA_WRITE_DES_SYNC
     addChainDataCost(syncOp.getSymbol(), symbolTable, data_cost, seen);
   } else if (auto desOp = dyn_cast<AIEX::CertUcDmaWriteDesOp>(o)) {
     text_cost += 8; // ISA_OPSIZE_UC_DMA_WRITE_DES
@@ -1851,14 +1859,15 @@ static void updateCostForOp(Operation &o, const SymbolTable &symbolTable,
   }
 }
 
-static uint32_t estimateCost(AIEX::CertPageOp op,
-                             const SymbolTable &symbolTable,
-                             uint32_t split_target, AIEX::CertJobOp &split_job,
-                             Block::iterator &split_iter,
-                             bool &found_split_point) {
+static uint32_t
+estimateCost(AIEX::CertPageOp op, const SymbolTable &symbolTable,
+             const llvm::DenseMap<StringAttr, unsigned> *useCounts,
+             uint32_t split_target, AIEX::CertJobOp &split_job,
+             Block::iterator &split_iter, bool &found_split_point) {
   uint32_t text_cost = 32; // page header: `.align 16` padding plus `.eop`
   uint32_t data_cost = 0;
   PageDataSeen seen;
+  seen.useCounts = useCounts;
   found_split_point = false;
 
   for (auto job : op.getBody().front().getOps<AIEX::CertJobOp>()) {
@@ -1982,13 +1991,15 @@ static bool cutSeparatesSpan(ArrayRef<IndivisibleSpan> spans, int p,
 // most without exceeding split_target, else the one that exceeds it least.
 static bool
 findLegalSplitPoint(AIEX::CertPageOp page, const SymbolTable &symbolTable,
+                    const llvm::DenseMap<StringAttr, unsigned> *useCounts,
                     uint32_t split_target,
                     const std::map<Operation *, int> &flatIndex,
                     ArrayRef<IndivisibleSpan> spans, AIEX::CertJobOp &split_job,
                     Block::iterator &split_iter, bool fill = false) {
   uint32_t text_cost = 32; // page header, mirrors estimateCost
   uint32_t data_cost = 0;
-  PageDataSeen seen;
+  PageDataSeen seen; // mirrors estimateCost
+  seen.useCounts = useCounts;
   bool found = false;
   uint32_t best_delta = 0;
   bool best_fits = false;
@@ -2210,9 +2221,10 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
   // symbolTable is the device's; splitting only clones jobs, so it stays
   // current.
   SplitCertPageOpPattern(MLIRContext *context, const SymbolTable &symbolTable,
+                         const llvm::DenseMap<StringAttr, unsigned> &useCounts,
                          bool *hadError, bool fillPages)
-      : OpRewritePattern(context), symbolTable(symbolTable), hadError(hadError),
-        fill(fillPages) {}
+      : OpRewritePattern(context), symbolTable(symbolTable),
+        useCounts(useCounts), hadError(hadError), fill(fillPages) {}
 
   LogicalResult matchAndRewrite(AIEX::CertPageOp op,
                                 PatternRewriter &rewriter) const override {
@@ -2225,8 +2237,14 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
     // A page is split once its cost reaches split_threshold, so a filled
     // page has to stay below it.
     uint32_t split_target = fill ? split_threshold - 1 : cert_page_size / 2;
-    uint32_t cost = estimateCost(op, symbolTable, split_target, split_job,
-                                 split_iter, found_split_point);
+    // On AIE4, price enqueues as they will be after merging.
+    const llvm::DenseMap<StringAttr, unsigned> *mergeCounts =
+        isa<AIE::AIE4TargetModel>(
+            op->getParentOfType<AIE::DeviceOp>().getTargetModel())
+            ? &useCounts
+            : nullptr;
+    uint32_t cost = estimateCost(op, symbolTable, mergeCounts, split_target,
+                                 split_job, split_iter, found_split_point);
     LLVM_DEBUG(llvm::outs()
                << "Estimate cost for page: " << " is " << cost << "\n");
 
@@ -2246,8 +2264,8 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
     // which constraint blocks them.
     if (fill || !found_split_point)
       found_split_point =
-          findLegalSplitPoint(op, symbolTable, split_target, flatIndex, {},
-                              split_job, split_iter, fill);
+          findLegalSplitPoint(op, symbolTable, mergeCounts, split_target,
+                              flatIndex, {}, split_job, split_iter, fill);
 
     // Over the split trigger but with nowhere to cut. Every cut has to leave at
     // least one op on each side, so a page whose bulk sits in a single one-op
@@ -2293,8 +2311,9 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
       int p = fi == flatIndex.end() ? 0 : fi->second;
       SpanKind kind = SpanKind::LocalBarrier;
       if (cutSeparatesSpan(spans, p, &kind)) {
-        if (!findLegalSplitPoint(op, symbolTable, split_target, flatIndex,
-                                 spans, split_job, split_iter, fill)) {
+        if (!findLegalSplitPoint(op, symbolTable, mergeCounts, split_target,
+                                 flatIndex, spans, split_job, split_iter,
+                                 fill)) {
           // Leave the page whole: a severed span hangs the firmware or pushes
           // stale addresses, so an oversized page is the better of the two.
           // That is only survivable while the page still fits; past
@@ -2445,6 +2464,7 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
   }
 
   const SymbolTable &symbolTable;
+  const llvm::DenseMap<StringAttr, unsigned> &useCounts;
   bool *hadError;
   bool fill;
 };
@@ -2694,10 +2714,18 @@ struct AIECertPagesPass
     // the pattern emits while declining to split (see SplitCertPageOpPattern):
     // applyPatternsGreedily reports only whether the rewrite converged, so an
     // illegal-to-split page would otherwise print an error and still compile.
+    //
+    // Symbol use counts, shared by the splitter's pricing and the merge.
+    // Splitting doesn't change them, so count once. If any symbol use is
+    // unknown, the map stays empty and nothing merges.
+    llvm::DenseMap<StringAttr, unsigned> useCounts;
+    if (auto uses = SymbolTable::getSymbolUses(&getOperation().getRegion()))
+      for (const SymbolTable::SymbolUse &use : *uses)
+        ++useCounts[use.getSymbolRef().getRootReference()];
     bool splitError = false;
     RewritePatternSet p1(&getContext());
-    p1.insert<SplitCertPageOpPattern>(&getContext(), symbolTable, &splitError,
-                                      fillPages);
+    p1.insert<SplitCertPageOpPattern>(&getContext(), symbolTable, useCounts,
+                                      &splitError, fillPages);
     if (failed(applyPatternsGreedily(getOperation(), std::move(p1))))
       signalPassFailure();
     if (splitError)
@@ -2706,12 +2734,7 @@ struct AIECertPagesPass
     if (failed(allocateJobIds(getOperation())))
       return signalPassFailure();
 
-    // Add the merge pattern for CertUcDmaWriteDesSyncOps. With an op whose
-    // symbol uses are unknown, no use is counted and nothing merges.
-    llvm::DenseMap<StringAttr, unsigned> useCounts;
-    if (auto uses = SymbolTable::getSymbolUses(&getOperation().getRegion()))
-      for (const SymbolTable::SymbolUse &use : *uses)
-        ++useCounts[use.getSymbolRef().getRootReference()];
+    // Add the merge pattern for CertUcDmaWriteDesSyncOps.
     RewritePatternSet p3(&getContext());
     p3.insert<MergeConsecutiveCertUcDmaWriteDesSyncOps>(&getContext(),
                                                         symbolTable, useCounts);

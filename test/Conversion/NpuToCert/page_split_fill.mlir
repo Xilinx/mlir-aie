@@ -157,9 +157,10 @@ aie.device(xcve3858) {
 
 // -----
 
-// Filling counts END_JOB: @f1+@f2 would itself reach the split threshold, so
-// @f1 goes alone and @f2, @f3 share the next page (merged chain @f3), as when
-// halving.
+// Halving, @f1 goes alone and @f2, @f3 share the next page (merged chain @f3).
+// Filling prices the enqueues of an AIE4 page as the merge will leave them:
+// @f1 and @f2 merge into one chain (@f2) that fits a page, and @f3 starts the
+// next.
 
 // HALF-LABEL: aie.device(npu3)
 // HALF: aiex.cert.page
@@ -175,7 +176,7 @@ aie.device(xcve3858) {
 // FILL-LABEL: aie.device(npu3)
 // FILL: aiex.cert.page
 // FILL-NEXT: aiex.cert.job(1)
-// FILL-NEXT: aiex.cert.uc_dma_write_des_sync(@f1)
+// FILL-NEXT: aiex.cert.uc_dma_write_des_sync(@f2)
 // FILL-NEXT: }
 // FILL: aiex.cert.page
 // FILL-NEXT: aiex.cert.job(2)
