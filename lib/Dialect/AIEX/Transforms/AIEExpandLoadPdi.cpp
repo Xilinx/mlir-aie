@@ -102,8 +102,7 @@ verifyOverlayReachesTiles(NpuLoadPdiOp loadPdiOp, AIE::DeviceOp overlay,
     auto packet = dyn_cast<NpuControlPacketOp>(op);
     if (!packet)
       continue;
-    AIE::TileID tile{static_cast<int>(packet.getColumnFromAddr()),
-                     static_cast<int>(packet.getRowFromAddr())};
+    AIE::TileID tile = packet.getTileFromAddr();
     if (reached.count(tile))
       continue;
     return loadPdiOp.emitError()

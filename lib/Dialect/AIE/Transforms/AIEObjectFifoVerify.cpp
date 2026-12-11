@@ -199,8 +199,9 @@ static std::optional<int64_t> tripCount(scf::ForOp forOp, DeviceOp device) {
     if (!col || !row) {
       if (!address)
         return true;
-      col = tm.getColumnFromAddress(static_cast<uint32_t>(*address));
-      row = tm.getRowFromAddress(static_cast<uint32_t>(*address));
+      TileID decoded = tm.getTileFromAddress(static_cast<uint32_t>(*address));
+      col = decoded.col;
+      row = decoded.row;
     }
     return *col == tile.getCol() && *row == tile.getRow();
   };

@@ -867,6 +867,20 @@ public:
     return (address >> getRowShift()) & getRowFieldMask();
   }
 
+  /// Return the tile of an absolute array address.
+  TileID getTileFromAddress(uint32_t address) const {
+    return {static_cast<int>(getColumnFromAddress(address)),
+            static_cast<int>(getRowFromAddress(address))};
+  }
+
+  /// Return the byte offset of an absolute array address within its tile.
+  /// Address bits above the 8-bit column field are dropped.
+  uint32_t getLocalAddress(uint32_t address) const {
+    TileID tile = getTileFromAddress(address);
+    return (address - getTileAddress(tile.col, tile.row)) &
+           ((1u << getColumnShift()) - 1);
+  }
+
   /// Offset of data memory in the tile's window; buffer addresses are
   /// relative to it.
   virtual uint32_t getDataMemoryOffset(int /*col*/, int /*row*/) const {
