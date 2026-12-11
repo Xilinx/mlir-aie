@@ -1,7 +1,0 @@
-<map id="xilinx::AIEX::StaticBd" name="xilinx::AIEX::StaticBd">
-<area shape="rect" id="Node000001" title=" " alt="" coords="125,123,282,151"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,229,50"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="145,60,196,122,191,123,143,64"/>
-<area shape="rect" id="Node000003" title=" " alt="" coords="253,14,328,42"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="275,53,239,101,217,125,215,120,235,97,270,55"/>
-</map>
