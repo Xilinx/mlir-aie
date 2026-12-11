@@ -10,6 +10,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Object/ELF.h"
 #include "llvm/Support/Endian.h"
 #include "llvm/Support/FileSystem.h"
@@ -138,10 +139,10 @@ std::optional<ScriptMatch> xilinx::aiecc::matchLdScripts(
       fromNames.size() != toNames.size())
     return std::nullopt;
   ScriptMatch match;
+  // Every name pairs with one name, itself included.
+  llvm::StringMap<std::string> pairs;
   auto rename = [&](const std::string &a, const std::string &b) {
-    if (a == b)
-      return true;
-    auto [it, inserted] = match.renames.try_emplace(a, b);
+    auto [it, inserted] = pairs.try_emplace(a, b);
     return inserted || it->second == b;
   };
   for (auto [a, b] : llvm::zip(from.symbols, to.symbols)) {
@@ -158,6 +159,9 @@ std::optional<ScriptMatch> xilinx::aiecc::matchLdScripts(
   for (auto [a, b] : llvm::zip(fromNames, toNames))
     if (!rename(a, b))
       return std::nullopt;
+  for (const auto &pair : pairs)
+    if (pair.getKey() != pair.getValue())
+      match.renames[pair.getKey()] = pair.getValue();
   return match;
 }
 
@@ -292,6 +296,51 @@ renameSymbols(const std::vector<uint8_t> &bytes,
 
 } // namespace
 
+llvm::Error
+xilinx::aiecc::checkScriptInputs(llvm::StringRef script,
+                                 const llvm::StringMap<std::string> &renames) {
+  llvm::StringSet<> names;
+  for (const auto &rename : renames) {
+    names.insert(rename.getKey());
+    names.insert(rename.getValue());
+  }
+  llvm::SmallVector<llvm::StringRef> lines;
+  script.split(lines, '\n');
+  for (llvm::StringRef line : lines) {
+    llvm::StringRef path = line.trim();
+    if (!path.consume_front("INPUT(") || !path.consume_back(")"))
+      continue;
+    auto buffer = llvm::MemoryBuffer::getFile(path);
+    if (!buffer)
+      return fail("cannot read '" + path + "'");
+    auto file = ELF32LEFile::create((*buffer)->getBuffer());
+    if (!file)
+      return file.takeError();
+    auto sections = file->sections();
+    if (!sections)
+      return sections.takeError();
+    for (const auto &section : *sections) {
+      if (section.sh_type != llvm::ELF::SHT_SYMTAB)
+        continue;
+      auto symbols = file->symbols(&section);
+      auto strings = file->getStringTableForSymtab(section);
+      if (!symbols || !strings)
+        return fail("cannot read the symbol table of '" + path + "'");
+      for (const auto &symbol : *symbols) {
+        if (symbol.getBinding() == llvm::ELF::STB_LOCAL)
+          continue;
+        auto name = symbol.getName(*strings);
+        if (!name)
+          return name.takeError();
+        if (names.contains(*name))
+          return fail("'" + path + "' refers to '" + *name +
+                      "', which the scripts name differently");
+      }
+    }
+  }
+  return llvm::Error::success();
+}
+
 llvm::Error xilinx::aiecc::relinkCoreElf(
     llvm::StringRef linkedElf, const llvm::StringMap<uint64_t> &addresses,
     const llvm::StringMap<std::string> &renames, llvm::StringRef outPath) {
@@ -322,6 +371,11 @@ llvm::Error xilinx::aiecc::relinkCoreElf(
       auto name = symbol.getName(*names);
       if (!name)
         return name.takeError();
+      // A local of that name is another symbol, which lld leaves alone.
+      if (symbol.getBinding() == llvm::ELF::STB_LOCAL && !name->empty() &&
+          (addresses.count(*name) || renames.count(*name)))
+        return fail("local symbol '" + *name +
+                    "' has the name of a symbol the script places");
       auto it = addresses.find(*name);
       if (it == addresses.end() || it->second == symbol.st_value)
         continue;

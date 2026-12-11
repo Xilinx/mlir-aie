@@ -59,6 +59,12 @@ std::optional<ScriptMatch> matchLdScripts(const LdScriptShape &from,
                                           const LdScriptShape &to,
                                           llvm::ArrayRef<std::string> toNames);
 
+// Fails if an object the script brings in with INPUT() has a global symbol
+// named either side of a rename: lld would bind it by its name, which the
+// rework does not follow.
+llvm::Error checkScriptInputs(llvm::StringRef script,
+                              const llvm::StringMap<std::string> &renames);
+
 // Writes to `outPath` the ELF lld would have linked had the script that
 // produced `linkedElf` given each symbol in `addresses` that address, with the
 // symbols in `renames` renamed. Fails, writing nothing, if a relocation that

@@ -39,4 +39,20 @@
 # RUN: sed 's/0x400; \/\* stack/0x800; \/* stack/' %S/tile_link_a.ld.script > %t/stack.ld.script
 # RUN: not tile_link %t/a.aie2p.elf %S/tile_link_a.ld.script %t/stack.ld.script %t/x.elf 2>&1 | FileCheck %s --check-prefix=NOMATCH
 # RUN: not tile_link %t/a.aie2p.elf %S/tile_link_a.ld.script %S/tile_link_b.ld.script %t/x.elf core=core_d 2>&1 | FileCheck %s --check-prefix=NOMATCH
+# RUN: not tile_link %t/a.aie2p.elf %S/tile_link_a.ld.script %S/tile_link_b.ld.script %t/x.elf core=core 2>&1 | FileCheck %s --check-prefix=NOMATCH
 # NOMATCH: the scripts do not match
+
+# lld leaves a local symbol alone when the script places a global of its name.
+# RUN: clang --target=aie2p-none-unknown-elf -c %S/tile_link_local.s -o %t/local.o
+# RUN: ld.lld --emit-relocs -T %S/tile_link_a.ld.script %t/a.aie2p.o %t/local.o -o %t/local.elf
+# RUN: not tile_link %t/local.elf %S/tile_link_a.ld.script %S/tile_link_b.ld.script %t/x.elf core=core_c 2>&1 | FileCheck %s --check-prefix=LOCAL
+# LOCAL: local symbol 'b45' has the name of a symbol the script places
+
+# lld binds an INPUT() object's reference by name, so a renamed symbol it
+# refers to would be left undefined.
+# RUN: clang --target=aie2p-none-unknown-elf -c %S/tile_link_kernel.s -o %t/kernel.o
+# RUN: cp %S/tile_link_a.ld.script %t/ka.ld.script && echo "INPUT(%t/kernel.o)" >> %t/ka.ld.script
+# RUN: cp %S/tile_link_b.ld.script %t/kb.ld.script && echo "INPUT(%t/kernel.o)" >> %t/kb.ld.script
+# RUN: ld.lld --emit-relocs -T %t/ka.ld.script %t/a.aie2p.o -o %t/kernel.elf
+# RUN: not tile_link %t/kernel.elf %t/ka.ld.script %t/kb.ld.script %t/x.elf core=core_c 2>&1 | FileCheck %s --check-prefix=INPUT
+# INPUT: kernel.o' refers to 'b46', which the scripts name differently

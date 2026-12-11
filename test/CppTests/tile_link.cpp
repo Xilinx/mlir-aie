@@ -42,8 +42,10 @@ int main(int argc, char **argv) {
     llvm::errs() << "the scripts do not match\n";
     return 1;
   }
-  if (llvm::Error err =
-          relinkCoreElf(argv[1], match->addresses, match->renames, argv[4])) {
+  llvm::Error err = checkScriptInputs((*to)->getBuffer(), match->renames);
+  if (!err)
+    err = relinkCoreElf(argv[1], match->addresses, match->renames, argv[4]);
+  if (err) {
     llvm::errs() << llvm::toString(std::move(err)) << "\n";
     return 1;
   }

@@ -16,7 +16,9 @@ funcs = {
 
 
 def body(name):
-    m = re.search(r"void AIE::%s\(.*?\{(.*?)\n\}" % name, src, re.S)
+    m = re.search(r"void \w+::%s\(.*?\{(.*?)\n\}" % name, src, re.S)
+    if not m:
+        sys.exit("%s not found in AIE.cpp" % name)
     text = m.group(1)
     for inc in re.findall(r'#include "(\w+_rela\.inc)"', text):
         text = text.replace(

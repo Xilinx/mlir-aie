@@ -336,13 +336,14 @@ struct SharedLink {
     // The script stays on disk to inspect, as for a core linked itself.
     script.asFile();
     if (std::optional<Linked> from = linked.get();
-        from && mlir::succeeded(relink(*from, shape, origin->names, out)))
+        from && mlir::succeeded(relink(*from, script.asString(), shape,
+                                       origin->names, out)))
       return mlir::success();
     return link(arch, object, script, out);
   }
 
 private:
-  mlir::LogicalResult relink(const Linked &from,
+  mlir::LogicalResult relink(const Linked &from, llvm::StringRef script,
                              const xilinx::aiecc::LdScriptShape &shape,
                              const std::vector<std::string> &names,
                              Item<Directory> &out) const {
@@ -358,8 +359,11 @@ private:
       return mlir::failure();
     std::string file =
         (dir + "/" + llvm::sys::path::filename(out.filePath)).str();
-    if (llvm::Error err = xilinx::aiecc::relinkCoreElf(
-            from.elf, match->addresses, match->renames, file)) {
+    llvm::Error err = xilinx::aiecc::checkScriptInputs(script, match->renames);
+    if (!err)
+      err = xilinx::aiecc::relinkCoreElf(from.elf, match->addresses,
+                                         match->renames, file);
+    if (err) {
       if (ShellCommand::verbose) {
         std::lock_guard<std::mutex> lock(logMutex());
         llvm::outs() << "aiecc: " << out.key << ": linking, as " << from.key
