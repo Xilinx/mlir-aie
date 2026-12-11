@@ -86,8 +86,6 @@ pushWrites(DmaPushQueueOp op, int col, int row,
   // store is. Anything else means aie-codegen pushes a task in a way this
   // lowering does not carry, and silently dropping it would leave the channel
   // without the task.
-  uint64_t tileBase = targetModel.getTileAddress(col, row);
-  uint64_t tileSpan = 1ull << targetModel.getRowShift();
   for (const TransactionBinaryOperation &txnOp : ops) {
     if (txnOp.cmd.Opcode != XAie_TxnOpcode::XAIE_IO_WRITE)
       return op.emitOpError("pushing this task takes a ")
@@ -95,11 +93,15 @@ pushWrites(DmaPushQueueOp op, int col, int row,
              << " transaction command, which a core cannot make; only plain "
                 "register writes lower here";
     uint64_t addr = txnOp.cmd.RegOff;
-    if (addr < tileBase || addr >= tileBase + tileSpan)
+    if (addr > UINT32_MAX ||
+        !(targetModel.getTileFromAddress(static_cast<uint32_t>(addr)) ==
+          TileID{col, row}))
       return op.emitOpError("pushing this task writes ")
              << addr << ", outside tile (" << col << ", " << row
              << "); a core reaches only its own tile's registers";
-    writes.emplace_back(addr - tileBase, txnOp.cmd.Value);
+    writes.emplace_back(
+        targetModel.getLocalAddress(static_cast<uint32_t>(addr)),
+        txnOp.cmd.Value);
   }
   if (writes.empty())
     return op.emitOpError("aie-codegen recorded no writes for this push");
@@ -184,8 +186,7 @@ struct AIELowerCoreIssuedConfigurationPass
     OpBuilder builder(op);
     Location loc = op.getLoc();
     Type i32 = builder.getI32Type();
-    uint32_t localAddr =
-        *statusAddr - targetModel.getTileAddress(tile.getCol(), tile.getRow());
+    uint32_t localAddr = targetModel.getLocalAddress(*statusAddr);
     Value addrPtr = tilePointer(builder, loc, localAddr);
     Value maskOp = arith::ConstantOp::create(
         builder, loc, i32,
