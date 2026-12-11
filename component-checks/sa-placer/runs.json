@@ -1816,6 +1816,34 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer",
+   "id": "48731041876",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48731041876",
+   "date": "2026-12-11T06:47:12+00:00",
+   "commit": {
+    "id": "9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
+    "message": "[aiecc] One clang -### for the probe and the real link (#4130)",
+    "timestamp": "2026-12-11T01:22:20Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V45 96-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "9c0a8be711",
+    "fixtures": "9b6b41d42657",
+    "cpu": "AMD EPYC 9V45 96-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 12,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
