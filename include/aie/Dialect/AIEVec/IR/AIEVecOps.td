@@ -397,7 +397,8 @@ def AIEVec_AIE4ConvF32I32Op
     no `rounding` for an integral input (the result of `math.roundeven`,
     `round`, `floor`, `ceil`, `trunc`, `arith.sitofp` or `uitofp`), which
     converts exactly in any mode, and with `rounding = sym_floor` (toward
-    zero) otherwise; outside an `aie.device` they are scalarized instead.
+    zero) otherwise. Outside an `aie.device`, only an `arith.fptoui` of an
+    integral input becomes this op; the others are scalarized.
 
     The instruction always saturates, and reads `crSat` bit 1 to choose the
     symmetric bound, which would clip the in-range -2^31 of the signed form;
