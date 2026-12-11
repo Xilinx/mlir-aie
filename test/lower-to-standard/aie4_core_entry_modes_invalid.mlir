@@ -149,7 +149,7 @@ module @symmetric_vs_fptosi {
     %t = aie.tile(0, 2)
     %a = aie.buffer(%t) {sym_name = "a"} : memref<64xi32>
     %f = aie.buffer(%t) {sym_name = "f"} : memref<32xf32>
-    // expected-error@+2 {{'aie.core' op holds an op that needs crSat = 3 (symmetric) and a float -> int conversion, which would then clip -2^31}}
+    // expected-error@+2 {{'aie.core' op holds an op that needs crSat = 3 (symmetric) and a signed float -> int conversion, which would then clip -2^31}}
     // expected-error@+1 {{failed to legalize operation 'aie.core'}}
     aie.core(%t) {
       %c0 = arith.constant 0 : index

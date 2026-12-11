@@ -406,8 +406,10 @@ def AIEVec_AIE4ConvF32I32Op
     become this op with `rounding = sym_floor` (toward zero).
 
     The instruction always saturates, and reads `crSat` bit 1 to choose the
-    symmetric bound, which would clip the in-range -2^31. Core lowering
-    rejects a core that holds this op and needs symmetric saturation.
+    symmetric bound, which would clip the in-range -2^31 of the signed form.
+    Core lowering rejects a core that holds the signed form and needs
+    symmetric saturation, and `convert-aievec-to-llvm` a function entered
+    with it.
 
     Lowers to `llvm.aie4.v32float.to.v32int32`, one instruction for 32 lanes.
   }];

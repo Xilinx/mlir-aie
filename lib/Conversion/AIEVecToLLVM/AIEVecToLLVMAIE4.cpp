@@ -982,34 +982,59 @@ LogicalResult verifyAIE4StatedModes(ModuleOp module,
   });
 
   // A function entered with crRnd != 12 must not reach an op that needs
-  // round to nearest even.
+  // round to nearest even, nor one entered with crSat = 3 a signed float ->
+  // int conversion.
   module.walk([&](FunctionOpInterface root) {
     if (root.isExternal())
       return;
     auto entry = root->getAttrOfType<DictionaryAttr>(kAIE4EntryModesAttr);
     std::optional<int32_t> rnd = assumed.rnd;
+    std::optional<int32_t> sat = assumed.sat;
     if (entry) {
       rnd.reset();
+      sat.reset();
       if (auto v = entry.getAs<IntegerAttr>("rnd"))
         rnd = v.getInt();
+      if (auto v = entry.getAs<IntegerAttr>("sat"))
+        sat = v.getInt();
     }
-    if (!rnd || *rnd == kAIE4DefaultRnd)
+    // Unknown modes are the core-entry defaults, which need no check.
+    int32_t haveRnd = rnd.value_or(kAIE4DefaultRnd);
+    int32_t haveSat = sat.value_or(kAIE4DefaultSat);
+    bool checkRnd = haveRnd != kAIE4DefaultRnd;
+    bool checkSat =
+        haveSat == static_cast<int32_t>(AIE4SaturationMode::Symmetric);
+    if (!checkRnd && !checkSat)
       return;
     Operation *reader = nullptr;
+    Operation *floatToInt = nullptr;
     walkAIE4ModesAndCallees(root, [&](Operation *op) {
-      if (!isGenericAIE4RndReader(op))
-        return WalkResult::advance();
-      reader = op;
-      return WalkResult::interrupt();
+      if (checkRnd && !reader && isGenericAIE4RndReader(op))
+        reader = op;
+      if (checkSat && !floatToInt && isSignedAIE4FloatToInt(op))
+        floatToInt = op;
+      return (checkRnd && !reader) || (checkSat && !floatToInt)
+                 ? WalkResult::advance()
+                 : WalkResult::interrupt();
     });
-    if (!reader)
-      return;
-    auto diag = root->emitOpError("is entered with ")
-                << describeAIE4Rnd(*rnd)
-                << (entry ? " (its aie4.entry_modes)" : " (aie4-assume-modes)")
-                << ", but holds an op that rounds to nearest even (crRnd = 12)";
-    diag.attachNote(reader->getLoc()) << "needs crRnd = 12";
-    ok = false;
+    StringRef source =
+        entry ? " (its aie4.entry_modes)" : " (aie4-assume-modes)";
+    if (reader) {
+      auto diag =
+          root->emitOpError("is entered with ")
+          << describeAIE4Rnd(haveRnd) << source
+          << ", but holds an op that rounds to nearest even (crRnd = 12)";
+      diag.attachNote(reader->getLoc()) << "needs crRnd = 12";
+      ok = false;
+    }
+    if (floatToInt) {
+      auto diag = root->emitOpError("is entered with ")
+                  << describeAIE4Sat(haveSat) << source
+                  << ", but holds a signed float -> int conversion, which "
+                     "would then clip -2^31";
+      diag.attachNote(floatToInt->getLoc()) << "needs crSat bit 1 clear";
+      ok = false;
+    }
   });
   return success(ok);
 }

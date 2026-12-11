@@ -195,6 +195,28 @@ module @float_to_int {
 
 // -----
 
+// Symmetric saturation clips only signed conversions.
+// CHECK-LABEL: module @symmetric_unsigned_float_to_int
+// CHECK:       func.func @core_0_2() attributes {aie4.entry_modes = {rnd = 2 : i32, sat = 3 : i32}} {
+// CHECK:         aievec.aie4.conv_f32_i32
+module @symmetric_unsigned_float_to_int {
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    %a = aie.buffer(%t) {sym_name = "a"} : memref<64xi32>
+    %f = aie.buffer(%t) {sym_name = "f"} : memref<32xf32>
+    aie.core(%t) {
+      %c0 = arith.constant 0 : index
+      %acc = vector.load %a[%c0] : memref<64xi32>, vector<64xi32>
+      %x = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true, saturation = #aievec.aie4_sat<symmetric>} : vector<64xi32> -> vector<64xi8>
+      %v = vector.load %f[%c0] : memref<32xf32>, vector<32xf32>
+      %i = aievec.aie4.conv_f32_i32 %v {isSigned = false, rounding = #aievec.aie4_rnd<sym_floor>} : vector<32xf32>, vector<32xi32>
+      aie.end
+    }
+  }
+}
+
+// -----
+
 // Modeless ops read the default modes.
 // CHECK-LABEL: module @modeless
 // CHECK:       func.func @core_0_2() {

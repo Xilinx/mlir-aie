@@ -120,6 +120,13 @@ inline bool statesAIE4Modes(mlir::Operation *op) {
   return getAIE4StatedRnd(op) || getAIE4StatedSat(op);
 }
 
+/// Whether `op` converts float to signed int. The conversion saturates to the
+/// symmetric bound when crSat bit 1 is set, clipping the in-range -2^31.
+inline bool isSignedAIE4FloatToInt(mlir::Operation *op) {
+  auto conv = llvm::dyn_cast<AIE4ConvF32I32Op>(op);
+  return conv && conv.getIsSigned();
+}
+
 /// Whether `op` may write crRnd or crSat: inline asm, or set.ctrl.reg of those
 /// or an unknown register. Calls are excluded, as on AIE2: a callee that
 /// changes the modes without restoring them changes them for its caller.
