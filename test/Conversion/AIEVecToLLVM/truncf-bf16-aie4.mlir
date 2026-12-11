@@ -23,9 +23,11 @@ func.func @trunc_default(%a: vector<32xf32>) -> vector<32xbf16> {
 
 // -----
 
+// A named to_nearest_even states crRnd = 12, which the entry modes give.
 // CHECK-LABEL: @trunc_rne
 // CHECK: "xllvm.intr.aie4.v32accfloat.to.v32bfloat16"
-func.func @trunc_rne(%a: vector<32xf32>) -> vector<32xbf16> {
+func.func @trunc_rne(%a: vector<32xf32>) -> vector<32xbf16>
+    attributes {aie4.entry_modes = {rnd = 12 : i32, sat = 0 : i32}} {
   %0 = arith.truncf %a to_nearest_even : vector<32xf32> to vector<32xbf16>
   return %0 : vector<32xbf16>
 }

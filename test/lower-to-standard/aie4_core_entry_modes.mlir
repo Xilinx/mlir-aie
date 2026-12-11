@@ -50,12 +50,12 @@ module @plain {
 
 // -----
 
-// Entry rounds to nearest even, so to_nearest_even truncations drop the
-// attribute, in the core and in callees.
+// Entry rounds to nearest even, so to_nearest_even truncations, which state
+// crRnd = 12, drop the attribute, in the core and in callees.
 // CHECK-LABEL: module @truncf_rne
-// CHECK:       func.func private @helper
+// CHECK:       func.func private @helper({{.*}}) -> bf16 attributes {aie4.entry_modes = {rnd = 12 : i32, sat = 0 : i32}}
 // CHECK:         arith.truncf %{{.*}} : f32 to bf16
-// CHECK:       func.func @core_0_2() {
+// CHECK:       func.func @core_0_2() attributes {aie4.entry_modes = {rnd = 12 : i32, sat = 0 : i32}} {
 // CHECK:         arith.truncf %{{.*}} : f32 to bf16
 // CHECK-NOT:   to_nearest_even
 module @truncf_rne {

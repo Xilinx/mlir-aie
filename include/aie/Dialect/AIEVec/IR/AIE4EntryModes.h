@@ -54,7 +54,8 @@ inline constexpr int32_t kAIE4DefaultFPOrder = 0;
 inline constexpr int32_t kAIE4DefaultFPConvSat = 0;
 
 /// Function attribute: the crRnd ("rnd") and crSat ("sat") values that hold
-/// at entry on every path from an AIE4 core.
+/// at entry on every path from an AIE4 core. Core lowering sets it only when
+/// nothing the core reaches may write them, so they hold at each op too.
 inline constexpr llvm::StringLiteral kAIE4EntryModesAttr = "aie4.entry_modes";
 
 inline std::string describeAIE4Rnd(int32_t mode) {
@@ -68,30 +69,6 @@ inline std::string describeAIE4Sat(int32_t mode) {
           stringifyAIE4SaturationMode(static_cast<AIE4SaturationMode>(mode)) +
           ")")
       .str();
-}
-
-/// The crRnd value `op` states, if any.
-inline std::optional<int32_t> getAIE4StatedRnd(mlir::Operation *op) {
-  std::optional<AIE4RoundingMode> mode;
-  if (auto srs = llvm::dyn_cast<AIE4SRSOp>(op))
-    mode = srs.getRounding();
-  else if (auto conv = llvm::dyn_cast<AIE4ConvF32I32Op>(op))
-    mode = conv.getRounding();
-  if (!mode)
-    return std::nullopt;
-  return static_cast<int32_t>(*mode);
-}
-
-/// The crSat value `op` states, if any.
-inline std::optional<int32_t> getAIE4StatedSat(mlir::Operation *op) {
-  if (auto srs = llvm::dyn_cast<AIE4SRSOp>(op))
-    if (std::optional<AIE4SaturationMode> mode = srs.getSaturation())
-      return static_cast<int32_t>(*mode);
-  return std::nullopt;
-}
-
-inline bool statesAIE4Modes(mlir::Operation *op) {
-  return getAIE4StatedRnd(op) || getAIE4StatedSat(op);
 }
 
 /// Whether `op` needs crRnd = 12 (round to nearest even): Peano computes its
@@ -111,6 +88,36 @@ inline bool isGenericAIE4RndReader(mlir::Operation *op) {
     return true;
   return llvm::isa<mlir::math::MathDialect>(op->getDialect()) &&
          !llvm::isa<mlir::math::AbsFOp, mlir::math::CopySignOp>(op);
+}
+
+/// The crRnd value `op` states, if any. A narrowing arith.truncf that names
+/// to_nearest_even states crRnd = 12; without a rounding mode, its runtime
+/// rounding is the target's.
+inline std::optional<int32_t> getAIE4StatedRnd(mlir::Operation *op) {
+  std::optional<AIE4RoundingMode> mode;
+  if (auto srs = llvm::dyn_cast<AIE4SRSOp>(op))
+    mode = srs.getRounding();
+  else if (auto conv = llvm::dyn_cast<AIE4ConvF32I32Op>(op))
+    mode = conv.getRounding();
+  else if (auto trunc = llvm::dyn_cast<mlir::arith::TruncFOp>(op))
+    if (trunc.getRoundingmode() == mlir::arith::RoundingMode::to_nearest_even &&
+        isGenericAIE4RndReader(op))
+      mode = AIE4RoundingMode::ConvEven;
+  if (!mode)
+    return std::nullopt;
+  return static_cast<int32_t>(*mode);
+}
+
+/// The crSat value `op` states, if any.
+inline std::optional<int32_t> getAIE4StatedSat(mlir::Operation *op) {
+  if (auto srs = llvm::dyn_cast<AIE4SRSOp>(op))
+    if (std::optional<AIE4SaturationMode> mode = srs.getSaturation())
+      return static_cast<int32_t>(*mode);
+  return std::nullopt;
+}
+
+inline bool statesAIE4Modes(mlir::Operation *op) {
+  return getAIE4StatedRnd(op) || getAIE4StatedSat(op);
 }
 
 /// Whether `op` may write crRnd or crSat: inline asm, or set.ctrl.reg of those
