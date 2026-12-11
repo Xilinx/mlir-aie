@@ -219,6 +219,16 @@ MLIR_CAPI_EXPORTED uint32_t aieTargetModelGetColumnFromAddress(
 MLIR_CAPI_EXPORTED uint32_t
 aieTargetModelGetRowFromAddress(AieTargetModel targetModel, uint32_t address);
 
+/// Tile (col, row) whose window contains `address`.
+MLIR_CAPI_EXPORTED void
+aieTargetModelGetTileFromAddress(AieTargetModel targetModel, uint32_t address,
+                                 int *col, int *row);
+
+/// Byte offset of `address` within its tile's window. Address bits above the
+/// column field are dropped.
+MLIR_CAPI_EXPORTED uint32_t
+aieTargetModelGetLocalAddress(AieTargetModel targetModel, uint32_t address);
+
 /// Offset of tile (col, row)'s data memory within its window.
 MLIR_CAPI_EXPORTED uint32_t
 aieTargetModelGetDataMemoryOffset(AieTargetModel targetModel, int col, int row);

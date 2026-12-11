@@ -330,6 +330,18 @@ uint32_t aieTargetModelGetRowFromAddress(AieTargetModel targetModel,
   return unwrap(targetModel).getRowFromAddress(address);
 }
 
+void aieTargetModelGetTileFromAddress(AieTargetModel targetModel,
+                                      uint32_t address, int *col, int *row) {
+  xilinx::AIE::TileID tile = unwrap(targetModel).getTileFromAddress(address);
+  *col = tile.col;
+  *row = tile.row;
+}
+
+uint32_t aieTargetModelGetLocalAddress(AieTargetModel targetModel,
+                                       uint32_t address) {
+  return unwrap(targetModel).getLocalAddress(address);
+}
+
 uint32_t aieTargetModelGetDataMemoryOffset(AieTargetModel targetModel, int col,
                                            int row) {
   return unwrap(targetModel).getDataMemoryOffset(col, row);
