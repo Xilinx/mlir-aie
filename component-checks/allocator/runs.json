@@ -1488,6 +1488,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "allocator",
+   "id": "48705782058",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48705782058",
+   "date": "2026-12-11T03:26:20+00:00",
+   "commit": {
+    "id": "9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
+    "message": "[aiecc] One clang -### for the probe and the real link (#4130)",
+    "timestamp": "2026-12-11T01:22:20Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "device_raw": null,
+   "provenance": {
+    "commit": "9c0a8be711",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 6,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
