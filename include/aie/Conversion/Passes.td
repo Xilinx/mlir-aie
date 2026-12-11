@@ -66,11 +66,12 @@ def ConvertAIEVecToLLVM : Pass<"convert-aievec-to-llvm", "mlir::ModuleOp"> {
               "AIE4 only: the crRnd and crSat values that callers establish "
               "for functions without aie4.entry_modes (functions not reached "
               "from an aie.core), as rnd:<crRnd>[,sat:<crSat>], e.g. "
-              "rnd:9,sat:1. An op that states a mode in such a function is "
-              "rejected without it, or when a function that reaches the op "
-              "may write the modes. A function assumed to run with a crRnd "
-              "other than 12 must not round to bf16/f16. Calls are not "
-              "mode writes.">];
+              "rnd:9,sat:1. An op that states a mode in such a function, "
+              "including an arith.truncf to bf16/f16 that names "
+              "to_nearest_even, is rejected without it, or when a function "
+              "that reaches the op may write the modes. A function assumed "
+              "to run with a crRnd other than 12 must not round to bf16/f16. "
+              "Calls are not mode writes.">];
 }
 
 def AIEVecAIE4ExpandMatMul

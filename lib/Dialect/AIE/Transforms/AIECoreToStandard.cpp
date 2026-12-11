@@ -870,15 +870,24 @@ collectAIE4StatedModeHolders(CoreOp core, bool &coreHolds,
 
 // arith.truncf with an explicit to_nearest_even lowers to a constrained
 // fptrunc, which Peano cannot select. Core entry guarantees that rounding,
-// so drop the attribute in the core and its callees.
+// so drop the attribute in the core and its callees. A callee may be shared
+// with a core that is checked later and must still see the stated mode, so
+// the callees' truncations are only collected here, and dropped once every
+// core is lowered.
 static void dropAIE4RNETruncAttrs(CoreOp core,
-                                  ConversionPatternRewriter &rewriter) {
+                                  ConversionPatternRewriter &rewriter,
+                                  llvm::SetVector<Operation *> &calleeTruncs) {
   aievec::walkAIE4ModesAndCallees(core, [&](Operation *op) -> WalkResult {
-    if (auto truncOp = dyn_cast<arith::TruncFOp>(op))
-      if (truncOp.getRoundingmode() == arith::RoundingMode::to_nearest_even)
-        rewriter.modifyOpInPlace(truncOp, [&] {
-          truncOp->removeAttr(truncOp.getRoundingmodeAttrName());
-        });
+    auto truncOp = dyn_cast<arith::TruncFOp>(op);
+    if (!truncOp ||
+        truncOp.getRoundingmode() != arith::RoundingMode::to_nearest_even)
+      return WalkResult::advance();
+    if (core->isAncestor(truncOp))
+      rewriter.modifyOpInPlace(truncOp, [&] {
+        truncOp->removeAttr(truncOp.getRoundingmodeAttrName());
+      });
+    else
+      calleeTruncs.insert(truncOp);
     return WalkResult::advance();
   });
 }
@@ -912,15 +921,18 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
   ModuleOp &module;
   IRMapping &mapper;
   DenseMap<Operation *, SmallVector<BufferOp, 4>> &tileToBuffers;
+  llvm::SetVector<Operation *> &rneCalleeTruncs;
   int tileCol = 0;
   int tileRow = 0;
 
   AIECoreToStandardFunc(
       MLIRContext *context, ModuleOp &m, IRMapping &mapper,
       DenseMap<Operation *, SmallVector<BufferOp, 4>> &tileToBuffers,
-      PatternBenefit benefit = 1, int tileCol = 1, int tileRow = 1)
+      llvm::SetVector<Operation *> &rneCalleeTruncs, PatternBenefit benefit = 1,
+      int tileCol = 1, int tileRow = 1)
       : OpConversionPattern(context, benefit), module(m), mapper(mapper),
-        tileToBuffers(tileToBuffers), tileCol(tileCol), tileRow(tileRow) {}
+        tileToBuffers(tileToBuffers), rneCalleeTruncs(rneCalleeTruncs),
+        tileCol(tileCol), tileRow(tileRow) {}
 
   LogicalResult
   matchAndRewrite(CoreOp op, OpAdaptor adaptor,
@@ -975,7 +987,7 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
         return failure();
       // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
       aie4Modes = *scanned;
-      dropAIE4RNETruncAttrs(op, rewriter);
+      dropAIE4RNETruncAttrs(op, rewriter, rneCalleeTruncs);
       annotateCallees(aie4Modes);
     }
 
@@ -1275,14 +1287,21 @@ struct AIECoreToStandardPass
     }
 
     RewritePatternSet outlinePatterns(&getContext());
+    llvm::SetVector<Operation *> rneCalleeTruncs;
     outlinePatterns.add<AIECoreToStandardFunc>(m.getContext(), m, mapper,
-                                               tileToBuffers, /*benefit*/ 1,
-                                               tileCol, tileRow);
+                                               tileToBuffers, rneCalleeTruncs,
+                                               /*benefit*/ 1, tileCol, tileRow);
     // Otherwise a core whose outlined body does not legalize is dropped.
     target.addIllegalOp<CoreOp>();
     if (failed(applyPartialConversion(deviceOp, target,
                                       std::move(outlinePatterns))))
       return signalPassFailure();
+
+    // Every exported core is checked; see dropAIE4RNETruncAttrs.
+    for (Operation *op : rneCalleeTruncs) {
+      auto truncOp = cast<arith::TruncFOp>(op);
+      truncOp->removeAttr(truncOp.getRoundingmodeAttrName());
+    }
 
     // Move all the func.func ops and memref.globals from the device to the
     // module

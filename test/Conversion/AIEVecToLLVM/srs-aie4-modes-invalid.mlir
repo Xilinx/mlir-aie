@@ -72,6 +72,15 @@ func.func @conv_no_guarantee(%a : vector<32xf32>) -> vector<32xi32> {
 
 // -----
 
+// So is a truncation that names to_nearest_even.
+func.func @truncf_rne_no_guarantee(%a : vector<32xf32>) -> vector<32xbf16> {
+  // expected-error @+1 {{'arith.truncf' op needs crRnd = 12 (conv_even) at entry to '@truncf_rne_no_guarantee', which is not reached from an AIE4 core (no aie4.entry_modes); pass aie4-assume-modes=rnd:12 to convert-aievec-to-llvm to state the caller's modes}}
+  %0 = arith.truncf %a to_nearest_even : vector<32xf32> to vector<32xbf16>
+  return %0 : vector<32xbf16>
+}
+
+// -----
+
 // Ops in a core that has not been lowered have no function entry yet.
 module {
   aie.device(npu3) {

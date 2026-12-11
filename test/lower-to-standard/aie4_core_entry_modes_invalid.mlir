@@ -166,6 +166,65 @@ module @symmetric_vs_fptosi {
 
 // -----
 
+// A truncation that names to_nearest_even states crRnd = 12.
+module @truncf_rne_and_write {
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    %f = aie.buffer(%t) {sym_name = "f"} : memref<32xf32>
+    // expected-error@+2 {{'aie.core' op holds an op that states a mode, which core entry establishes, and an op that may write the mode registers}}
+    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
+    aie.core(%t) {
+      %c0 = arith.constant 0 : index
+      %r = arith.constant 46 : i32
+      %m = arith.constant 0 : i32
+      // expected-note@+1 {{may write crRnd or crSat}}
+      llvm.call_intrinsic "llvm.aie4.set.ctrl.reg"(%r, %m) : (i32, i32) -> ()
+      %v = vector.load %f[%c0] : memref<32xf32>, vector<32xf32>
+      // expected-note@+1 {{states a mode}}
+      %h = arith.truncf %v to_nearest_even : vector<32xf32> to vector<32xbf16>
+      aie.end
+    }
+  }
+}
+
+// -----
+
+// A callee's truncation keeps its stated mode until every core is checked,
+// so a later core that writes the mode registers is still caught.
+module @shared_truncf_rne_write_in_later_core {
+  aie.device(npu3) {
+    %t2 = aie.tile(0, 2)
+    %t3 = aie.tile(0, 3)
+    %f2 = aie.buffer(%t2) {sym_name = "f2"} : memref<32xf32>
+    %f3 = aie.buffer(%t3) {sym_name = "f3"} : memref<32xf32>
+    func.func private @helper(%x : vector<32xf32>) -> vector<32xbf16> {
+      // expected-note@+1 {{states a mode}}
+      %y = arith.truncf %x to_nearest_even : vector<32xf32> to vector<32xbf16>
+      return %y : vector<32xbf16>
+    }
+    aie.core(%t2) {
+      %c0 = arith.constant 0 : index
+      %x = vector.load %f2[%c0] : memref<32xf32>, vector<32xf32>
+      %y = func.call @helper(%x) : (vector<32xf32>) -> vector<32xbf16>
+      aie.end
+    }
+    // expected-error@+2 {{'aie.core' op holds an op that states a mode, which core entry establishes, and an op that may write the mode registers}}
+    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
+    aie.core(%t3) {
+      %c0 = arith.constant 0 : index
+      %r = arith.constant 46 : i32
+      %m = arith.constant 0 : i32
+      // expected-note@+1 {{may write crRnd or crSat}}
+      llvm.call_intrinsic "llvm.aie4.set.ctrl.reg"(%r, %m) : (i32, i32) -> ()
+      %x = vector.load %f3[%c0] : memref<32xf32>, vector<32xf32>
+      %y = func.call @helper(%x) : (vector<32xf32>) -> vector<32xbf16>
+      aie.end
+    }
+  }
+}
+
+// -----
+
 module @stated_and_write {
   aie.device(npu3) {
     %t = aie.tile(0, 2)

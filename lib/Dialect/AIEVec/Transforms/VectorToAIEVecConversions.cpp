@@ -7009,7 +7009,9 @@ struct ConvertBF16ArithToAIE4F32Pattern : OpConversionPattern<SrcOpTy> {
     Value rhs = arith::ExtFOp::create(rewriter, loc, f32Ty, adaptor.getRhs(),
                                       /*fastmath=*/nullptr);
     Value wide = SrcOpTy::create(rewriter, loc, lhs, rhs, op.getFastmathAttr());
-    rewriter.replaceOpWithNewOp<arith::TruncFOp>(op, op.getType(), wide);
+    // A named to_nearest_even moves to the narrowing, which states it.
+    rewriter.replaceOpWithNewOp<arith::TruncFOp>(
+        op, op.getType(), wide, op.getRoundingmodeAttr(), /*fastmath=*/nullptr);
     return success();
   }
 };
