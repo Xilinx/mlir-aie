@@ -1,8 +1,9 @@
 // Copyright (C) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Check direct and register-indirect CERT reads and all four combinations of
-// immediate and register operands for WRITE_32_D on tile (0, 2).
+// Check direct and register-indirect CERT reads, all four combinations of
+// immediate and register operands for WRITE_32_D, and MASK_WRITE_32 on tile
+// (0, 2).
 // The tile buffer starts at array address 0x600400; lock 0 is at 0x6AE000.
 
 module {
@@ -74,6 +75,12 @@ module {
       aiex.cert.write32_d(5, 21) {address_is_reg}
       aiex.cert.read32(6, 0x6AE010)
       aiex.cert.write32_d(0x60041C, 6) {value_is_reg}
+
+      // Mask-write word 12. The old word has bits inside the mask and the value
+      // has bits outside it, so ignoring the mask, dropping the old bits, or
+      // swapping mask and value all change the result.
+      aiex.cert.write32(0x600430, 0x12345678)
+      aiex.cert.maskwrite32(0x600430, 0x0FF00FF0, 0xABCDEF01)
 
       // Release lock 0 so the tile DMA can send the whole buffer to the host.
       aiex.cert.write32(0x6AE000, 1)
