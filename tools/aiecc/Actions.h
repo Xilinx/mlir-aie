@@ -642,24 +642,32 @@ private:
 // as the link and its expansion depends on the target alone, so `clang -###`
 // runs once per target and each link runs the linker itself, its own object,
 // script and output in the expansion's places. A target whose expansion cannot
-// be read links through the driver.
+// be read links through the driver. Links that share `expansions` and differ
+// only in `linkerFlags` share the expansion too.
 struct ExpandedLink {
   ShellCommand driver;
+  // Flags the driver would hand to the linker unchanged (as `-Wl,<flag>`). They
+  // are left out of the expansion and added to its linker command.
+  std::vector<std::string> linkerFlags;
   struct Expansions {
     std::mutex mutex;
     std::map<std::string, std::shared_future<std::optional<ShellCommand>>>
         byArch;
   };
-  std::shared_ptr<Expansions> expansions = std::make_shared<Expansions>();
+  std::shared_ptr<Expansions> expansions;
 
-  explicit ExpandedLink(ShellCommand driver) : driver(std::move(driver)) {}
+  explicit ExpandedLink(
+      ShellCommand driver, std::vector<std::string> linkerFlags = {},
+      std::shared_ptr<Expansions> expansions = std::make_shared<Expansions>())
+      : driver(std::move(driver)), linkerFlags(std::move(linkerFlags)),
+        expansions(std::move(expansions)) {}
 
   template <typename Arch, typename Object, typename Script>
   mlir::LogicalResult operator()(const Arch &arch, const Object &object,
                                  const Script &script,
                                  Item<Directory> &out) const {
     if (ShellCommand::dryRun) {
-      return driver(arch, object, script, out);
+      return withLinkerFlags(driver)(arch, object, script, out);
     }
     std::promise<std::optional<ShellCommand>> promise;
     std::shared_future<std::optional<ShellCommand>> expansion;
@@ -677,12 +685,25 @@ struct ExpandedLink {
       promise.set_value(expand({&arch, &object, &script}));
     }
     if (!expansion.get()) {
-      return driver(arch, object, script, out);
+      return withLinkerFlags(driver)(arch, object, script, out);
     }
-    return (*expansion.get())(object, script, out);
+    ShellCommand link = *expansion.get();
+    link.failureHint = driver.failureHint;
+    link.failureIsEmpty = driver.failureIsEmpty;
+    for (const std::string &flag : llvm::reverse(linkerFlags)) {
+      link.parts.insert(link.parts.begin(), ShellCommand::Part::literal(flag));
+    }
+    return link(object, script, out);
   }
 
 private:
+  ShellCommand withLinkerFlags(ShellCommand command) const {
+    for (const std::string &flag : linkerFlags) {
+      command.arg("-Wl," + flag);
+    }
+    return command;
+  }
+
   std::optional<ShellCommand>
   expand(std::array<const ItemBase *, 3> sources) const {
     std::string clang = ShellCommand::resolveTool(driver.tool);
@@ -736,8 +757,6 @@ private:
       return std::nullopt;
     }
     ShellCommand link{tokens.front()};
-    link.failureHint = driver.failureHint;
-    link.failureIsEmpty = driver.failureIsEmpty;
     unsigned inputs = 0, outputs = 0;
     for (llvm::StringRef token : llvm::ArrayRef(tokens).drop_front()) {
       if (inputs == 0 && token == objectPath) {
