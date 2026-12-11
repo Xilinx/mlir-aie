@@ -1,0 +1,49 @@
+MEMORY
+{
+   program (RX) : ORIGIN = 0, LENGTH = 0x4000
+   data (!RX) : ORIGIN = 0x70400, LENGTH = 0x7C00
+}
+ENTRY(__start)
+SECTIONS
+{
+  . = 0x0;
+  .text : { *(.text*) } > program
+  .data : { *(.data*) } > data
+  .comment : { *(.comment*) }
+  .symtab : { *(.symtab) }
+  .shstrtab : { *(.shstrtab) }
+  .strtab : { *(.strtab) }
+
+. = 0x70000;
+_sp_start_value_DM_stack = .;
+. += 0x400; /* stack */
+. = 0x40000;
+b41 = .;
+. += 0x40;
+. = 0x40100;
+b42 = .;
+. += 0x40;
+. = 0x40200;
+b43 = .;
+. += 0x40;
+. = 0x40300;
+b44 = .;
+. += 0x40;
+. = 0x40400;
+b45 = .;
+. += 0x40;
+. = 0x40500;
+b46 = .;
+. += 0x40;
+. = 0x40600;
+b47 = .;
+. += 0x40;
+. = 0x40700;
+b48 = .;
+. += 0x40;
+. = 0x40800;
+b49 = .;
+. += 0x40;
+  .bss : { *(.bss*) } > data
+}
+PROVIDE(main = core);
