@@ -2957,22 +2957,22 @@
    "critical": {
     "buildAndTestRyzenAI.yml": {
      "main": 0.929,
-     "pull_requests": 0.859,
+     "pull_requests": 0.86,
      "flaky": 0.085,
      "minutes_median": 71.0,
      "queued_median": 13.1
     },
     "buildAndTestRyzenAIWindows.yml": {
      "main": 1.0,
-     "pull_requests": 0.795,
+     "pull_requests": 0.79,
      "flaky": 0.079,
      "minutes_median": 58.3,
      "queued_median": 0.4
     },
     "buildAndTestMulti.yml": {
      "main": 0.857,
-     "pull_requests": 0.829,
-     "flaky": 0.088,
+     "pull_requests": 0.825,
+     "flaky": 0.087,
      "minutes_median": 33.5,
      "queued_median": 0.2
     },
@@ -2985,8 +2985,8 @@
     },
     "lintAndFormat.yml": {
      "main": 1.0,
-     "pull_requests": 0.784,
-     "flaky": 0.088,
+     "pull_requests": 0.785,
+     "flaky": 0.087,
      "minutes_median": 2.5,
      "queued_median": 0.2
     }
