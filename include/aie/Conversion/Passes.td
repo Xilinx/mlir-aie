@@ -46,7 +46,9 @@ def ConvertAIEVecToLLVM : Pass<"convert-aievec-to-llvm", "mlir::ModuleOp"> {
               "AIE4 only: accept that INV and INVSQRT treat subnormal inputs "
               "as zero and return zero for subnormal results. Without it an "
               "arcp+afn vector division keeps a real division, and an afn "
-              "rsqrt stays generic.">,
+              "rsqrt stays generic. A <32xf32> -> <32xbf16> arith.truncf "
+              "flushes either way: AIE4 has no f32 -> bf16 conversion that "
+              "keeps subnormals.">,
        Option<"aie2Fp32Emulation", "aie2-fp32-emulation-strategy",
               "xilinx::aievec::Aie2Fp32Emulation",
               /*default=*/"xilinx::aievec::Aie2Fp32Emulation::AccuracySafe",

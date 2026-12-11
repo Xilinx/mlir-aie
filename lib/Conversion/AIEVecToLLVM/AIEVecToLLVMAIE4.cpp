@@ -265,7 +265,9 @@ struct AIE4ConvF32I32OpConversion
 // Peano cannot select the generic <32 x bfloat> fptrunc. The intrinsic rounds
 // by crRnd, which core entry sets to nearest even. Unlike IEEE, subnormal
 // inputs and results flush to signed zero and NaN payloads are
-// implementation-defined.
+// implementation-defined. AIE4 has no f32 -> bf16 conversion that keeps
+// subnormals, and Peano lowers a scalar fptrunc to this instruction too, so
+// the lowering does not wait for aie4-flush-subnormals.
 struct AIE4TruncFBF16Conversion : ConvertOpToLLVMPattern<arith::TruncFOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
