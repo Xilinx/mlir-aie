@@ -217,6 +217,39 @@ module @symmetric_unsigned_float_to_int {
 
 // -----
 
+// Sign-only math does not round, so it sits next to another crRnd.
+// CHECK-LABEL: module @sign_only_math
+// CHECK:       func.func @core_0_2() attributes {aie4.entry_modes = {rnd = 9 : i32, sat = 0 : i32}} {
+// CHECK:         math.absf %{{.*}} : vector<32xbf16>
+// CHECK:         math.copysign %{{.*}} : vector<32xbf16>
+// CHECK:         math.absf %{{.*}} : f16
+// CHECK:         math.copysign %{{.*}} : f16
+module @sign_only_math {
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    %a = aie.buffer(%t) {sym_name = "a"} : memref<64xi32>
+    %b = aie.buffer(%t) {sym_name = "b"} : memref<32xbf16>
+    %h = aie.buffer(%t) {sym_name = "h"} : memref<2xf16>
+    aie.core(%t) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %acc = vector.load %a[%c0] : memref<64xi32>, vector<64xi32>
+      %x = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true, rounding = #aievec.aie4_rnd<pos_inf>} : vector<64xi32> -> vector<64xi8>
+      %v = vector.load %b[%c0] : memref<32xbf16>, vector<32xbf16>
+      %va = math.absf %v : vector<32xbf16>
+      %vc = math.copysign %v, %va : vector<32xbf16>
+      vector.store %vc, %b[%c0] : memref<32xbf16>, vector<32xbf16>
+      %s = memref.load %h[%c0] : memref<2xf16>
+      %sa = math.absf %s : f16
+      %sc = math.copysign %s, %sa : f16
+      memref.store %sc, %h[%c1] : memref<2xf16>
+      aie.end
+    }
+  }
+}
+
+// -----
+
 // Modeless ops read the default modes.
 // CHECK-LABEL: module @modeless
 // CHECK:       func.func @core_0_2() {
