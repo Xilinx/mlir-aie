@@ -49,6 +49,12 @@ jobs:
         build_type: [ Assert, Release ]
         ubuntu_version: [ 24.04 ]
         python_version: [ "3.11", "3.12", "3.13", "3.14" ]
+        # One Assert leg also runs the Peano-gated lit tests, which no other
+        # hosted leg runs; they otherwise run only in non-assert builds.
+        include:
+          - build_type: Assert
+            python_version: "3.12"
+            peano: true
 
     steps:
       # Clone the repo and its submodules. Do shallow clone to save clone
@@ -117,6 +123,46 @@ jobs:
           ccache --set-config=compiler_check=content
           ccache --set-config=sloppiness=locale,time_macros
 
+      # utils/build-aiebu.sh picks the aiebu version; key the cache on it.
+      - name: Resolve aiebu commit
+        if: matrix.peano
+        id: aiebu
+        run: |
+          commit=$(utils/build-aiebu.sh --print-commit)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Cache aiebu
+        if: matrix.peano
+        id: aiebu-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/aiebu
+          key: aiebu-${{ steps.aiebu.outputs.commit }}-${{ runner.os }}-${{ matrix.ubuntu_version }}
+
+      # lit enables the `peano` and `peano_aie4` features by probing the
+      # compiler that PEANO_INSTALL_DIR points at. The Peano-gated aiecc tests
+      # also build xclbins and assemble ELFs, as on a host with XRT: build the
+      # bundled XRT-free xclbinutil, and link aiebu into aiecc. aiebu-asm on
+      # PATH also enables the `aiebu` and `aiebu_aie4` tests.
+      - name: Install Peano and aiebu
+        if: matrix.peano
+        env:
+          AIEBU_CACHE_HIT: ${{ steps.aiebu-cache.outputs.cache-hit }}
+        run: |
+          python -m pip install -r utils/peano-requirements.txt
+          echo "PEANO_INSTALL_DIR=$(python -m pip show llvm-aie | awk '/^Location:/ {print $2 "/llvm-aie"}')" >> "$GITHUB_ENV"
+          if [ "$AIEBU_CACHE_HIT" != "true" ]; then
+            # The runner image's package index can be stale.
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libboost-dev
+            utils/build-aiebu.sh "$HOME/aiebu"
+          fi
+          echo "$HOME/aiebu/bin" >> "$GITHUB_PATH"
+          echo "PEANO_LEG_CMAKE_ARGS=-DAIE_BUILD_HRXXCLBINUTIL=ON -Daiebu_DIR=$HOME/aiebu/share/cmake/AIEBU" >> "$GITHUB_ENV"
+          # These compile every library kernel, past the 600 s timeout on
+          # this runner. They still run in the Vitis job.
+          echo 'PEANO_LEG_LIT_FILTER_OUT=|python/test_(arch_traits|kernel_trace_markers)\.py' >> "$GITHUB_ENV"
+
       # Build the repo test target with assertions on to build and test.
       - name: Build and test (Assert)
         if: matrix.build_type == 'Assert'
@@ -146,11 +192,12 @@ jobs:
             -DLLVM_DIR=$PWD/../mlir/lib/cmake/llvm \
             -DLLVM_USE_LINKER=lld \
             -DLLVM_EXTERNAL_LIT=$(which lit) \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            $PEANO_LEG_CMAKE_ARGS
 
           ninja
           # filter out slow tests (e.g. create-flows/vecmul_4x4_slow_test.mlir) due to timeout.
-          export LIT_OPTS="-sv --timeout 600 --filter-out slow_test"
+          export LIT_OPTS="-sv --timeout 600 --filter-out slow_test$PEANO_LEG_LIT_FILTER_OUT"
           ninja check-aie
           ninja check-reference-designs
           ninja check-programming-guide
