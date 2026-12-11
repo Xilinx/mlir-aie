@@ -6265,9 +6265,10 @@ struct ConvertExtFToAIE4ConvPattern : OpConversionPattern<arith::ExtFOp> {
 
 // The arith ops truncate toward zero, so the conversion states sym_floor; an
 // integral input converts exactly in any crRnd and states none. Out-of-range
-// inputs (poison) saturate. Only code in an aie.device may state a mode, so
-// outside one a non-integral input is scalarized: run this pass before
-// aie-standard-lowering.
+// inputs (poison) saturate. Outside an aie.device nothing may state a mode or
+// checks crSat, whose bit 1 makes the signed form clip -2^31, so a signed
+// conversion, or one of a non-integral input, is scalarized there: run this
+// pass before aie-standard-lowering.
 template <typename FPToIntOp>
 struct ConvertFPToIntToAIE4ConvPattern : OpConversionPattern<FPToIntOp> {
   using OpConversionPattern<FPToIntOp>::OpConversionPattern;
@@ -6292,17 +6293,20 @@ struct ConvertFPToIntToAIE4ConvPattern : OpConversionPattern<FPToIntOp> {
                   ConversionPatternRewriter &rewriter) const override {
     if (!matches(op))
       return failure();
+    Operation *raw = op.getOperation();
+    bool inDevice = raw->getParentOfType<xilinx::AIE::DeviceOp>() != nullptr;
+    constexpr bool isSigned = std::is_same_v<FPToIntOp, arith::FPToSIOp>;
+    if (!inDevice && isSigned)
+      return failure();
     aievec::AIE4RoundingModeAttr rounding;
     if (!hasIntegralInput(op)) {
-      Operation *raw = op.getOperation();
-      if (!raw->getParentOfType<xilinx::AIE::DeviceOp>())
+      if (!inDevice)
         return failure();
       rounding = aievec::AIE4RoundingModeAttr::get(
           rewriter.getContext(), aievec::AIE4RoundingMode::SymFloor);
     }
     rewriter.replaceOpWithNewOp<aievec::AIE4ConvF32I32Op>(
-        op, op.getType(), adaptor.getIn(),
-        rewriter.getBoolAttr(std::is_same_v<FPToIntOp, arith::FPToSIOp>),
+        op, op.getType(), adaptor.getIn(), rewriter.getBoolAttr(isSigned),
         rounding);
     return success();
   }

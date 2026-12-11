@@ -61,18 +61,20 @@ func.func @fptoint_standalone(%a: vector<32xf32>) -> (vector<32xi32>, vector<32x
 // CHECK: aievec.aie4.conv_f32_i32 %[[TR]] {isSigned = false} : vector<32xf32>, vector<32xi32>
 // CHECK-NOT: rounding
 // CHECK: return
-func.func @integral_input(%a: vector<32xf32>) -> (vector<32xi32>, vector<32xi32>, vector<32xi32>, vector<32xi32>, vector<32xi32>) {
-  %re = math.roundeven %a : vector<32xf32>
-  %0 = arith.fptosi %re : vector<32xf32> to vector<32xi32>
-  %ro = math.round %a : vector<32xf32>
-  %1 = arith.fptosi %ro : vector<32xf32> to vector<32xi32>
-  %fl = math.floor %a : vector<32xf32>
-  %2 = arith.fptosi %fl : vector<32xf32> to vector<32xi32>
-  %ce = math.ceil %a : vector<32xf32>
-  %3 = arith.fptoui %ce : vector<32xf32> to vector<32xi32>
-  %tr = math.trunc %a : vector<32xf32>
-  %4 = arith.fptoui %tr : vector<32xf32> to vector<32xi32>
-  return %0, %1, %2, %3, %4 : vector<32xi32>, vector<32xi32>, vector<32xi32>, vector<32xi32>, vector<32xi32>
+aie.device(npu3) {
+  func.func @integral_input(%a: vector<32xf32>) -> (vector<32xi32>, vector<32xi32>, vector<32xi32>, vector<32xi32>, vector<32xi32>) {
+    %re = math.roundeven %a : vector<32xf32>
+    %0 = arith.fptosi %re : vector<32xf32> to vector<32xi32>
+    %ro = math.round %a : vector<32xf32>
+    %1 = arith.fptosi %ro : vector<32xf32> to vector<32xi32>
+    %fl = math.floor %a : vector<32xf32>
+    %2 = arith.fptosi %fl : vector<32xf32> to vector<32xi32>
+    %ce = math.ceil %a : vector<32xf32>
+    %3 = arith.fptoui %ce : vector<32xf32> to vector<32xi32>
+    %tr = math.trunc %a : vector<32xf32>
+    %4 = arith.fptoui %tr : vector<32xf32> to vector<32xi32>
+    return %0, %1, %2, %3, %4 : vector<32xi32>, vector<32xi32>, vector<32xi32>, vector<32xi32>, vector<32xi32>
+  }
 }
 
 // -----
@@ -86,11 +88,32 @@ func.func @integral_input(%a: vector<32xf32>) -> (vector<32xi32>, vector<32xi32>
 // CHECK: aievec.aie4.conv_f32_i32 %{{[0-9a-z_]+}} {isSigned = false} : vector<32xf32>, vector<32xi32>
 // CHECK-NOT: rounding
 // CHECK: return
-func.func @integral_int_to_float(%a: vector<32xi32>, %b: vector<32xi16>) -> (vector<32xi32>, vector<32xi32>) {
-  %fa = arith.sitofp %a : vector<32xi32> to vector<32xf32>
-  %0 = arith.fptosi %fa : vector<32xf32> to vector<32xi32>
-  %fb = arith.uitofp %b : vector<32xi16> to vector<32xf32>
-  %1 = arith.fptoui %fb : vector<32xf32> to vector<32xi32>
+aie.device(npu3) {
+  func.func @integral_int_to_float(%a: vector<32xi32>, %b: vector<32xi16>) -> (vector<32xi32>, vector<32xi32>) {
+    %fa = arith.sitofp %a : vector<32xi32> to vector<32xf32>
+    %0 = arith.fptosi %fa : vector<32xf32> to vector<32xi32>
+    %fb = arith.uitofp %b : vector<32xi16> to vector<32xf32>
+    %1 = arith.fptoui %fb : vector<32xf32> to vector<32xi32>
+    return %0, %1 : vector<32xi32>, vector<32xi32>
+  }
+}
+
+// -----
+
+// Outside an aie.device nothing checks the caller's crSat, whose bit 1 would
+// clip a signed conversion's in-range -2^31 (e.g. after a crSat = 3 write), so
+// only an unsigned conversion of an integral input becomes the native op.
+// CHECK-LABEL: func.func @integral_standalone
+// CHECK:          math.roundeven
+// CHECK-NOT:      aievec.aie4.conv_f32_i32
+// CHECK-COUNT-32: arith.fptosi %{{.*}} : f32 to i32
+// CHECK:          %[[TR:.*]] = math.trunc
+// CHECK:          aievec.aie4.conv_f32_i32 %[[TR]] {isSigned = false} : vector<32xf32>, vector<32xi32>
+func.func @integral_standalone(%a: vector<32xf32>) -> (vector<32xi32>, vector<32xi32>) {
+  %re = math.roundeven %a : vector<32xf32>
+  %0 = arith.fptosi %re : vector<32xf32> to vector<32xi32>
+  %tr = math.trunc %a : vector<32xf32>
+  %1 = arith.fptoui %tr : vector<32xf32> to vector<32xi32>
   return %0, %1 : vector<32xi32>, vector<32xi32>
 }
 
