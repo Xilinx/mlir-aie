@@ -6263,16 +6263,11 @@ struct ConvertExtFToAIE4ConvPattern : OpConversionPattern<arith::ExtFOp> {
   }
 };
 
-// The arith ops truncate toward zero, so the conversion states that rounding
-// mode, which core lowering writes at core entry. An integral input converts
-// exactly in any crRnd, so it states none. Out-of-range inputs (poison)
-// saturate.
-//
-// Stated modes are only for code a core reaches, which lives in an
-// aie.device. Outside one, a non-integral input is left to the scalarize
-// pattern, which is correct in any mode. So on AIE4, run
-// convert-vector-to-aievec before aie-standard-lowering: after it, core code
-// is outside the device and scalarizes.
+// The arith ops truncate toward zero, so the conversion states sym_floor; an
+// integral input converts exactly in any crRnd and states none. Out-of-range
+// inputs (poison) saturate. Only code in an aie.device may state a mode, so
+// outside one a non-integral input is scalarized: run this pass before
+// aie-standard-lowering.
 template <typename FPToIntOp>
 struct ConvertFPToIntToAIE4ConvPattern : OpConversionPattern<FPToIntOp> {
   using OpConversionPattern<FPToIntOp>::OpConversionPattern;
@@ -6283,9 +6278,8 @@ struct ConvertFPToIntToAIE4ConvPattern : OpConversionPattern<FPToIntOp> {
            isVecOfIntN(op.getOut().getType(), 32, 32);
   }
 
-  // The original input, not the adaptor's: with rollback, it still names the
-  // producer that another pattern may have replaced. Without rollback it would
-  // not, and the input would count as non-integral, which is safe.
+  // The original input still names a producer that another pattern replaced;
+  // missing one only costs the refinement.
   static bool hasIntegralInput(FPToIntOp op) {
     Operation *def = op.getIn().getDefiningOp();
     return isa_and_present<math::RoundEvenOp, math::RoundOp, math::FloorOp,

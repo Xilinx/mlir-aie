@@ -5847,8 +5847,7 @@ struct ConvertAIEVecToLLVMPass
                                  failed(expandAIE4MatrixRegionOps(module))))
       return signalPassFailure();
 
-    // Core lowering consumes the stated modes of the device's code; the
-    // patterns lower only modeless ops.
+    // The patterns lower only modeless ops.
     if (targetInfo->isAIE4() && failed(rejectAIE4StatedModes(module)))
       return signalPassFailure();
 

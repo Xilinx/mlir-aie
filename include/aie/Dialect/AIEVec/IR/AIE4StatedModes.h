@@ -5,10 +5,8 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The AIE4 ops that state the crRnd or crSat value they need. Core lowering
-// writes the stated values at core entry and drops the statements;
-// convert-aievec-to-llvm rejects any that remain. The mode convention is
-// explained in AIECoreToStandard.cpp.
+// The AIE4 ops that state the crRnd or crSat value they need (see the
+// aie-standard-lowering pass description).
 //
 //===----------------------------------------------------------------------===//
 
@@ -72,8 +70,8 @@ inline bool statesAIE4Modes(mlir::Operation *op) {
   return getAIE4StatedRnd(op) || getAIE4StatedSat(op);
 }
 
-/// Drop the modes `op` states, if any, so that it reads the current crRnd and
-/// crSat. Removes what getAIE4StatedRnd and getAIE4StatedSat report.
+/// Drop the modes `op` states, if any; it then reads the current crRnd and
+/// crSat.
 inline void dropAIE4StatedModes(mlir::Operation *op) {
   if (auto srs = llvm::dyn_cast<AIE4SRSOp>(op)) {
     srs.removeRoundingAttr();
