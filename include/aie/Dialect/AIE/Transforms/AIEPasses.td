@@ -317,9 +317,24 @@ def AIECoreToStandard : Pass<"aie-standard-lowering", "mlir::ModuleOp"> {
 
     On AIE4, each core function writes the rounding, saturation and float
     mode registers once at entry, using any crRnd or crSat that an op in the
-    core states (e.g. aievec.aie4.srs). As on AIE2, nothing is written after
-    calls: a called function that changes these registers without restoring
-    them changes them for the rest of the core.
+    core or a function it reaches states (aievec.aie4.srs,
+    aievec.aie4.conv_f32_i32, or an arith.truncf to bf16/f16 that names
+    to_nearest_even). A core reaches a function it calls directly or whose
+    address it takes (func.constant, llvm.mlir.addressof). A core has one
+    value per register: a core whose ops need different values, a crRnd
+    other than 12 next to bf16/f16 arithmetic, symmetric crSat next to a
+    signed float -> int conversion, a stated mode next to a possible
+    mode-register write, or a signed float -> int conversion next to a
+    possible write of crSat bit 1 is rejected. As on AIE2, nothing is
+    written after calls: a called function that changes these registers
+    without restoring them changes them for the rest of the core. Once
+    every exported core is checked, the statements are dropped from all of
+    the device's code: code that an exported core reaches then reads the
+    modes written at entry, and other device code does not run in this
+    output. convert-aievec-to-llvm rejects any statement that remains.
+
+    With tilecol and tilerow, only exported cores are checked; a filtered
+    core is checked when it is exported, e.g. in aiecc's per-core compile.
 
   }];
   let options =

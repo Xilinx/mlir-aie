@@ -277,13 +277,14 @@ def AIEVec_AIE4SRSOp
 
     `rounding` and `saturation` state the `crRnd` and `crSat` values the op
     needs. An omitted attribute reads that register's current mode, as
-    `aie4.srs_i32_i16` does. The modes are not written next to the op:
-    `aie-standard-lowering` writes them once at core entry, and rejects a
-    core whose ops need different values of one register, or that holds a
-    call or inline assembly that may change them. `convert-aievec-to-llvm`
-    checks each stated mode against the `aie4.entry_modes` attribute that
-    core lowering puts on the enclosing function, or, for a function not
-    reached from a core, against its `aie4-assume-modes` option.
+    `aie4.srs_i32_i16` does. Only code in an AIE4 device may state
+    modes. They are not written next to the op: `aie-standard-lowering`
+    writes them once at core entry, then drops the attributes. It rejects a
+    core whose ops need different values of one register, or that holds
+    inline assembly or a mode-register write that may change them.
+    `convert-aievec-to-llvm` rejects stated modes that remain, e.g. in a
+    function outside an AIE4 device; such code omits them and relies on its
+    caller's modes.
 
     Calls are not treated as mode writes. A called function, such as a
     hand-written kernel, that changes the modes without restoring them
@@ -400,16 +401,23 @@ def AIEVec_AIE4ConvF32I32Op
 
     The discarded fraction is rounded by `crRnd`. Without `rounding`, the op
     reads the current mode, as `aie4.conv_f32_bf16` does. With `rounding`,
-    the op needs that `crRnd` value, which is guaranteed as for
-    `aie4.srs`: core lowering writes it at core entry and
-    `convert-aievec-to-llvm` checks it. `arith.fptosi` and `arith.fptoui`
-    become this op with `rounding = sym_floor` (toward zero).
+    the op states the `crRnd` value it needs, as `aie4.srs` does: only code
+    in an AIE4 device may state it, and core lowering writes it at core
+    entry and drops the attribute. An `arith.fptosi` or `arith.fptoui`
+    of an integral input (the result of `math.roundeven`, `math.round`,
+    `math.floor`, `math.ceil`, `math.trunc`, `arith.sitofp` or
+    `arith.uitofp`) converts exactly in any `crRnd`, so it becomes this op
+    without `rounding`. Of any other input, it becomes this op with
+    `rounding = sym_floor` (toward zero) inside an `aie.device`, and is
+    scalarized outside one; so convert-vector-to-aievec runs before
+    aie-standard-lowering.
 
     The instruction always saturates, and reads `crSat` bit 1 to choose the
     symmetric bound, which would clip the in-range -2^31 of the signed form.
     Core lowering rejects a core that holds the signed form and needs
-    symmetric saturation, and `convert-aievec-to-llvm` a function entered
-    with it.
+    symmetric saturation, or holds an op that may set `crSat` bit 1: inline
+    assembly, or an `llvm.aie4.set.ctrl.reg` of `crSat` or of an unknown
+    register whose value is not known to have bit 1 clear.
 
     Lowers to `llvm.aie4.v32float.to.v32int32`, one instruction for 32 lanes.
   }];

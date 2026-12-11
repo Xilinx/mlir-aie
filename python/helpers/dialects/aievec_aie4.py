@@ -312,8 +312,9 @@ def srs(
     `shift` is a right shift in 0..59. `signed` selects the signed or
     unsigned output range. `rounding` and `saturation` are an
     `AIE4RoundingMode` and an `AIE4SaturationMode` (e.g. POS_INF, SAT), or
-    None to read the core's current mode. Stated modes are written at core
-    entry.
+    None to read the current mode. Stated modes are written at core entry,
+    so only code in an AIE4 device may state them; elsewhere, leave them
+    None and rely on the caller's modes.
     """
     acc_ty = acc.type
     lanes = None
