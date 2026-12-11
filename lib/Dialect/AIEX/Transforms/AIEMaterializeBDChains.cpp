@@ -33,12 +33,13 @@ static void inlineBDChain(PatternRewriter &rewriter, Operation *start,
                           AIE::BDChainOp chain, ValueRange args, Value tile,
                           AIE::DMAChannelDir direction, int32_t channel,
                           bool issueToken, int32_t repeatCount,
-                          FlatSymbolRefAttr alloc) {
+                          FlatSymbolRefAttr alloc, AIE::PacketInfoAttr packet) {
   rewriter.setInsertionPointAfter(start);
   DMAConfigureTaskOp configure_op = DMAConfigureTaskOp::create(
       rewriter, start->getLoc(), rewriter.getIndexType(), tile, direction,
       channel, issueToken, repeatCount);
   configure_op.setAllocAttr(alloc);
+  configure_op.setPacketAttr(packet);
   Region &source_region = chain.getBody();
   Region &target_region = configure_op.getBody();
 
@@ -95,7 +96,8 @@ struct DMAStartBdChainForOpPattern : RewritePattern {
 
     inlineBDChain(rewriter, op, chain, op.getArgs(), tile.getResult(),
                   alloc_op.getChannelDir(), (int32_t)alloc_op.getChannelIndex(),
-                  op.getIssueToken(), op.getRepeatCount(), op.getAllocAttr());
+                  op.getIssueToken(), op.getRepeatCount(), op.getAllocAttr(),
+                  alloc_op.getPacket().value_or(nullptr));
     return success();
   }
 };
@@ -117,7 +119,8 @@ struct DMAInlineBDChainPattern : RewritePattern {
     inlineBDChain(rewriter, start_op, chain_def, start_op.getArgs(),
                   start_op.getTile(), start_op.getDirection(),
                   start_op.getChannel(), start_op.getIssueToken(),
-                  start_op.getRepeatCount(), FlatSymbolRefAttr());
+                  start_op.getRepeatCount(), FlatSymbolRefAttr(),
+                  AIE::PacketInfoAttr());
     return success();
   }
 };
