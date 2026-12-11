@@ -3991,6 +3991,53 @@
     "offered": 150,
     "checked": 128
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu2",
+   "id": "48726721793",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48726721793",
+   "date": "2026-12-11T06:14:17+00:00",
+   "commit": {
+    "id": "9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
+    "message": "[aiecc] One clang -### for the probe and the real link (#4130)",
+    "timestamp": "2026-12-11T01:22:20Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "9c0a8be711",
+    "peano": "22.0.0+1ebbbcbd",
+    "kernels": "b52df5cd3a13",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2734,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 1007,
+    "failed": 0,
+    "timed": 462,
+    "timing_failed": 0,
+    "untimed": 549,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 150,
+    "checked": 128
+   }
   }
  ]
 }
