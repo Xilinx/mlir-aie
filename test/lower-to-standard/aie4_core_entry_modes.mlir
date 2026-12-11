@@ -357,3 +357,46 @@ module @no_writes_after_calls {
     }
   }
 }
+
+// -----
+
+// A core without stated modes may write a mode register itself; its own
+// declaration of the intrinsic merges with the one the lowering adds.
+// CHECK-LABEL: module @manual_write
+// CHECK:       func.func private @llvm.aie4.set.ctrl.reg(i32, i32)
+// CHECK-NOT:   func.func private @llvm.aie4.set.ctrl.reg
+// CHECK:       func.func @core_0_2() {
+// CHECK-COUNT-6: call @llvm.aie4.set.ctrl.reg
+// CHECK:         %[[R:.*]] = arith.constant 46 : i32
+// CHECK-NEXT:    %[[V:.*]] = arith.constant 0 : i32
+// CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg(%[[R]], %[[V]]) : (i32, i32) -> ()
+// CHECK:         return
+module @manual_write {
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    func.func private @llvm.aie4.set.ctrl.reg(i32, i32)
+    aie.core(%t) {
+      %r = arith.constant 46 : i32
+      %m = arith.constant 0 : i32
+      func.call @llvm.aie4.set.ctrl.reg(%r, %m) : (i32, i32) -> ()
+      aie.end
+    }
+  }
+}
+
+// -----
+
+// A declaration of the intrinsic that the module already holds is reused.
+// CHECK-LABEL: module @module_level_decl
+// CHECK:       func.func private @llvm.aie4.set.ctrl.reg(i32, i32)
+// CHECK-NOT:   func.func private @llvm.aie4.set.ctrl.reg
+// CHECK:       func.func @core_0_2()
+module @module_level_decl {
+  func.func private @llvm.aie4.set.ctrl.reg(i32, i32)
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    aie.core(%t) {
+      aie.end
+    }
+  }
+}
