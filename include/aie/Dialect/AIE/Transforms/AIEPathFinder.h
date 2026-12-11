@@ -227,6 +227,11 @@ inline llvm::raw_ostream &operator<<(llvm::raw_ostream &os,
   return os << "\n";
 }
 
+// Whether the connection out of `out` at `tile` leads, through `settings`, to
+// `finalPort` at `finalTile`.
+bool findPathToDest(const SwitchSettings &settings, TileID tile, Port out,
+                    TileID finalTile, Port finalPort);
+
 // A hop of a packet flow's tree, from one port to the next; `joined` when the
 // flow takes it by joining another flow's tree, `isCrossbar` when it crosses a
 // switchbox rather than a wire.
@@ -304,6 +309,10 @@ struct Routing {
   // The switch settings of the packets a source sends with an id, where they
   // are routed apart from the others the source sends.
   std::map<std::pair<PathEndPoint, int>, SwitchSettings> idSettings;
+
+  // `id`'s own settings where the router routed it apart, else `src`'s.
+  const SwitchSettings &settingsOf(const PathEndPoint &src,
+                                   std::optional<int> id = std::nullopt) const;
 };
 
 // How the router's message starts when the flows do not fit the links.
@@ -634,6 +643,19 @@ private:
   }
 };
 
+// A routing avoids these master ports and, on each slave port, these packet
+// ids.
+struct AvoidedRouting {
+  std::vector<std::pair<TileID, Port>> ports;
+  std::map<std::pair<TileID, Port>, std::vector<int>> ids;
+
+  llvm::ArrayRef<int> idsAt(const std::pair<TileID, Port> &slave) const {
+    auto it = ids.find(slave);
+    return it == ids.end() ? llvm::ArrayRef<int>()
+                           : llvm::ArrayRef<int>(it->second);
+  }
+};
+
 // Routes the flows of a device with a Pathfinder, and finds or creates the
 // tiles, switchboxes and shim muxes the routing is lowered onto.
 class DynamicTileAnalysis {
@@ -659,8 +681,8 @@ public:
   }
 
   Pathfinder pathfinder;
-  // Passed to Pathfinder::avoidPort.
-  std::vector<std::pair<TileID, Port>> avoidedPorts;
+  // Ports go to Pathfinder::avoidPort, ids to the packet rule cover.
+  AvoidedRouting avoided;
   // The routing runAnalysis found.
   Routing routing;
   // The sources of the circuit flows lowered so far.

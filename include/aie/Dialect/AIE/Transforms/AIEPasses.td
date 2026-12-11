@@ -954,8 +954,9 @@ def AIEGenerateColumnControlOverlay
     Completion-token flows are imported and routed with each application.
     With configuration enabled, also creates shim-to-controller flows and
     routes the overlay once, before importing its fixed resources.
-    Adaptive placement avoids application reservations; fixed placement uses
-    shim MM2S channel zero. Supplied overlays must be explicitly referenced.
+    The overlay's packet rules avoid the application's packet ids. Adaptive
+    placement also avoids application reservations; fixed placement uses shim
+    MM2S channel zero. Supplied overlays must be explicitly referenced.
 
     With configuration and `multicast-span=w` for `w > 0`, the pass groups core
     tiles into spans of `w` consecutive columns. The first span begins at the

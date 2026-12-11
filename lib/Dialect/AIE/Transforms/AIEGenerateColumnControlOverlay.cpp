@@ -211,20 +211,24 @@ struct AIEGenerateColumnControlOverlayPass
     }
     if (!configuration)
       return success();
-    std::vector<std::pair<TileID, Port>> avoided;
-    if (adaptive && failed(applicationPorts(module, avoided)))
+    AvoidedRouting avoided;
+    if (failed(applicationRouting(module, avoided)))
       return failure();
+    // Fixed placement does not route around the application.
+    if (!adaptive)
+      avoided.ports.clear();
     // Detours around the application can fill a control channel's slave port
     // with rules, leaving none for a data flow that shares the channel. Such
     // an overlay routes again without the detours.
     OwningOpRef<Operation *> unrouted;
-    if (!avoided.empty())
+    if (!avoided.ports.empty())
       unrouted = overlay->clone();
     if (failed(route(overlay, avoided)))
       return failure();
     if (unrouted && !controlChannelsHaveRuleSlots(overlay)) {
       overlay.getRegion().takeBody(unrouted.get()->getRegion(0));
-      if (failed(route(overlay, {})))
+      avoided.ports.clear();
+      if (failed(route(overlay, avoided)))
         return failure();
     }
     // Reprogramming another master set of an active arbiter can stall control
@@ -249,8 +253,7 @@ struct AIEGenerateColumnControlOverlayPass
     return success();
   }
 
-  LogicalResult route(DeviceOp overlay,
-                      ArrayRef<std::pair<TileID, Port>> avoided) {
+  LogicalResult route(DeviceOp overlay, const AvoidedRouting &avoided) {
     OpPassManager routing(DeviceOp::getOperationName());
     routing.addPass(createAIEAssignTileCtrlIDsPass());
     routing.addPass(createAIEPathfinderPass({}, avoided));
@@ -389,9 +392,7 @@ struct AIEGenerateColumnControlOverlayPass
     return tiles;
   }
 
-  LogicalResult
-  applicationPorts(ModuleOp module,
-                   std::vector<std::pair<TileID, Port>> &avoided) {
+  LogicalResult applicationRouting(ModuleOp module, AvoidedRouting &avoided) {
     OwningOpRef<ModuleOp> trial = cast<ModuleOp>(module->clone());
     for (DeviceOp device :
          llvm::make_early_inc_range(trial->getOps<DeviceOp>())) {
@@ -402,15 +403,17 @@ struct AIEGenerateColumnControlOverlayPass
     }
     PassManager pm(&getContext());
     auto &dpm = pm.nest<DeviceOp>();
-    dpm.addPass(createAIEAssignPacketIdsPass());
+    dpm.addPass(createAIEAssignPacketIdsPass(
+        packetSwitched, /*reserveControllerPacketIds=*/true));
     dpm.addPass(createAIEObjectFifoAllocatePass());
     dpm.addPass(createAIEObjectFifoLowerDMAsPass());
     if (failed(pm.run(*trial))) {
-      module.emitError("failed to analyze application resources for adaptive "
-                       "control overlay");
+      module.emitError("failed to analyze application resources for control "
+                       "overlay");
       return failure();
     }
     std::set<std::pair<TileID, Port>> ports;
+    std::map<std::pair<TileID, Port>, std::set<int>> ids;
     for (DeviceOp device : trial->getOps<DeviceOp>()) {
       for (SwitchboxOp box : device.getOps<SwitchboxOp>()) {
         for (ConnectOp connect : box.getOps<ConnectOp>())
@@ -421,7 +424,7 @@ struct AIEGenerateColumnControlOverlayPass
       DynamicTileAnalysis analysis;
       llvm::Error error = analysis.runAnalysis(device);
       if (error) {
-        device.emitOpError("cannot plan adaptive control overlay: ")
+        device.emitOpError("cannot plan control overlay: ")
             << llvm::toString(std::move(error));
         return failure();
       }
@@ -434,8 +437,27 @@ struct AIEGenerateColumnControlOverlayPass
         collect(settings);
       for (const auto &[_, settings] : analysis.routing.idSettings)
         collect(settings);
+      // The slave ports each packet id enters, as the router lays them out.
+      for (PacketFlowOp flow : device.getOps<PacketFlowOp>())
+        for (auto src : flow.getPorts().getOps<PacketSourceOp>()) {
+          PathEndPoint from{
+              cast<TileOp>(src.getTile().getDefiningOp()).getTileID(),
+              src.port()};
+          const SwitchSettings &tree =
+              analysis.routing.settingsOf(from, flow.IDInt());
+          for (auto dest : flow.getPorts().getOps<PacketDestOp>()) {
+            TileID to =
+                cast<TileOp>(dest.getTile().getDefiningOp()).getTileID();
+            for (const auto &[tile, setting] : tree)
+              for (auto [in, out] : llvm::zip(setting.srcs, setting.dsts))
+                if (findPathToDest(tree, tile, out, to, dest.port()))
+                  ids[{tile, in}].insert(flow.IDInt());
+          }
+        }
     }
-    avoided.assign(ports.begin(), ports.end());
+    avoided.ports.assign(ports.begin(), ports.end());
+    for (const auto &[port, portIds] : ids)
+      avoided.ids[port].assign(portIds.begin(), portIds.end());
     return success();
   }
 };
