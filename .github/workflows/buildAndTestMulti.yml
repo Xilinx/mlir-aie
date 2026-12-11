@@ -132,7 +132,12 @@ jobs:
             fi
             sleep $((attempt * 5))
           done
-          unzip -q "$WHEEL"-*.whl
+          # Git for Windows on the hosted runners has no unzip.
+          if command -v unzip >/dev/null; then
+            unzip -q "$WHEEL"-*.whl
+          else
+            python -m zipfile -e "$WHEEL"-*.whl .
+          fi
 
       # Build the repo test target in release mode to build and test.
       - name: Build and test

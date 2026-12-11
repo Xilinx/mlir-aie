@@ -262,7 +262,12 @@ jobs:
       run: |
 
         curl --fail --location --retry 5 --silent --show-error https://codeload.github.com/ROCm/llvm-project/zip/${{ needs.get_llvm_project_commit.outputs.LLVM_PROJECT_COMMIT }} -o llvm.zip
-        unzip -q llvm.zip
+        # Git for Windows on the hosted runners has no unzip.
+        if command -v unzip >/dev/null; then
+          unzip -q llvm.zip
+        else
+          python -m zipfile -e llvm.zip .
+        fi
         rm -rf llvm.zip
         LLVM_PROJECT_COMMIT=${{ needs.get_llvm_project_commit.outputs.LLVM_PROJECT_COMMIT }}
         mv llvm-project-$LLVM_PROJECT_COMMIT llvm-project
@@ -383,7 +388,13 @@ jobs:
           if [ x"${{ matrix.OS }}" == x"windows-2022" ]; then
             TOOL="$TOOL.exe"
           fi
-          unzip -j wheelhouse/mlir*whl "mlir/bin/$TOOL" -d native_tools/
+          if command -v unzip >/dev/null; then
+            unzip -j wheelhouse/mlir*whl "mlir/bin/$TOOL" -d native_tools/
+          else
+            mkdir -p native_tools
+            python -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' \
+              wheelhouse/mlir*whl "mlir/bin/$TOOL" > "native_tools/$TOOL"
+          fi
         done
 
         if [ x"${{ matrix.OS }}" == x"ubuntu-26.04" ]; then
@@ -472,7 +483,11 @@ jobs:
 
           # Unpack zip file and add contents to python path
           for w in dist/mlir*.whl; do
-            unzip -o -q "$w"
+            if command -v unzip >/dev/null; then
+              unzip -o -q "$w"
+            else
+              python -m zipfile -e "$w" .
+            fi
           done
           PYTHONPATH=$(find . -name mlir_core) python -c 'import mlir.ir'
 
