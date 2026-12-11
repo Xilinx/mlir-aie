@@ -728,26 +728,11 @@ struct AIEBufferToStandard : OpConversionPattern<BufferOp> {
   }
 };
 
-// AIE4 cores write the mode registers at entry with llvm.aie4.set.ctrl.reg:
-// round to nearest even (crVecRnd, crRnd = 12; both reset to floor), no
-// saturation, IEEE float order and conversion overflow, unless an op in the
-// core states another crRnd/crSat (see AIE4StatedModes.h). A core has one
-// value per register. The modes are set once rather than around each op
-// because Peano moves a conversion into its store across a later
-// control-register write. As on AIE2, calls are not mode writes and nothing is
-// written after them: a called function that changes the modes without
-// restoring them changes them for the rest of the core. Sign registers and
-// those Peano sets before each use are left alone.
-//
-// Every exported core is checked before any is outlined. The statements are
-// then dropped from all code that a core reaches, which leaves ops that read
-// the modes core entry wrote; convert-aievec-to-llvm rejects any statement
-// that remains. A core reaches a function it calls directly or whose address
-// it takes. With tilecol/tilerow, only exported cores are checked; a filtered
-// core is checked when it is exported, e.g. in aiecc's per-core compile. The
-// code a filtered core reaches is stripped here too: in this compile's
-// output, that code is either also reached by an exported core, which checked
-// it, or never runs.
+// AIE4 mode registers; the rules are in the aie-standard-lowering pass
+// description. They are written once per core rather than around each op
+// because Peano can fold a conversion into its store past a later
+// control-register write. Sign registers, and those Peano sets before each
+// use, are left alone.
 
 // Control-register ids taken by llvm.aie4.set.ctrl.reg.
 static constexpr int32_t kAIE4CrVecSat = 23;
@@ -816,8 +801,7 @@ getAIE4SetCtrlRegOperands(Operation *op) {
 }
 
 // Whether `op` may write crRnd or crSat: inline asm, or set.ctrl.reg of those
-// or an unknown register. Calls are excluded, as on AIE2: a callee that
-// changes the modes without restoring them changes them for its caller.
+// or an unknown register. Calls are not mode writes.
 static bool mayWriteAIE4Modes(Operation *op) {
   if (isa<LLVM::InlineAsmOp>(op))
     return true;
@@ -850,9 +834,8 @@ static bool maySetAIE4SymmetricSat(Operation *op) {
   return value.getBitWidth() > 1 && value[1];
 }
 
-// Visit `root` and, once each, every func.func or llvm.func body that it
-// reaches through direct calls or whose address it takes (func.constant,
-// llvm.mlir.addressof), so that an indirect call through it counts as a call.
+// Visit `root` and, once each, every func.func or llvm.func body it calls or
+// takes the address of, so that an indirect call counts as a call.
 static void walkAIE4ModesAndCallees(Operation *root,
                                     function_ref<WalkResult(Operation *)> fn) {
   SmallVector<Operation *> worklist{root};

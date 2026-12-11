@@ -168,9 +168,7 @@ struct AIE4SRSI32I16OpConversion
   }
 };
 
-// Only the modeless form gets here, which reads the current crRnd and crSat:
-// core lowering writes stated modes at core entry and drops them, and
-// rejectAIE4StatedModes rejects any that remain.
+// Reads the current crRnd and crSat (see rejectAIE4StatedModes).
 struct AIE4SRSOpConversion : ConvertOpToLLVMPattern<aievec::AIE4SRSOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
@@ -246,9 +244,6 @@ struct AIE4ConvF32BF16OpConversion
   }
 };
 
-// The conversion rounds by the current crRnd, as for aie4.srs. No mode is
-// written here: Peano can fuse the conversion into a store past a nearby mode
-// write (see AIECoreToStandard.cpp).
 struct AIE4ConvF32I32OpConversion
     : ConvertOpToLLVMPattern<aievec::AIE4ConvF32I32Op> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -265,11 +260,8 @@ struct AIE4ConvF32I32OpConversion
 };
 
 // Peano cannot select the generic <32 x bfloat> fptrunc. The intrinsic rounds
-// by crRnd, which core entry sets to nearest even. Unlike IEEE, subnormal
-// inputs and results flush to signed zero and NaN payloads are
-// implementation-defined. AIE4 has no f32 -> bf16 conversion that keeps
-// subnormals, and Peano lowers a scalar fptrunc to this instruction too, so
-// the lowering does not wait for aie4-flush-subnormals.
+// by crRnd and always flushes subnormals (see aie4-flush-subnormals); NaN
+// payloads are implementation-defined.
 struct AIE4TruncFBF16Conversion : ConvertOpToLLVMPattern<arith::TruncFOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
@@ -280,8 +272,6 @@ struct AIE4TruncFBF16Conversion : ConvertOpToLLVMPattern<arith::TruncFOp> {
         srcTy.getShape()[0] != 32 || !srcTy.getElementType().isF32() ||
         !dstTy.getElementType().isBF16())
       return false;
-    // Only a truncf that names no rounding mode. Core lowering drops a named
-    // to_nearest_even, and rejectAIE4StatedModes rejects it elsewhere.
     return !op.getRoundingmode();
   }
 

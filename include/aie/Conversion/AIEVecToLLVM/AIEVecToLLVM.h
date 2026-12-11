@@ -49,9 +49,8 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(
 /// Make illegal the arith ops that the AIE4 patterns claim.
 void configureAIEVecToLLVMAIE4Legalizations(mlir::ConversionTarget &target);
 
-/// Report each op in `module` that still states an AIE4 mode (see
-/// AIE4StatedModes.h). Only code in an AIE4 device may state modes, and
-/// aie-standard-lowering drops them from it.
+/// Report each op in `module` that still states an AIE4 mode. Only code in
+/// an AIE4 device may state modes, and aie-standard-lowering drops them.
 mlir::LogicalResult rejectAIE4StatedModes(mlir::ModuleOp module);
 
 /// Lower the AIE4 matrix staging, commit and row MMAC ops to XLLVM. Run
