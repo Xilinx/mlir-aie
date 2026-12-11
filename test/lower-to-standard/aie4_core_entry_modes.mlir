@@ -6,10 +6,12 @@
 //===----------------------------------------------------------------------===//
 //
 // AIE4 cores write their mode registers once at entry (stated SRS/conversion
-// modes override the defaults); nothing is written after calls.
+// modes override the defaults); nothing is written after calls. The stated
+// modes are then dropped from the code the cores reach.
 //
 // RUN: aie-opt --aie-standard-lowering --split-input-file %s | FileCheck %s
 // RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=3" --split-input-file %s | FileCheck %s --check-prefix=FILTER
+// RUN: aie-opt --aie-standard-lowering --convert-aievec-to-llvm="aie-target=aie4" --split-input-file %s | FileCheck %s --check-prefix=LLVM
 
 // The writes open every core, even one without float or vector code.
 // CHECK-LABEL: module @plain
@@ -50,14 +52,23 @@ module @plain {
 
 // -----
 
-// Entry rounds to nearest even, so to_nearest_even truncations, which state
-// crRnd = 12, drop the attribute, in the core and in callees.
+// A to_nearest_even truncation states crRnd = 12, which core entry gives, and
+// loses the statement.
 // CHECK-LABEL: module @truncf_rne
-// CHECK:       func.func private @helper({{.*}}) -> bf16 attributes {aie4.entry_modes = {rnd = 12 : i32, sat = 0 : i32}}
-// CHECK:         arith.truncf %{{.*}} : f32 to bf16
-// CHECK:       func.func @core_0_2() attributes {aie4.entry_modes = {rnd = 12 : i32, sat = 0 : i32}} {
-// CHECK:         arith.truncf %{{.*}} : f32 to bf16
-// CHECK-NOT:   to_nearest_even
+// CHECK:       func.func private @helper({{.*}}) -> bf16 {
+// CHECK-NEXT:    arith.truncf %arg0 : f32 to bf16
+// CHECK:       func.func @core_0_2() {
+// CHECK:         arith.constant 46 : i32
+// CHECK-NEXT:    arith.constant 12 : i32
+// CHECK:         arith.truncf %{{[0-9a-z_]+}} : f32 to bf16
+// Filtered out, the core's helper is still stripped.
+// FILTER-LABEL: module @truncf_rne
+// FILTER:       func.func private @helper({{.*}}) -> bf16 {
+// FILTER-NEXT:    arith.truncf %arg0 : f32 to bf16
+// FILTER-NOT:   func.func @core_0_2
+// LLVM-LABEL:  module @truncf_rne
+// LLVM:        func.func private @helper({{.*}}) -> bf16 {
+// LLVM-NEXT:     arith.truncf %arg0 : f32 to bf16
 module @truncf_rne {
   aie.device(npu3) {
     %t = aie.tile(0, 2)
@@ -81,16 +92,25 @@ module @truncf_rne {
 
 // -----
 
-// Stated SRS modes replace the defaults and are recorded on the core.
+// Stated SRS modes replace the defaults; the op reads them from then on.
 // CHECK-LABEL: module @stated_srs
-// CHECK:       func.func @core_0_2() attributes {aie4.entry_modes = {rnd = 9 : i32, sat = 1 : i32}} {
+// CHECK:       func.func @core_0_2() {
 // CHECK:         arith.constant 45 : i32
 // CHECK-NEXT:    arith.constant 1 : i32
 // CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg
 // CHECK-NEXT:    arith.constant 46 : i32
 // CHECK-NEXT:    arith.constant 9 : i32
 // CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg
-// CHECK:         aievec.aie4.srs
+// CHECK:         aievec.aie4.srs %{{.*}} {isSigned = true, shift = 4 : i32} : vector<64xi32> -> vector<64xi8>
+// LLVM-LABEL:  module @stated_srs
+// LLVM:        func.func @core_0_2() {
+// LLVM:          arith.constant 45 : i32
+// LLVM-NEXT:     arith.constant 1 : i32
+// LLVM-NEXT:     call @llvm.aie4.set.ctrl.reg
+// LLVM-NEXT:     arith.constant 46 : i32
+// LLVM-NEXT:     arith.constant 9 : i32
+// LLVM-NEXT:     call @llvm.aie4.set.ctrl.reg
+// LLVM:          "xllvm.intr.aie4.I512.v64.acc32.srs"(%{{.*}}) <{shift = 4 : i32, sign = 1 : i32}>
 module @stated_srs {
   aie.device(npu3) {
     %t = aie.tile(0, 2)
@@ -108,15 +128,26 @@ module @stated_srs {
 
 // -----
 
-// The record goes on the helper holding the SRS, not on the core.
+// A mode stated in a function the core reaches counts too, and is dropped
+// there.
 // CHECK-LABEL: module @stated_in_helper
-// CHECK:       func.func private @narrow({{.*}}) -> vector<32xi16> attributes {aie4.entry_modes = {rnd = 10 : i32, sat = 0 : i32}}
+// CHECK:       func.func private @narrow({{.*}}) -> vector<32xi16> {
+// CHECK-NEXT:    aievec.aie4.srs %{{.*}} {isSigned = true, shift = 4 : i32} : vector<32xi32> -> vector<32xi16>
+// CHECK:       func.func private @mid({{.*}}) -> vector<32xi16> {
 // CHECK:       func.func @core_0_2() {
 // CHECK:         arith.constant 45 : i32
 // CHECK-NEXT:    arith.constant 0 : i32
 // CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg
 // CHECK-NEXT:    arith.constant 46 : i32
 // CHECK-NEXT:    arith.constant 10 : i32
+// Filtered out, the core is not checked, but what it reaches is stripped.
+// FILTER-LABEL: module @stated_in_helper
+// FILTER:       func.func private @narrow({{.*}}) -> vector<32xi16> {
+// FILTER-NEXT:    aievec.aie4.srs %{{.*}} {isSigned = true, shift = 4 : i32} : vector<32xi32> -> vector<32xi16>
+// FILTER-NOT:   func.func @core_0_2
+// LLVM-LABEL:  module @stated_in_helper
+// LLVM:        func.func private @narrow({{.*}}) -> vector<32xi16> {
+// LLVM-NEXT:     "xllvm.intr.aie4.I512.v32.acc32.srs"(%{{.*}}) <{shift = 4 : i32, sign = 1 : i32}>
 module @stated_in_helper {
   aie.device(npu3) {
     %t = aie.tile(0, 2)
@@ -125,10 +156,14 @@ module @stated_in_helper {
       %y = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true, rounding = #aievec.aie4_rnd<sym_zero>} : vector<32xi32> -> vector<32xi16>
       return %y : vector<32xi16>
     }
+    func.func private @mid(%acc : vector<32xi32>) -> vector<32xi16> {
+      %y = func.call @narrow(%acc) : (vector<32xi32>) -> vector<32xi16>
+      return %y : vector<32xi16>
+    }
     aie.core(%t) {
       %c0 = arith.constant 0 : index
       %acc = vector.load %a[%c0] : memref<32xi32>, vector<32xi32>
-      %y = func.call @narrow(%acc) : (vector<32xi32>) -> vector<32xi16>
+      %y = func.call @mid(%acc) : (vector<32xi32>) -> vector<32xi16>
       aie.end
     }
   }
@@ -136,15 +171,36 @@ module @stated_in_helper {
 
 // -----
 
-// A helper shared by two cores keeps only the modes common to both.
+// Each core that reaches a helper takes the helper's modes.
 // CHECK-LABEL: module @two_cores
-// CHECK:       func.func private @narrow({{.*}}) -> vector<64xi8> attributes {aie4.entry_modes = {rnd = 9 : i32}}
-// CHECK:       func.func @core_0_3() attributes {aie4.entry_modes = {rnd = 9 : i32, sat = 3 : i32}}
+// CHECK:       func.func private @narrow({{.*}}) -> vector<64xi8> {
+// CHECK-NEXT:    aievec.aie4.srs %{{.*}} {isSigned = true, shift = 4 : i32} : vector<64xi32> -> vector<64xi8>
+// CHECK:       func.func @core_0_3() {
+// CHECK:         arith.constant 45 : i32
+// CHECK-NEXT:    arith.constant 3 : i32
+// CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg
+// CHECK-NEXT:    arith.constant 46 : i32
+// CHECK-NEXT:    arith.constant 9 : i32
+// CHECK:         aievec.aie4.srs %{{.*}} {isSigned = true, shift = 2 : i32} : vector<64xi32> -> vector<64xi8>
 // CHECK:       func.func @core_0_2() {
+// CHECK:         arith.constant 45 : i32
+// CHECK-NEXT:    arith.constant 0 : i32
+// CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg
+// CHECK-NEXT:    arith.constant 46 : i32
+// CHECK-NEXT:    arith.constant 9 : i32
 // FILTER-LABEL: module @two_cores
-// FILTER:       func.func private @narrow({{.*}}) -> vector<64xi8> attributes {aie4.entry_modes = {rnd = 9 : i32}}
+// FILTER:       func.func private @narrow({{.*}}) -> vector<64xi8> {
+// FILTER-NEXT:    aievec.aie4.srs %{{.*}} {isSigned = true, shift = 4 : i32} : vector<64xi32> -> vector<64xi8>
 // FILTER-NOT:   func.func @core_0_2
-// FILTER:       func.func @core_0_3()
+// FILTER:       func.func @core_0_3() {
+// FILTER:         arith.constant 45 : i32
+// FILTER-NEXT:    arith.constant 3 : i32
+// FILTER-NEXT:    call @llvm.aie4.set.ctrl.reg
+// FILTER-NEXT:    arith.constant 46 : i32
+// FILTER-NEXT:    arith.constant 9 : i32
+// LLVM-LABEL:  module @two_cores
+// LLVM:        func.func private @narrow({{.*}}) -> vector<64xi8> {
+// LLVM-NEXT:     "xllvm.intr.aie4.I512.v64.acc32.srs"(%{{.*}}) <{shift = 4 : i32, sign = 1 : i32}>
 module @two_cores {
   aie.device(npu3) {
     %t2 = aie.tile(0, 2)
@@ -173,11 +229,112 @@ module @two_cores {
 
 // -----
 
+// A core also reaches a function whose address it takes. One core calls the
+// helper indirectly, the other directly; both take its floor rounding.
+// CHECK-LABEL: module @indirect_and_direct
+// CHECK:       func.func private @narrow({{.*}}) -> vector<64xi8> {
+// CHECK-NEXT:    aievec.aie4.srs %{{[0-9a-z_]+}} {isSigned = true, shift = 4 : i32} : vector<64xi32> -> vector<64xi8>
+// CHECK:       func.func @core_0_3() {
+// CHECK:         arith.constant 46 : i32
+// CHECK-NEXT:    arith.constant 0 : i32
+// CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg
+// CHECK:         call_indirect
+// CHECK:       func.func @core_0_2() {
+// CHECK:         arith.constant 46 : i32
+// CHECK-NEXT:    arith.constant 0 : i32
+// CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg
+// CHECK:         call @narrow(
+// Exported alone, the indirect caller takes the helper's rounding too.
+// FILTER-LABEL: module @indirect_and_direct
+// FILTER:       func.func private @narrow({{.*}}) -> vector<64xi8> {
+// FILTER-NEXT:    aievec.aie4.srs %{{[0-9a-z_]+}} {isSigned = true, shift = 4 : i32} : vector<64xi32> -> vector<64xi8>
+// FILTER-NOT:   func.func @core_0_2
+// FILTER:       func.func @core_0_3() {
+// FILTER:         arith.constant 46 : i32
+// FILTER-NEXT:    arith.constant 0 : i32
+// FILTER-NEXT:    call @llvm.aie4.set.ctrl.reg
+// FILTER:         call_indirect
+// LLVM-LABEL:  module @indirect_and_direct
+// LLVM:        func.func private @narrow({{.*}}) -> vector<64xi8> {
+// LLVM-NEXT:     "xllvm.intr.aie4.I512.v64.acc32.srs"(%{{.*}}) <{shift = 4 : i32, sign = 1 : i32}>
+module @indirect_and_direct {
+  aie.device(npu3) {
+    %t2 = aie.tile(0, 2)
+    %t3 = aie.tile(0, 3)
+    %a2 = aie.buffer(%t2) {sym_name = "a2"} : memref<64xi32>
+    %b2 = aie.buffer(%t2) {sym_name = "b2"} : memref<64xi8>
+    %a3 = aie.buffer(%t3) {sym_name = "a3"} : memref<64xi32>
+    %b3 = aie.buffer(%t3) {sym_name = "b3"} : memref<64xi8>
+    func.func private @narrow(%acc : vector<64xi32>) -> vector<64xi8> {
+      %y = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true, rounding = #aievec.aie4_rnd<floor>} : vector<64xi32> -> vector<64xi8>
+      return %y : vector<64xi8>
+    }
+    aie.core(%t2) {
+      %c0 = arith.constant 0 : index
+      %acc = vector.load %a2[%c0] : memref<64xi32>, vector<64xi32>
+      %y = func.call @narrow(%acc) : (vector<64xi32>) -> vector<64xi8>
+      vector.store %y, %b2[%c0] : memref<64xi8>, vector<64xi8>
+      aie.end
+    }
+    aie.core(%t3) {
+      %c0 = arith.constant 0 : index
+      %f = func.constant @narrow : (vector<64xi32>) -> vector<64xi8>
+      %acc = vector.load %a3[%c0] : memref<64xi32>, vector<64xi32>
+      %y = func.call_indirect %f(%acc) : (vector<64xi32>) -> vector<64xi8>
+      vector.store %y, %b3[%c0] : memref<64xi8>, vector<64xi8>
+      aie.end
+    }
+  }
+}
+
+// -----
+
+// A helper that a core reaches only through its address is stripped too, and
+// the core takes its modes.
+// CHECK-LABEL: module @indirect_only
+// CHECK:       func.func private @narrow({{.*}}) -> vector<32xi16> {
+// CHECK-NEXT:    aievec.aie4.srs %{{[0-9a-z_]+}} {isSigned = true, shift = 4 : i32} : vector<32xi32> -> vector<32xi16>
+// CHECK:       func.func @core_0_2() {
+// CHECK:         arith.constant 45 : i32
+// CHECK-NEXT:    arith.constant 1 : i32
+// CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg
+// CHECK-NEXT:    arith.constant 46 : i32
+// CHECK-NEXT:    arith.constant 9 : i32
+// CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg
+// CHECK:         call_indirect
+// LLVM-LABEL:  module @indirect_only
+// LLVM:        func.func private @narrow({{.*}}) -> vector<32xi16> {
+// LLVM-NEXT:     "xllvm.intr.aie4.I512.v32.acc32.srs"(%{{.*}}) <{shift = 4 : i32, sign = 1 : i32}>
+module @indirect_only {
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    %a = aie.buffer(%t) {sym_name = "a"} : memref<32xi32>
+    %b = aie.buffer(%t) {sym_name = "b"} : memref<32xi16>
+    func.func private @narrow(%acc : vector<32xi32>) -> vector<32xi16> {
+      %y = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true, rounding = #aievec.aie4_rnd<pos_inf>, saturation = #aievec.aie4_sat<saturate>} : vector<32xi32> -> vector<32xi16>
+      return %y : vector<32xi16>
+    }
+    aie.core(%t) {
+      %c0 = arith.constant 0 : index
+      %f = func.constant @narrow : (vector<32xi32>) -> vector<32xi16>
+      %acc = vector.load %a[%c0] : memref<32xi32>, vector<32xi32>
+      %y = func.call_indirect %f(%acc) : (vector<32xi32>) -> vector<32xi16>
+      vector.store %y, %b[%c0] : memref<32xi16>, vector<32xi16>
+      aie.end
+    }
+  }
+}
+
+// -----
+
 // CHECK-LABEL: module @float_to_int
-// CHECK:       func.func @core_0_2() attributes {aie4.entry_modes = {rnd = 2 : i32, sat = 0 : i32}} {
+// CHECK:       func.func @core_0_2() {
 // CHECK:         arith.constant 46 : i32
 // CHECK-NEXT:    arith.constant 2 : i32
 // CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg
+// CHECK:         aievec.aie4.conv_f32_i32 %{{[0-9a-z_]+}} : vector<32xf32>, vector<32xi32>
+// LLVM-LABEL:  module @float_to_int
+// LLVM:          "xllvm.intr.aie4.v32float.to.v32int32"(%{{.*}}) <{scale = 0 : i32, sign = 1 : i32}>
 module @float_to_int {
   aie.device(npu3) {
     %t = aie.tile(0, 2)
@@ -197,8 +354,13 @@ module @float_to_int {
 
 // Symmetric saturation clips only signed conversions.
 // CHECK-LABEL: module @symmetric_unsigned_float_to_int
-// CHECK:       func.func @core_0_2() attributes {aie4.entry_modes = {rnd = 2 : i32, sat = 3 : i32}} {
-// CHECK:         aievec.aie4.conv_f32_i32
+// CHECK:       func.func @core_0_2() {
+// CHECK:         arith.constant 45 : i32
+// CHECK-NEXT:    arith.constant 3 : i32
+// CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg
+// CHECK-NEXT:    arith.constant 46 : i32
+// CHECK-NEXT:    arith.constant 2 : i32
+// CHECK:         aievec.aie4.conv_f32_i32 %{{.*}} {isSigned = false} : vector<32xf32>, vector<32xi32>
 module @symmetric_unsigned_float_to_int {
   aie.device(npu3) {
     %t = aie.tile(0, 2)
@@ -217,9 +379,80 @@ module @symmetric_unsigned_float_to_int {
 
 // -----
 
+// A modeless signed float -> int conversion sits next to a write that keeps
+// crSat bit 1 clear or that writes another register, and an unsigned one next
+// to symmetric saturation.
+// CHECK-LABEL: module @float_to_int_and_writes
+// CHECK:       func.func @core_0_4() {
+// CHECK-COUNT-6: call @llvm.aie4.set.ctrl.reg
+// CHECK:         %[[R4:.*]] = arith.constant 46 : i32
+// CHECK-NEXT:    %[[V4:.*]] = arith.constant 0 : i32
+// CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg(%[[R4]], %[[V4]])
+// CHECK:         aievec.aie4.conv_f32_i32 %{{[0-9a-z_]+}} : vector<32xf32>, vector<32xi32>
+// CHECK:       func.func @core_0_3() {
+// CHECK-COUNT-6: call @llvm.aie4.set.ctrl.reg
+// CHECK:         %[[R3:.*]] = arith.constant 45 : i32
+// CHECK-NEXT:    %[[V3:.*]] = arith.constant 3 : i32
+// CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg(%[[R3]], %[[V3]])
+// CHECK:         aievec.aie4.conv_f32_i32 %{{[0-9a-z_]+}} {isSigned = false} : vector<32xf32>, vector<32xi32>
+// CHECK:       func.func @core_0_2() {
+// CHECK-COUNT-6: call @llvm.aie4.set.ctrl.reg
+// CHECK:         %[[R2:.*]] = arith.constant 45 : i32
+// CHECK-NEXT:    %[[V2:.*]] = arith.constant 1 : i32
+// CHECK-NEXT:    call @llvm.aie4.set.ctrl.reg(%[[R2]], %[[V2]])
+// CHECK:         aievec.aie4.conv_f32_i32 %{{[0-9a-z_]+}} : vector<32xf32>, vector<32xi32>
+module @float_to_int_and_writes {
+  aie.device(npu3) {
+    %t2 = aie.tile(0, 2)
+    %t3 = aie.tile(0, 3)
+    %t4 = aie.tile(0, 4)
+    %f2 = aie.buffer(%t2) {sym_name = "f2"} : memref<32xf32>
+    %i2 = aie.buffer(%t2) {sym_name = "i2"} : memref<32xi32>
+    %f3 = aie.buffer(%t3) {sym_name = "f3"} : memref<32xf32>
+    %i3 = aie.buffer(%t3) {sym_name = "i3"} : memref<32xi32>
+    %f4 = aie.buffer(%t4) {sym_name = "f4"} : memref<32xf32>
+    %i4 = aie.buffer(%t4) {sym_name = "i4"} : memref<32xi32>
+    func.func private @llvm.aie4.set.ctrl.reg(i32, i32)
+    aie.core(%t2) {
+      %c0 = arith.constant 0 : index
+      %r = arith.constant 45 : i32
+      %m = arith.constant 1 : i32
+      func.call @llvm.aie4.set.ctrl.reg(%r, %m) : (i32, i32) -> ()
+      %x = vector.load %f2[%c0] : memref<32xf32>, vector<32xf32>
+      %y = aievec.aie4.conv_f32_i32 %x : vector<32xf32>, vector<32xi32>
+      vector.store %y, %i2[%c0] : memref<32xi32>, vector<32xi32>
+      aie.end
+    }
+    aie.core(%t3) {
+      %c0 = arith.constant 0 : index
+      %r = arith.constant 45 : i32
+      %m = arith.constant 3 : i32
+      func.call @llvm.aie4.set.ctrl.reg(%r, %m) : (i32, i32) -> ()
+      %x = vector.load %f3[%c0] : memref<32xf32>, vector<32xf32>
+      %y = aievec.aie4.conv_f32_i32 %x {isSigned = false} : vector<32xf32>, vector<32xi32>
+      vector.store %y, %i3[%c0] : memref<32xi32>, vector<32xi32>
+      aie.end
+    }
+    aie.core(%t4) {
+      %c0 = arith.constant 0 : index
+      %r = arith.constant 46 : i32
+      %m = arith.constant 0 : i32
+      func.call @llvm.aie4.set.ctrl.reg(%r, %m) : (i32, i32) -> ()
+      %x = vector.load %f4[%c0] : memref<32xf32>, vector<32xf32>
+      %y = aievec.aie4.conv_f32_i32 %x : vector<32xf32>, vector<32xi32>
+      vector.store %y, %i4[%c0] : memref<32xi32>, vector<32xi32>
+      aie.end
+    }
+  }
+}
+
+// -----
+
 // Sign-only math does not round, so it sits next to another crRnd.
 // CHECK-LABEL: module @sign_only_math
-// CHECK:       func.func @core_0_2() attributes {aie4.entry_modes = {rnd = 9 : i32, sat = 0 : i32}} {
+// CHECK:       func.func @core_0_2() {
+// CHECK:         arith.constant 46 : i32
+// CHECK-NEXT:    arith.constant 9 : i32
 // CHECK:         math.absf %{{.*}} : vector<32xbf16>
 // CHECK:         math.copysign %{{.*}} : vector<32xbf16>
 // CHECK:         math.absf %{{.*}} : f16
@@ -280,9 +513,11 @@ module @modeless {
 // -----
 
 // CHECK-LABEL: module @stated_default
-// CHECK:       func.func @core_0_2() attributes {aie4.entry_modes = {rnd = 12 : i32, sat = 0 : i32}} {
+// CHECK:       func.func @core_0_2() {
 // CHECK-COUNT-6: call @llvm.aie4.set.ctrl.reg
 // CHECK:         call @kernel() : () -> ()
+// CHECK-NOT:     call @llvm.aie4.set.ctrl.reg
+// CHECK:         aievec.aie4.srs %{{.*}} {isSigned = true, shift = 2 : i32} : vector<32xi32> -> vector<32xi16>
 // CHECK-NOT:     call @llvm.aie4.set.ctrl.reg
 // CHECK:         return
 module @stated_default {

@@ -6264,7 +6264,15 @@ struct ConvertExtFToAIE4ConvPattern : OpConversionPattern<arith::ExtFOp> {
 };
 
 // The arith ops truncate toward zero, so the conversion states that rounding
-// mode; core entry establishes it. Out-of-range inputs (poison) saturate.
+// mode, which core lowering writes at core entry. An integral input converts
+// exactly in any crRnd, so it states none. Out-of-range inputs (poison)
+// saturate.
+//
+// Stated modes are only for code a core reaches, which lives in an
+// aie.device. Outside one, a non-integral input is left to the scalarize
+// pattern, which is correct in any mode. So on AIE4, run
+// convert-vector-to-aievec before aie-standard-lowering: after it, core code
+// is outside the device and scalarizes.
 template <typename FPToIntOp>
 struct ConvertFPToIntToAIE4ConvPattern : OpConversionPattern<FPToIntOp> {
   using OpConversionPattern<FPToIntOp>::OpConversionPattern;
@@ -6275,16 +6283,33 @@ struct ConvertFPToIntToAIE4ConvPattern : OpConversionPattern<FPToIntOp> {
            isVecOfIntN(op.getOut().getType(), 32, 32);
   }
 
+  // The original input, not the adaptor's: with rollback, it still names the
+  // producer that another pattern may have replaced. Without rollback it would
+  // not, and the input would count as non-integral, which is safe.
+  static bool hasIntegralInput(FPToIntOp op) {
+    Operation *def = op.getIn().getDefiningOp();
+    return isa_and_present<math::RoundEvenOp, math::RoundOp, math::FloorOp,
+                           math::CeilOp, math::TruncOp, arith::SIToFPOp,
+                           arith::UIToFPOp>(def);
+  }
+
   LogicalResult
   matchAndRewrite(FPToIntOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     if (!matches(op))
       return failure();
+    aievec::AIE4RoundingModeAttr rounding;
+    if (!hasIntegralInput(op)) {
+      Operation *raw = op.getOperation();
+      if (!raw->getParentOfType<xilinx::AIE::DeviceOp>())
+        return failure();
+      rounding = aievec::AIE4RoundingModeAttr::get(
+          rewriter.getContext(), aievec::AIE4RoundingMode::SymFloor);
+    }
     rewriter.replaceOpWithNewOp<aievec::AIE4ConvF32I32Op>(
         op, op.getType(), adaptor.getIn(),
         rewriter.getBoolAttr(std::is_same_v<FPToIntOp, arith::FPToSIOp>),
-        aievec::AIE4RoundingModeAttr::get(rewriter.getContext(),
-                                          aievec::AIE4RoundingMode::SymFloor));
+        rounding);
     return success();
   }
 };
@@ -7009,9 +7034,7 @@ struct ConvertBF16ArithToAIE4F32Pattern : OpConversionPattern<SrcOpTy> {
     Value rhs = arith::ExtFOp::create(rewriter, loc, f32Ty, adaptor.getRhs(),
                                       /*fastmath=*/nullptr);
     Value wide = SrcOpTy::create(rewriter, loc, lhs, rhs, op.getFastmathAttr());
-    // A named to_nearest_even moves to the narrowing, which states it.
-    rewriter.replaceOpWithNewOp<arith::TruncFOp>(
-        op, op.getType(), wide, op.getRoundingmodeAttr(), /*fastmath=*/nullptr);
+    rewriter.replaceOpWithNewOp<arith::TruncFOp>(op, op.getType(), wide);
     return success();
   }
 };

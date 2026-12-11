@@ -62,19 +62,7 @@ def ConvertAIEVecToLLVM : Pass<"convert-aievec-to-llvm", "mlir::ModuleOp"> {
                 "Fast and Accurate option. Input fp32 number is split in to 3 bfloat16 numbers. In the 9 mac operations to emulate fp32 mul, mac operations with LSBs are ignored. (3 last terms)."),
                clEnumValN(xilinx::aievec::Aie2Fp32Emulation::AccuracyLow, "accuracy-low",
                 "Fast and least accurate option. Input fp32 number is split in to 2 bfloat16 numbers. In the 4 mac operations to emulate fp32 mul, mac operations with LSBs are ignored. (1 last term).")
-              )}]>,
-       Option<"aie4AssumeModes", "aie4-assume-modes", "std::string",
-              /*default=*/"\"\"",
-              "AIE4 only: the crRnd and crSat values that callers establish "
-              "for functions without aie4.entry_modes (functions not reached "
-              "from an aie.core), as rnd:<crRnd>[,sat:<crSat>], e.g. "
-              "rnd:9,sat:1. An op that states a mode in such a function, "
-              "including an arith.truncf to bf16/f16 that names "
-              "to_nearest_even, is rejected without it, or when a function "
-              "that reaches the op may write the modes. A function assumed "
-              "to run with a crRnd other than 12 must not round to bf16/f16, "
-              "nor one with crSat = 3 convert float to signed int. Calls are "
-              "not mode writes.">];
+              )}]>];
 }
 
 def AIEVecAIE4ExpandMatMul

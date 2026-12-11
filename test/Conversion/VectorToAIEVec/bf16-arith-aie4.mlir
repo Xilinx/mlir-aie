@@ -64,7 +64,7 @@ func.func @subf_bf16_toward_zero(%a: vector<32xbf16>, %b: vector<32xbf16>) -> ve
 // CHECK-LABEL: @addf_bf16_nearest_even
 // CHECK: aievec.aie4.conv_bf16_f32
 // CHECK: arith.addf %{{.*}}, %{{.*}} : vector<32xf32>
-// CHECK: arith.truncf %{{.*}} to_nearest_even : vector<32xf32> to vector<32xbf16>
+// CHECK: arith.truncf %{{[0-9a-z_]+}} : vector<32xf32> to vector<32xbf16>
 func.func @addf_bf16_nearest_even(%a: vector<32xbf16>, %b: vector<32xbf16>) -> vector<32xbf16> {
   %r = arith.addf %a, %b to_nearest_even : vector<32xbf16>
   return %r : vector<32xbf16>

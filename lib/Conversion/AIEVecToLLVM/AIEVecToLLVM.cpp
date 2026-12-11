@@ -5810,7 +5810,6 @@ struct ConvertAIEVecToLLVMPass
       const xilinx::ConvertAIEVecToLLVMOptions &options) {
     aieTarget = options.aieTarget;
     aie2Fp32Emulation = options.aie2Fp32Emulation;
-    aie4AssumeModes = options.aie4AssumeModes;
   }
 
   void runOnOperation() override {
@@ -5819,12 +5818,6 @@ struct ConvertAIEVecToLLVMPass
         parseAIEVecTarget(aieTarget, module);
     if (!targetInfo)
       return signalPassFailure();
-
-    if (!aie4AssumeModes.empty() && !targetInfo->isAIE4()) {
-      module.emitError() << "aie4-assume-modes requires an AIE4 target, got '"
-                         << getAIEVecTargetName(*targetInfo) << "'";
-      return signalPassFailure();
-    }
 
     // Report the first AIEVec op for which `hasLowering` is false.
     auto reportUnloweredOp =
@@ -5854,17 +5847,10 @@ struct ConvertAIEVecToLLVMPass
                                  failed(expandAIE4MatrixRegionOps(module))))
       return signalPassFailure();
 
-    // Stated modes are not lowered: check that functions are entered with
-    // them.
-    if (targetInfo->isAIE4()) {
-      FailureOr<AIE4AssumedModes> assumed =
-          parseAIE4AssumeModes(aie4AssumeModes, module);
-      if (failed(assumed))
-        return signalPassFailure();
-      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-      if (failed(verifyAIE4StatedModes(module, *assumed)))
-        return signalPassFailure();
-    }
+    // Core lowering consumes the stated modes of the device's code; the
+    // patterns lower only modeless ops.
+    if (targetInfo->isAIE4() && failed(rejectAIE4StatedModes(module)))
+      return signalPassFailure();
 
     RewritePatternSet patterns(&getContext());
     // Index and memref descriptor types as the later lowerings make them,

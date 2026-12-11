@@ -13,7 +13,6 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
 #include <memory>
-#include <optional>
 
 namespace mlir {
 class LLVMTypeConverter;
@@ -50,19 +49,10 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(
 /// Make illegal the arith ops that the AIE4 patterns claim.
 void configureAIEVecToLLVMAIE4Legalizations(mlir::ConversionTarget &target);
 
-/// The parsed `aie4-assume-modes` option.
-struct AIE4AssumedModes {
-  std::optional<int32_t> rnd, sat;
-};
-
-/// Parse `rnd:<n>` and/or `sat:<n>`, comma-separated. Errors are reported on
-/// `module`.
-mlir::FailureOr<AIE4AssumedModes> parseAIE4AssumeModes(llvm::StringRef spec,
-                                                       mlir::ModuleOp module);
-
-/// The check described under `aie4-assume-modes` in convert-aievec-to-llvm.
-mlir::LogicalResult verifyAIE4StatedModes(mlir::ModuleOp module,
-                                          const AIE4AssumedModes &assumed);
+/// Report each op in `module` that still states an AIE4 mode (see
+/// AIE4StatedModes.h). Only code in an AIE4 device may state modes, and
+/// aie-standard-lowering drops them from it.
+mlir::LogicalResult rejectAIE4StatedModes(mlir::ModuleOp module);
 
 /// Lower the AIE4 matrix staging, commit and row MMAC ops to XLLVM. Run
 /// expandAIE4MatMulOps and expandAIE4MatrixRegionOps first.

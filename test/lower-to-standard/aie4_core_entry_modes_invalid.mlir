@@ -5,8 +5,9 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// A core has one value of each mode register; conflicting needs, or a stated
-// mode next to a mode-register write, are rejected.
+// A core has one value of each mode register; conflicting needs, a stated
+// mode next to a mode-register write, or a signed float -> int conversion
+// next to a possible symmetric-saturation write, are rejected.
 //
 // RUN: aie-opt --aie-standard-lowering --split-input-file --verify-diagnostics %s
 
@@ -14,8 +15,7 @@ module @two_rnd {
   aie.device(npu3) {
     %t = aie.tile(0, 2)
     %a = aie.buffer(%t) {sym_name = "a"} : memref<64xi32>
-    // expected-error@+2 {{'aie.core' op holds ops that need different rounding modes (crRnd = 9 and crRnd = 12); a core has one crRnd}}
-    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
+    // expected-error@+1 {{'aie.core' op holds ops that need different rounding modes (crRnd = 9 and crRnd = 12); a core has one crRnd}}
     aie.core(%t) {
       %c0 = arith.constant 0 : index
       %acc = vector.load %a[%c0] : memref<64xi32>, vector<64xi32>
@@ -35,8 +35,7 @@ module @stated_vs_truncf {
     %t = aie.tile(0, 2)
     %a = aie.buffer(%t) {sym_name = "a"} : memref<64xi32>
     %f = aie.buffer(%t) {sym_name = "f"} : memref<16xf32>
-    // expected-error@+2 {{'aie.core' op holds an op that needs crRnd = 0 (floor) and one that rounds to nearest even (crRnd = 12); a core has one crRnd}}
-    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
+    // expected-error@+1 {{'aie.core' op holds an op that needs crRnd = 0 (floor) and one that rounds to nearest even (crRnd = 12); a core has one crRnd}}
     aie.core(%t) {
       %c0 = arith.constant 0 : index
       %acc = vector.load %a[%c0] : memref<64xi32>, vector<64xi32>
@@ -62,8 +61,7 @@ module @fptosi_vs_bf16 {
       %y = arith.mulf %x, %x : bf16
       return %y : bf16
     }
-    // expected-error@+2 {{'aie.core' op holds an op that needs crRnd = 2 (sym_floor) and one that rounds to nearest even (crRnd = 12)}}
-    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
+    // expected-error@+1 {{'aie.core' op holds an op that needs crRnd = 2 (sym_floor) and one that rounds to nearest even (crRnd = 12)}}
     aie.core(%t) {
       %c0 = arith.constant 0 : index
       %x = vector.load %f[%c0] : memref<32xf32>, vector<32xf32>
@@ -83,8 +81,7 @@ module @sitofp_bf16 {
   aie.device(npu3) {
     %t = aie.tile(0, 2)
     %a = aie.buffer(%t) {sym_name = "a"} : memref<32xi32>
-    // expected-error@+2 {{one that rounds to nearest even}}
-    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
+    // expected-error@+1 {{one that rounds to nearest even}}
     aie.core(%t) {
       %c0 = arith.constant 0 : index
       %n = memref.load %a[%c0] : memref<32xi32>
@@ -107,8 +104,7 @@ module @fptosi_vs_bf16_reduction {
     %t = aie.tile(0, 2)
     %f = aie.buffer(%t) {sym_name = "f"} : memref<32xf32>
     %h = aie.buffer(%t) {sym_name = "h"} : memref<32xbf16>
-    // expected-error@+2 {{'aie.core' op holds an op that needs crRnd = 2 (sym_floor) and one that rounds to nearest even (crRnd = 12)}}
-    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
+    // expected-error@+1 {{'aie.core' op holds an op that needs crRnd = 2 (sym_floor) and one that rounds to nearest even (crRnd = 12)}}
     aie.core(%t) {
       %c0 = arith.constant 0 : index
       %x = vector.load %f[%c0] : memref<32xf32>, vector<32xf32>
@@ -124,12 +120,36 @@ module @fptosi_vs_bf16_reduction {
 
 // -----
 
+// A function whose address the core takes counts as reached.
+module @addressof_conflict {
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    %a = aie.buffer(%t) {sym_name = "a"} : memref<64xi32>
+    llvm.func @helper(%acc : vector<64xi32>) -> vector<64xi8> {
+      // expected-note@+1 {{needs crRnd = 12 (conv_even)}}
+      %y = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true, rounding = #aievec.aie4_rnd<conv_even>} : vector<64xi32> -> vector<64xi8>
+      llvm.return %y : vector<64xi8>
+    }
+    // expected-error@+1 {{'aie.core' op holds ops that need different rounding modes (crRnd = 9 and crRnd = 12); a core has one crRnd}}
+    aie.core(%t) {
+      %c0 = arith.constant 0 : index
+      %p = llvm.mlir.addressof @helper : !llvm.ptr
+      %acc = vector.load %a[%c0] : memref<64xi32>, vector<64xi32>
+      // expected-note@+1 {{needs crRnd = 9 (pos_inf)}}
+      %x = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true, rounding = #aievec.aie4_rnd<pos_inf>} : vector<64xi32> -> vector<64xi8>
+      %y = llvm.call %p(%acc) : !llvm.ptr, (vector<64xi32>) -> vector<64xi8>
+      aie.end
+    }
+  }
+}
+
+// -----
+
 module @two_sat {
   aie.device(npu3) {
     %t = aie.tile(0, 2)
     %a = aie.buffer(%t) {sym_name = "a"} : memref<64xi32>
-    // expected-error@+2 {{'aie.core' op holds ops that need different saturation modes (crSat = 1 and crSat = 0); a core has one crSat}}
-    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
+    // expected-error@+1 {{'aie.core' op holds ops that need different saturation modes (crSat = 1 and crSat = 0); a core has one crSat}}
     aie.core(%t) {
       %c0 = arith.constant 0 : index
       %acc = vector.load %a[%c0] : memref<64xi32>, vector<64xi32>
@@ -149,8 +169,7 @@ module @symmetric_vs_fptosi {
     %t = aie.tile(0, 2)
     %a = aie.buffer(%t) {sym_name = "a"} : memref<64xi32>
     %f = aie.buffer(%t) {sym_name = "f"} : memref<32xf32>
-    // expected-error@+2 {{'aie.core' op holds an op that needs crSat = 3 (symmetric) and a signed float -> int conversion, which would then clip -2^31}}
-    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
+    // expected-error@+1 {{'aie.core' op holds an op that needs crSat = 3 (symmetric) and a signed float -> int conversion, which would then clip -2^31}}
     aie.core(%t) {
       %c0 = arith.constant 0 : index
       %acc = vector.load %a[%c0] : memref<64xi32>, vector<64xi32>
@@ -166,13 +185,63 @@ module @symmetric_vs_fptosi {
 
 // -----
 
+// A modeless signed float -> int conversion needs crSat bit 1 clear, which a
+// write of crSat = 3 sets.
+module @fptosi_vs_symmetric_write {
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    %f = aie.buffer(%t) {sym_name = "f"} : memref<32xf32>
+    %i = aie.buffer(%t) {sym_name = "i"} : memref<32xi32>
+    func.func private @llvm.aie4.set.ctrl.reg(i32, i32)
+    // expected-error@+1 {{'aie.core' op holds a signed float -> int conversion, which needs crSat bit 1 clear, and an op that may set it}}
+    aie.core(%t) {
+      %c0 = arith.constant 0 : index
+      %r = arith.constant 45 : i32
+      %m = arith.constant 3 : i32
+      // expected-note@+1 {{may set crSat bit 1}}
+      func.call @llvm.aie4.set.ctrl.reg(%r, %m) : (i32, i32) -> ()
+      %v = vector.load %f[%c0] : memref<32xf32>, vector<32xf32>
+      // expected-note@+1 {{needs crSat bit 1 clear}}
+      %y = aievec.aie4.conv_f32_i32 %v : vector<32xf32>, vector<32xi32>
+      vector.store %y, %i[%c0] : memref<32xi32>, vector<32xi32>
+      aie.end
+    }
+  }
+}
+
+// -----
+
+// The same for a write of a register that is not known.
+module @fptosi_vs_unknown_write {
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    %f = aie.buffer(%t) {sym_name = "f"} : memref<32xf32>
+    %i = aie.buffer(%t) {sym_name = "i"} : memref<32xi32>
+    %n = aie.buffer(%t) {sym_name = "n"} : memref<1xi32>
+    // expected-error@+1 {{'aie.core' op holds a signed float -> int conversion, which needs crSat bit 1 clear, and an op that may set it}}
+    aie.core(%t) {
+      %c0 = arith.constant 0 : index
+      %r = memref.load %n[%c0] : memref<1xi32>
+      %m = arith.constant 3 : i32
+      // expected-note@+1 {{may set crSat bit 1}}
+      llvm.call_intrinsic "llvm.aie4.set.ctrl.reg"(%r, %m) : (i32, i32) -> ()
+      %v = vector.load %f[%c0] : memref<32xf32>, vector<32xf32>
+      // expected-note@+1 {{needs crSat bit 1 clear}}
+      %y = aievec.aie4.conv_f32_i32 %v : vector<32xf32>, vector<32xi32>
+      vector.store %y, %i[%c0] : memref<32xi32>, vector<32xi32>
+      aie.end
+    }
+  }
+}
+
+// -----
+
 // A truncation that names to_nearest_even states crRnd = 12.
 module @truncf_rne_and_write {
   aie.device(npu3) {
     %t = aie.tile(0, 2)
     %f = aie.buffer(%t) {sym_name = "f"} : memref<32xf32>
-    // expected-error@+2 {{'aie.core' op holds an op that states a mode, which core entry establishes, and an op that may write the mode registers}}
-    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
+    // expected-error@+1 {{'aie.core' op holds an op that states a mode, which core entry establishes, and an op that may write the mode registers}}
     aie.core(%t) {
       %c0 = arith.constant 0 : index
       %r = arith.constant 46 : i32
@@ -208,8 +277,7 @@ module @shared_truncf_rne_write_in_later_core {
       %y = func.call @helper(%x) : (vector<32xf32>) -> vector<32xbf16>
       aie.end
     }
-    // expected-error@+2 {{'aie.core' op holds an op that states a mode, which core entry establishes, and an op that may write the mode registers}}
-    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
+    // expected-error@+1 {{'aie.core' op holds an op that states a mode, which core entry establishes, and an op that may write the mode registers}}
     aie.core(%t3) {
       %c0 = arith.constant 0 : index
       %r = arith.constant 46 : i32
@@ -230,8 +298,7 @@ module @stated_and_write {
     %t = aie.tile(0, 2)
     %a = aie.buffer(%t) {sym_name = "a"} : memref<64xi32>
     func.func private @llvm.aie4.set.ctrl.reg(i32, i32)
-    // expected-error@+2 {{'aie.core' op holds an op that states a mode, which core entry establishes, and an op that may write the mode registers}}
-    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
+    // expected-error@+1 {{'aie.core' op holds an op that states a mode, which core entry establishes, and an op that may write the mode registers}}
     aie.core(%t) {
       %c0 = arith.constant 0 : index
       %acc = vector.load %a[%c0] : memref<64xi32>, vector<64xi32>
@@ -258,8 +325,7 @@ module @stated_and_asm {
       llvm.inline_asm has_side_effects "nop", "" : () -> ()
       return
     }
-    // expected-error@+2 {{and an op that may write the mode registers}}
-    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
+    // expected-error@+1 {{and an op that may write the mode registers}}
     aie.core(%t) {
       %c0 = arith.constant 0 : index
       %acc = vector.load %a[%c0] : memref<64xi32>, vector<64xi32>
@@ -277,7 +343,6 @@ module @truncf_downward {
   aie.device(npu3) {
     %t = aie.tile(0, 2)
     %f = aie.buffer(%t) {sym_name = "f"} : memref<16xf32>
-    // expected-error@+1 {{failed to legalize operation 'aie.core'}}
     aie.core(%t) {
       %c0 = arith.constant 0 : index
       %v = memref.load %f[%c0] : memref<16xf32>
