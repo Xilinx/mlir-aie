@@ -10,7 +10,8 @@
 //
 // Entries are keyed by routed device IR, other top-level ops, linked-file
 // contents, command line, and aiecc/Peano tool identities. Locations are
-// excluded, so reused devices retain the storing build's locations.
+// excluded, so reused devices retain the storing build's locations. The dir's
+// `link-expansions` subdirectory holds ExpandedLink's linker commands.
 //
 //===----------------------------------------------------------------------===//
 
@@ -129,9 +130,9 @@ public:
           ignored.contains(name) ||
           (name.consume_front("j") && llvm::all_of(name, llvm::isDigit));
       if (!isIgnored) {
-        addField(hash, arg);
+        addHashField(hash, arg);
         if (takesNext) {
-          addField(hash, argv[i + 1]);
+          addHashField(hash, argv[i + 1]);
         }
       }
       if (takesNext) {
@@ -261,25 +262,6 @@ private:
     }
   }
 
-  static void addField(llvm::SHA256 &hash, llvm::StringRef field) {
-    hash.update(std::to_string(field.size()));
-    hash.update(":");
-    hash.update(field);
-  }
-
-  static void addToolIdentity(llvm::SHA256 &hash, llvm::StringRef path) {
-    addField(hash, path);
-    llvm::sys::fs::file_status status;
-    if (path.empty() || llvm::sys::fs::status(path, status)) {
-      addField(hash, "missing");
-      return;
-    }
-    addField(hash,
-             std::to_string(
-                 status.getLastModificationTime().time_since_epoch().count()));
-    addField(hash, std::to_string(status.getSize()));
-  }
-
   // Cores whose ELF the build is handed rather than compiles are left to the
   // build: their path, not just their content, reaches the output.
   static bool isCacheable(xilinx::AIE::DeviceOp device) {
@@ -320,9 +302,9 @@ private:
   deviceKey(xilinx::AIE::DeviceOp device, llvm::StringRef sharedText,
             llvm::function_ref<std::string(llvm::StringRef)> resolvePath) {
     llvm::SHA256 hash;
-    addField(hash, configKey);
-    addField(hash, sharedText);
-    addField(hash, printWithoutLocations(wrapDevice(device).get()));
+    addHashField(hash, configKey);
+    addHashField(hash, sharedText);
+    addHashField(hash, printWithoutLocations(wrapDevice(device).get()));
     bool readable = true;
     auto addFile = [&](llvm::StringRef name) {
       auto buf = llvm::MemoryBuffer::getFile(resolvePath(name));
@@ -330,8 +312,8 @@ private:
         readable = false;
         return;
       }
-      addField(hash, name);
-      addField(hash, (*buf)->getBuffer());
+      addHashField(hash, name);
+      addHashField(hash, (*buf)->getBuffer());
     };
     device.walk([&](mlir::Operation *op) {
       for (llvm::StringRef attrName :

@@ -643,7 +643,9 @@ private:
 // runs once per target and each link runs the linker itself, its own object,
 // script and output in the expansion's places. A target whose expansion cannot
 // be read links through the driver. Links that share `expansions` and differ
-// only in `linkerFlags` share the expansion too.
+// only in `linkerFlags` share the expansion too. Given a cache directory (under
+// --device-cache), the expansion is kept there, keyed by the driver's identity
+// and arguments, so later runs skip the driver.
 struct ExpandedLink {
   ShellCommand driver;
   // Flags the driver would hand to the linker unchanged (as `-Wl,<flag>`). They
@@ -653,6 +655,8 @@ struct ExpandedLink {
     std::mutex mutex;
     std::map<std::string, std::shared_future<std::optional<ShellCommand>>>
         byArch;
+    // Where expansions are kept across runs; none if empty.
+    std::string cacheDir;
   };
   std::shared_ptr<Expansions> expansions;
 
@@ -718,6 +722,30 @@ private:
     if (mlir::failed(driver.appendArgs(cmd, sources, outputPath, ""))) {
       return std::nullopt;
     }
+    // This link's own paths stand as placeholders in the cache, in the key's
+    // arguments and in the stored command.
+    auto generic = [&](llvm::StringRef token) -> llvm::StringRef {
+      if (token == objectPath)
+        return objectPlaceholder;
+      if (token == scriptPath)
+        return scriptPlaceholder;
+      return token;
+    };
+    std::vector<std::string> genericCmd;
+    for (std::string arg : cmd) {
+      for (const auto &[path, placeholder] :
+           {std::pair{objectPath, objectPlaceholder},
+            std::pair{scriptPath, scriptPlaceholder}}) {
+        for (size_t at = arg.find(path); at != std::string::npos;
+             at = arg.find(path, at + placeholder.size()))
+          arg.replace(at, path.size(), placeholder.str());
+      }
+      genericCmd.push_back(std::move(arg));
+    }
+    std::string cacheFile = cachePath(expansions->cacheDir, clang, genericCmd);
+    if (std::optional<ShellCommand> link =
+            cachedExpansion(cacheFile, objectPath, scriptPath, outputPath))
+      return link;
     if (ShellCommand::verbose) {
       std::lock_guard<std::mutex> lock(logMutex());
       llvm::outs() << "aiecc: exec:";
@@ -753,12 +781,32 @@ private:
     llvm::StringSaver saver(alloc);
     llvm::SmallVector<const char *> tokens;
     llvm::cl::TokenizeGNUCommandLine(job, saver, tokens);
+    std::optional<ShellCommand> link =
+        fromTokens(llvm::to_vector_of<llvm::StringRef>(tokens), objectPath,
+                   scriptPath, outputPath);
+    if (link && !cacheFile.empty()) {
+      std::string text;
+      for (llvm::StringRef token : tokens)
+        text += (generic(token) + "\n").str();
+      storeExpansion(cacheFile, text);
+    }
+    return link;
+  }
+
+  static constexpr llvm::StringLiteral objectPlaceholder = "<aiecc-object>";
+  static constexpr llvm::StringLiteral scriptPlaceholder = "<aiecc-script>";
+
+  // The linker command in `tokens`, the driver's last job, with the object,
+  // the script and the output in their places.
+  static std::optional<ShellCommand>
+  fromTokens(llvm::ArrayRef<llvm::StringRef> tokens, llvm::StringRef objectPath,
+             llvm::StringRef scriptPath, llvm::StringRef outputPath) {
     if (tokens.empty()) {
       return std::nullopt;
     }
-    ShellCommand link{tokens.front()};
+    ShellCommand link{tokens.front().str()};
     unsigned inputs = 0, outputs = 0;
-    for (llvm::StringRef token : llvm::ArrayRef(tokens).drop_front()) {
+    for (llvm::StringRef token : tokens.drop_front()) {
       if (inputs == 0 && token == objectPath) {
         link.input();
         ++inputs;
@@ -776,6 +824,82 @@ private:
       return std::nullopt;
     }
     return link;
+  }
+
+  // Where the expansion of `cmd` is kept, or nothing without a cache
+  // directory.
+  static std::string cachePath(llvm::StringRef cacheDir, llvm::StringRef clang,
+                               llvm::ArrayRef<std::string> cmd) {
+    if (cacheDir.empty()) {
+      return "";
+    }
+    llvm::SmallString<256> dir(cacheDir);
+    llvm::SHA256 hash;
+    addHashField(hash, "aiecc-link-expansion-v1");
+    addToolIdentity(hash, clang);
+    for (const std::string &arg : cmd) {
+      addHashField(hash, arg);
+    }
+    llvm::sys::path::append(dir, llvm::toHex(hash.final(), /*LowerCase=*/true));
+    return std::string(dir);
+  }
+
+  std::optional<ShellCommand>
+  cachedExpansion(llvm::StringRef cacheFile, llvm::StringRef objectPath,
+                  llvm::StringRef scriptPath,
+                  llvm::StringRef outputPath) const {
+    if (cacheFile.empty()) {
+      return std::nullopt;
+    }
+    auto text = llvm::MemoryBuffer::getFile(cacheFile);
+    if (!text) {
+      return std::nullopt;
+    }
+    llvm::SmallVector<llvm::StringRef> tokens;
+    (*text)->getBuffer().split(tokens, '\n', -1, /*KeepEmpty=*/false);
+    for (llvm::StringRef &token : tokens) {
+      if (token == objectPlaceholder)
+        token = objectPath;
+      else if (token == scriptPlaceholder)
+        token = scriptPath;
+    }
+    // Skip an entry whose linker has since gone.
+    if (tokens.empty() || !llvm::sys::fs::can_execute(tokens.front())) {
+      return std::nullopt;
+    }
+    std::optional<ShellCommand> link =
+        fromTokens(tokens, objectPath, scriptPath, outputPath);
+    if (link && ShellCommand::verbose) {
+      std::lock_guard<std::mutex> lock(logMutex());
+      llvm::outs() << "aiecc: linker command from " << cacheFile << "\n";
+    }
+    return link;
+  }
+
+  // Written beside its place and renamed there, so a reader never sees part
+  // of it. A cache that cannot be written is only slower.
+  static void storeExpansion(llvm::StringRef cacheFile, llvm::StringRef text) {
+    if (llvm::sys::fs::create_directories(
+            llvm::sys::path::parent_path(cacheFile))) {
+      return;
+    }
+    llvm::SmallString<256> tmp;
+    int fd;
+    if (llvm::sys::fs::createUniqueFile(cacheFile + ".%%%%%%.tmp", fd, tmp)) {
+      return;
+    }
+    {
+      llvm::raw_fd_ostream os(fd, /*shouldClose=*/true);
+      os << text;
+      if (os.has_error()) {
+        os.clear_error();
+        llvm::sys::fs::remove(tmp);
+        return;
+      }
+    }
+    if (llvm::sys::fs::rename(tmp, cacheFile)) {
+      llvm::sys::fs::remove(tmp);
+    }
   }
 };
 

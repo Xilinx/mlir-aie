@@ -3580,6 +3580,11 @@ int main(int argc, char **argv) {
   MeasuredCoreData measuredCores;
   auto sharedObjects = std::make_shared<SharedCoreObjects>();
   auto linkExpansions = std::make_shared<ExpandedLink::Expansions>();
+  if (deviceCache) {
+    llvm::SmallString<256> dir(absolutePath(deviceCacheDir.getValue()));
+    llvm::sys::path::append(dir, "link-expansions");
+    linkExpansions->cacheDir = std::string(dir);
+  }
   std::vector<EdgeBase *> outputs = buildMainGraph(
       context, g, cutEdges, checkEdges, deviceCache ? &*deviceCache : nullptr,
       keptDevices, measuredCores, sharedObjects, linkExpansions,
