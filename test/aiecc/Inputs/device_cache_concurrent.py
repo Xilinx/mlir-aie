@@ -7,7 +7,6 @@ import contextlib
 import fcntl
 import os
 from pathlib import Path
-import re
 import shlex
 import shutil
 import signal
@@ -105,11 +104,7 @@ with (gate / "log").open("w+") as log:
         assert "device cache store:" in run("repair")
         # Mark the repaired directories: a delayed stale writer must not
         # replace them, even if it would publish byte-identical ELF files.
-        markers = [
-            entry / "preserve"
-            for entry in cache.iterdir()
-            if entry.is_dir() and re.fullmatch("[0-9a-f]{64}", entry.name)
-        ]
+        markers = [entry / "preserve" for entry in cache.iterdir() if entry.is_dir()]
         assert len(markers) == 2, markers
         for marker in markers:
             marker.touch()

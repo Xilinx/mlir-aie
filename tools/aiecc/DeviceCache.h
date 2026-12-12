@@ -10,8 +10,8 @@
 //
 // Entries are keyed by routed device IR, other top-level ops, linked-file
 // contents, command line, and aiecc/Peano tool identities. Locations are
-// excluded, so reused devices retain the storing build's locations. The dir's
-// `link-expansions` subdirectory holds ExpandedLink's linker commands.
+// excluded, so reused devices retain the storing build's locations. Its
+// `link-expansion-*` files hold ExpandedLink's linker commands.
 //
 //===----------------------------------------------------------------------===//
 

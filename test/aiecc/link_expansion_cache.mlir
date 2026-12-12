@@ -32,7 +32,7 @@
 // RUN: cd %t/env2 && env LIBRARY_PATH=%t/libs aiecc --verbose --device-cache=%t/cache --tmpdir %t/env2 %t/three.mlir > %t/env2.log 2>&1
 // RUN: FileCheck %s --check-prefix=CACHED < %t/env2.log
 
-// RUN: %python -c "import pathlib, sys; [p.write_text('/nonexistent/ld.lld\n<aiecc-object>\n<aiecc-script>\n-o\naiecc-expanded-link-output\n') for p in pathlib.Path(sys.argv[1]).glob('link-expansions/*')]" %t/cache
+// RUN: %python -c "import pathlib, sys; [p.write_text('/nonexistent/ld.lld\n<aiecc-object>\n<aiecc-script>\n-o\naiecc-expanded-link-output\n') for p in pathlib.Path(sys.argv[1]).glob('link-expansion-*')]" %t/cache
 // RUN: sed 's/arith.constant 16 : index/arith.constant 4 : index/' %s > %t/four.mlir
 // RUN: cd %t/stale && aiecc --verbose --device-cache=%t/cache --tmpdir %t/stale %t/four.mlir > %t/stale.log 2>&1
 // RUN: FileCheck %s --check-prefix=EXPAND < %t/stale.log
@@ -40,7 +40,7 @@
 // EXPAND: clang -###
 // EXPAND-NOT: linker command from
 // CACHED-NOT: clang -###
-// CACHED: linker command from {{.*}}link-expansions{{[/\\]}}
+// CACHED: linker command from {{.*}}{{[/\\]}}link-expansion-
 // CACHED-NOT: clang -###
 
 module {

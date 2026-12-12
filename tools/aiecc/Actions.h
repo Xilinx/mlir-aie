@@ -878,7 +878,9 @@ private:
       llvm::sys::path::append(config, name);
       addToolIdentity(hash, config);
     }
-    llvm::sys::path::append(dir, llvm::toHex(hash.final(), /*LowerCase=*/true));
+    llvm::sys::path::append(dir, "link-expansion-" +
+                                     llvm::toHex(hash.final(),
+                                                 /*LowerCase=*/true));
     return std::string(dir);
   }
 
