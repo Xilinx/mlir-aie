@@ -41,6 +41,7 @@
 #include "OverlayCoverage.h"
 #include "Provenance.h"
 #include "SidecarFiles.h"
+#include "TileLink.h"
 #include "Tools.h"
 #include "Utils.h"
 
@@ -264,8 +265,137 @@ struct SharedCoreObjects {
   // Canonical module, arch and stack space -> the object; empty on failure.
   std::map<std::string, std::shared_future<std::string>> objects;
   std::set<std::string> stems;
+  // A core's object made from a canonical one: that object's path and the
+  // names the core has for its canonical symbols, by the core object's path.
+  struct Origin {
+    std::string canonical;
+    std::vector<std::string> names;
+  };
+  std::map<std::string, Origin> origins;
+  // The layout the script generator gave each linker script, by its text.
+  std::map<std::string, xilinx::AIE::LdScriptLayout> scriptLayouts;
   // The link files the objects read arrive once on stdin, for every attempt.
   bool linkFilesReady = false;
+};
+
+static void recordScriptLayout(SharedCoreObjects &objects,
+                               const std::string &script,
+                               xilinx::AIE::LdScriptLayout &&layout) {
+  std::lock_guard<std::mutex> lock(objects.mutex);
+  objects.scriptLayouts.try_emplace(script, std::move(layout));
+}
+
+// Links a core with lld unless another core already linked the same canonical
+// object with a script of the same shape (LdScriptLayout); that core's ELF is
+// then reworked into this one's (relinkCoreElf), or, if it cannot be, the core
+// is linked after all.
+struct SharedLink {
+  ExpandedLink link;
+  std::shared_ptr<SharedCoreObjects> objects;
+  struct Linked {
+    std::string elf;
+    std::string key;
+    xilinx::AIE::LdScriptLayout script;
+    std::vector<std::string> names;
+  };
+  struct Groups {
+    std::mutex mutex;
+    std::map<std::string, std::shared_future<std::optional<Linked>>> byKey;
+  };
+  std::shared_ptr<Groups> groups = std::make_shared<Groups>();
+
+  template <typename Arch, typename Object, typename Script>
+  mlir::LogicalResult operator()(const Arch &arch, const Object &object,
+                                 const Script &script,
+                                 Item<Directory> &out) const {
+    std::optional<SharedCoreObjects::Origin> origin;
+    std::optional<xilinx::AIE::LdScriptLayout> layout;
+    if (!ShellCommand::dryRun && objects) {
+      std::lock_guard<std::mutex> lock(objects->mutex);
+      auto it = objects->origins.find(object.filePath);
+      if (it != objects->origins.end())
+        origin = it->second;
+      auto layoutIt = objects->scriptLayouts.find(script.asString());
+      if (layoutIt != objects->scriptLayouts.end())
+        layout = layoutIt->second;
+    }
+    // A script read back from an earlier run's files has no layout.
+    if (!origin || !layout)
+      return link(arch, object, script, out);
+    const xilinx::AIE::LdScriptLayout &shape = *layout;
+    std::string key =
+        origin->canonical + '\0' + arch.asString() + '\0' + shape.shape;
+    std::promise<std::optional<Linked>> promise;
+    std::shared_future<std::optional<Linked>> linked;
+    bool first;
+    {
+      std::lock_guard<std::mutex> lock(groups->mutex);
+      auto [it, inserted] = groups->byKey.try_emplace(key);
+      if (inserted)
+        it->second = promise.get_future().share();
+      linked = it->second;
+      first = inserted;
+    }
+    if (first) {
+      mlir::LogicalResult result = link(arch, object, script, out);
+      // An optional link that failed leaves no file.
+      bool ok = mlir::succeeded(result) && llvm::sys::fs::exists(out.filePath);
+      promise.set_value(ok ? std::optional<Linked>(Linked{
+                                 out.filePath, out.key, std::move(*layout),
+                                 std::move(origin->names)})
+                           : std::nullopt);
+      return result;
+    }
+    // The script stays on disk to inspect, as for a core linked itself.
+    script.asFile();
+    if (std::optional<Linked> from = linked.get();
+        from && mlir::succeeded(relink(*from, script.asString(), shape,
+                                       origin->names, out)))
+      return mlir::success();
+    return link(arch, object, script, out);
+  }
+
+private:
+  mlir::LogicalResult relink(const Linked &from, llvm::StringRef script,
+                             const xilinx::AIE::LdScriptLayout &shape,
+                             const std::vector<std::string> &names,
+                             Item<Directory> &out) const {
+    std::optional<xilinx::aiecc::ScriptMatch> match =
+        xilinx::aiecc::matchLdScripts(from.script, from.names, shape, names);
+    if (!match)
+      return mlir::failure();
+    // Where ShellCommand would have run the link.
+    llvm::SmallString<256> dir(llvm::sys::path::parent_path(out.filePath));
+    llvm::sys::path::append(
+        dir, llvm::sys::path::stem(llvm::sys::path::filename(out.filePath)));
+    if (llvm::sys::fs::create_directories(dir))
+      return mlir::failure();
+    std::string file =
+        (dir + "/" + llvm::sys::path::filename(out.filePath)).str();
+    llvm::Error err = xilinx::aiecc::checkScriptInputs(script, match->renames);
+    if (!err)
+      err = xilinx::aiecc::relinkCoreElf(from.elf, match->addresses,
+                                         match->renames, file);
+    if (err) {
+      if (ShellCommand::verbose) {
+        std::lock_guard<std::mutex> lock(logMutex());
+        llvm::outs() << "aiecc: " << out.key << ": linking, as " << from.key
+                     << "'s ELF cannot be reworked: "
+                     << llvm::toString(std::move(err)) << "\n";
+      } else {
+        llvm::consumeError(std::move(err));
+      }
+      return mlir::failure();
+    }
+    if (ShellCommand::verbose) {
+      std::lock_guard<std::mutex> lock(logMutex());
+      llvm::outs() << "aiecc: " << out.key << ": " << file << " reworked from "
+                   << from.elf << "\n";
+    }
+    out.filePath = file;
+    out.value = Directory{std::string(dir)};
+    return mlir::success();
+  }
 };
 
 // Produce a per-key object (.o) -- these are the core program memories. Both
@@ -621,6 +751,10 @@ buildObjectSubgraph(EdgeWithTypedOutput<ModRef> &lowered,
                   std::lock_guard<std::mutex> lock(logMutex());
                   llvm::outs() << "aiecc: " << out.key << ": " << path
                                << " renamed to " << file << "\n";
+                }
+                {
+                  std::lock_guard<std::mutex> lock(shared->mutex);
+                  shared->origins[file] = {path, canonical->names};
                 }
                 out.filePath = file;
                 out.value = Directory{std::string(dir)};
@@ -1459,17 +1593,23 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
   // the wrong sections.
   auto &probeScripts = perCore.map<std::string>(
       "probeScripts_{0}.ld.script",
-      [inputFile, workDirStr](const Item<OpInModule<CoreOp>> &item,
-                              Item<std::string> &out) -> mlir::LogicalResult {
+      [inputFile, workDirStr,
+       sharedObjects](const Item<OpInModule<CoreOp>> &item,
+                      Item<std::string> &out) -> mlir::LogicalResult {
         CoreOp op = item.get().op;
         auto tile = mlir::cast<TileOp>(op.getTile().getDefiningOp());
         llvm::raw_string_ostream os(out.value.emplace());
-        return xilinx::AIE::AIETranslateToLdScript(
-            item.get().module.get(), os, tile.getCol(), tile.getRow(),
-            op->getParentOfType<DeviceOp>().getSymName(), /*probe=*/true,
-            [&](llvm::StringRef f) {
-              return resolveExternalPath(f, inputFile, workDirStr);
-            });
+        xilinx::AIE::LdScriptLayout layout;
+        if (mlir::failed(xilinx::AIE::AIETranslateToLdScript(
+                item.get().module.get(), os, tile.getCol(), tile.getRow(),
+                op->getParentOfType<DeviceOp>().getSymName(), /*probe=*/true,
+                [&](llvm::StringRef f) {
+                  return resolveExternalPath(f, inputFile, workDirStr);
+                },
+                &layout)))
+          return mlir::failure();
+        recordScriptLayout(*sharedObjects, *out.value, std::move(layout));
+        return mlir::success();
       });
 
   // Whether the real link runs; see the end of this function, which decides it
@@ -1509,19 +1649,21 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
       bundle(perCoreArches.out, objects.out, probeScripts.out)
           .map<Directory>(
               "probeElfs_{0}.elf",
-              ExpandedLink{
-                  peanoLinkDriver()
-                      // A probe that cannot run costs placement quality, never
-                      // correctness, when the real link runs: the core is
-                      // placed as it was before any of this, and whatever
-                      // stopped the probe stops the real link too, where it is
-                      // reported properly. Without one (an instruction stream
-                      // alone), nothing would, and the stream would address
-                      // buffers placed apart from the image's, so the probe
-                      // must run.
-                      .optional(realLinkFollows),
-                  {"--no-check-sections"},
-                  linkExpansions})
+              SharedLink{
+                  ExpandedLink{
+                      peanoLinkDriver()
+                          // A probe that cannot run costs placement quality,
+                          // never correctness, when the real link runs: the
+                          // core is placed as it was before any of this, and
+                          // whatever stopped the probe stops the real link too,
+                          // where it is reported properly. Without one (an
+                          // instruction stream alone), nothing would, and the
+                          // stream would address buffers placed apart from the
+                          // image's, so the probe must run.
+                          .optional(realLinkFollows),
+                      {"--no-check-sections"},
+                      linkExpansions},
+                  sharedObjects})
           .threadSafe();
 
   if (measuring)
@@ -1622,9 +1764,9 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
   auto &ldScripts =
       placedCores.map<std::string>(
           "ldScripts_{0}.ld.script",
-          [inputFile, workDirStr,
-           dataRegionBytes](const Item<OpInModule<CoreOp>> &item,
-                            Item<std::string> &out) -> mlir::LogicalResult {
+          [inputFile, workDirStr, dataRegionBytes,
+           sharedObjects](const Item<OpInModule<CoreOp>> &item,
+                          Item<std::string> &out) -> mlir::LogicalResult {
             CoreOp op = item.get().op;
             auto tile = mlir::cast<TileOp>(op.getTile().getDefiningOp());
             {
@@ -1680,12 +1822,18 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
               }
             }
             llvm::raw_string_ostream os(out.value.emplace());
-            return xilinx::AIE::AIETranslateToLdScript(
-                item.get().module.get(), os, tile.getCol(), tile.getRow(),
-                op->getParentOfType<DeviceOp>().getSymName(), /*probe=*/false,
-                [&](llvm::StringRef f) {
-                  return resolveExternalPath(f, inputFile, workDirStr);
-                });
+            xilinx::AIE::LdScriptLayout layout;
+            if (mlir::failed(xilinx::AIE::AIETranslateToLdScript(
+                    item.get().module.get(), os, tile.getCol(), tile.getRow(),
+                    op->getParentOfType<DeviceOp>().getSymName(),
+                    /*probe=*/false,
+                    [&](llvm::StringRef f) {
+                      return resolveExternalPath(f, inputFile, workDirStr);
+                    },
+                    &layout)))
+              return mlir::failure();
+            recordScriptLayout(*sharedObjects, *out.value, std::move(layout));
+            return mlir::success();
           });
 
   // Link each core's object into its .elf; user can chose between
@@ -1738,78 +1886,83 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
       bundle(perCoreArches.out, objects.out, ldScripts.out)
           .map<Directory>(
               "elfs_{0}.elf",
-              ExpandedLink{
-                  peanoLinkDriver().explainFailure([dataRegionBytes](
-                                                       llvm::StringRef log,
-                                                       llvm::StringRef key) {
-                    // Bank sections can shrink the default data region at
-                    // link time, so the original region plus overflow is an
-                    // upper bound on the reservation needed, not an exact
-                    // measure.
-                    std::optional<int64_t> over =
-                        parseLinkOverflowBytes(log, "data");
-                    if (over) {
-                      int64_t granted = 0;
-                      {
-                        std::lock_guard<std::mutex> guard(
-                            dataRegionBytes->mutex);
-                        auto it = dataRegionBytes->size.find(key);
-                        if (it != dataRegionBytes->size.end()) {
-                          granted = it->second;
+              SharedLink{
+                  ExpandedLink{
+                      peanoLinkDriver().explainFailure([dataRegionBytes](
+                                                           llvm::StringRef log,
+                                                           llvm::StringRef
+                                                               key) {
+                        // Bank sections can shrink the default data region at
+                        // link time, so the original region plus overflow is an
+                        // upper bound on the reservation needed, not an exact
+                        // measure.
+                        std::optional<int64_t> over =
+                            parseLinkOverflowBytes(log, "data");
+                        if (over) {
+                          int64_t granted = 0;
+                          {
+                            std::lock_guard<std::mutex> guard(
+                                dataRegionBytes->mutex);
+                            auto it = dataRegionBytes->size.find(key);
+                            if (it != dataRegionBytes->size.end()) {
+                              granted = it->second;
+                            }
+                          }
+                          int64_t need = granted + *over;
+                          llvm::errs()
+                              << "aiecc: core " << key
+                              << " needs space for up to " << need
+                              << " bytes of static data (constant arrays such "
+                                 "as lookup tables and strings). That does not "
+                                 "fit in the space left after buffer "
+                                 "allocation, but it may fit if you reserve it "
+                                 "explicitly. Set data_size on the core: "
+                                 "aie.core(%tile) { ... } { data_size = "
+                              << need
+                              << " : i32 }, or Worker(..., data_size=" << need
+                              << ") in IRON.\n";
                         }
-                      }
-                      int64_t need = granted + *over;
-                      llvm::errs()
-                          << "aiecc: core " << key << " needs space for up to "
-                          << need
-                          << " bytes of static data (constant arrays such "
-                             "as lookup tables and strings). That does not "
-                             "fit in the space left after buffer "
-                             "allocation, but it may fit if you reserve it "
-                             "explicitly. Set data_size on the core: "
-                             "aie.core(%tile) { ... } { data_size = "
-                          << need
-                          << " : i32 }, or Worker(..., data_size=" << need
-                          << ") in IRON.\n";
-                    }
-                    if (size_t at = log.find("will not fit in region 'bank");
-                        at != llvm::StringRef::npos) {
-                      llvm::StringRef bank =
-                          log.substr(at + strlen("will not fit in region '"))
-                              .take_while([](char c) { return c != '\''; });
-                      std::optional<int64_t> bankOver =
-                          parseLinkOverflowBytes(log, bank);
-                      llvm::errs()
-                          << "aiecc: core " << key << ": a static pinned to "
-                          << bank << " does not fit there";
-                      if (bankOver) {
-                        llvm::errs() << ", by " << *bankOver << " bytes";
-                      }
-                      // Reaching here means the reservation was wrong
-                      // rather than absent: placement measures each core's
-                      // objects and holds room for them, so the usual
-                      // causes are a probe that could not run and a Chess
-                      // build, which has no reservations to make.
-                      llvm::errs()
-                          << ". Placement reserves what a core's objects "
-                             "measure, so either that measurement was "
-                             "unavailable for this core, or something "
-                             "outside it grew afterwards.\n";
-                    }
-                    if (log.contains("will not fit in region 'program'")) {
-                      llvm::errs()
-                          << "aiecc: core " << key
-                          << ": its code exceeds the tile's program "
-                             "memory. That region covers all of the "
-                             "program memory, so only the code itself can "
-                             "shrink. Split the work across more cores, "
-                             "remove unused kernels from link_files, or "
-                             "build the core at a lower optimization "
-                             "level.\n";
-                    }
-                  }),
-                  {},
-                  linkExpansions})
+                        if (size_t at =
+                                log.find("will not fit in region 'bank");
+                            at != llvm::StringRef::npos) {
+                          llvm::StringRef bank =
+                              log.substr(at +
+                                         strlen("will not fit in region '"))
+                                  .take_while([](char c) { return c != '\''; });
+                          std::optional<int64_t> bankOver =
+                              parseLinkOverflowBytes(log, bank);
+                          llvm::errs() << "aiecc: core " << key
+                                       << ": a static pinned to " << bank
+                                       << " does not fit there";
+                          if (bankOver) {
+                            llvm::errs() << ", by " << *bankOver << " bytes";
+                          }
+                          // Reaching here means the reservation was wrong
+                          // rather than absent: placement measures each core's
+                          // objects and holds room for them, so the usual
+                          // causes are a probe that could not run and a Chess
+                          // build, which has no reservations to make.
+                          llvm::errs()
+                              << ". Placement reserves what a core's objects "
+                                 "measure, so either that measurement was "
+                                 "unavailable for this core, or something "
+                                 "outside it grew afterwards.\n";
+                        }
+                        if (log.contains("will not fit in region 'program'")) {
+                          llvm::errs()
+                              << "aiecc: core " << key
+                              << ": its code exceeds the tile's program "
+                                 "memory. That region covers all of the "
+                                 "program memory, so only the code itself can "
+                                 "shrink. Split the work across more cores, "
+                                 "remove unused kernels from link_files, or "
+                                 "build the core at a lower optimization "
+                                 "level.\n";
+                        }
+                      }),
+                      {},
+                      linkExpansions},
+                  sharedObjects})
           .threadSafe();
 
   // Fresh per-core ELFs (Chess/xbridge or Peano). Cores that already carry an

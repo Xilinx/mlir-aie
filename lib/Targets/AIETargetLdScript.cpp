@@ -17,15 +17,27 @@ using namespace mlir;
 using namespace xilinx;
 using namespace xilinx::AIE;
 
+// Places `name` at `address`. Given `layout`, writes placeholders for both
+// and records the symbol instead.
+static void placeSymbol(raw_ostream &output, llvm::StringRef name,
+                        uint64_t address, LdScriptLayout *layout) {
+  if (layout) {
+    layout->symbols.push_back({name.str(), address});
+    output << ". = @A;\n@S = .;\n";
+    return;
+  }
+  output << ". = 0x" << llvm::utohexstr(address) << ";\n";
+  output << name << " = .;\n";
+}
+
 // Output the memorymap in gnu linker format for the given buffer operations,
 // with the given offset. The offset is different depending on where the buffers
 // are accessed from.
-static void writeLDScriptMap(raw_ostream &output, BufferOp buf, int offset) {
-  std::string bufName(buf.name().getValue());
+static void writeLDScriptMap(raw_ostream &output, BufferOp buf, int offset,
+                             LdScriptLayout *layout) {
   int bufferBaseAddr = getBufferBaseAddress(buf);
   int numBytes = buf.getAllocationSize();
-  output << ". = 0x" << llvm::utohexstr(offset + bufferBaseAddr) << ";\n";
-  output << bufName << " = .;\n";
+  placeSymbol(output, buf.name().getValue(), offset + bufferBaseAddr, layout);
   output << ". += 0x" << llvm::utohexstr(numBytes) << ";\n";
 }
 
@@ -63,10 +75,12 @@ static void writeLDScriptMap(raw_ostream &output, BufferOp buf, int offset) {
 // }
 // PROVIDE(main = core_3_3);
 
-LogicalResult xilinx::AIE::AIETranslateToLdScript(
-    ModuleOp module, raw_ostream &output, int tileCol, int tileRow,
-    llvm::StringRef deviceName, bool probe,
-    llvm::function_ref<std::string(llvm::StringRef)> resolveLinkFile) {
+// The script, or with `layout`, its shape, recording the symbols in `layout`.
+static LogicalResult
+writeLdScript(ModuleOp module, raw_ostream &output, int tileCol, int tileRow,
+              llvm::StringRef deviceName, bool probe,
+              llvm::function_ref<std::string(llvm::StringRef)> resolveLinkFile,
+              LdScriptLayout *layout) {
   DenseMap<TileID, Operation *> tiles;
   DenseMap<Operation *, SmallVector<BufferOp, 4>> buffers;
 
@@ -283,11 +297,15 @@ SECTIONS
               if (buf.getCoreData()) {
                 continue;
               }
-              if (probe) {
+              if (probe && layout) {
+                layout->symbols.push_back(
+                    {buf.name().getValue().str(), (uint64_t)offset});
+                output << "@S = @A;\n";
+              } else if (probe) {
                 output << buf.name().getValue() << " = 0x"
                        << llvm::utohexstr(offset) << ";\n";
               } else {
-                writeLDScriptMap(output, buf, offset);
+                writeLDScriptMap(output, buf, offset, layout);
               }
             }
           }
@@ -302,20 +320,15 @@ SECTIONS
       // Stack
       if (auto core = tile.getCoreOp()) {
         MemoryRun stackRun = core.getStackRun();
-        output << ". = 0x"
-               << llvm::utohexstr(
-                      targetModel.getMemInternalBaseAddress(srcCoord) +
-                      stackRun.start)
-               << ";\n";
-        output << "_sp_start_value_DM_stack = .;\n";
+        placeSymbol(output, "_sp_start_value_DM_stack",
+                    targetModel.getMemInternalBaseAddress(srcCoord) +
+                        stackRun.start,
+                    layout);
         output << ". += 0x" << llvm::utohexstr(stackRun.size)
                << "; /* stack */\n";
       } else {
-        output << ". = 0x"
-               << llvm::utohexstr(
-                      targetModel.getMemInternalBaseAddress(srcCoord))
-               << ";\n";
-        output << "_sp_start_value_DM_stack = .;\n";
+        placeSymbol(output, "_sp_start_value_DM_stack",
+                    targetModel.getMemInternalBaseAddress(srcCoord), layout);
         output << "/* no stack allocated */\n";
       }
 
@@ -349,10 +362,32 @@ SECTIONS
           output << "INPUT(" << fileAttr.value().str() << ")\n";
         }
 
-        output << "PROVIDE(main = core_" << tile.getCol() << "_"
-               << tile.getRow() << ");\n";
+        std::string main = "core_" + std::to_string(tile.getCol()) + "_" +
+                           std::to_string(tile.getRow());
+        if (layout) {
+          layout->symbols.push_back({main, std::nullopt});
+          main = "@S";
+        }
+        output << "PROVIDE(main = " << main << ");\n";
       }
     }
   }
   return success();
+}
+
+LogicalResult xilinx::AIE::AIETranslateToLdScript(
+    ModuleOp module, raw_ostream &output, int tileCol, int tileRow,
+    llvm::StringRef deviceName, bool probe,
+    llvm::function_ref<std::string(llvm::StringRef)> resolveLinkFile,
+    LdScriptLayout *layout) {
+  if (failed(writeLdScript(module, output, tileCol, tileRow, deviceName, probe,
+                           resolveLinkFile, nullptr)))
+    return failure();
+  if (!layout)
+    return success();
+  // The checks passed above, so this cannot fail.
+  *layout = {};
+  llvm::raw_string_ostream shape(layout->shape);
+  return writeLdScript(module, shape, tileCol, tileRow, deviceName, probe,
+                       resolveLinkFile, layout);
 }

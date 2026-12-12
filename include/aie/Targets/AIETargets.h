@@ -14,6 +14,8 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "aie/Targets/AIELdScriptLayout.h"
+
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
@@ -125,11 +127,13 @@ AIETranslateControlPacketsToUI32Vec(mlir::ModuleOp, std::vector<uint32_t> &,
                                     llvm::StringRef sequenceName = "",
                                     std::vector<TxnLocEntry> *locmap = nullptr);
 // `resolveLinkFile`, when given, rewrites each `link_files` entry before it
-// becomes an INPUT() directive.
+// becomes an INPUT() directive. `layout`, when given, receives the script's
+// layout.
 mlir::LogicalResult AIETranslateToLdScript(
     mlir::ModuleOp module, llvm::raw_ostream &output, int tileCol, int tileRow,
     llvm::StringRef deviceName = "", bool probe = false,
-    llvm::function_ref<std::string(llvm::StringRef)> resolveLinkFile = nullptr);
+    llvm::function_ref<std::string(llvm::StringRef)> resolveLinkFile = nullptr,
+    LdScriptLayout *layout = nullptr);
 mlir::LogicalResult AIETranslateToBCF(mlir::ModuleOp module,
                                       llvm::raw_ostream &output, int tileCol,
                                       int tileRow,

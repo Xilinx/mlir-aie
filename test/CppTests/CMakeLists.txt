@@ -87,6 +87,14 @@ target_include_directories(stack_size_analysis PRIVATE
 llvm_map_components_to_libnames(stack_size_analysis_libs Object IRReader Core Support)
 target_link_libraries(stack_size_analysis PRIVATE ${stack_size_analysis_libs})
 
+# Fixtures and checks are in test/aiecc/tile_link.test.
+add_executable(tile_link tile_link.cpp
+               ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/aiecc/TileLink.cpp)
+target_include_directories(tile_link PRIVATE
+                           ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/aiecc)
+llvm_map_components_to_libnames(tile_link_libs Object Support)
+target_link_libraries(tile_link PRIVATE ${tile_link_libs})
+
 get_property(dialect_libs GLOBAL PROPERTY MLIR_DIALECT_LIBS)
 
 set(EXECUTABLES target_model target_model_rtti target_model_npu3
@@ -97,6 +105,7 @@ set(EXECUTABLES target_model target_model_rtti target_model_npu3
     bd_register_base stream_dependency_aie4 stream_switch_registers_npu3)
 
 set(CPP_TEST_DEPENDS ${EXECUTABLES} bfloat16_fallback_test stack_size_analysis
+    tile_link
     aievec_shuffle_modes stream_wait_graph)
 add_custom_target(check-aie-cpp COMMAND ${CMAKE_CTEST_COMMAND}
                   DEPENDS ${CPP_TEST_DEPENDS})

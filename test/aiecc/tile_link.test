@@ -1,0 +1,55 @@
+# Copyright (C) 2026 Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# An ELF lld linked with tile_link_a.ld.script, reworked for
+# tile_link_b.ld.script, which moves and renames every symbol it places, must
+# be the ELF lld links with that script. The fixtures load the symbols'
+# addresses with movxm in several bundle formats, on aie2 and aie2p.
+
+# REQUIRES: peano
+# RUN: rm -rf %t && mkdir -p %t
+# RUN: clang --target=aie2-none-unknown-elf -c %S/tile_link_aie2.s -o %t/a.aie2.o
+# RUN: clang --target=aie2p-none-unknown-elf -c %S/tile_link_aie2p.s -o %t/a.aie2p.o
+
+# RUN: llvm-objcopy --redefine-sym core=core_c --redefine-sym b41=c41 --redefine-sym b42=c42 --redefine-sym b44=c44 --redefine-sym b46=c46 --redefine-sym b49=c49 %t/a.aie2.o %t/c.aie2.o
+# RUN: ld.lld --emit-relocs -T %S/tile_link_a.ld.script %t/a.aie2.o -o %t/a.aie2.elf
+# RUN: ld.lld --emit-relocs -T %S/tile_link_b.ld.script %t/c.aie2.o -o %t/c.aie2.elf
+# RUN: tile_link %t/a.aie2.elf %S/tile_link_a.layout %S/tile_link_b.layout %S/tile_link_b.ld.script %t/r.aie2.elf core=core_c
+# RUN: cmp %t/r.aie2.elf %t/c.aie2.elf
+
+# RUN: llvm-objcopy --redefine-sym core=core_c --redefine-sym b41=c41 --redefine-sym b42=c42 --redefine-sym b43=c43 --redefine-sym b44=c44 --redefine-sym b45=c45 --redefine-sym b46=c46 --redefine-sym b47=c47 --redefine-sym b48=c48 %t/a.aie2p.o %t/c.aie2p.o
+# RUN: ld.lld --emit-relocs -T %S/tile_link_a.ld.script %t/a.aie2p.o -o %t/a.aie2p.elf
+# RUN: ld.lld --emit-relocs -T %S/tile_link_b.ld.script %t/c.aie2p.o -o %t/c.aie2p.elf
+# RUN: tile_link %t/a.aie2p.elf %S/tile_link_a.layout %S/tile_link_b.layout %S/tile_link_b.ld.script %t/r.aie2p.elf core=core_c
+# RUN: cmp %t/r.aie2p.elf %t/c.aie2p.elf
+
+# An address the instruction cannot hold fails, as it does in lld, and
+# writes nothing.
+# RUN: not tile_link %t/a.aie2p.elf %S/tile_link_a.layout %S/tile_link_far.layout %S/tile_link_far.ld.script %t/far.elf 2>&1 | FileCheck %s --check-prefix=FAR
+# RUN: not ls %t/far.elf
+# FAR: relocated value out of range
+
+# Without the relocations, nothing says where the addresses are.
+# RUN: ld.lld -T %S/tile_link_a.ld.script %t/a.aie2p.o -o %t/norelocs.elf
+# RUN: not tile_link %t/norelocs.elf %S/tile_link_a.layout %S/tile_link_b.layout %S/tile_link_b.ld.script %t/x.elf core=core_c 2>&1 | FileCheck %s --check-prefix=NORELOCS
+# NORELOCS: the ELF keeps no relocations to reapply
+
+# Names that disagree with the scripts' do not match.
+# RUN: not tile_link %t/a.aie2p.elf %S/tile_link_a.layout %S/tile_link_b.layout %S/tile_link_b.ld.script %t/x.elf core=core_d 2>&1 | FileCheck %s --check-prefix=NOMATCH
+# RUN: not tile_link %t/a.aie2p.elf %S/tile_link_a.layout %S/tile_link_b.layout %S/tile_link_b.ld.script %t/x.elf core=core 2>&1 | FileCheck %s --check-prefix=NOMATCH
+# NOMATCH: the scripts do not match
+
+# lld leaves a local symbol alone when the script places a global of its name.
+# RUN: clang --target=aie2p-none-unknown-elf -c %S/tile_link_local.s -o %t/local.o
+# RUN: ld.lld --emit-relocs -T %S/tile_link_a.ld.script %t/a.aie2p.o %t/local.o -o %t/local.elf
+# RUN: not tile_link %t/local.elf %S/tile_link_a.layout %S/tile_link_b.layout %S/tile_link_b.ld.script %t/x.elf core=core_c 2>&1 | FileCheck %s --check-prefix=LOCAL
+# LOCAL: local symbol 'b45' has the name of a symbol the script places
+
+# lld binds an INPUT() object's reference by name, so a renamed symbol it
+# refers to would be left undefined.
+# RUN: clang --target=aie2p-none-unknown-elf -c %S/tile_link_kernel.s -o %t/kernel.o
+# RUN: cp %S/tile_link_a.ld.script %t/ka.ld.script && echo "INPUT(%t/kernel.o)" >> %t/ka.ld.script
+# RUN: cp %S/tile_link_b.ld.script %t/kb.ld.script && echo "INPUT(%t/kernel.o)" >> %t/kb.ld.script
+# RUN: ld.lld --emit-relocs -T %t/ka.ld.script %t/a.aie2p.o -o %t/kernel.elf
+# RUN: not tile_link %t/kernel.elf %S/tile_link_a.layout %S/tile_link_b.layout %t/kb.ld.script %t/x.elf core=core_c 2>&1 | FileCheck %s --check-prefix=INPUT
+# INPUT: kernel.o' refers to 'b46', which the scripts name differently
