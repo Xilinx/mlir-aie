@@ -2389,9 +2389,15 @@ struct LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp
                                             /*isResAcc*/ true);
           }
 
-          auto elemOp = DstOpTy::create(
-              rewriter, srcOp.getLoc(), upsOp->getResult(0).getType(),
-              upsOp->getResult(0), castOp->getResult(0));
+          // A subtraction is not symmetric: keep its operands in order.
+          Value elemLhs = upsOp->getResult(0);
+          Value elemRhs = castOp->getResult(0);
+          if constexpr (std::is_same_v<SrcOpTy, arith::SubFOp>)
+            if (!lhsExt)
+              std::swap(elemLhs, elemRhs);
+          auto elemOp =
+              DstOpTy::create(rewriter, srcOp.getLoc(),
+                              upsOp->getResult(0).getType(), elemLhs, elemRhs);
 
           rewriter.replaceOpWithNewOp<aievec::CastOp>(
               srcOp, srcOp.getType(), elemOp.getResult(), /*isResAcc*/ false);

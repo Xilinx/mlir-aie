@@ -63,6 +63,22 @@ func.func @vecsubf_bf16_f32_mixed(%arg0: vector<16xbf16>, %arg1: vector<16xf32>)
   return %2 : vector<16xf32>
 }
 
+// The same with the extension on the subtrahend: the operands keep their
+// order.
+// CHECK-LABEL: func @vecsubf_f32_bf16_mixed(
+// CHECK-SAME: %[[LHS:.*]]: vector<16xf32>,
+// CHECK-SAME: %[[RHS:.*]]: vector<16xbf16>)
+func.func @vecsubf_f32_bf16_mixed(%arg0: vector<16xf32>, %arg1: vector<16xbf16>) -> vector<16xf32> {
+  // CHECK:  %[[RUPS:.*]] = aievec.ups %[[RHS]] {shift = 0 : i8} : vector<16xbf16>, vector<16xf32>
+  // CHECK:  %[[LCAST:.*]] = aievec.cast %[[LHS]] {isResAcc = true} : vector<16xf32>, vector<16xf32>
+  // CHECK:  %[[SUB:.*]] = aievec.sub_elem %[[LCAST]], %[[RUPS]] : vector<16xf32>
+  // CHECK:  %[[CAST:.*]] = aievec.cast %[[SUB]] {isResAcc = false} : vector<16xf32>, vector<16xf32>
+  // CHECK:  return %[[CAST]] : vector<16xf32>
+  %1 = arith.extf %arg1 : vector<16xbf16> to vector<16xf32>
+  %2 = arith.subf %arg0, %1 : vector<16xf32>
+  return %2 : vector<16xf32>
+}
+
 // 8-wide bf16 sub is below the AIE2P native lane widths (16, 32). Each
 // operand is repeated to v16bf16, the standard UPS+SubElem+SRS bf16 path
 // runs, and the lower 8 lanes are extracted.
