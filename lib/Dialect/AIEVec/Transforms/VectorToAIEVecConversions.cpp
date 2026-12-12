@@ -4759,6 +4759,52 @@ using ComputeBorOpPattern =
 using ComputeBandOpPattern =
     ComputeBandAndBorOpPattern<arith::AndIOp, aievec::BandOp>;
 
+// The shift of a vector shift as the i32 the SRS takes: a constant splat, or
+// the lane or scalar an aievec broadcast repeats.
+static std::optional<Value> getShiftValue(Value rhs, OpBuilder &rewriter,
+                                          Location loc) {
+  Type i32 = rewriter.getI32Type();
+  DenseIntElementsAttr splat;
+  if (matchPattern(rhs, m_Constant(&splat)) && splat.isSplat())
+    return arith::ConstantOp::create(
+               rewriter, loc,
+               rewriter.getI32IntegerAttr(
+                   splat.getSplatValue<APInt>().getSExtValue()))
+        .getResult();
+  Value shift;
+  if (auto bcastOp = rhs.getDefiningOp<aievec::BroadcastOp>()) {
+    auto idx = arith::ConstantOp::create(
+        rewriter, loc, rewriter.getI32IntegerAttr(bcastOp.getIdx()));
+    shift = aievec::ExtElemOp::create(
+        rewriter, loc, getElementTypeOrSelf(bcastOp.getType()), bcastOp, idx);
+  } else if (auto bcastOp = rhs.getDefiningOp<aievec::BroadcastScalarOp>()) {
+    shift = bcastOp.getSource();
+  } else {
+    return std::nullopt;
+  }
+  if (shift.getType() != i32)
+    shift = arith::ExtSIOp::create(rewriter, loc, i32, shift);
+  return shift;
+}
+
+// SRS rounds by the core's rounding mode. With the bits a right shift drops
+// cleared it has nothing to round, so it gives the floor shrsi defines.
+static Value clearShiftedOutBits(OpBuilder &rewriter, Location loc, Value vec,
+                                 Value shift) {
+  auto vecType = cast<VectorType>(vec.getType());
+  Type elType = vecType.getElementType();
+  Value keep = arith::ShLIOp::create(
+      rewriter, loc,
+      arith::ConstantOp::create(rewriter, loc,
+                                rewriter.getIntegerAttr(shift.getType(), -1)),
+      shift);
+  if (keep.getType() != elType)
+    keep = arith::TruncIOp::create(rewriter, loc, elType, keep);
+  auto keepBcast =
+      aievec::BroadcastScalarOp::create(rewriter, loc, vecType, keep);
+  return arith::AndIOp::create(rewriter, loc, vec, keepBcast);
+}
+
 // Convert arith.shrsi to a combination of aievec.ups and aievec.srs to compute
 // arithmetic right shift for integer types. The shift is a broadcast lane or
 // scalar, or a constant splat.
@@ -4780,44 +4826,10 @@ struct ComputeSignedIntRightShiftOpPattern
       return failure();
 
     Location loc = rsOp.getLoc();
-    Value shift;
-    DenseIntElementsAttr splat;
-    if (auto bcastOp = dyn_cast_if_present<aievec::BroadcastOp>(
-            adaptor.getRhs().getDefiningOp())) {
-      auto constOp = arith::ConstantOp::create(
-          rewriter, bcastOp.getLoc(),
-          rewriter.getI32IntegerAttr(bcastOp.getIdx()));
-      shift = aievec::ExtElemOp::create(rewriter, bcastOp.getLoc(), scalarType,
-                                        bcastOp, constOp.getResult());
-    } else if (auto bcastScalar =
-                   dyn_cast_if_present<aievec::BroadcastScalarOp>(
-                       adaptor.getRhs().getDefiningOp())) {
-      shift = bcastScalar.getSource();
-    } else if (matchPattern(rsOp.getRhs(), m_Constant(&splat)) &&
-               splat.isSplat()) {
-      shift = arith::ConstantOp::create(
-          rewriter, loc,
-          rewriter.getIntegerAttr(scalarType,
-                                  splat.getSplatValue<APInt>().getSExtValue()));
-    } else {
+    std::optional<Value> shift = getShiftValue(adaptor.getRhs(), rewriter, loc);
+    if (!shift)
       return failure();
-    }
-
-    // SRS rounds by the core's rounding mode; with the shifted-out bits
-    // cleared it has nothing to round, so the result is the floor shrsi
-    // defines.
-    auto allOnes = arith::ConstantOp::create(
-        rewriter, loc, rewriter.getIntegerAttr(scalarType, -1));
-    auto keep = arith::ShLIOp::create(rewriter, loc, allOnes, shift);
-    auto keepBcast =
-        aievec::BroadcastScalarOp::create(rewriter, loc, srcType, keep);
-    Value lhs = arith::AndIOp::create(rewriter, loc, adaptor.getLhs(),
-                                      keepBcast.getResult());
-
-    // The SRS intrinsics take an i32 shift.
-    if (elWidth < 32)
-      shift =
-          arith::ExtSIOp::create(rewriter, loc, rewriter.getI32Type(), shift);
+    Value lhs = clearShiftedOutBits(rewriter, loc, adaptor.getLhs(), *shift);
 
     // The vector with v64int8 type can be divided into two v32int8 vectors and
     // be processed individually and be concatenated at the end.
@@ -4829,11 +4841,11 @@ struct ComputeSignedIntRightShiftOpPattern
       auto upsOpLow =
           aievec::UPSOp::create(rewriter, loc, accType, rsOpLow.getResult());
       auto srsOpLow = aievec::SRSOp::create(rewriter, loc, halfSrcType,
-                                            upsOpLow.getResult(), shift);
+                                            upsOpLow.getResult(), *shift);
       auto upsOpHigh =
           aievec::UPSOp::create(rewriter, loc, accType, rsOpHigh.getResult());
       auto srsOpHigh = aievec::SRSOp::create(rewriter, loc, halfSrcType,
-                                             upsOpHigh.getResult(), shift);
+                                             upsOpHigh.getResult(), *shift);
       SmallVector<Value> inputSources = {srsOpLow.getResult(),
                                          srsOpHigh.getResult()};
       rewriter.replaceOpWithNewOp<aievec::ConcatOp>(rsOp, srcType,
@@ -4842,7 +4854,7 @@ struct ComputeSignedIntRightShiftOpPattern
       Type accType = getVectorOpDestType(srcType, /*AIE2 =*/true);
       auto upsOp = aievec::UPSOp::create(rewriter, loc, accType, lhs);
       rewriter.replaceOpWithNewOp<aievec::SRSOp>(rsOp, srcType,
-                                                 upsOp.getResult(), shift);
+                                                 upsOp.getResult(), *shift);
     }
 
     return success();
@@ -4968,34 +4980,6 @@ struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
   explicit ShiftClampTruncToSRSPattern(MLIRContext *context,
                                        PatternBenefit benefit = 2)
       : OpConversionPattern(context, benefit) {}
-
-  // Try to extract the shift amount from the right operand of shrsi.
-  // Accepts either a constant splat vector or an aievec.broadcast of a
-  // constant.
-  static std::optional<Value>
-  getShiftValue(Value rhs, ConversionPatternRewriter &rewriter, Location loc) {
-    // Case 1: constant splat vector
-    if (auto constOp = rhs.getDefiningOp<arith::ConstantOp>()) {
-      auto denseAttr = dyn_cast<DenseIntElementsAttr>(constOp.getValue());
-      if (denseAttr && denseAttr.isSplat()) {
-        int64_t shiftVal = denseAttr.getSplatValue<APInt>().getSExtValue();
-        return arith::ConstantOp::create(rewriter, loc,
-                                         rewriter.getI32IntegerAttr(shiftVal))
-            .getResult();
-      }
-    }
-    // Case 2: aievec.broadcast
-    if (auto bcastOp = dyn_cast<aievec::BroadcastOp>(rhs.getDefiningOp())) {
-      auto constOp = arith::ConstantOp::create(
-          rewriter, bcastOp.getLoc(),
-          rewriter.getI32IntegerAttr(bcastOp.getIdx()));
-      return aievec::ExtElemOp::create(rewriter, bcastOp.getLoc(),
-                                       rewriter.getI32Type(), bcastOp,
-                                       constOp.getResult())
-          .getResult();
-    }
-    return std::nullopt;
-  }
 
   LogicalResult
   matchAndRewrite(arith::TruncIOp truncOp, OpAdaptor adaptor,
@@ -5239,16 +5223,8 @@ struct LowerScalarShRSIToAIEVecUPSSRS : OpConversionPattern<arith::ShRSIOp> {
     auto lhsBcast = aievec::BroadcastScalarOp::create(rewriter, loc, vecType,
                                                       adaptor.getLhs());
 
-    // SRS rounds by the core's rounding mode; with the shifted-out bits
-    // cleared it has nothing to round, so the result is the floor shrsi
-    // defines.
-    auto allOnes = arith::ConstantOp::create(
-        rewriter, loc, rewriter.getIntegerAttr(intType, -1));
-    auto keep = arith::ShLIOp::create(rewriter, loc, allOnes, adaptor.getRhs());
-    auto keepBcast =
-        aievec::BroadcastScalarOp::create(rewriter, loc, vecType, keep);
-    auto cleared =
-        arith::AndIOp::create(rewriter, loc, lhsBcast.getResult(), keepBcast);
+    Value cleared = clearShiftedOutBits(rewriter, loc, lhsBcast.getResult(),
+                                        adaptor.getRhs());
 
     // UPS: vector<16xi32> -> accumulator type (vector<16xi64>)
     Type accType = getVectorOpDestType(vecType, /*AIE2=*/true);
