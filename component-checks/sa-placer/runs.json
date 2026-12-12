@@ -1844,6 +1844,34 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer",
+   "id": "48943202160",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48943202160",
+   "date": "2026-12-12T06:44:49+00:00",
+   "commit": {
+    "id": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/752cc6da7fced0c115c43f4a57255dfc23d66efd",
+    "message": "[AIEVec] Floor vector shrsi; keep mixed-width subf operand order (#4182)",
+    "timestamp": "2026-12-12T04:40:35Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "device_raw": null,
+   "provenance": {
+    "commit": "752cc6da7f",
+    "fixtures": "9b6b41d42657",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 12,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
