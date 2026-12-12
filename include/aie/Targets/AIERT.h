@@ -122,9 +122,13 @@ struct AIERTControl {
 
   // Emit the AIE4 partition reset that aiex.npu.write_reset writes. With
   // `incoming` (the next configuration), packet slots are cleared only on
-  // tiles where it has packet rules; otherwise everywhere.
-  mlir::LogicalResult addPartitionReset(DeviceOp &targetOp,
-                                        DeviceOp incoming = {});
+  // tiles where it has packet rules; otherwise everywhere. With `column`, only
+  // that column's tiles are reset, in the same order. Every write is a plain
+  // write of a known value, so the writes can go through uC DMA; only the
+  // readbacks are polls.
+  mlir::LogicalResult
+  addPartitionReset(DeviceOp &targetOp, DeviceOp incoming = {},
+                    std::optional<int> column = std::nullopt);
 
 private:
   const AIETargetModel &targetModel;

@@ -636,12 +636,27 @@ emitControlPacketOps(OpBuilder &builder, Location fallbackLoc,
 }
 
 // Take transaction operations and insert them at the _current_ insertion point
-// of the supplied builder.
+// of the supplied builder. With `writesAsBlockWrites`, every plain write
+// becomes a one-word block write; a masked write is an error.
 static LogicalResult convertTransactionOpsToMLIR(
     OpBuilder builder, AIE::AIEToConfigurationOutputType outputType,
     std::vector<TransactionBinaryOperation> &operations,
     AIEX::BlockwriteData &blockwriteData,
-    const llvm::DenseMap<uint32_t, uint32_t> &initialRegisters = {}) {
+    const llvm::DenseMap<uint32_t, uint32_t> &initialRegisters = {},
+    bool writesAsBlockWrites = false) {
+
+  if (writesAsBlockWrites)
+    for (auto &op : operations) {
+      if (op.cmd.Opcode == XAIE_IO_MASKWRITE)
+        return blockwriteData.getDevice().emitOpError(
+            "cannot write a masked write as a block write");
+      if (op.cmd.Opcode != XAIE_IO_WRITE)
+        continue;
+      // The payload points at the op's own value; the global copies it below.
+      op.cmd.Opcode = XAIE_IO_BLOCKWRITE;
+      op.cmd.DataPtr = reinterpret_cast<uint64_t>(&op.cmd.Value);
+      op.cmd.Size = sizeof(op.cmd.Value);
+    }
 
   // for each blockwrite in the binary, find or create a GlobalOp with the data
   // at the device level
@@ -731,7 +746,8 @@ static LogicalResult
 insertRecordedTransaction(AIERTControl &ctl, OpBuilder &builder,
                           AIE::AIEToConfigurationOutputType outputType,
                           AIEX::BlockwriteData &blockwriteData,
-                          DeviceOp configured = {}) {
+                          DeviceOp configured = {},
+                          bool writesAsBlockWrites = false) {
   // Export the transactions to a binary buffer
   std::vector<uint8_t> txn_data = ctl.exportSerializedTransaction();
 
@@ -789,8 +805,10 @@ insertRecordedTransaction(AIERTControl &ctl, OpBuilder &builder,
         return overlay.emitOpError("has a non-register switch configuration");
     }
   }
-  return convertTransactionOpsToMLIR(builder, outputType, operations,
-                                     blockwriteData, initialRegisters);
+  return convertTransactionOpsToMLIR(
+      builder, outputType, operations, blockwriteData, initialRegisters,
+      writesAsBlockWrites &&
+          outputType == AIEToConfigurationOutputType::Transaction);
 }
 
 LogicalResult xilinx::AIE::generateAndInsertConfigOps(
@@ -1138,7 +1156,8 @@ LogicalResult xilinx::AIE::generateAndInsertTeardownOps(
 LogicalResult xilinx::AIE::generateAndInsertPartitionResetOps(
     OpBuilder &builder, xilinx::AIE::DeviceOp device,
     AIEX::BlockwriteData &blockwriteData,
-    AIE::AIEToConfigurationOutputType outputType, Operation *incoming) {
+    AIE::AIEToConfigurationOutputType outputType, Operation *incoming,
+    std::optional<int> column) {
   const AIETargetModel &targetModel =
       (const AIETargetModel &)device.getTargetModel();
   // Checked first: an AIERTControl cannot be made for every target.
@@ -1152,10 +1171,14 @@ LogicalResult xilinx::AIE::generateAndInsertPartitionResetOps(
   if (failed(ctl.setIOBackend(/*aieSim=*/false, /*xaieDebug=*/false)))
     return failure();
   ctl.startTransaction();
-  if (failed(
-          ctl.addPartitionReset(device, dyn_cast_or_null<DeviceOp>(incoming))))
+  if (failed(ctl.addPartitionReset(device, dyn_cast_or_null<DeviceOp>(incoming),
+                                   column)))
     return failure();
-  return insertRecordedTransaction(ctl, builder, outputType, blockwriteData);
+  // Every reset write is a plain write of a known value, so all of them can go
+  // as block writes (and through uC DMA).
+  return insertRecordedTransaction(ctl, builder, outputType, blockwriteData,
+                                   /*configured=*/{},
+                                   /*writesAsBlockWrites=*/true);
 }
 
 LogicalResult

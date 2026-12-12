@@ -390,13 +390,18 @@ def AIE_CertLocalBarrierOp
 }
 
 def AIE_CertRemoteBarrierOp
-    : AIEX_Op<"cert.remote_barrier", [HasParent<"CertJobOp">]> {
+    : AIEX_Op<"cert.remote_barrier",
+              [ParentOneOf<["CertJobOp", "AIE::RuntimeSequenceOp"]>]> {
   let summary = "Remote barrier operation";
   let description = [{
     This operation represents a remote barrier that synchronizes execution
     based on a barrier ID `remote_barrier_id` and `party_mask`, a bit map of
     participant uC IDs. The barrier is named as the assembler names it,
-    `rb0`..`rb6`, which AIEBU encodes as firmware ids 1..7.
+    `rb0`..`rb6`, which AIEBU encodes as firmware ids 1..7. In a runtime
+    sequence the barrier becomes part of the sequence's job in
+    `aie-npu-to-cert`. `aie-cert-verify` requires every `cert.uc_dma_write_des`
+    of the job to be awaited before it, which may reject hand-written code
+    whose barrier does not publish that transfer's data.
 
     Example:
     ```

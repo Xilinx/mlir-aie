@@ -2294,7 +2294,8 @@ getAie4CertPipeline(mlir::MLIRContext *ctx, llvm::StringRef entryDevice) {
   std::string pipeline =
       ("aie.device(convert-aie-to-transaction), "
        "aie-npu-to-cert{device-name=" +
-       entryDevice +
+       entryDevice + " split-reset-by-column=" +
+       (cli::noSplitResetByColumn ? "false" : "true") +
        "}, aie.device(cert-legalize-pages{fill-pages=true}, "
        "aie-cert-per-site-sections, aie-cert-assign-pdi-ids, "
        "aie-cert-verify)")
