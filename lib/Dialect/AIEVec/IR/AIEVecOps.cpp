@@ -2066,6 +2066,22 @@ LogicalResult AIE4ReduceOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// AIE4SRSOp
+//===----------------------------------------------------------------------===//
+
+// The source and result types are each one of two shapes; they must pair up.
+LogicalResult AIE4SRSOp::verify() {
+  auto src = cast<VectorType>(getSource().getType());
+  auto res = cast<VectorType>(getResult().getType());
+  if (src.getNumElements() != res.getNumElements())
+    return emitOpError("result must have as many lanes as the source: "
+                       "vector<64xi32> -> vector<64xi8> or "
+                       "vector<32xi32> -> vector<32xi16>, got ")
+           << src << " -> " << res;
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // AIE4ShuffleOp
 //===----------------------------------------------------------------------===//
 

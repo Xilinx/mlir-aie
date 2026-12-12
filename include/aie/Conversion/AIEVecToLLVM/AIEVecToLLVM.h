@@ -17,6 +17,7 @@
 namespace mlir {
 class LLVMTypeConverter;
 class RewritePatternSet;
+class ConversionTarget;
 class ModuleOp;
 } // namespace mlir
 
@@ -44,6 +45,13 @@ void populateAIEVecToLLVMAIE2pConversionPatterns(
 void populateAIEVecToLLVMAIE4ConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns,
     bool flushSubnormals);
+
+/// Make illegal the arith ops that the AIE4 patterns claim.
+void configureAIEVecToLLVMAIE4Legalizations(mlir::ConversionTarget &target);
+
+/// Report each op in `module` that still states an AIE4 mode. Only code in
+/// an AIE4 device may state modes, and aie-standard-lowering drops them.
+mlir::LogicalResult rejectAIE4StatedModes(mlir::ModuleOp module);
 
 /// Lower the AIE4 matrix staging, commit and row MMAC ops to XLLVM. Run
 /// expandAIE4MatMulOps and expandAIE4MatrixRegionOps first.

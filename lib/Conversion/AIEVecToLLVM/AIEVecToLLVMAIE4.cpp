@@ -8,10 +8,12 @@
 //===----------------------------------------------------------------------===//
 
 #include "aie/Conversion/AIEVecToLLVM/AIEVecToLLVM.h"
+#include "aie/Dialect/AIEVec/IR/AIE4StatedModes.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecOps.h"
 #include "aie/Dialect/XLLVM/XLLVMDialect.h"
 
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
@@ -166,6 +168,26 @@ struct AIE4SRSI32I16OpConversion
   }
 };
 
+// Reads the current crRnd and crSat (see rejectAIE4StatedModes).
+struct AIE4SRSOpConversion : ConvertOpToLLVMPattern<aievec::AIE4SRSOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4SRSOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto sign = op.getIsSigned() ? xllvm::AIE4SRSSign::Signed
+                                 : xllvm::AIE4SRSSign::Unsigned;
+    Type resTy = op.getResult().getType();
+    if (cast<VectorType>(resTy).getNumElements() == 64)
+      rewriter.replaceOpWithNewOp<xllvm::I512V64Acc32SrsAIE4IntrOp>(
+          op, resTy, adaptor.getSource(), op.getShift(), sign);
+    else
+      rewriter.replaceOpWithNewOp<xllvm::I512V32Acc32SrsAIE4IntrOp>(
+          op, resTy, adaptor.getSource(), op.getShift(), sign);
+    return success();
+  }
+};
+
 struct AIE4UPSI16I32OpConversion
     : ConvertOpToLLVMPattern<aievec::AIE4UPSI16I32Op> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -222,9 +244,6 @@ struct AIE4ConvF32BF16OpConversion
   }
 };
 
-// aievec.aie4.conv_f32_i32 -> llvm.aie4.v32float.to.v32int32, with no scaling.
-// The rounding mode is not set here: Peano fuses a conversion that feeds a
-// store into vst.conv and drops adjacent control-register writes.
 struct AIE4ConvF32I32OpConversion
     : ConvertOpToLLVMPattern<aievec::AIE4ConvF32I32Op> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -236,6 +255,33 @@ struct AIE4ConvF32I32OpConversion
         op, op.getResult().getType(), adaptor.getSource(), /*scale=*/0,
         op.getIsSigned() ? xllvm::AIE4SRSSign::Signed
                          : xllvm::AIE4SRSSign::Unsigned);
+    return success();
+  }
+};
+
+// Peano cannot select the generic <32 x bfloat> fptrunc. The intrinsic rounds
+// by crRnd and always flushes subnormals (see aie4-flush-subnormals); NaN
+// payloads are implementation-defined.
+struct AIE4TruncFBF16Conversion : ConvertOpToLLVMPattern<arith::TruncFOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  static bool matches(arith::TruncFOp op) {
+    auto srcTy = dyn_cast<VectorType>(op.getIn().getType());
+    auto dstTy = dyn_cast<VectorType>(op.getType());
+    if (!srcTy || !dstTy || srcTy.isScalable() || srcTy.getRank() != 1 ||
+        srcTy.getShape()[0] != 32 || !srcTy.getElementType().isF32() ||
+        !dstTy.getElementType().isBF16())
+      return false;
+    return !op.getRoundingmode();
+  }
+
+  LogicalResult
+  matchAndRewrite(arith::TruncFOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(op))
+      return failure();
+    rewriter.replaceOpWithNewOp<xllvm::V32AccFloatToV32Bfloat16AIE4IntrOp>(
+        op, op.getType(), adaptor.getIn());
     return success();
   }
 };
@@ -766,6 +812,38 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
                AIE4InvOpConversion>(converter);
   patterns.add<AIE4RsqrtOpConversion>(converter, flushSubnormals);
   patterns.add<AIE4UnpackI8I16OpConversion>(converter);
+  patterns.add<AIE4SRSOpConversion, AIE4TruncFBF16Conversion>(converter);
+}
+
+void configureAIEVecToLLVMAIE4Legalizations(ConversionTarget &target) {
+  target.addDynamicallyLegalOp<arith::TruncFOp>([](arith::TruncFOp op) {
+    return !AIE4TruncFBF16Conversion::matches(op);
+  });
+}
+
+LogicalResult rejectAIE4StatedModes(ModuleOp module) {
+  bool ok = true;
+  module.walk([&](Operation *op) {
+    if (!statesAIE4Modes(op))
+      return;
+    std::optional<int32_t> rnd = getAIE4StatedRnd(op);
+    std::optional<int32_t> sat = getAIE4StatedSat(op);
+    InFlightDiagnostic diag = op->emitOpError();
+    if (isa<arith::TruncFOp>(op))
+      diag << "names to_nearest_even, which ";
+    diag << "states ";
+    if (rnd)
+      diag << describeAIE4Rnd(*rnd);
+    if (rnd && sat)
+      diag << " and ";
+    if (sat)
+      diag << describeAIE4Sat(*sat);
+    diag << ", but only code in an AIE4 device lowered by "
+            "aie-standard-lowering may state modes; elsewhere, omit them and "
+            "rely on the caller's modes";
+    ok = false;
+  });
+  return success(ok);
 }
 
 } // namespace xilinx::aievec
