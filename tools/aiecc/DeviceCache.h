@@ -27,6 +27,7 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Parser/Parser.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/Process.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/CommandLine.h"
@@ -173,6 +174,9 @@ public:
       entry.dir = std::string(entryDir);
       if (llvm::sys::fs::exists(entry.dir)) {
         entry.hit = load(entry, device.getSymName(), module.getContext());
+      }
+      if (entry.hit) {
+        markUsed(entry);
       }
       if (verbose) {
         llvm::errs() << "aiecc: device cache " << (entry.hit ? "hit" : "miss")
@@ -350,6 +354,21 @@ private:
       return std::nullopt;
     }
     return llvm::toHex(hash.result(), /*LowerCase=*/true);
+  }
+
+  // A reused entry's placed form carries the time it was last used, for a
+  // cache to evict the least recently used entries first. Failing to mark it
+  // only costs eviction order.
+  static void markUsed(const Entry &entry) {
+    llvm::SmallString<256> path(entry.dir);
+    llvm::sys::path::append(path, placedFile);
+    int fd;
+    if (llvm::sys::fs::openFileForRead(path, fd)) {
+      return;
+    }
+    (void)llvm::sys::fs::setLastAccessAndModificationTime(
+        fd, std::chrono::system_clock::now());
+    llvm::sys::Process::SafelyCloseFileDescriptor(fd);
   }
 
   // Parse the entry's two forms of `name` and point the linked cores at the
