@@ -302,9 +302,8 @@ lookupRegisterByAddress(uint64_t address, const AIETargetModel &tm,
     return {};
   if (address > UINT32_MAX)
     return {};
-  int col = tm.getColumnFromAddress(address);
-  int row = tm.getRowFromAddress(address);
-  uint32_t offset = address - tm.getTileAddress(col, row);
+  auto [col, row] = tm.getTileFromAddress(static_cast<uint32_t>(address));
+  uint32_t offset = tm.getLocalAddress(static_cast<uint32_t>(address));
 
   // Determine module from tile type. Module names must match the JSON keys in
   // aie_registers_<arch>.json: "core", "memory", "memory_tile", "shim".
@@ -794,10 +793,8 @@ LogicalResult xilinx::AIE::AIETranslateControlPacketsToUI32Vec(
     // alignment): within the tile's window where the layout says so, which
     // the field always fits, else the low bits of the absolute address.
     uint32_t address = packetOp.getAddress();
-    if (layout.tileRelativeAddress) {
-      TileID tile = packetOp.getTileFromAddr();
-      address -= tm.getTileAddress(tile.col, tile.row);
-    }
+    if (layout.tileRelativeAddress)
+      address = packetOp.getLocalAddress();
     uint32_t opc = packetOp.getOpcode();
     uint32_t id = packetOp.getStreamId();
     // The stream ID is shifted unmasked: where it is the top field (AIE4) the

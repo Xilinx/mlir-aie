@@ -136,9 +136,8 @@ class AIEAddressDecoder:
         target_model = self.get_target_model()
 
         # Extract col, row, and offset using target model
-        col = target_model.get_column_from_address(address)
-        row = target_model.get_row_from_address(address)
-        register_offset = address - target_model.get_tile_address(col, row)
+        col, row = target_model.get_tile_from_address(address)
+        register_offset = target_model.get_local_address(address)
 
         # Determine tile type and candidate modules
         if target_model.is_mem_tile(col, row):
@@ -611,9 +610,8 @@ class MLIRModuleAnnotator:
 
         # If row/col not present, extract from address
         if address is not None and row is None and col is None:
-            row = target_model.get_row_from_address(address)
-            col = target_model.get_column_from_address(address)
-            address = address - target_model.get_tile_address(col, row)
+            col, row = target_model.get_tile_from_address(address)
+            address = target_model.get_local_address(address)
 
         return address, row, col, value, mask
 

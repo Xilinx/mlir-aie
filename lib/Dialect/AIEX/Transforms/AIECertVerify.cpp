@@ -381,13 +381,12 @@ static LogicalResult checkNoMemtileDataInLoadedSections(AIE::DeviceOp device) {
     if (addr > UINT32_MAX)
       return false;
     uint32_t address = static_cast<uint32_t>(addr);
-    int col = static_cast<int>(tm.getColumnFromAddress(address));
-    int row = static_cast<int>(tm.getRowFromAddress(address));
+    auto [col, row] = tm.getTileFromAddress(address);
     if (!tm.isValidTile({col, row}) || !tm.isMemTile(col, row))
       return false;
     uint64_t dataBegin = tm.getDataMemoryOffset(col, row);
     uint64_t dataEnd = dataBegin + tm.getMemTileSize();
-    uint64_t offset = addr - tm.getTileAddress(col, row);
+    uint64_t offset = tm.getLocalAddress(address);
     return offset + bytes > dataBegin && offset < dataEnd;
   };
 

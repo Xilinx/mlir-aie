@@ -2361,14 +2361,12 @@ uint32_t AIEX::NpuControlPacketOp::getColumnFromAddr() {
   return targetModel.getColumnFromAddress(getAddress());
 }
 
-// The offset of `address` within its tile's window, which on AIE4 spans
-// several address rows for a memtile. The column mask only drops address bits
-// above the 8-bit column field, as the row-mask form always has.
-static uint32_t localAddress(const AIE::AIETargetModel &target,
-                             uint32_t address) {
-  uint32_t tile = target.getTileAddress(target.getColumnFromAddress(address),
-                                        target.getRowFromAddress(address));
-  return (address - tile) & ((1u << target.getColumnShift()) - 1);
+AIE::TileID AIEX::NpuControlPacketOp::getTileFromAddr() {
+  return AIE::getTargetModel(*this).getTileFromAddress(getAddress());
+}
+
+uint32_t AIEX::NpuControlPacketOp::getLocalAddress() {
+  return AIE::getTargetModel(*this).getLocalAddress(getAddress());
 }
 
 bool AIEX::NpuControlPacketOp::isOrdinaryWrite() {
@@ -2380,9 +2378,8 @@ bool AIEX::NpuControlPacketOp::isOrdinaryWrite(
   auto data = getData();
   if (getOpcode() != 0 || !data)
     return false;
-  AIE::TileID tile{static_cast<int>(target.getColumnFromAddress(getAddress())),
-                   static_cast<int>(target.getRowFromAddress(getAddress()))};
-  uint32_t offset = localAddress(target, getAddress());
+  AIE::TileID tile = target.getTileFromAddress(getAddress());
+  uint32_t offset = target.getLocalAddress(getAddress());
   for (size_t index = 0; index < data->size(); ++index)
     if (!target.isOrdinaryWriteAddress(tile, offset + 4 * index))
       return false;
@@ -2446,15 +2443,6 @@ LogicalResult AIEX::NpuControlPacketOp::verify() {
            << layout.streamId.mask();
 
   return success();
-}
-
-AIE::TileID AIEX::NpuControlPacketOp::getTileFromAddr() {
-  return {static_cast<int>(getColumnFromAddr()),
-          static_cast<int>(getRowFromAddr())};
-}
-
-uint32_t AIEX::NpuControlPacketOp::getLocalAddress() {
-  return localAddress(AIE::getTargetModel(*this), getAddress());
 }
 
 //===----------------------------------------------------------------------===//

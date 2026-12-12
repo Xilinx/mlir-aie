@@ -414,8 +414,49 @@ void testProgramMemory() {
   }
 }
 
+// Absolute address -> (tile, local byte offset).
+static void checkDecode(AIE::AIEDevice device, uint32_t addr, int col, int row,
+                        uint32_t local) {
+  const auto &tm = AIE::getTargetModel(device);
+  AIE::TileID tile = tm.getTileFromAddress(addr);
+  if (tile.col != col || tile.row != row ||
+      tm.getColumnFromAddress(addr) != static_cast<uint32_t>(col) ||
+      tm.getLocalAddress(addr) != local ||
+      tm.getTileAddress(col, row) + local != addr)
+    throw std::runtime_error("Failed address decode of " +
+                             std::to_string(addr) + " for " +
+                             stringifyAIEDevice(device).str());
+}
+
+void testAddressDecode() {
+  using AIE::AIEDevice;
+  // npu3: colShift 25, rowShift 20; address rows 1-5 are the MEM tile.
+  checkDecode(AIEDevice::npu3, 0x04000000, 2, 0, 0);        // shim
+  checkDecode(AIEDevice::npu3, 0x0401D004, 2, 0, 0x1D004);  // shim
+  checkDecode(AIEDevice::npu3, 0x02110000, 1, 1, 0x10000);  // MEM, row 1
+  checkDecode(AIEDevice::npu3, 0x02200000, 1, 1, 0x100000); // MEM, row 2
+  checkDecode(AIEDevice::npu3, 0x04300040, 2, 1, 0x200040); // MEM, row 3
+  checkDecode(AIEDevice::npu3, 0x045FFFFC, 2, 1, 0x4FFFFC); // MEM, row 5
+  checkDecode(AIEDevice::npu3, 0x026AE000, 1, 2, 0xAE000);  // core, row 6
+  checkDecode(AIEDevice::npu3, 0x049AE000, 2, 5, 0xAE000);  // core, row 9
+  // npu2 (AIE2P): colShift 25, rowShift 20, one address row per tile.
+  checkDecode(AIEDevice::npu2, 0x0201D004, 1, 0, 0x1D004);
+  checkDecode(AIEDevice::npu2, 0x021C0000, 1, 1, 0xC0000);
+  checkDecode(AIEDevice::npu2, 0x0E532000, 7, 5, 0x32000);
+  // xcvc1902 (AIE1): colShift 23, rowShift 18, columns past 31.
+  checkDecode(AIEDevice::xcvc1902, (40u << 23) | (3u << 18) | 0x1D000, 40, 3,
+              0x1D000);
+  // Bit 31 is above the xcvc1902 column field and not part of the offset.
+  const auto &vc1902 = AIE::getTargetModel(AIEDevice::xcvc1902);
+  uint32_t high = 0x80000000u | (40u << 23) | (3u << 18) | 0x1D000;
+  if (!(vc1902.getTileFromAddress(high) == AIE::TileID{40, 3}) ||
+      vc1902.getLocalAddress(high) != 0x1D000)
+    throw std::runtime_error("Failed address decode of bit 31 for xcvc1902");
+}
+
 int main() {
   test();
   testProgramMemory();
+  testAddressDecode();
   return 0;
 }
