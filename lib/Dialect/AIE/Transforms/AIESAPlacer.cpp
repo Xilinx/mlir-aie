@@ -3426,8 +3426,9 @@ LogicalResult SAPlacer::finalizePlacement(DeviceOp device) {
   finalLockPenalty = computeLockPenalty(&finalLockStopped);
 
   auto endTime = std::chrono::steady_clock::now();
-  auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-      endTime - startTime);
+  [[maybe_unused]] auto elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(endTime -
+                                                            startTime);
 
   LLVM_DEBUG(printPlacementStats(elapsed.count()));
 
