@@ -1,7 +1,0 @@
-<map id="xilinx::AIE::LdScriptLayout" name="xilinx::AIE::LdScriptLayout">
-<area shape="rect" id="Node000001" title=" " alt="" coords="15,123,206,151"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,14,64,42"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="54,52,104,122,99,123,51,56"/>
-<area shape="rect" id="Node000003" title=" " alt="" coords="88,5,285,50"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="165,62,122,125,118,121,160,63"/>
-</map>
