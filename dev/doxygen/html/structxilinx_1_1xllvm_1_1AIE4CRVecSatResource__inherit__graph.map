@@ -1,0 +1,5 @@
+<map id="xilinx::xllvm::AIE4CRVecSatResource" name="xilinx::xllvm::AIE4CRVecSatResource">
+<area shape="rect" id="Node000001" title="crVecSat – vector saturation mode consulted by the integer VMAC." alt="" coords="29,115,209,160"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,233,67"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="121,81,121,116,117,113,117,85"/>
+</map>
