@@ -4754,8 +4754,8 @@ using ComputeBandOpPattern =
     ComputeBandAndBorOpPattern<arith::AndIOp, aievec::BandOp>;
 
 // Convert arith.shrsi to a combination of aievec.ups and aievec.srs to compute
-// arithmetic right shift for integer types. Currently, only support the shift
-// value with a broadcast vector.
+// arithmetic right shift for integer types. The shift is a broadcast lane or
+// scalar, or a constant splat.
 struct ComputeSignedIntRightShiftOpPattern
     : OpConversionPattern<arith::ShRSIOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -4773,47 +4773,65 @@ struct ComputeSignedIntRightShiftOpPattern
     if (laneSize * elWidth != 512)
       return failure();
 
-    auto bcastOp =
-        dyn_cast<aievec::BroadcastOp>(adaptor.getRhs().getDefiningOp());
-    if (!bcastOp)
-      return failure();
-
-    auto constOp =
-        arith::ConstantOp::create(rewriter, bcastOp.getLoc(),
-                                  rewriter.getI32IntegerAttr(bcastOp.getIdx()));
-    auto extElemOp = aievec::ExtElemOp::create(
-        rewriter, bcastOp.getLoc(), scalarType, bcastOp, constOp.getResult());
     Location loc = rsOp.getLoc();
+    Value shift;
+    DenseIntElementsAttr splat;
+    if (auto bcastOp = dyn_cast_if_present<aievec::BroadcastOp>(
+            adaptor.getRhs().getDefiningOp())) {
+      auto constOp = arith::ConstantOp::create(
+          rewriter, bcastOp.getLoc(),
+          rewriter.getI32IntegerAttr(bcastOp.getIdx()));
+      shift = aievec::ExtElemOp::create(rewriter, bcastOp.getLoc(), scalarType,
+                                        bcastOp, constOp.getResult());
+    } else if (auto bcastScalar =
+                   dyn_cast_if_present<aievec::BroadcastScalarOp>(
+                       adaptor.getRhs().getDefiningOp())) {
+      shift = bcastScalar.getSource();
+    } else if (matchPattern(rsOp.getRhs(), m_Constant(&splat)) &&
+               splat.isSplat()) {
+      shift = arith::ConstantOp::create(
+          rewriter, loc,
+          rewriter.getIntegerAttr(scalarType,
+                                  splat.getSplatValue<APInt>().getSExtValue()));
+    } else {
+      return failure();
+    }
+
+    // SRS rounds by the core's rounding mode; with the shifted-out bits
+    // cleared it has nothing to round, so the result is the floor shrsi
+    // defines.
+    auto allOnes = arith::ConstantOp::create(
+        rewriter, loc, rewriter.getIntegerAttr(scalarType, -1));
+    auto keep = arith::ShLIOp::create(rewriter, loc, allOnes, shift);
+    auto keepBcast =
+        aievec::BroadcastScalarOp::create(rewriter, loc, srcType, keep);
+    Value lhs = arith::AndIOp::create(rewriter, loc, adaptor.getLhs(),
+                                      keepBcast.getResult());
 
     // The vector with v64int8 type can be divided into two v32int8 vectors and
     // be processed individually and be concatenated at the end.
     if (elWidth == 8) {
       VectorType halfSrcType = createVectorType(laneSize / 2, scalarType);
-      auto rsOpLow = aievec::ExtOp::create(rewriter, loc, halfSrcType,
-                                           adaptor.getLhs(), 0);
-      auto rsOpHigh = aievec::ExtOp::create(rewriter, loc, halfSrcType,
-                                            adaptor.getLhs(), 1);
+      auto rsOpLow = aievec::ExtOp::create(rewriter, loc, halfSrcType, lhs, 0);
+      auto rsOpHigh = aievec::ExtOp::create(rewriter, loc, halfSrcType, lhs, 1);
       Type accType = getVectorOpDestType(halfSrcType, /*AIE2 =*/true);
       auto upsOpLow =
           aievec::UPSOp::create(rewriter, loc, accType, rsOpLow.getResult());
-      auto srsOpLow =
-          aievec::SRSOp::create(rewriter, loc, halfSrcType,
-                                upsOpLow.getResult(), extElemOp.getResult());
+      auto srsOpLow = aievec::SRSOp::create(rewriter, loc, halfSrcType,
+                                            upsOpLow.getResult(), shift);
       auto upsOpHigh =
           aievec::UPSOp::create(rewriter, loc, accType, rsOpHigh.getResult());
-      auto srsOpHigh =
-          aievec::SRSOp::create(rewriter, loc, halfSrcType,
-                                upsOpHigh.getResult(), extElemOp.getResult());
+      auto srsOpHigh = aievec::SRSOp::create(rewriter, loc, halfSrcType,
+                                             upsOpHigh.getResult(), shift);
       SmallVector<Value> inputSources = {srsOpLow.getResult(),
                                          srsOpHigh.getResult()};
       rewriter.replaceOpWithNewOp<aievec::ConcatOp>(rsOp, srcType,
                                                     inputSources);
     } else {
       Type accType = getVectorOpDestType(srcType, /*AIE2 =*/true);
-      auto upsOp =
-          aievec::UPSOp::create(rewriter, loc, accType, adaptor.getLhs());
-      rewriter.replaceOpWithNewOp<aievec::SRSOp>(
-          rsOp, srcType, upsOp.getResult(), extElemOp.getResult());
+      auto upsOp = aievec::UPSOp::create(rewriter, loc, accType, lhs);
+      rewriter.replaceOpWithNewOp<aievec::SRSOp>(rsOp, srcType,
+                                                 upsOp.getResult(), shift);
     }
 
     return success();
