@@ -27,7 +27,6 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Parser/Parser.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/Support/Process.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/CommandLine.h"
@@ -36,6 +35,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/SHA256.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -362,8 +362,11 @@ private:
   static void markUsed(const Entry &entry) {
     llvm::SmallString<256> path(entry.dir);
     llvm::sys::path::append(path, placedFile);
+    // Write access: Windows sets a file's times only through a handle that
+    // may write them. Opening the existing file truncates nothing.
     int fd;
-    if (llvm::sys::fs::openFileForRead(path, fd)) {
+    if (llvm::sys::fs::openFileForReadWrite(
+            path, fd, llvm::sys::fs::CD_OpenExisting, llvm::sys::fs::OF_None)) {
       return;
     }
     (void)llvm::sys::fs::setLastAccessAndModificationTime(
