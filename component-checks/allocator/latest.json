@@ -1,22 +1,22 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "48705782058",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48705782058",
- "date": "2026-12-11T03:26:20+00:00",
+ "id": "48924949974",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48924949974",
+ "date": "2026-12-12T03:24:53+00:00",
  "commit": {
-  "id": "9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
-  "message": "[aiecc] One clang -### for the probe and the real link (#4130)",
-  "timestamp": "2026-12-11T01:22:20Z"
+  "id": "4e013e79bc141f85c0cea5bac52f3cd3c876d620",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/4e013e79bc141f85c0cea5bac52f3cd3c876d620",
+  "message": "[ci] Windows jobs on runner images without unzip (#4181)",
+  "timestamp": "2026-12-12T00:38:55Z"
  },
  "event": "schedule",
  "pmode": null,
- "device": "INTEL(R) XEON(R) PLATINUM 8573C",
+ "device": "AMD EPYC 9V74 80-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "9c0a8be711",
-  "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
+  "commit": "4e013e79bc",
+  "cpu": "AMD EPYC 9V74 80-Core Processor"
  },
  "sane": true,
  "published": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 211.6,
+    "value": 133.1,
     "unit": "s"
    }
   }
@@ -102,7 +102,7 @@
   {
    "name": "stress",
    "ok": true,
-   "detail": "300/300 placed in 0.1s (max 30s)"
+   "detail": "300/300 placed in 0.0s (max 30s)"
   }
  ]
 }

@@ -1563,6 +1563,33 @@
     "npu2/properties/seed=207980000+2000/strict"
    ],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "48924949974",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48924949974",
+   "date": "2026-12-12T03:24:53+00:00",
+   "commit": {
+    "id": "4e013e79bc141f85c0cea5bac52f3cd3c876d620",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/4e013e79bc141f85c0cea5bac52f3cd3c876d620",
+    "message": "[ci] Windows jobs on runner images without unzip (#4181)",
+    "timestamp": "2026-12-12T00:38:55Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V74 80-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "4e013e79bc",
+    "cpu": "AMD EPYC 9V74 80-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
