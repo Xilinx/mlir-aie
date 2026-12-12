@@ -515,7 +515,12 @@ jobs:
             --requirements python/requirements.txt \
             --install-non-eudsl
           python -m pip install --require-hashes -r python/requirements_dev.lock
-          unzip -o -q dist/mlir_aie*py3-none*.whl
+          # Git for Windows on the hosted runners has no unzip.
+          if command -v unzip >/dev/null; then
+            unzip -o -q dist/mlir_aie*py3-none*.whl
+          else
+            python -m zipfile -e dist/mlir_aie*py3-none*.whl .
+          fi
 
           export PYTHONPATH=mlir_aie/python
 
