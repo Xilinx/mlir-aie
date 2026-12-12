@@ -41,8 +41,8 @@ _LUT_FIXED_TILE = 1024
 _RUNTIME_VECTOR_WIDTH = 32
 
 
-# Mirrors EXP_BF16_CLAMP in aie_runtime_lib/AIE2{,P}/lut_based_ops.h: the
-# input domain getExpBf16 saturates to, so the references below describe what
+# Mirrors EXP_BF16_CLAMP in aie_runtime_lib/AIE2{,P,4}/lut_based_ops.h: the
+# input domain bf16_exp saturates to, so the references below describe what
 # the device actually computes. Keep the two in step.
 _EXP_BF16_CLAMP = 88.0
 
@@ -350,8 +350,18 @@ def _create_lut_kernel(
     translation unit.
 
     ``contract`` is attached as ``.contract`` like ``_make_extern`` does.
+
+    Raises:
+        NotImplementedError: When ``use_lut_tanh`` is asked of aie4, whose
+            runtime library has no getTanhBf16.
     """
     arch = _detect_arch()
+    if use_lut_tanh and arch == "aie4":
+        raise NotImplementedError(
+            f"{Path(kernel_filename).stem}(use_lut=True): the tanh LUT "
+            "(getTanhBf16) is not ported to AIE4; the default use_lut=False "
+            "uses AIE4's native tanh instruction (VTANH)"
+        )
     kernel_path = _kernel_source(f"activation/{kernel_filename}")
 
     from aie.utils import config
@@ -803,6 +813,7 @@ def gelu(tile_size: int = 1024, use_lut: bool = False) -> ExternalFunction:
             [`gelu_lut_ref`][aie.iron.kernels.activation.gelu_lut_ref]. Moot on
             aie2, which always takes the LUT and is judged against
             [`gelu_aie2_lut_ref`][aie.iron.kernels.activation.gelu_aie2_lut_ref].
+            Not available on aie4.
     """
     _require_vector_alignment("gelu", tile_size, _arch_traits().bf16_lanes)
     tile_ty = np.ndarray[(tile_size,), np.dtype[bfloat16]]
@@ -870,7 +881,8 @@ def silu(tile_size: int = 1024, use_lut: bool = False) -> ExternalFunction:
         tile_size: Elements per call.
         use_lut: Compute tanh from the interpolated LUT rather than AIE2P's
             vtanh instruction, which makes this 7.5x closer to the true
-            function and judged against an exact model of it. Moot on aie2.
+            function and judged against an exact model of it. Moot on aie2;
+            not available on aie4.
     """
     _require_vector_alignment("silu", tile_size, _arch_traits().bf16_lanes)
     tile_ty = np.ndarray[(tile_size,), np.dtype[bfloat16]]
@@ -895,6 +907,8 @@ def swiglu(tile_size: int = 1024, use_lut: bool = False) -> ExternalFunction:
     """SwiGLU gated activation kernel for bf16 tiles (must be 1024).
 
     ``out = (x * w1) * silu(x * w2)``; see [`swiglu_ref`][aie.iron.kernels.activation.swiglu_ref].
+    ``use_lut=True`` takes tanh from the LUT rather than the tanh instruction;
+    not available on aie4.
     """
     return _bf16_lut_factory(
         "swiglu",
@@ -1134,6 +1148,7 @@ def tanh(tile_size: int = 1024, use_lut: bool = False) -> ExternalFunction:
             vtanh instruction. Moot on aie2, which only has the LUT. See
             [`tanh_lut_ref`][aie.iron.kernels.activation.tanh_lut_ref] for what
             the LUT computes and why it is the more accurate of the two.
+            Not available on aie4.
     """
     _require_vector_alignment("tanh", tile_size, _RUNTIME_VECTOR_WIDTH)
     tile_ty = np.ndarray[(tile_size,), np.dtype[bfloat16]]
@@ -1159,6 +1174,8 @@ def sigmoid(tile_size: int = 1024, use_lut: bool = False) -> ExternalFunction:
     """Sigmoid for bf16 tiles of a positive multiple of 32 elements.
 
     The count is compiled in; retain ``tile_size`` as a trailing ABI argument.
+    ``use_lut=True`` takes tanh from the LUT rather than the tanh instruction;
+    not available on aie4.
     """
     _require_vector_alignment("sigmoid", tile_size, _RUNTIME_VECTOR_WIDTH)
     tile_ty = np.ndarray[(tile_size,), np.dtype[bfloat16]]

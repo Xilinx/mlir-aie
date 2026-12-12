@@ -86,8 +86,9 @@ static_assert(N % (2 * T) == 0, "tile_n must be a multiple of 2*t (2x2 mmul)");
 static_assert(K % CT_K == 0, "tile_k must be a multiple of the k slice");
 static_assert(CT_K % S == 0, "k slice must be a multiple of s");
 
-// The core powers up in rounding_mode::floor, so a kernel that converts must
-// choose explicitly. Truncation biases every conversion the same direction, so
+// An AIE2 or AIE2P core keeps rounding_mode::floor from reset, and an AIE4
+// core may be entered in conv_even, so a kernel that converts must choose
+// explicitly. Truncation biases every conversion the same direction, so
 // the error accumulates over the K reduction instead of cancelling -- ~1% of
 // the result, against ~0.02% for round-to-nearest-even, which is far more than
 // the bfp16 emulation itself costs. Every entry point that converts sets it:

@@ -3,10 +3,12 @@
 //
 
 // Set the core's rounding mode register. Kernels that narrow an accumulator
-// (an `srs` shift, a bf16 store) round in whatever mode the core is in, and a
-// fresh core boots in floor; a design calls this once, before the first such
-// kernel, with the mode that kernel's contract names (-DROUNDING_MODE=conv_even
-// binds `set_rounding_conv_even`). See KernelContract.setup.
+// (an `srs` shift, a bf16 store) round in whatever mode the core is in: an
+// AIE2 or AIE2P core that only calls kernels keeps floor, the reset mode, and
+// an AIE4 core may be entered in conv_even. A design calls this once, before
+// the first such kernel, with the mode that kernel's contract names
+// (-DROUNDING_MODE=conv_even binds `set_rounding_conv_even`). See
+// KernelContract.setup.
 
 #include <aie_api/aie.hpp>
 

@@ -10,9 +10,13 @@
 constexpr uint16 num_entries_lut_inv_16b = 256;
 
 // aie::lut<4> needs each bank-width run of entries stored twice in a row: 128
-// bits (8 entries) on AIE2, 256 bits (16) on AIE2P. Laid out for the wrong one,
-// half the lanes read the neighbouring run.
+// bits (8 entries) on AIE2, 256 bits (16) on AIE2P, 512 bits (32) on AIE4.
+// Laid out for the wrong one, half the lanes read the neighbouring run. A
+// run's two copies fill the span the read aligns a pointer down to, so the
+// tables are aligned to it.
 constexpr unsigned lut_inv_16b_run = AIE_LUT_16B_RUN;
+static_assert(aie::vector_decl_align % (4 * lut_inv_16b_run) == 0,
+              "the tables' alignment does not cover a run's two copies");
 
 // Where entry d sits in either table.
 constexpr unsigned lut_inv_16b_index(unsigned d) {
