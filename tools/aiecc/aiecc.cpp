@@ -280,7 +280,7 @@ struct SharedCoreObjects {
 
 static void recordScriptLayout(SharedCoreObjects &objects,
                                const std::string &script,
-                               xilinx::AIE::LdScriptLayout layout) {
+                               xilinx::AIE::LdScriptLayout &&layout) {
   std::lock_guard<std::mutex> lock(objects.mutex);
   objects.scriptLayouts.try_emplace(script, std::move(layout));
 }
