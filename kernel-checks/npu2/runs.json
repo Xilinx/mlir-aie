@@ -4038,6 +4038,53 @@
     "offered": 150,
     "checked": 128
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu2",
+   "id": "48940333265",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48940333265",
+   "date": "2026-12-12T06:12:47+00:00",
+   "commit": {
+    "id": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/752cc6da7fced0c115c43f4a57255dfc23d66efd",
+    "message": "[AIEVec] Floor vector shrsi; keep mixed-width subf operand order (#4182)",
+    "timestamp": "2026-12-12T04:40:35Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "752cc6da7f",
+    "peano": "22.0.0+1ebbbcbd",
+    "kernels": "b52df5cd3a13",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2734,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 1007,
+    "failed": 0,
+    "timed": 462,
+    "timing_failed": 0,
+    "untimed": 549,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 150,
+    "checked": 128
+   }
   }
  ]
 }

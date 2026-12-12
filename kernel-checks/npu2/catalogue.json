@@ -1,8 +1,8 @@
 {
  "npu": "npu2",
  "arch": "aie2p",
- "commit": "9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
- "date": "2026-12-11T06:58:40.806068+00:00",
+ "commit": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
+ "date": "2026-12-12T07:00:06.252449+00:00",
  "swept": true,
  "kernels": [
   {
