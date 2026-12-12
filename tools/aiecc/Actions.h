@@ -784,7 +784,15 @@ private:
     std::optional<ShellCommand> link =
         fromTokens(llvm::to_vector_of<llvm::StringRef>(tokens), objectPath,
                    scriptPath, outputPath);
-    if (link && !cacheFile.empty()) {
+    // The driver names each config file it loaded; one from outside its own
+    // directory is not in the key.
+    bool configsKeyed = true;
+    for (llvm::StringRef line : llvm::split((*log)->getBuffer(), '\n')) {
+      if (line.consume_front("Configuration file: ") &&
+          llvm::sys::path::parent_path(line.trim()) != realDirectory(clang))
+        configsKeyed = false;
+    }
+    if (link && configsKeyed && !cacheFile.empty()) {
       std::string text;
       for (llvm::StringRef token : tokens)
         text += (generic(token) + "\n").str();
@@ -826,6 +834,15 @@ private:
     return link;
   }
 
+  // The directory of `path` with symlinks resolved: the driver looks for its
+  // config files beside its real executable.
+  static std::string realDirectory(llvm::StringRef path) {
+    llvm::SmallString<256> real;
+    if (llvm::sys::fs::real_path(path, real))
+      real = path;
+    return llvm::sys::path::parent_path(real).str();
+  }
+
   // Where the expansion of `cmd` is kept, or nothing without a cache
   // directory.
   static std::string cachePath(llvm::StringRef cacheDir, llvm::StringRef clang,
@@ -839,6 +856,27 @@ private:
     addToolIdentity(hash, clang);
     for (const std::string &arg : cmd) {
       addHashField(hash, arg);
+    }
+    // What else the driver reads: the environment it consults for a link, and
+    // the config files it looks for beside itself (Driver.cpp's
+    // loadDefaultConfigFiles). A config file found elsewhere is not cached.
+    for (const char *var :
+         {"CLANG_NO_DEFAULT_CONFIG", "LIBRARY_PATH", "COMPILER_PATH"}) {
+      std::optional<std::string> value = llvm::sys::Process::GetEnv(var);
+      addHashField(hash, value ? "=" + *value : "unset");
+    }
+    llvm::StringRef triple;
+    for (llvm::StringRef arg : cmd) {
+      if (arg.starts_with("--target="))
+        triple = arg.drop_front(strlen("--target="));
+    }
+    std::string driverDir = realDirectory(clang);
+    for (const std::string &name :
+         {std::string("clang.cfg"), (triple + ".cfg").str(),
+          (triple + "-clang.cfg").str()}) {
+      llvm::SmallString<256> config(driverDir);
+      llvm::sys::path::append(config, name);
+      addToolIdentity(hash, config);
     }
     llvm::sys::path::append(dir, llvm::toHex(hash.final(), /*LowerCase=*/true));
     return std::string(dir);
@@ -891,6 +929,8 @@ private:
     {
       llvm::raw_fd_ostream os(fd, /*shouldClose=*/true);
       os << text;
+      // Close first: the buffered write may only fail here.
+      os.close();
       if (os.has_error()) {
         os.clear_error();
         llvm::sys::fs::remove(tmp);

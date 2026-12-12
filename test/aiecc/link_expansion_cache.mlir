@@ -23,6 +23,15 @@
 // RUN: cd %t/own && aiecc --tmpdir %t/own %t/eight.mlir
 // RUN: cmp %t/second/elfs_main_core_0_2/elfs_main_core_0_2.elf %t/own/elfs_main_core_0_2/elfs_main_core_0_2.elf
 
+// The environment the driver consults for a link is part of the key.
+// RUN: mkdir -p %t/env1 %t/env2
+// RUN: sed 's/arith.constant 16 : index/arith.constant 2 : index/' %s > %t/two.mlir
+// RUN: cd %t/env1 && env LIBRARY_PATH=%t/libs aiecc --verbose --device-cache=%t/cache --tmpdir %t/env1 %t/two.mlir > %t/env1.log 2>&1
+// RUN: FileCheck %s --check-prefix=EXPAND < %t/env1.log
+// RUN: sed 's/arith.constant 16 : index/arith.constant 3 : index/' %s > %t/three.mlir
+// RUN: cd %t/env2 && env LIBRARY_PATH=%t/libs aiecc --verbose --device-cache=%t/cache --tmpdir %t/env2 %t/three.mlir > %t/env2.log 2>&1
+// RUN: FileCheck %s --check-prefix=CACHED < %t/env2.log
+
 // RUN: %python -c "import pathlib, sys; [p.write_text('/nonexistent/ld.lld\n<aiecc-object>\n<aiecc-script>\n-o\naiecc-expanded-link-output\n') for p in pathlib.Path(sys.argv[1]).glob('link-expansions/*')]" %t/cache
 // RUN: sed 's/arith.constant 16 : index/arith.constant 4 : index/' %s > %t/four.mlir
 // RUN: cd %t/stale && aiecc --verbose --device-cache=%t/cache --tmpdir %t/stale %t/four.mlir > %t/stale.log 2>&1
