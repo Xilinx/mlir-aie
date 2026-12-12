@@ -4814,6 +4814,11 @@ struct ComputeSignedIntRightShiftOpPattern
     Value lhs = arith::AndIOp::create(rewriter, loc, adaptor.getLhs(),
                                       keepBcast.getResult());
 
+    // The SRS intrinsics take an i32 shift.
+    if (elWidth < 32)
+      shift =
+          arith::ExtSIOp::create(rewriter, loc, rewriter.getI32Type(), shift);
+
     // The vector with v64int8 type can be divided into two v32int8 vectors and
     // be processed individually and be concatenated at the end.
     if (elWidth == 8) {
