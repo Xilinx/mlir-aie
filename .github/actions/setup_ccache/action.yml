@@ -28,6 +28,18 @@ description: 'Restore and configure a ccache instance for the calling build job.
 runs:
   using: "composite"
   steps:
+    # The action installs ccache on Windows with `unzip`, which Git for
+    # Windows on the hosted runners lacks. With ccache on PATH it skips the
+    # install and only restores and saves the cache.
+    # https://github.com/hendrikmuhs/ccache-action/issues/487
+    - name: Install ccache
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        if (-not (Get-Command ccache -ErrorAction SilentlyContinue)) {
+          choco install ccache -y --no-progress
+        }
+
     - name: ccache
       uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168  # v1.2.26
       continue-on-error: true
