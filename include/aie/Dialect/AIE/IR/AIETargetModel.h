@@ -423,6 +423,18 @@ public:
   /// Return the size (in bytes) of a core's program memory.
   virtual uint32_t getProgramMemorySize() const = 0;
 
+  /// Return the number of bytes at the top of a core's program memory that
+  /// code must leave unused. A core that executes close to the end of program
+  /// memory faults the hardware context, so such targets keep a margin free.
+  /// Zero for targets without the restriction.
+  virtual uint32_t getProgramMemoryTopReserve() const { return 0; }
+
+  /// Return the size (in bytes) of the part of a core's program memory that
+  /// code may occupy.
+  uint32_t getUsableProgramMemorySize() const {
+    return getProgramMemorySize() - getProgramMemoryTopReserve();
+  }
+
   /// Return the size (in bytes) of the address space a core can issue data
   /// accesses into. The neighbour memory windows sit at the bottom of it; the
   /// span above them reaches no memory and is reserved so nothing is placed
@@ -1599,6 +1611,7 @@ public:
   uint32_t getMemEastBaseAddress() const override { return 0x000E0000; }
   uint32_t getLocalMemorySize() const override { return 0x00020000; }
   uint32_t getProgramMemorySize() const override { return 0x00008000; }
+  uint32_t getProgramMemoryTopReserve() const override { return 0x100; }
   uint32_t getCoreDataAddressSpaceSize() const override { return 0x00100000; }
   uint32_t getComputeTileLoadStoreBusWidth() const override { return 1024; }
   uint32_t getAccumulatorCascadeSize() const override { return 512; }

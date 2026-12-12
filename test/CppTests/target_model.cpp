@@ -402,6 +402,18 @@ void test() {
   }
 }
 
+// Only AIE4 keeps code out of the top of program memory.
+void testProgramMemoryTopReserve() {
+  for (auto dev : {AIE::AIEDevice::xcvc1902, AIE::AIEDevice::xcve2302,
+                   AIE::AIEDevice::xcve2802, AIE::AIEDevice::npu1,
+                   AIE::AIEDevice::npu2, AIE::AIEDevice::xcve3858}) {
+    const auto &tm = AIE::getTargetModel(dev);
+    if (tm.getProgramMemoryTopReserve() != 0 ||
+        tm.getUsableProgramMemorySize() != tm.getProgramMemorySize())
+      throw std::runtime_error("Failed program memory top reserve");
+  }
+}
+
 // Program memory is 16 KB on every generation, per aie-codegen's XAie_CoreMod
 // tables. The same number appears in python/utils/regdb.py's MEMORY_REGIONS --
 // keep them in step.
@@ -416,6 +428,7 @@ void testProgramMemory() {
 
 int main() {
   test();
+  testProgramMemoryTopReserve();
   testProgramMemory();
   return 0;
 }
