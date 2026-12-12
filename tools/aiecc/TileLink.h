@@ -5,17 +5,18 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Cores that link the same object with linker scripts that differ only in the
-// names and addresses of the symbols the script defines (each core's buffers,
-// stack and `main`) get the same image apart from the instruction fields those
-// addresses are encoded in. One of them is linked; the others are derived from
-// its ELF by reapplying the relocations that read a moved symbol, as lld
-// applies them, and renaming the symbols.
+// Cores that link the same object with linker scripts of the same shape
+// (xilinx::AIE::LdScriptLayout) get the same image apart from the instruction
+// fields those addresses are encoded in. One of them is linked; the others are
+// derived from its ELF by reapplying the relocations that read a moved symbol,
+// as lld applies them, and renaming the symbols.
 //
 //===----------------------------------------------------------------------===//
 
 #ifndef AIECC_TILELINK_H
 #define AIECC_TILELINK_H
+
+#include "aie/Targets/AIELdScriptLayout.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringMap.h"
@@ -29,28 +30,17 @@
 
 namespace xilinx::aiecc {
 
-// shapeLdScript's result: equal shapes lay an object out alike.
-struct LdScriptShape {
-  struct Symbol {
-    std::string name;
-    std::optional<uint64_t> address;
-  };
-  std::string shape;
-  std::vector<Symbol> symbols;
-};
-
-LdScriptShape shapeLdScript(llvm::StringRef script);
-
 // relinkCoreElf's arguments for going from one core's link to another's.
 struct ScriptMatch {
   llvm::StringMap<uint64_t> addresses;
   llvm::StringMap<std::string> renames;
 };
 // Nothing if the two sides do not pair up one for one.
-std::optional<ScriptMatch> matchLdScripts(const LdScriptShape &from,
-                                          llvm::ArrayRef<std::string> fromNames,
-                                          const LdScriptShape &to,
-                                          llvm::ArrayRef<std::string> toNames);
+std::optional<ScriptMatch>
+matchLdScripts(const xilinx::AIE::LdScriptLayout &from,
+               llvm::ArrayRef<std::string> fromNames,
+               const xilinx::AIE::LdScriptLayout &to,
+               llvm::ArrayRef<std::string> toNames);
 
 // Fails if an object the script brings in with INPUT() has a global symbol
 // named either side of a rename: lld would bind it by its name, which the

@@ -6,6 +6,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "TileLink.h"
+#include "AIEElf.h"
+
+#include "aie/Targets/AIELdScriptLayout.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
@@ -30,7 +33,7 @@ struct FieldPatch {
 };
 
 struct RelocEncoding {
-  uint8_t arch; // e_flags & 7
+  uint8_t arch; // e_flags & aie_elf::archMask
   uint16_t type;
   bool isSigned;
   uint8_t bits;
@@ -81,60 +84,11 @@ llvm::Error fail(const llvm::Twine &message) {
 
 } // namespace
 
-LdScriptShape xilinx::aiecc::shapeLdScript(llvm::StringRef script) {
-  LdScriptShape result;
-  llvm::SmallVector<llvm::StringRef> lines;
-  script.split(lines, '\n');
-  // The script's lines, with the address of a `. = 0x...;` that only places
-  // the symbol on the next line left out.
-  std::vector<std::string> out;
-  auto hexAddress = [](llvm::StringRef text, uint64_t &value) {
-    return text.consume_front("0x") && !text.getAsInteger(16, value);
-  };
-  for (size_t i = 0; i < lines.size(); ++i) {
-    llvm::StringRef line = lines[i];
-    llvm::StringRef trimmed = line.trim();
-    // `name = .;` after `. = 0x...;`: a buffer or the stack, placed.
-    if (trimmed.consume_back(" = .;") && !trimmed.contains(' ') &&
-        !out.empty()) {
-      llvm::StringRef prev = llvm::StringRef(out.back()).trim();
-      uint64_t address;
-      if (prev.consume_front(". = ") && prev.consume_back(";") &&
-          hexAddress(prev, address)) {
-        result.symbols.push_back({trimmed.str(), address});
-        out.back() = ". = @A;";
-        out.push_back("@S = .;");
-        continue;
-      }
-    }
-    trimmed = line.trim();
-    // `name = 0x...;`: a buffer at its memory's base in a probe.
-    if (auto [name, rest] = trimmed.split(" = 0x");
-        !rest.empty() && name != "." && !name.contains(' ') &&
-        rest.consume_back(";")) {
-      uint64_t address;
-      if (!rest.getAsInteger(16, address)) {
-        result.symbols.push_back({name.str(), address});
-        out.push_back("@S = @A;");
-        continue;
-      }
-    }
-    // `PROVIDE(main = name);`: the core's own function.
-    if (trimmed.consume_front("PROVIDE(main = ") &&
-        trimmed.consume_back(");")) {
-      result.symbols.push_back({trimmed.str(), std::nullopt});
-      out.push_back("PROVIDE(main = @S);");
-      continue;
-    }
-    out.push_back(line.str());
-  }
-  result.shape = llvm::join(out, "\n");
-  return result;
-}
-
-std::optional<ScriptMatch> xilinx::aiecc::matchLdScripts(
-    const LdScriptShape &from, llvm::ArrayRef<std::string> fromNames,
-    const LdScriptShape &to, llvm::ArrayRef<std::string> toNames) {
+std::optional<ScriptMatch>
+xilinx::aiecc::matchLdScripts(const xilinx::AIE::LdScriptLayout &from,
+                              llvm::ArrayRef<std::string> fromNames,
+                              const xilinx::AIE::LdScriptLayout &to,
+                              llvm::ArrayRef<std::string> toNames) {
   if (from.shape != to.shape || from.symbols.size() != to.symbols.size() ||
       fromNames.size() != toNames.size())
     return std::nullopt;
@@ -356,7 +310,9 @@ llvm::Error xilinx::aiecc::relinkCoreElf(
   auto sections = file->sections();
   if (!sections)
     return sections.takeError();
-  unsigned arch = file->getHeader().e_flags & 7;
+  if (file->getHeader().e_machine != aie_elf::machine)
+    return fail("'" + linkedElf + "' is not an AIE ELF");
+  unsigned arch = file->getHeader().e_flags & aie_elf::archMask;
 
   // The new address of each moved symbol, by symbol table index.
   llvm::DenseMap<uint32_t, uint64_t> moved;

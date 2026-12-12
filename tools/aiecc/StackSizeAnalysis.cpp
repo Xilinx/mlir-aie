@@ -6,6 +6,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "StackSizeAnalysis.h"
+#include "AIEElf.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -219,32 +220,25 @@ bool isZeroSizedFunctionSymbol(const SymbolRef &sym) {
 }
 
 bool isAieDataWordRelocation(const ObjectFile &obj, const RelocationRef &rel) {
-  // These ABI constants live in Peano's ELF.h, not the host LLVM headers.
-  constexpr unsigned aieElfMachine = 264;
-  constexpr unsigned aieElfFlagMask = 0x7;
-  constexpr unsigned aie1ElfFlag = 0x1;
-  constexpr unsigned aie2ElfFlag = 0x2;
-  constexpr unsigned aie2pElfFlag = 0x3;
-  constexpr unsigned aie2psElfFlag = 0x4;
   constexpr uint64_t aie1DataWordRelocation = 72;
   constexpr uint64_t aie2DataWordRelocation = 50;
   constexpr uint64_t aie2pDataWordRelocation = 62;
   constexpr uint64_t aie2psDataWordRelocation = 135;
 
   const auto *elf = llvm::dyn_cast<ELFObjectFileBase>(&obj);
-  if (!elf || elf->getEMachine() != aieElfMachine) {
+  if (!elf || elf->getEMachine() != aie_elf::machine) {
     return false;
   }
   // Peano uses one relocation number per AIE variant for the plain 32-bit
   // address literal (`FK_Data_4`). That literal is not a call, even in `.text`.
-  switch (elf->getPlatformFlags() & aieElfFlagMask) {
-  case aie1ElfFlag:
+  switch (elf->getPlatformFlags() & aie_elf::archMask) {
+  case aie_elf::aie1:
     return rel.getType() == aie1DataWordRelocation;
-  case aie2ElfFlag:
+  case aie_elf::aie2:
     return rel.getType() == aie2DataWordRelocation;
-  case aie2pElfFlag:
+  case aie_elf::aie2p:
     return rel.getType() == aie2pDataWordRelocation;
-  case aie2psElfFlag:
+  case aie_elf::aie2ps:
     return rel.getType() == aie2psDataWordRelocation;
   default:
     return false;

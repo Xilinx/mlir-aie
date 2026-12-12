@@ -1,0 +1,14 @@
+# Copyright (C) 2026 Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# The symbols tile_link_a.ld.script places, in order.
+_sp_start_value_DM_stack 0x70000
+b41 0x40000
+b42 0x40100
+b43 0x40200
+b44 0x40300
+b45 0x40400
+b46 0x40500
+b47 0x40600
+b48 0x40700
+b49 0x40800
+core

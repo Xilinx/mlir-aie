@@ -272,12 +272,21 @@ struct SharedCoreObjects {
     std::vector<std::string> names;
   };
   std::map<std::string, Origin> origins;
+  // The layout the script generator gave each linker script, by its text.
+  std::map<std::string, xilinx::AIE::LdScriptLayout> scriptLayouts;
   // The link files the objects read arrive once on stdin, for every attempt.
   bool linkFilesReady = false;
 };
 
+static void recordScriptLayout(SharedCoreObjects &objects,
+                               const std::string &script,
+                               xilinx::AIE::LdScriptLayout layout) {
+  std::lock_guard<std::mutex> lock(objects.mutex);
+  objects.scriptLayouts.try_emplace(script, std::move(layout));
+}
+
 // Links a core with lld unless another core already linked the same canonical
-// object with a script of the same shape (shapeLdScript); that core's ELF is
+// object with a script of the same shape (LdScriptLayout); that core's ELF is
 // then reworked into this one's (relinkCoreElf), or, if it cannot be, the core
 // is linked after all.
 struct SharedLink {
@@ -286,7 +295,7 @@ struct SharedLink {
   struct Linked {
     std::string elf;
     std::string key;
-    xilinx::aiecc::LdScriptShape script;
+    xilinx::AIE::LdScriptLayout script;
     std::vector<std::string> names;
   };
   struct Groups {
@@ -300,16 +309,20 @@ struct SharedLink {
                                  const Script &script,
                                  Item<Directory> &out) const {
     std::optional<SharedCoreObjects::Origin> origin;
+    std::optional<xilinx::AIE::LdScriptLayout> layout;
     if (!ShellCommand::dryRun && objects) {
       std::lock_guard<std::mutex> lock(objects->mutex);
       auto it = objects->origins.find(object.filePath);
       if (it != objects->origins.end())
         origin = it->second;
+      auto layoutIt = objects->scriptLayouts.find(script.asString());
+      if (layoutIt != objects->scriptLayouts.end())
+        layout = layoutIt->second;
     }
-    if (!origin)
+    // A script read back from an earlier run's files has no layout.
+    if (!origin || !layout)
       return link(arch, object, script, out);
-    xilinx::aiecc::LdScriptShape shape =
-        xilinx::aiecc::shapeLdScript(script.asString());
+    const xilinx::AIE::LdScriptLayout &shape = *layout;
     std::string key =
         origin->canonical + '\0' + arch.asString() + '\0' + shape.shape;
     std::promise<std::optional<Linked>> promise;
@@ -327,9 +340,9 @@ struct SharedLink {
       mlir::LogicalResult result = link(arch, object, script, out);
       // An optional link that failed leaves no file.
       bool ok = mlir::succeeded(result) && llvm::sys::fs::exists(out.filePath);
-      promise.set_value(ok ? std::optional<Linked>(
-                                 Linked{out.filePath, out.key, std::move(shape),
-                                        std::move(origin->names)})
+      promise.set_value(ok ? std::optional<Linked>(Linked{
+                                 out.filePath, out.key, std::move(*layout),
+                                 std::move(origin->names)})
                            : std::nullopt);
       return result;
     }
@@ -344,7 +357,7 @@ struct SharedLink {
 
 private:
   mlir::LogicalResult relink(const Linked &from, llvm::StringRef script,
-                             const xilinx::aiecc::LdScriptShape &shape,
+                             const xilinx::AIE::LdScriptLayout &shape,
                              const std::vector<std::string> &names,
                              Item<Directory> &out) const {
     std::optional<xilinx::aiecc::ScriptMatch> match =
@@ -1580,17 +1593,23 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
   // the wrong sections.
   auto &probeScripts = perCore.map<std::string>(
       "probeScripts_{0}.ld.script",
-      [inputFile, workDirStr](const Item<OpInModule<CoreOp>> &item,
-                              Item<std::string> &out) -> mlir::LogicalResult {
+      [inputFile, workDirStr,
+       sharedObjects](const Item<OpInModule<CoreOp>> &item,
+                      Item<std::string> &out) -> mlir::LogicalResult {
         CoreOp op = item.get().op;
         auto tile = mlir::cast<TileOp>(op.getTile().getDefiningOp());
         llvm::raw_string_ostream os(out.value.emplace());
-        return xilinx::AIE::AIETranslateToLdScript(
-            item.get().module.get(), os, tile.getCol(), tile.getRow(),
-            op->getParentOfType<DeviceOp>().getSymName(), /*probe=*/true,
-            [&](llvm::StringRef f) {
-              return resolveExternalPath(f, inputFile, workDirStr);
-            });
+        xilinx::AIE::LdScriptLayout layout;
+        if (mlir::failed(xilinx::AIE::AIETranslateToLdScript(
+                item.get().module.get(), os, tile.getCol(), tile.getRow(),
+                op->getParentOfType<DeviceOp>().getSymName(), /*probe=*/true,
+                [&](llvm::StringRef f) {
+                  return resolveExternalPath(f, inputFile, workDirStr);
+                },
+                &layout)))
+          return mlir::failure();
+        recordScriptLayout(*sharedObjects, *out.value, std::move(layout));
+        return mlir::success();
       });
 
   // Whether the real link runs; see the end of this function, which decides it
@@ -1745,9 +1764,9 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
   auto &ldScripts =
       placedCores.map<std::string>(
           "ldScripts_{0}.ld.script",
-          [inputFile, workDirStr,
-           dataRegionBytes](const Item<OpInModule<CoreOp>> &item,
-                            Item<std::string> &out) -> mlir::LogicalResult {
+          [inputFile, workDirStr, dataRegionBytes,
+           sharedObjects](const Item<OpInModule<CoreOp>> &item,
+                          Item<std::string> &out) -> mlir::LogicalResult {
             CoreOp op = item.get().op;
             auto tile = mlir::cast<TileOp>(op.getTile().getDefiningOp());
             {
@@ -1803,12 +1822,18 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
               }
             }
             llvm::raw_string_ostream os(out.value.emplace());
-            return xilinx::AIE::AIETranslateToLdScript(
-                item.get().module.get(), os, tile.getCol(), tile.getRow(),
-                op->getParentOfType<DeviceOp>().getSymName(), /*probe=*/false,
-                [&](llvm::StringRef f) {
-                  return resolveExternalPath(f, inputFile, workDirStr);
-                });
+            xilinx::AIE::LdScriptLayout layout;
+            if (mlir::failed(xilinx::AIE::AIETranslateToLdScript(
+                    item.get().module.get(), os, tile.getCol(), tile.getRow(),
+                    op->getParentOfType<DeviceOp>().getSymName(),
+                    /*probe=*/false,
+                    [&](llvm::StringRef f) {
+                      return resolveExternalPath(f, inputFile, workDirStr);
+                    },
+                    &layout)))
+              return mlir::failure();
+            recordScriptLayout(*sharedObjects, *out.value, std::move(layout));
+            return mlir::success();
           });
 
   // Link each core's object into its .elf; user can chose between

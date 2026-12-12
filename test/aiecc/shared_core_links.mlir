@@ -13,7 +13,9 @@
 // REQUIRES: peano
 
 // RUN: rm -rf %t && mkdir -p %t
-// RUN: cd %t && aiecc --verbose --tmpdir %t %s 2>&1 | FileCheck %s --check-prefix=LOG
+// RUN: cd %t && aiecc --verbose --tmpdir %t %s > %t/log 2>&1
+// RUN: FileCheck %s --check-prefix=LOG < %t/log
+// RUN: FileCheck %s --check-prefix=OWN < %t/log
 
 // RUN: mkdir -p %t/own && cd %t/own && aiecc --no-share-core-objects --tmpdir %t/own %s
 // RUN: cmp %t/elfs_main_core_0_2/elfs_main_core_0_2.elf %t/own/elfs_main_core_0_2/elfs_main_core_0_2.elf
@@ -33,6 +35,7 @@
 // LOG-DAG: /probeElfs_main_core_{{[1-3]}}_2.elf reworked from {{.*}}/probeElfs_main_core_{{[1-3]}}_2.elf
 // LOG-DAG: /probeElfs_main_core_{{[1-3]}}_2.elf reworked from {{.*}}/probeElfs_main_core_{{[1-3]}}_2.elf
 // LOG-NOT: cannot be reworked
+// OWN-NOT: core_0_2{{.*}} reworked from
 
 module {
   aie.device(npu2) {
