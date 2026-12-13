@@ -4085,6 +4085,53 @@
     "offered": 150,
     "checked": 128
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu2",
+   "id": "49075502595",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49075502595",
+   "date": "2026-12-13T06:12:57+00:00",
+   "commit": {
+    "id": "379cd377f6864bf43f2a659a89b03351a75ec1f3",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/379cd377f6864bf43f2a659a89b03351a75ec1f3",
+    "message": "[aiecc] Device cache: mark a reused entry with the time it was used (#4186)",
+    "timestamp": "2026-12-13T01:34:19Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "379cd377f6",
+    "peano": "22.0.0+1ebbbcbd",
+    "kernels": "b52df5cd3a13",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2734,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 1007,
+    "failed": 0,
+    "timed": 462,
+    "timing_failed": 0,
+    "untimed": 549,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 150,
+    "checked": 128
+   }
   }
  ]
 }
