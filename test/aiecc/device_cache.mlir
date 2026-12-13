@@ -18,7 +18,10 @@
 
 // RUN: cd %t.d/cold && aiecc --get-pdi %t.d/design.mlir
 // RUN: cd %t.d/pop && aiecc -v --get-pdi --device-cache=%t.d/cache %t.d/design.mlir 2>&1 | FileCheck %s --check-prefix=POP
+// A hit marks the entry used: its placed.mlir gets the time of the hit.
+// RUN: %python -c "import glob, os, sys; [os.utime(p, (1e9, 1e9)) for p in glob.glob(sys.argv[1] + '/*/placed.mlir')]" %t.d/cache
 // RUN: cd %t.d/hit && aiecc -v --get-pdi --device-cache=%t.d/cache %t.d/design.mlir 2>&1 | FileCheck %s --check-prefix=HIT --implicit-check-not="device cache miss" --implicit-check-not="device cache store" --implicit-check-not=elfs_
+// RUN: %python -c "import glob, os, sys; ps = glob.glob(sys.argv[1] + '/*/placed.mlir'); assert ps and all(os.path.getmtime(p) > 1e9 + 1 for p in ps), ps" %t.d/cache
 // RUN: cmp %t.d/cold/a.pdi %t.d/pop/a.pdi
 // RUN: cmp %t.d/cold/b.pdi %t.d/pop/b.pdi
 // RUN: cmp %t.d/cold/a.pdi %t.d/hit/a.pdi

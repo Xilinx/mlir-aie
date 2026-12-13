@@ -36,6 +36,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/SHA256.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -174,6 +175,9 @@ public:
       entry.dir = std::string(entryDir);
       if (llvm::sys::fs::exists(entry.dir)) {
         entry.hit = load(entry, device.getSymName(), module.getContext());
+      }
+      if (entry.hit) {
+        markUsed(entry);
       }
       if (verbose) {
         llvm::errs() << "aiecc: device cache " << (entry.hit ? "hit" : "miss")
@@ -332,6 +336,24 @@ private:
       return std::nullopt;
     }
     return llvm::toHex(hash.result(), /*LowerCase=*/true);
+  }
+
+  // A reused entry's placed form carries the time it was last used, for a
+  // cache to evict the least recently used entries first. Failing to mark it
+  // only costs eviction order.
+  static void markUsed(const Entry &entry) {
+    llvm::SmallString<256> path(entry.dir);
+    llvm::sys::path::append(path, placedFile);
+    // Write access: Windows sets a file's times only through a handle that
+    // may write them. Opening the existing file truncates nothing.
+    int fd;
+    if (llvm::sys::fs::openFileForReadWrite(
+            path, fd, llvm::sys::fs::CD_OpenExisting, llvm::sys::fs::OF_None)) {
+      return;
+    }
+    (void)llvm::sys::fs::setLastAccessAndModificationTime(
+        fd, std::chrono::system_clock::now());
+    llvm::sys::Process::SafelyCloseFileDescriptor(fd);
   }
 
   // Parse the entry's two forms of `name` and point the linked cores at the
