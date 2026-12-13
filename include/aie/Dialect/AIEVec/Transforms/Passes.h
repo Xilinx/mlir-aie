@@ -14,6 +14,7 @@
 #include "aie/Dialect/AIEVec/AIE1/IR/AIEVecAIE1Dialect.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecDialect.h"
 
+#include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassOptions.h"
 
@@ -72,6 +73,13 @@ std::unique_ptr<mlir::Pass> createSplitVectorLoadUpsChainsPass(bool chains,
 std::unique_ptr<mlir::Pass> createAIE4LowerVectorMasksPass();
 std::unique_ptr<mlir::Pass>
 createAIE4LowerVectorMasksPass(llvm::StringRef aieTarget);
+
+/// Store-to-load forwarding and dead store elimination of vector transfers
+/// under `root`, as vector::transferOpflowOpt, which also takes a core's lock
+/// ops as accesses of the buffers its DMAs read and write at them (see
+/// TransferFlowOpt.cpp).
+void transferFlowOptAcrossLocks(mlir::RewriterBase &rewriter,
+                                mlir::Operation *root);
 
 /// Generate the code for registering passes.
 #define GEN_PASS_REGISTRATION

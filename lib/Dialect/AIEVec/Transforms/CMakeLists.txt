@@ -16,6 +16,7 @@ add_mlir_dialect_library(MLIRAIEVecTransforms
   DynamicSizeNoImplicitBroadcast.cpp
   SplitVectorLoadUpsChains.cpp
   BFP16MatMulOperands.cpp
+  TransferFlowOpt.cpp
 
   ADDITIONAL_HEADER_DIRS
   ${CMAKE_CURRENT_SOURCE_DIR}/../../../include/aie/Dialect/AIEVec/Transforms
@@ -28,6 +29,7 @@ add_mlir_dialect_library(MLIRAIEVecTransforms
 
   LINK_LIBS PUBLIC
   AIE
+  AIEX
   MLIRIR
   MLIRMemRefUtils
   MLIRPass
