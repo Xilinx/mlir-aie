@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "generated_at": "2026-12-12T18:51:35+00:00",
+ "generated_at": "2026-12-13T01:06:13+00:00",
  "repo": "Xilinx/mlir-aie",
  "window_days": 14,
  "critical": [
@@ -10,15 +10,15 @@
    "every": 24,
    "legs": true,
    "why": "lit and IRON tests on npu1 and npu2; the only hardware test of main",
-   "runs": 382,
+   "runs": 387,
    "main": {
-    "passed": 13,
+    "passed": 12,
     "failed": 1,
     "timed_out": 0,
     "runner_lost": 0,
     "no_runner": 0,
     "cancelled": 0,
-    "rate": 0.929
+    "rate": 0.923
    },
    "latest_main": {
     "id": 48906806429,
@@ -64,14 +64,14 @@
     "runners_version": 2
    },
    "newest_main": {
-    "id": 48906806429,
-    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48906806429",
-    "status": "completed",
-    "conclusion": "success",
-    "created_at": "2026-12-12T00:34:59Z",
-    "run_started_at": "2026-12-12T00:34:59Z",
-    "updated_at": "2026-12-12T01:31:31Z",
-    "head_sha": "9b508086dfe1b3d422ef881d82ebd64537d9c80b",
+    "id": 49046784285,
+    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49046784285",
+    "status": "in_progress",
+    "conclusion": null,
+    "created_at": "2026-12-13T00:39:01Z",
+    "run_started_at": "2026-12-13T00:39:01Z",
+    "updated_at": "2026-12-13T00:39:12Z",
+    "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
     "title": "Build and Test with AIE tools on Ryzen AI",
     "attempt": 1
    },
@@ -696,55 +696,12 @@
       }
      ],
      "runners_version": 2
-    },
-    {
-     "id": 46207056189,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46207056189",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-11-29T00:34:48Z",
-     "run_started_at": "2026-11-29T00:34:48Z",
-     "updated_at": "2026-11-29T01:45:55Z",
-     "head_sha": "90226ad006b1a9297d7e86c6fa3b8a7884bb0eee",
-     "title": "Build and Test with AIE tools on Ryzen AI",
-     "attempt": 1,
-     "outcome": "passed",
-     "waited": 0.1,
-     "took": 71.0,
-     "runners": [
-      {
-       "runner": "aie2",
-       "passed": true,
-       "outcome": "passed"
-      },
-      {
-       "runner": "aie8",
-       "passed": true,
-       "outcome": "passed"
-      },
-      {
-       "runner": "aie7",
-       "passed": true,
-       "outcome": "passed"
-      },
-      {
-       "runner": "aie9",
-       "passed": true,
-       "outcome": "passed"
-      },
-      {
-       "runner": "aie6",
-       "passed": true,
-       "outcome": "passed"
-      }
-     ],
-     "runners_version": 2
     }
    ],
    "pull_requests": {
-    "passed": 154,
+    "passed": 157,
     "failed": 24,
-    "rate": 0.865
+    "rate": 0.867
    },
    "merge_queue": {
     "passed": 94,
@@ -752,13 +709,13 @@
     "rate": 0.959
    },
    "flaky": {
-    "commits": 361,
+    "commits": 367,
     "flaky": 29,
-    "rate": 0.08
+    "rate": 0.079
    },
-   "minutes_median": 71.0,
+   "minutes_median": 68.5,
    "minutes_p90": 120.2,
-   "queued_median": 13.1
+   "queued_median": 18.2
   },
   {
    "file": "buildAndTestRyzenAIWindows.yml",
@@ -766,9 +723,9 @@
    "every": 24,
    "legs": true,
    "why": "the same on a Windows Strix Halo machine",
-   "runs": 381,
+   "runs": 386,
    "main": {
-    "passed": 14,
+    "passed": 13,
     "failed": 0,
     "timed_out": 0,
     "runner_lost": 0,
@@ -800,14 +757,14 @@
     "runners_version": 2
    },
    "newest_main": {
-    "id": 48904808879,
-    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48904808879",
-    "status": "completed",
-    "conclusion": "success",
-    "created_at": "2026-12-12T00:18:56Z",
-    "run_started_at": "2026-12-12T00:18:56Z",
-    "updated_at": "2026-12-12T01:21:03Z",
-    "head_sha": "9b508086dfe1b3d422ef881d82ebd64537d9c80b",
+    "id": 49045086074,
+    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49045086074",
+    "status": "in_progress",
+    "conclusion": null,
+    "created_at": "2026-12-13T00:20:21Z",
+    "run_started_at": "2026-12-13T00:20:21Z",
+    "updated_at": "2026-12-13T00:20:36Z",
+    "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
     "title": "Build and Test with AIE tools on Ryzen AI (Windows)",
     "attempt": 1
    },
@@ -1122,35 +1079,12 @@
       }
      ],
      "runners_version": 2
-    },
-    {
-     "id": 46205746411,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46205746411",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-11-29T00:18:27Z",
-     "run_started_at": "2026-11-29T00:18:27Z",
-     "updated_at": "2026-11-29T01:19:47Z",
-     "head_sha": "90226ad006b1a9297d7e86c6fa3b8a7884bb0eee",
-     "title": "Build and Test with AIE tools on Ryzen AI (Windows)",
-     "attempt": 1,
-     "outcome": "passed",
-     "waited": 0.3,
-     "took": 61.0,
-     "runners": [
-      {
-       "runner": "ephemeral-devlab-x2-la03-s05-d08-141167911310",
-       "passed": true,
-       "outcome": "passed"
-      }
-     ],
-     "runners_version": 2
     }
    ],
    "pull_requests": {
-    "passed": 154,
-    "failed": 39,
-    "rate": 0.798
+    "passed": 157,
+    "failed": 40,
+    "rate": 0.797
    },
    "merge_queue": {
     "passed": 90,
@@ -1158,9 +1092,9 @@
     "rate": 0.918
    },
    "flaky": {
-    "commits": 360,
-    "flaky": 27,
-    "rate": 0.075
+    "commits": 366,
+    "flaky": 28,
+    "rate": 0.077
    },
    "minutes_median": 58.3,
    "minutes_p90": 61.5,
@@ -1172,7 +1106,7 @@
    "every": 24,
    "legs": false,
    "why": "compilers, assertions and RTTI on Linux and Windows",
-   "runs": 382,
+   "runs": 387,
    "main": {
     "passed": 11,
     "failed": 3,
@@ -1183,36 +1117,53 @@
     "rate": 0.786
    },
    "latest_main": {
-    "id": 48905855960,
-    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48905855960",
+    "id": 49045941395,
+    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49045941395",
     "status": "completed",
-    "conclusion": "failure",
-    "created_at": "2026-12-12T00:27:18Z",
-    "run_started_at": "2026-12-12T00:27:18Z",
-    "updated_at": "2026-12-12T01:01:57Z",
-    "head_sha": "9b508086dfe1b3d422ef881d82ebd64537d9c80b",
+    "conclusion": "success",
+    "created_at": "2026-12-13T00:29:51Z",
+    "run_started_at": "2026-12-13T00:29:51Z",
+    "updated_at": "2026-12-13T00:59:47Z",
+    "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
     "title": "Compile across platforms",
     "attempt": 1,
-    "outcome": "failed",
+    "outcome": "passed",
     "waited": 0.2,
-    "took": 34.5,
+    "took": 29.8,
     "runners": [],
     "runners_version": 2
    },
    "newest_main": {
-    "id": 48905855960,
-    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48905855960",
+    "id": 49045941395,
+    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49045941395",
     "status": "completed",
-    "conclusion": "failure",
-    "created_at": "2026-12-12T00:27:18Z",
-    "run_started_at": "2026-12-12T00:27:18Z",
-    "updated_at": "2026-12-12T01:01:57Z",
-    "head_sha": "9b508086dfe1b3d422ef881d82ebd64537d9c80b",
+    "conclusion": "success",
+    "created_at": "2026-12-13T00:29:51Z",
+    "run_started_at": "2026-12-13T00:29:51Z",
+    "updated_at": "2026-12-13T00:59:47Z",
+    "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
     "title": "Compile across platforms",
     "attempt": 1
    },
    "latest_main_jobs": null,
    "main_runs": [
+    {
+     "id": 49045941395,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49045941395",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-13T00:29:51Z",
+     "run_started_at": "2026-12-13T00:29:51Z",
+     "updated_at": "2026-12-13T00:59:47Z",
+     "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
+     "title": "Compile across platforms",
+     "attempt": 1,
+     "outcome": "passed",
+     "waited": 0.2,
+     "took": 29.8,
+     "runners": [],
+     "runners_version": 2
+    },
     {
      "id": 48905855960,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48905855960",
@@ -1433,29 +1384,12 @@
      "took": 33.9,
      "runners": [],
      "runners_version": 2
-    },
-    {
-     "id": 46206398931,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46206398931",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-11-29T00:26:36Z",
-     "run_started_at": "2026-11-29T00:26:36Z",
-     "updated_at": "2026-11-29T00:59:17Z",
-     "head_sha": "90226ad006b1a9297d7e86c6fa3b8a7884bb0eee",
-     "title": "Compile across platforms",
-     "attempt": 1,
-     "outcome": "passed",
-     "waited": 0.1,
-     "took": 32.6,
-     "runners": [],
-     "runners_version": 2
     }
    ],
    "pull_requests": {
-    "passed": 169,
+    "passed": 174,
     "failed": 41,
-    "rate": 0.805
+    "rate": 0.809
    },
    "merge_queue": {
     "passed": 83,
@@ -1463,9 +1397,9 @@
     "rate": 0.847
    },
    "flaky": {
-    "commits": 361,
+    "commits": 367,
     "flaky": 30,
-    "rate": 0.083
+    "rate": 0.082
    },
    "minutes_median": 33.9,
    "minutes_p90": 37.7,
@@ -1477,7 +1411,7 @@
    "every": 24,
    "legs": false,
    "why": "the tests on each supported Python",
-   "runs": 382,
+   "runs": 387,
    "main": {
     "passed": 14,
     "failed": 0,
@@ -1488,36 +1422,53 @@
     "rate": 1.0
    },
    "latest_main": {
-    "id": 48903404872,
-    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48903404872",
+    "id": 49043958785,
+    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49043958785",
     "status": "completed",
     "conclusion": "success",
-    "created_at": "2026-12-12T00:07:51Z",
-    "run_started_at": "2026-12-12T00:07:51Z",
-    "updated_at": "2026-12-12T00:51:39Z",
-    "head_sha": "9b508086dfe1b3d422ef881d82ebd64537d9c80b",
+    "created_at": "2026-12-13T00:08:08Z",
+    "run_started_at": "2026-12-13T00:08:08Z",
+    "updated_at": "2026-12-13T00:41:09Z",
+    "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
     "title": "Build and Test across Python versions",
     "attempt": 1,
     "outcome": "passed",
     "waited": 0.2,
-    "took": 43.6,
+    "took": 32.9,
     "runners": [],
     "runners_version": 2
    },
    "newest_main": {
-    "id": 48903404872,
-    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48903404872",
+    "id": 49043958785,
+    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49043958785",
     "status": "completed",
     "conclusion": "success",
-    "created_at": "2026-12-12T00:07:51Z",
-    "run_started_at": "2026-12-12T00:07:51Z",
-    "updated_at": "2026-12-12T00:51:39Z",
-    "head_sha": "9b508086dfe1b3d422ef881d82ebd64537d9c80b",
+    "created_at": "2026-12-13T00:08:08Z",
+    "run_started_at": "2026-12-13T00:08:08Z",
+    "updated_at": "2026-12-13T00:41:09Z",
+    "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
     "title": "Build and Test across Python versions",
     "attempt": 1
    },
    "latest_main_jobs": null,
    "main_runs": [
+    {
+     "id": 49043958785,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49043958785",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-13T00:08:08Z",
+     "run_started_at": "2026-12-13T00:08:08Z",
+     "updated_at": "2026-12-13T00:41:09Z",
+     "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
+     "title": "Build and Test across Python versions",
+     "attempt": 1,
+     "outcome": "passed",
+     "waited": 0.2,
+     "took": 32.9,
+     "runners": [],
+     "runners_version": 2
+    },
     {
      "id": 48903404872,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48903404872",
@@ -1738,29 +1689,12 @@
      "took": 31.6,
      "runners": [],
      "runners_version": 2
-    },
-    {
-     "id": 46204863350,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46204863350",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-11-29T00:07:27Z",
-     "run_started_at": "2026-11-29T00:07:27Z",
-     "updated_at": "2026-11-29T00:37:46Z",
-     "head_sha": "90226ad006b1a9297d7e86c6fa3b8a7884bb0eee",
-     "title": "Build and Test across Python versions",
-     "attempt": 1,
-     "outcome": "passed",
-     "waited": 0.2,
-     "took": 30.1,
-     "runners": [],
-     "runners_version": 2
     }
    ],
    "pull_requests": {
-    "passed": 196,
+    "passed": 200,
     "failed": 19,
-    "rate": 0.912
+    "rate": 0.913
    },
    "merge_queue": {
     "passed": 98,
@@ -1768,11 +1702,11 @@
     "rate": 1.0
    },
    "flaky": {
-    "commits": 361,
+    "commits": 367,
     "flaky": 28,
-    "rate": 0.078
+    "rate": 0.076
    },
-   "minutes_median": 31.8,
+   "minutes_median": 32.0,
    "minutes_p90": 34.0,
    "queued_median": 0.2
   },
@@ -1782,7 +1716,7 @@
    "every": 24,
    "legs": false,
    "why": "clang-tidy, pyright and the docs checks",
-   "runs": 382,
+   "runs": 387,
    "main": {
     "passed": 14,
     "failed": 0,
@@ -1793,36 +1727,53 @@
     "rate": 1.0
    },
    "latest_main": {
-    "id": 48903382573,
-    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48903382573",
+    "id": 49043956669,
+    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49043956669",
     "status": "completed",
     "conclusion": "success",
-    "created_at": "2026-12-12T00:07:40Z",
-    "run_started_at": "2026-12-12T00:07:40Z",
-    "updated_at": "2026-12-12T00:10:22Z",
-    "head_sha": "9b508086dfe1b3d422ef881d82ebd64537d9c80b",
+    "created_at": "2026-12-13T00:08:06Z",
+    "run_started_at": "2026-12-13T00:08:06Z",
+    "updated_at": "2026-12-13T00:10:31Z",
+    "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
     "title": "Lint and Format",
     "attempt": 1,
     "outcome": "passed",
     "waited": 0.1,
-    "took": 2.7,
+    "took": 2.4,
     "runners": [],
     "runners_version": 2
    },
    "newest_main": {
-    "id": 48903382573,
-    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48903382573",
+    "id": 49043956669,
+    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49043956669",
     "status": "completed",
     "conclusion": "success",
-    "created_at": "2026-12-12T00:07:40Z",
-    "run_started_at": "2026-12-12T00:07:40Z",
-    "updated_at": "2026-12-12T00:10:22Z",
-    "head_sha": "9b508086dfe1b3d422ef881d82ebd64537d9c80b",
+    "created_at": "2026-12-13T00:08:06Z",
+    "run_started_at": "2026-12-13T00:08:06Z",
+    "updated_at": "2026-12-13T00:10:31Z",
+    "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
     "title": "Lint and Format",
     "attempt": 1
    },
    "latest_main_jobs": null,
    "main_runs": [
+    {
+     "id": 49043956669,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49043956669",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-13T00:08:06Z",
+     "run_started_at": "2026-12-13T00:08:06Z",
+     "updated_at": "2026-12-13T00:10:31Z",
+     "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
+     "title": "Lint and Format",
+     "attempt": 1,
+     "outcome": "passed",
+     "waited": 0.1,
+     "took": 2.4,
+     "runners": [],
+     "runners_version": 2
+    },
     {
      "id": 48903382573,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48903382573",
@@ -2043,28 +1994,11 @@
      "took": 2.5,
      "runners": [],
      "runners_version": 2
-    },
-    {
-     "id": 46204865648,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46204865648",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-11-29T00:07:29Z",
-     "run_started_at": "2026-11-29T00:07:29Z",
-     "updated_at": "2026-11-29T00:09:55Z",
-     "head_sha": "90226ad006b1a9297d7e86c6fa3b8a7884bb0eee",
-     "title": "Lint and Format",
-     "attempt": 1,
-     "outcome": "passed",
-     "waited": 0.1,
-     "took": 2.4,
-     "runners": [],
-     "runners_version": 2
     }
    ],
    "pull_requests": {
-    "passed": 188,
-    "failed": 55,
+    "passed": 192,
+    "failed": 56,
     "rate": 0.774
    },
    "merge_queue": {
@@ -2073,9 +2007,9 @@
     "rate": 0.867
    },
    "flaky": {
-    "commits": 362,
+    "commits": 367,
     "flaky": 30,
-    "rate": 0.083
+    "rate": 0.082
    },
    "minutes_median": 2.5,
    "minutes_p90": 2.8,
@@ -2086,7 +2020,7 @@
   "merged": 77,
   "hours_median": 28.5,
   "hours_p90": 617.2,
-  "open": 37,
+  "open": 39,
   "open_drafts": 16,
   "open_over_30_days": 28
  },
@@ -3128,6 +3062,30 @@
    "why": "early warning that upstream LLVM broke the build",
    "runs": [
     {
+     "id": 49046327930,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49046327930",
+     "status": "in_progress",
+     "conclusion": null,
+     "created_at": "2026-12-13T00:33:53Z",
+     "run_started_at": "2026-12-13T00:33:53Z",
+     "updated_at": "2026-12-13T00:34:16Z",
+     "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
+     "title": "MLIR Distro",
+     "attempt": 1
+    },
+    {
+     "id": 49020590400,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49020590400",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-12T20:10:22Z",
+     "run_started_at": "2026-12-12T20:10:22Z",
+     "updated_at": "2026-12-12T23:55:00Z",
+     "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
+     "title": "MLIR Distro",
+     "attempt": 1
+    },
+    {
      "id": 48995969650,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48995969650",
      "status": "completed",
@@ -3244,30 +3202,6 @@
      "run_started_at": "2026-12-11T04:14:14Z",
      "updated_at": "2026-12-11T08:41:36Z",
      "head_sha": "9c0a8be711d05a9ac3c0d7d964d1e7000413f5fb",
-     "title": "MLIR Distro",
-     "attempt": 1
-    },
-    {
-     "id": 48682118845,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48682118845",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-11T00:30:12Z",
-     "run_started_at": "2026-12-11T00:30:12Z",
-     "updated_at": "2026-12-11T04:08:39Z",
-     "head_sha": "b691f690fe062f1722981b5f4ad9be34d79065c3",
-     "title": "MLIR Distro",
-     "attempt": 1
-    },
-    {
-     "id": 48636713725,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48636713725",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-10T20:10:02Z",
-     "run_started_at": "2026-12-10T20:10:02Z",
-     "updated_at": "2026-12-11T00:30:30Z",
-     "head_sha": "c465a8e48c2cc46ee4ce767b5f955985b96c4cba",
      "title": "MLIR Distro",
      "attempt": 1
     }
@@ -3434,6 +3368,18 @@
    "why": "the Docker build against Ryzen AI Software",
    "runs": [
     {
+     "id": 49043959426,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49043959426",
+     "status": "in_progress",
+     "conclusion": null,
+     "created_at": "2026-12-13T00:08:08Z",
+     "run_started_at": "2026-12-13T00:08:08Z",
+     "updated_at": "2026-12-13T00:08:17Z",
+     "head_sha": "752cc6da7fced0c115c43f4a57255dfc23d66efd",
+     "title": "Build and Test with Ryzen AI Sofware",
+     "attempt": 1
+    },
+    {
      "id": 48903404862,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/48903404862",
      "status": "completed",
@@ -3562,18 +3508,6 @@
      "run_started_at": "2026-12-02T00:07:50Z",
      "updated_at": "2026-12-02T00:48:43Z",
      "head_sha": "1cf60268a47df95aed25c274627ff1b37a1a30fd",
-     "title": "Build and Test with Ryzen AI Sofware",
-     "attempt": 1
-    },
-    {
-     "id": 46542619662,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/46542619662",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-01T00:07:57Z",
-     "run_started_at": "2026-12-01T00:07:57Z",
-     "updated_at": "2026-12-01T00:48:44Z",
-     "head_sha": "2ab902b487dca3599deaeb5eabd01d4b18406743",
      "title": "Build and Test with Ryzen AI Sofware",
      "attempt": 1
     }
@@ -4260,31 +4194,31 @@
   },
   {
    "name": "aie2",
-   "passed": 7,
+   "passed": 6,
    "failed": 0,
    "lost": 0
   },
   {
    "name": "aie6",
-   "passed": 16,
+   "passed": 15,
    "failed": 2,
    "lost": 0
   },
   {
    "name": "aie7",
-   "passed": 12,
+   "passed": 11,
    "failed": 0,
    "lost": 0
   },
   {
    "name": "aie8",
-   "passed": 12,
+   "passed": 11,
    "failed": 0,
    "lost": 0
   },
   {
    "name": "aie9",
-   "passed": 12,
+   "passed": 11,
    "failed": 0,
    "lost": 0
   },
@@ -4362,12 +4296,6 @@
   },
   {
    "name": "ephemeral-devlab-x2-la03-s05-d07-150404853470",
-   "passed": 1,
-   "failed": 0,
-   "lost": 0
-  },
-  {
-   "name": "ephemeral-devlab-x2-la03-s05-d08-141167911310",
    "passed": 1,
    "failed": 0,
    "lost": 0
