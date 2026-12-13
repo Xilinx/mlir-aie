@@ -12,7 +12,9 @@
 
 // Test 1: Full unsigned clamp pattern (shrsi + maxsi(0) + minsi(255) + trunci)
 // 32×i32 → 32×i8 with unsigned saturation (sign=0)
-// The maxsi/minsi clamp is absorbed into the SRS.
+// The maxsi/minsi clamp is absorbed into the SRS, which is marked `saturate`:
+// it is correct only with the core's saturation on. An SRS without a clamp
+// (Test 2) is not marked.
 
 // CHECK-LABEL: func.func @test_srs_clamp_unsigned(
 // CHECK-NOT: arith.shrsi
@@ -21,7 +23,7 @@
 // CHECK-NOT: arith.trunci
 // CHECK: %[[SHIFT:.*]] = arith.constant 4 : i32
 // CHECK: %[[CAST:.*]] = aievec.cast %{{.*}} {isResAcc = true} : vector<32xi32>, vector<32xi32>
-// CHECK: %[[SRS:.*]] = aievec.srs %[[CAST]], %[[SHIFT]] {sign = 0 : i32} : vector<32xi32>, i32, vector<32xi8>
+// CHECK: %[[SRS:.*]] = aievec.srs %[[CAST]], %[[SHIFT]] {saturate, sign = 0 : i32} : vector<32xi32>, i32, vector<32xi8>
 // CHECK: return %[[SRS]]
 // AIE2P-LABEL: func.func @test_srs_clamp_unsigned(
 // AIE2P-NOT: arith.shrsi
@@ -30,7 +32,7 @@
 // AIE2P-NOT: arith.trunci
 // AIE2P: %[[SHIFT:.*]] = arith.constant 4 : i32
 // AIE2P: %[[CAST:.*]] = aievec.cast %{{.*}} {isResAcc = true} : vector<32xi32>, vector<32xi32>
-// AIE2P: %[[SRS:.*]] = aievec.srs %[[CAST]], %[[SHIFT]] {sign = 0 : i32} : vector<32xi32>, i32, vector<32xi8>
+// AIE2P: %[[SRS:.*]] = aievec.srs %[[CAST]], %[[SHIFT]] {saturate, sign = 0 : i32} : vector<32xi32>, i32, vector<32xi8>
 // AIE2P: return %[[SRS]]
 func.func @test_srs_clamp_unsigned(%arg0: vector<32xi32>) -> vector<32xi8> {
   %c0 = arith.constant dense<0> : vector<32xi32>
@@ -77,7 +79,7 @@ func.func @test_srs_no_clamp(%arg0: vector<16xi32>) -> vector<16xi16> {
 // CHECK-NOT: arith.trunci
 // CHECK: %[[SHIFT:.*]] = arith.constant 4 : i32
 // CHECK: %[[CAST:.*]] = aievec.cast %{{.*}} {isResAcc = true} : vector<32xi32>, vector<32xi32>
-// CHECK: %[[SRS:.*]] = aievec.srs %[[CAST]], %[[SHIFT]] : vector<32xi32>, i32, vector<32xi8>
+// CHECK: %[[SRS:.*]] = aievec.srs %[[CAST]], %[[SHIFT]] {saturate} : vector<32xi32>, i32, vector<32xi8>
 // CHECK: return %[[SRS]]
 // AIE2P-LABEL: func.func @test_srs_clamp_signed(
 // AIE2P-NOT: arith.shrsi
@@ -86,7 +88,7 @@ func.func @test_srs_no_clamp(%arg0: vector<16xi32>) -> vector<16xi16> {
 // AIE2P-NOT: arith.trunci
 // AIE2P: %[[SHIFT:.*]] = arith.constant 4 : i32
 // AIE2P: %[[CAST:.*]] = aievec.cast %{{.*}} {isResAcc = true} : vector<32xi32>, vector<32xi32>
-// AIE2P: %[[SRS:.*]] = aievec.srs %[[CAST]], %[[SHIFT]] : vector<32xi32>, i32, vector<32xi8>
+// AIE2P: %[[SRS:.*]] = aievec.srs %[[CAST]], %[[SHIFT]] {saturate} : vector<32xi32>, i32, vector<32xi8>
 // AIE2P: return %[[SRS]]
 func.func @test_srs_clamp_signed(%arg0: vector<32xi32>) -> vector<32xi8> {
   %c_neg128 = arith.constant dense<-128> : vector<32xi32>
@@ -108,7 +110,7 @@ func.func @test_srs_clamp_signed(%arg0: vector<32xi32>) -> vector<32xi8> {
 // CHECK: aievec.broadcast_scalar %{{.*}} : i32, vector<16xi32>
 // CHECK: aievec.concat
 // CHECK: aievec.cast %{{.*}} {isResAcc = true} : vector<32xi32>, vector<32xi32>
-// CHECK: aievec.srs %{{.*}} : vector<32xi32>, i32, vector<32xi8>
+// CHECK: aievec.srs %{{[0-9]+}}, %{{[a-z0-9_]+}} : vector<32xi32>, i32, vector<32xi8>
 // CHECK: aievec.concat
 // CHECK: aievec.ext_elem
 // AIE2P-LABEL: func.func @test_scalar_srs_no_clamp(
@@ -117,7 +119,7 @@ func.func @test_srs_clamp_signed(%arg0: vector<32xi32>) -> vector<32xi8> {
 // AIE2P: aievec.broadcast_scalar %{{.*}} : i32, vector<16xi32>
 // AIE2P: aievec.concat
 // AIE2P: aievec.cast %{{.*}} {isResAcc = true} : vector<32xi32>, vector<32xi32>
-// AIE2P: aievec.srs %{{.*}} : vector<32xi32>, i32, vector<32xi8>
+// AIE2P: aievec.srs %{{[0-9]+}}, %{{[a-z0-9_]+}} : vector<32xi32>, i32, vector<32xi8>
 // AIE2P: aievec.concat
 // AIE2P: aievec.ext_elem
 func.func @test_scalar_srs_no_clamp(%arg0: i32) -> i8 {
@@ -138,7 +140,7 @@ func.func @test_scalar_srs_no_clamp(%arg0: i32) -> i8 {
 // CHECK: aievec.broadcast_scalar %{{.*}} : i32, vector<16xi32>
 // CHECK: aievec.concat
 // CHECK: aievec.cast %{{.*}} {isResAcc = true} : vector<32xi32>, vector<32xi32>
-// CHECK: aievec.srs %{{.*}} {sign = 0 : i32} : vector<32xi32>, i32, vector<32xi8>
+// CHECK: aievec.srs %{{.*}} {saturate, sign = 0 : i32} : vector<32xi32>, i32, vector<32xi8>
 // CHECK: aievec.concat
 // CHECK: aievec.ext_elem
 // AIE2P-LABEL: func.func @test_scalar_srs_clamp_unsigned(
@@ -149,7 +151,7 @@ func.func @test_scalar_srs_no_clamp(%arg0: i32) -> i8 {
 // AIE2P: aievec.broadcast_scalar %{{.*}} : i32, vector<16xi32>
 // AIE2P: aievec.concat
 // AIE2P: aievec.cast %{{.*}} {isResAcc = true} : vector<32xi32>, vector<32xi32>
-// AIE2P: aievec.srs %{{.*}} {sign = 0 : i32} : vector<32xi32>, i32, vector<32xi8>
+// AIE2P: aievec.srs %{{.*}} {saturate, sign = 0 : i32} : vector<32xi32>, i32, vector<32xi8>
 // AIE2P: aievec.concat
 // AIE2P: aievec.ext_elem
 func.func @test_scalar_srs_clamp_unsigned(%arg0: i32) -> i8 {
@@ -174,7 +176,7 @@ func.func @test_scalar_srs_clamp_unsigned(%arg0: i32) -> i8 {
 // CHECK: aievec.broadcast_scalar %{{.*}} : i32, vector<16xi32>
 // CHECK: aievec.concat
 // CHECK: aievec.cast %{{.*}} {isResAcc = true} : vector<32xi32>, vector<32xi32>
-// CHECK: aievec.srs %{{.*}} : vector<32xi32>, i32, vector<32xi8>
+// CHECK: aievec.srs %{{.*}} {saturate} : vector<32xi32>, i32, vector<32xi8>
 // CHECK: aievec.concat
 // CHECK: aievec.ext_elem
 // AIE2P-LABEL: func.func @test_scalar_srs_clamp_signed(
@@ -185,7 +187,7 @@ func.func @test_scalar_srs_clamp_unsigned(%arg0: i32) -> i8 {
 // AIE2P: aievec.broadcast_scalar %{{.*}} : i32, vector<16xi32>
 // AIE2P: aievec.concat
 // AIE2P: aievec.cast %{{.*}} {isResAcc = true} : vector<32xi32>, vector<32xi32>
-// AIE2P: aievec.srs %{{.*}} : vector<32xi32>, i32, vector<32xi8>
+// AIE2P: aievec.srs %{{.*}} {saturate} : vector<32xi32>, i32, vector<32xi8>
 // AIE2P: aievec.concat
 // AIE2P: aievec.ext_elem
 func.func @test_scalar_srs_clamp_signed(%arg0: i32) -> i8 {
@@ -210,7 +212,7 @@ func.func @test_scalar_srs_clamp_signed(%arg0: i32) -> i8 {
 // CHECK: aievec.broadcast_scalar %{{.*}} : i32, vector<16xi32>
 // CHECK: aievec.concat
 // CHECK: aievec.cast %{{.*}} {isResAcc = true} : vector<32xi32>, vector<32xi32>
-// CHECK: aievec.srs %{{.*}} {sign = 0 : i32} : vector<32xi32>, i32, vector<32xi8>
+// CHECK: aievec.srs %{{.*}} {saturate, sign = 0 : i32} : vector<32xi32>, i32, vector<32xi8>
 // CHECK: aievec.concat
 // CHECK: aievec.ext_elem
 // AIE2P-LABEL: func.func @test_scalar_clamp_only_unsigned(
@@ -220,7 +222,7 @@ func.func @test_scalar_srs_clamp_signed(%arg0: i32) -> i8 {
 // AIE2P: aievec.broadcast_scalar %{{.*}} : i32, vector<16xi32>
 // AIE2P: aievec.concat
 // AIE2P: aievec.cast %{{.*}} {isResAcc = true} : vector<32xi32>, vector<32xi32>
-// AIE2P: aievec.srs %{{.*}} {sign = 0 : i32} : vector<32xi32>, i32, vector<32xi8>
+// AIE2P: aievec.srs %{{.*}} {saturate, sign = 0 : i32} : vector<32xi32>, i32, vector<32xi8>
 // AIE2P: aievec.concat
 // AIE2P: aievec.ext_elem
 func.func @test_scalar_clamp_only_unsigned(%arg0: i32) -> i8 {

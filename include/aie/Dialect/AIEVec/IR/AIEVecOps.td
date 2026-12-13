@@ -816,7 +816,8 @@ def AIEVec_SRSOp
           DefaultValuedAttr<
                      ConfinedAttr<AIEI32Attr, [IntMinValue<0>, IntMaxValue<1>]>,
                      "1">:$sign,
-          OptionalAttr<Arith_RoundingModeAttr>:$roundingmode)>,
+          OptionalAttr<Arith_RoundingModeAttr>:$roundingmode,
+          UnitAttr:$saturate)>,
       Results<(outs AnyVectorOfNonZeroRank:$result)> {
   let summary = "AIE srs";
   let description = [{
@@ -829,13 +830,18 @@ def AIEVec_SRSOp
     The optional `roundingmode` is the rounding the op it was lowered from
     asks for (the `roundingmode` of an arith op). The core's rounding mode is
     set from it; without it, the compiler chooses.
+
+    Whether values out of the result's range saturate or wrap around depends
+    on the core's saturation mode. `saturate` marks an op whose result is only
+    correct with saturation on, such as one that absorbed a clamp to the
+    result's range; the core then turns saturation on.
   }];
   let builders = [OpBuilder<(ins "::mlir::Type":$result,
                                 "::mlir::Value":$source, "::mlir::Value":$shift,
                                 CArg<"uint32_t", "1">:$sign),
                             [{
       build($_builder, $_state, result, source, shift, sign,
-            ::mlir::arith::RoundingModeAttr{});
+            ::mlir::arith::RoundingModeAttr{}, /*saturate=*/false);
     }]>];
   let hasFolder = 1;
 }
