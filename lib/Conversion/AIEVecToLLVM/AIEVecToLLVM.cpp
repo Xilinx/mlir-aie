@@ -3565,13 +3565,41 @@ static Value buildCmpBitmask(OpBuilder &builder, Location loc, StringRef rel,
   return LLVM::OrOp::create(builder, loc, forward, backward);
 }
 
+// `v` (v32bf16) with -0.0 replaced by +0.0. The bf16 vmax.lt / vmin.ge order
+// -0.0 below +0.0, while a float compare has them equal. As i16, -0.0 is the
+// smallest value, so the lanes that hold it are those where a signed i16
+// vmin.ge finds INT16_MIN >= v.
+template <typename MinGe16IntrOp, typename Sel16IntrOp>
+static Value replaceNegativeZeroBF16(OpBuilder &builder, Location loc,
+                                     Value v) {
+  auto v32i16Ty = VectorType::get({32}, builder.getI16Type());
+  auto i32Ty = builder.getI32Type();
+  Value bits = LLVM::BitcastOp::create(builder, loc, v32i16Ty, v);
+  Value negZero = LLVM::ConstantOp::create(
+      builder, loc, v32i16Ty,
+      DenseElementsAttr::get(v32i16Ty, builder.getI16IntegerAttr(-32768)));
+  Value posZero = LLVM::ConstantOp::create(
+      builder, loc, v32i16Ty,
+      DenseElementsAttr::get(v32i16Ty, builder.getI16IntegerAttr(0)));
+  Value isSigned = LLVM::ConstantOp::create(builder, loc, i32Ty,
+                                            builder.getI32IntegerAttr(1));
+  auto structTy =
+      LLVM::LLVMStructType::getLiteral(builder.getContext(), {v32i16Ty, i32Ty});
+  Value ge = MinGe16IntrOp::create(builder, loc, structTy,
+                                   ValueRange{negZero, bits, isSigned});
+  Value isNegZero = LLVM::ExtractValueOp::create(builder, loc, ge, 1);
+  Value sel = Sel16IntrOp::create(builder, loc, v32i16Ty,
+                                  ValueRange{bits, posZero, isNegZero});
+  return LLVM::BitcastOp::create(builder, loc, v.getType(), sel);
+}
+
 // ----- CmpOp conversion for AIE2 and AIE2P -----
 // Implements aievec.cmp using vmax.lt / vmin.ge intrinsics. The integer
 // intrinsics take a last operand that selects a signed (1) or unsigned (0)
 // compare, which follows the predicate.
 template <typename MaxLtBf16IntrOp, typename MinGeBf16IntrOp,
           typename MaxLt32IntrOp, typename MinGe32IntrOp,
-          typename MaxLt16IntrOp, typename MinGe16IntrOp>
+          typename MaxLt16IntrOp, typename MinGe16IntrOp, typename Sel16IntrOp>
 class CmpOpConversionBase : public mlir::ConvertOpToLLVMPattern<aievec::CmpOp> {
 public:
   using ConvertOpToLLVMPattern<aievec::CmpOp>::ConvertOpToLLVMPattern;
@@ -3604,6 +3632,9 @@ public:
       }
       SmallVector<Value> operands = forceCastOperandsToSignature(
           rewriter, loc, {lhs, rhs}, {v32bf16Ty, v32bf16Ty});
+      for (Value &operand : operands)
+        operand = replaceNegativeZeroBF16<MinGe16IntrOp, Sel16IntrOp>(
+            rewriter, loc, operand);
       bitmask = buildCmpBitmask<MaxLtBf16IntrOp, MinGeBf16IntrOp>(
           rewriter, loc, rel, operands[0], operands[1], {});
       // Mask off upper bits for 16-lane inputs
@@ -3644,12 +3675,14 @@ using CmpOpConversion =
     CmpOpConversionBase<xllvm::VectorMaxLtBf16IntrOp,
                         xllvm::VectorMinGeBf16IntrOp,
                         xllvm::VectorMaxLt32IntrOp, xllvm::VectorMinGe32IntrOp,
-                        xllvm::VectorMaxLt16IntrOp, xllvm::VectorMinGe16IntrOp>;
+                        xllvm::VectorMaxLt16IntrOp, xllvm::VectorMinGe16IntrOp,
+                        xllvm::VectorSel16IntrOp>;
 
 using CmpOpAIE2pConversion = CmpOpConversionBase<
     xllvm::VectorMaxLtBf16AIE2pIntrOp, xllvm::VectorMinGeBf16AIE2pIntrOp,
     xllvm::VectorMaxLt32AIE2pIntrOp, xllvm::VectorMinGe32AIE2pIntrOp,
-    xllvm::VectorMaxLt16AIE2pIntrOp, xllvm::VectorMinGe16AIE2pIntrOp>;
+    xllvm::VectorMaxLt16AIE2pIntrOp, xllvm::VectorMinGe16AIE2pIntrOp,
+    xllvm::VectorSel16AIE2pIntrOp>;
 
 // ----- SelOp conversion for AIE2/AIE2p -----
 // Implements aievec.sel using vsel16/vsel32 intrinsics.
