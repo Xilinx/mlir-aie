@@ -21,6 +21,7 @@
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
+#include "llvm/Support/SHA256.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -117,6 +118,27 @@ inline std::vector<char> wordsToBytes(llvm::ArrayRef<uint32_t> words) {
 }
 
 // Absolutize a path against the current working directory.
+// Cache keys: a field hashed so that adjacent fields cannot run together, and
+// a tool by its path, modification time and size.
+inline void addHashField(llvm::SHA256 &hash, llvm::StringRef field) {
+  hash.update(std::to_string(field.size()));
+  hash.update(":");
+  hash.update(field);
+}
+
+inline void addToolIdentity(llvm::SHA256 &hash, llvm::StringRef path) {
+  addHashField(hash, path);
+  llvm::sys::fs::file_status status;
+  if (path.empty() || llvm::sys::fs::status(path, status)) {
+    addHashField(hash, "missing");
+    return;
+  }
+  addHashField(
+      hash, std::to_string(
+                status.getLastModificationTime().time_since_epoch().count()));
+  addHashField(hash, std::to_string(status.getSize()));
+}
+
 inline std::string absolutePath(llvm::StringRef p) {
   llvm::SmallString<256> abs(p);
   llvm::sys::fs::make_absolute(abs);

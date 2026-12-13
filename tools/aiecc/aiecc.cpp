@@ -3580,6 +3580,8 @@ int main(int argc, char **argv) {
   MeasuredCoreData measuredCores;
   auto sharedObjects = std::make_shared<SharedCoreObjects>();
   auto linkExpansions = std::make_shared<ExpandedLink::Expansions>();
+  if (deviceCache)
+    linkExpansions->cacheDir = absolutePath(deviceCacheDir.getValue());
   std::vector<EdgeBase *> outputs = buildMainGraph(
       context, g, cutEdges, checkEdges, deviceCache ? &*deviceCache : nullptr,
       keptDevices, measuredCores, sharedObjects, linkExpansions,
