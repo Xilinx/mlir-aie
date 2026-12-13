@@ -4798,10 +4798,16 @@ static Value clearShiftedOutBits(OpBuilder &rewriter, Location loc, Value vec,
       arith::ConstantOp::create(rewriter, loc,
                                 rewriter.getIntegerAttr(shift.getType(), -1)),
       shift);
-  if (keep.getType() != elType)
+  if (keep.getType().getIntOrFloatBitWidth() > elType.getIntOrFloatBitWidth())
     keep = arith::TruncIOp::create(rewriter, loc, elType, keep);
-  auto keepBcast =
-      aievec::BroadcastScalarOp::create(rewriter, loc, vecType, keep);
+  else if (keep.getType() != elType)
+    keep = arith::ExtSIOp::create(rewriter, loc, elType, keep);
+  Value keepBcast =
+      getVectorSizeInBits(vecType) == 512
+          ? aievec::BroadcastScalarOp::create(rewriter, loc, vecType, keep)
+                .getResult()
+          : vector::BroadcastOp::create(rewriter, loc, vecType, keep)
+                .getResult();
   return arith::AndIOp::create(rewriter, loc, vec, keepBcast);
 }
 
@@ -5007,8 +5013,9 @@ struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
     if (!shiftVal)
       return failure();
 
-    // Get the wide input (pre-shift)
-    Value wideInput = shrsiOp.getLhs();
+    // Get the wide input (pre-shift), without the bits the shift drops.
+    Value wideInput =
+        clearShiftedOutBits(rewriter, loc, shrsiOp.getLhs(), *shiftVal);
 
     unsigned laneSize = getVectorLaneSize(srcType);
     bool needsPadding = (laneSize % 16 != 0);
@@ -5119,8 +5126,15 @@ struct LowerScalarShiftClampTruncToSRS : OpConversionPattern<arith::TruncIOp> {
       // Verify shrsi operand types
       if (!isa<IntegerType>(shrsiOp.getLhs().getType()))
         return failure();
-      preShiftVal = shrsiOp.getLhs();
       shiftVal = shrsiOp.getRhs();
+      // Without the bits the shift drops, the SRS has nothing to round.
+      Value keep = arith::ShLIOp::create(
+          rewriter, loc,
+          arith::ConstantOp::create(
+              rewriter, loc, rewriter.getIntegerAttr(shiftVal.getType(), -1)),
+          shiftVal);
+      preShiftVal =
+          arith::AndIOp::create(rewriter, loc, shrsiOp.getLhs(), keep);
     } else {
       // No shrsi found: treat as identity shift (shift=0).
       // This handles clamp+trunci patterns without a preceding shift,
