@@ -501,7 +501,7 @@ def AIE_CertSaveRegisterOp
   }];
 }
 
-def AIE_CertNopOp : AIEX_Op<"cert.nop", []> {
+def AIE_CertNopOp : AIEX_Op<"cert.nop", [HasParent<"CertJobOp">]> {
   let summary = "No operation (NOP)";
   let description = [{
     This operation represents a no-op instruction. It does nothing.
