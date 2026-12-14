@@ -824,7 +824,7 @@ static aievec::ExtElemOp
 generateAIEVecOpsForReductionOp(ConversionPatternRewriter &rewriter,
                                 vector::ReductionOp srcOp, int shiftIndex,
                                 Value curValue) {
-  if (!(shiftIndex > 0 && (shiftIndex & (shiftIndex - 1)) == 0))
+  if (shiftIndex <= 0 || (shiftIndex & (shiftIndex - 1)) != 0)
     llvm::reportFatalInternalError("shiftIndex must be power of 2");
 
   Location loc = srcOp.getLoc();
@@ -2930,7 +2930,7 @@ struct LowerVectorReductionAddFloatOp
       return failure();
 
     int shiftIndex = laneSize / 2;
-    if (!(shiftIndex > 0 && (shiftIndex & (shiftIndex - 1)) == 0))
+    if (shiftIndex <= 0 || (shiftIndex & (shiftIndex - 1)) != 0)
       llvm::reportFatalInternalError("shiftIndex must be power of 2");
 
     Location loc = srcOp.getLoc();

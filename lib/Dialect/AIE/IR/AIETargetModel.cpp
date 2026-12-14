@@ -1706,10 +1706,10 @@ void AIETargetModel::validate() const {
   // Every tile in a shimtile row must be a shimtile, and can only be one type
   // of shim tile.
   for (int j = 0; j < columns(); j++) {
-    if (!(!isMemTile(j, 0) && (isShimPLTile(j, 0) || isShimNOCTile(j, 0)) &&
-          !isCoreTile(j, 0)))
+    if (isMemTile(j, 0) || (!isShimPLTile(j, 0) && !isShimNOCTile(j, 0)) ||
+        isCoreTile(j, 0))
       llvm::reportFatalInternalError("the shim row holds a non-shim tile");
-    if (!(isShimPLTile(j, 0) ^ isShimNOCTile(j, 0)))
+    if (isShimPLTile(j, 0) == isShimNOCTile(j, 0))
       llvm::reportFatalInternalError(
           "a shim tile must be exactly one of PL and NOC");
   }
@@ -1717,16 +1717,16 @@ void AIETargetModel::validate() const {
   // Every tile in a memtile row must be a memtile.
   for (int i = 1; i < 1 + static_cast<int>(getNumMemTileRows()); i++)
     for (int j = 0; j < columns(); j++)
-      if (!(isMemTile(j, i) && !isShimPLTile(j, i) && !isShimNOCTile(j, i) &&
-            !isCoreTile(j, i)))
+      if (!isMemTile(j, i) || isShimPLTile(j, i) || isShimNOCTile(j, i) ||
+          isCoreTile(j, i))
         llvm::reportFatalInternalError(
             "a memtile row holds a non-memtile tile");
 
   // Every other tile is a coretile.
   for (int i = 1 + getNumMemTileRows(); i < rows(); i++)
     for (int j = 0; j < columns(); j++)
-      if (!(!isMemTile(j, i) && !isShimPLTile(j, i) && !isShimNOCTile(j, i) &&
-            isCoreTile(j, i)))
+      if (isMemTile(j, i) || isShimPLTile(j, i) || isShimNOCTile(j, i) ||
+          !isCoreTile(j, i))
         llvm::reportFatalInternalError("a core row holds a non-core tile");
 
   // Looking North, buses must match

@@ -105,8 +105,7 @@ static Value forceCastValueToType(OpBuilder &builder, Location loc, Value val,
       if (srcVecLength >= dstVecLength)
         llvm::reportFatalInternalError(
             "only widening forced casts are supported");
-      if (!(dstVecLength == 512 &&
-            (srcVecLength == 128 || srcVecLength == 256)))
+      if (dstVecLength != 512 || (srcVecLength != 128 && srcVecLength != 256))
         llvm::reportFatalInternalError(
             "only 128b to 512b and 256b to 512b forced casts are supported");
       if (srcVecLength == 128)
