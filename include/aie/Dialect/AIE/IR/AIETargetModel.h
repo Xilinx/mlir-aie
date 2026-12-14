@@ -424,9 +424,7 @@ public:
   virtual uint32_t getProgramMemorySize() const = 0;
 
   /// Return the number of bytes at the top of a core's program memory that
-  /// code must leave unused. A core that executes close to the end of program
-  /// memory faults the hardware context, so such targets keep a margin free.
-  /// Zero for targets without the restriction.
+  /// code must leave unused.
   virtual uint32_t getProgramMemoryTopReserve() const { return 0; }
 
   /// Return the size (in bytes) of the part of a core's program memory that
