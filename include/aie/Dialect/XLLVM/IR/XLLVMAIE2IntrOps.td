@@ -592,13 +592,13 @@ def Vector16BF16ToV16I32AIE2pIntrOp
 // parallel lookup the lanes address.
 
 def Load4x64LoAIE2pIntrOp
-    : AIEVec2p_IntrOp<"load.4x64.lo",
-                      [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
+    : AIEVec2p_IntrOp<
+          "load.4x64.lo", [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
       Arguments<(ins VectorOfLengthAndType<[8], [I32]>:$ptrs)>;
 
 def Load4x64HiAIE2pIntrOp
-    : AIEVec2p_IntrOp<"load.4x64.hi",
-                      [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
+    : AIEVec2p_IntrOp<
+          "load.4x64.hi", [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
       Arguments<(ins VectorOfLengthAndType<[8], [I32]>:$ptrs)>;
 
 def Vector32BF16ToV32AccFloatAIE2pIntrOp

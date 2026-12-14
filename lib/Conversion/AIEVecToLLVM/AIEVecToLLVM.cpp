@@ -5731,23 +5731,26 @@ class LinearApproxOpAIE2pConversion
     };
 
     // A segment is four f32 words, 16 bytes; indices are byte offsets.
-    int64_t words = cast<MemRefType>(op.getLutAb().getType()).getNumElements();
+    int64_t words = op.getLutAb().getType().getNumElements();
     int32_t bias = op.getBias() * 16;
     auto minMaxTy =
         LLVM::LLVMStructType::getLiteral(rewriter.getContext(), {v16i32, i32});
+    // Ops are created one statement at a time: argument evaluation order is
+    // unspecified, and the IR's order should not depend on the compiler.
+    Value shift = constant(4 - op.getStepBits());
     Value index = xllvm::Vector16BF16ToV16I32AIE2pIntrOp::create(
-        rewriter, loc, v16i32, adaptor.getSource(),
-        constant(4 - op.getStepBits()));
+        rewriter, loc, v16i32, adaptor.getSource(), shift);
+    Value low = splat(-bias), signedCmp = constant(1);
     index = LLVM::ExtractValueOp::create(
         rewriter, loc,
         xllvm::VectorMaxLt32AIE2pIntrOp::create(rewriter, loc, minMaxTy, index,
-                                                splat(-bias), constant(1)),
+                                                low, signedCmp),
         0);
+    Value high = splat(static_cast<int32_t>(words * 4) - 1 - bias);
     index = LLVM::ExtractValueOp::create(
         rewriter, loc,
-        xllvm::VectorMinGe32AIE2pIntrOp::create(
-            rewriter, loc, minMaxTy, index,
-            splat(static_cast<int32_t>(words * 4) - 1 - bias), constant(1)),
+        xllvm::VectorMinGe32AIE2pIntrOp::create(rewriter, loc, minMaxTy, index,
+                                                high, signedCmp),
         0);
 
     // The address of segment `bias` of a table, in every lane.
@@ -5758,18 +5761,22 @@ class LinearApproxOpAIE2pConversion
                                 LLVM::ConstantOp::create(rewriter, loc,
                                                          off.getType(),
                                                          op.getBias() * 4));
+      // The memref contract keeps the table, from segment 0, in bounds.
       Value ptr = LLVM::GEPOp::create(rewriter, loc, base.getType(),
-                                      rewriter.getF32Type(), base, off);
+                                      rewriter.getF32Type(), base, off,
+                                      LLVM::GEPNoWrapFlags::inbounds);
       Value addr = LLVM::PtrToIntOp::create(rewriter, loc, i32, ptr);
       return vector::BroadcastOp::create(rewriter, loc, v16i32, addr);
     };
     // Lanes take the two copies of the table in alternating pairs.
-    Value address = LLVM::AddOp::create(
-        rewriter, loc,
-        xllvm::VectorSel32AIE2pIntrOp::create(
-            rewriter, loc, v16i32, origin(adaptor.getLutAb()),
-            origin(adaptor.getLutCd()), constant(0xCCCC)),
-        index);
+    Value ab = origin(adaptor.getLutAb());
+    Value cd = origin(adaptor.getLutCd());
+    Value pairs = constant(0xCCCC);
+    Value address =
+        LLVM::AddOp::create(rewriter, loc,
+                            xllvm::VectorSel32AIE2pIntrOp::create(
+                                rewriter, loc, v16i32, ab, cd, pairs),
+                            index);
     auto lookup = [&](int64_t half) -> Value {
       Value ptrs = vector::ShuffleOp::create(rewriter, loc, address, address,
                                              lanes(half * 8, 8));
@@ -5779,17 +5786,17 @@ class LinearApproxOpAIE2pConversion
           xllvm::Load4x64HiAIE2pIntrOp::create(rewriter, loc, v8i32, ptrs);
       return vector::ShuffleOp::create(rewriter, loc, lo, hi, lanes(0, 16));
     };
-    Value first = lookup(0), second = lookup(1);
+    Value first = lookup(0);
+    Value second = lookup(1);
+    auto shuffle = [&](aievec::ShuffleMode mode) -> Value {
+      Value m = constant(static_cast<int32_t>(mode));
+      return xllvm::VectorShuffleAIE2pIntrOp::create(rewriter, loc, v16i32,
+                                                     first, second, m);
+    };
     Value offset = vector::BitCastOp::create(
-        rewriter, loc, v16f32,
-        xllvm::VectorShuffleAIE2pIntrOp::create(
-            rewriter, loc, v16i32, first, second,
-            constant(static_cast<int32_t>(aievec::ShuffleMode::T32_16X2_HI))));
+        rewriter, loc, v16f32, shuffle(aievec::ShuffleMode::T32_16X2_HI));
     Value slope = vector::BitCastOp::create(
-        rewriter, loc, v32bf16,
-        xllvm::VectorShuffleAIE2pIntrOp::create(
-            rewriter, loc, v16i32, first, second,
-            constant(static_cast<int32_t>(aievec::ShuffleMode::T16_16X4_LO))));
+        rewriter, loc, v32bf16, shuffle(aievec::ShuffleMode::T16_16X4_LO));
 
     // offset + slope * x in the upper 16 lanes of a 32-lane mac.
     Value zeros = LLVM::ConstantOp::create(
@@ -5801,8 +5808,9 @@ class LinearApproxOpAIE2pConversion
     Value acc =
         vector::ShuffleOp::create(rewriter, loc, offset, offset, lanes(0, 32));
     // conf 60: bf16 operands into the fp32 accumulator.
+    Value conf = constant(60);
     Value mac = xllvm::MacConfBF16I512ACC1024AIE2pIntrOp::create(
-        rewriter, loc, v32f32, slope, x, acc, constant(60));
+        rewriter, loc, v32f32, slope, x, acc, conf);
     rewriter.replaceOpWithNewOp<vector::ShuffleOp>(op, mac, mac, lanes(16, 16));
     return success();
   }

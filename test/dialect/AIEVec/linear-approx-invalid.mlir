@@ -44,3 +44,27 @@ func.func @wide_source(%x: vector<32xbf16>, %ab: memref<256xf32>, %cd: memref<25
   %0 = aievec.linear_approx %x, %ab, %cd {step_bits = -2 : i32, bias = 32 : i32} : vector<32xbf16>, memref<256xf32>, memref<256xf32> -> vector<16xf32>
   return %0 : vector<16xf32>
 }
+
+// -----
+
+func.func @strided_table(%x: vector<16xbf16>, %ab: memref<256xf32, strided<[2]>>, %cd: memref<256xf32, strided<[2]>>) -> vector<16xf32> {
+  // expected-error @+1 {{tables must be contiguous}}
+  %0 = aievec.linear_approx %x, %ab, %cd {step_bits = -2 : i32, bias = 32 : i32} : vector<16xbf16>, memref<256xf32, strided<[2]>>, memref<256xf32, strided<[2]>> -> vector<16xf32>
+  return %0 : vector<16xf32>
+}
+
+// -----
+
+func.func @dynamic_stride(%x: vector<16xbf16>, %ab: memref<256xf32, strided<[?]>>, %cd: memref<256xf32, strided<[?]>>) -> vector<16xf32> {
+  // expected-error @+1 {{tables must be contiguous}}
+  %0 = aievec.linear_approx %x, %ab, %cd {step_bits = -2 : i32, bias = 32 : i32} : vector<16xbf16>, memref<256xf32, strided<[?]>>, memref<256xf32, strided<[?]>> -> vector<16xf32>
+  return %0 : vector<16xf32>
+}
+
+// -----
+
+func.func @two_d_source(%x: vector<4x4xbf16>, %ab: memref<256xf32>, %cd: memref<256xf32>) -> vector<16xf32> {
+  // expected-error @+1 {{source and result must be 1-D vectors}}
+  %0 = aievec.linear_approx %x, %ab, %cd {step_bits = -2 : i32, bias = 32 : i32} : vector<4x4xbf16>, memref<256xf32>, memref<256xf32> -> vector<16xf32>
+  return %0 : vector<16xf32>
+}
