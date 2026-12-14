@@ -1,7 +1,0 @@
-<map id="xilinx::AIE::ReservedBdId" name="xilinx::AIE::ReservedBdId">
-<area shape="rect" id="Node000001" title=" " alt="" coords="88,123,272,151"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,200,50"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="128,60,173,122,168,123,125,65"/>
-<area shape="rect" id="Node000003" title=" " alt="" coords="224,14,290,42"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="247,54,219,101,196,125,194,120,215,97,242,57"/>
-</map>
