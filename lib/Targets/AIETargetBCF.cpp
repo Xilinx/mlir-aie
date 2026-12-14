@@ -8,6 +8,7 @@
 #include "aie/Dialect/AIE/IR/AIECoreSymbols.h"
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
+#include "aie/Targets/AIETargetShared.h"
 #include "aie/Targets/AIETargets.h"
 
 #include "mlir/IR/IRMapping.h"
@@ -36,7 +37,9 @@ LogicalResult AIETranslateToBCF(ModuleOp module, raw_ostream &output,
 
   DeviceOp targetOp = AIE::DeviceOp::getForSymbolInModule(module, deviceName);
   if (!targetOp)
-    module.emitOpError("expected aie.device operation at toplevel");
+    return module.emitOpError("expected aie.device operation at toplevel");
+  if (failed(checkBufferAddresses(targetOp)))
+    return failure();
 
   collectTiles(targetOp, tiles);
   collectBuffers(targetOp, buffers);

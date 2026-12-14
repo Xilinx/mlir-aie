@@ -135,7 +135,8 @@ static mlir::LogicalResult generateDMAConfig(OpType memOp, raw_ostream &output,
       }
       if (!targetModel.isShimNOCTile(col, row)) {
         std::optional<int32_t> bufferAddr = op.getBufferOp().getAddress();
-        assert(bufferAddr && "buffer must have address assigned");
+        if (!bufferAddr)
+          llvm::reportFatalInternalError("buffer must have address assigned");
         BaseAddrA = *bufferAddr;
         int bufferCol = op.getBufferOp().getTileOp().colIndex();
         int bufferRow = op.getBufferOp().getTileOp().rowIndex();
@@ -409,7 +410,8 @@ xilinx::AIE::AIETranslateToXAIEV2(ModuleOp module, raw_ostream &output,
   DeviceOp targetOp = AIE::DeviceOp::getForSymbolInModule(module, deviceName);
   if (!targetOp)
     return module.emitOpError("expected AIE.device operation at toplevel");
-  if (failed(verifyDMAChannelsResolved(targetOp)))
+  if (failed(verifyDMAChannelsResolved(targetOp)) ||
+      failed(checkBufferAddresses(targetOp)))
     return failure();
   for (CoreOp core : targetOp.getOps<CoreOp>()) {
     bool configuresDMA = core.getProcessorBus();
@@ -628,7 +630,10 @@ xilinx::AIE::AIETranslateToXAIEV2(ModuleOp module, raw_ostream &output,
       auto bdOps = block.getOps<DMABDOp>();
       if (bdOps.empty())
         continue;
-      assert(channelMap.count(&block));
+      if (!channelMap.count(&block))
+        return (*bdOps.begin())
+            .emitOpError("is not reached from any aie.dma_start, so it has no "
+                         "channel");
       if (std::optional<int32_t> id = (*bdOps.begin()).getBdId())
         blockMap[&block] = *id;
       else if (channelMap[&block] & 1)
@@ -967,7 +972,8 @@ xilinx::AIE::AIETranslateToXAIEV2(ModuleOp module, raw_ostream &output,
                << ";\n";
         return; // Unsupported type
       }
-      assert(buf.getAddress().has_value() && "buffer must have address");
+      if (!buf.getAddress().has_value())
+        llvm::reportFatalInternalError("buffer must have address");
       output << "const int " << bufName
              << "_offset = " << buf.getAddress().value() << ";\n";
       output << typestr << " mlir_aie_read_buffer_" << bufName << "(" << ctx_p

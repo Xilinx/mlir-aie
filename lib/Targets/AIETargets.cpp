@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "aie/Targets/AIETargets.h"
+#include "aie/Targets/AIETargetShared.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecDialect.h"
@@ -198,7 +199,10 @@ void registerAIETranslations() {
             AIE::DeviceOp::getForSymbolInModule(module, deviceName);
         if (!targetOp) {
           module.emitOpError("expected AIE.device operation at toplevel");
+          return failure();
         }
+        if (failed(checkBufferAddresses(targetOp)))
+          return failure();
 
         collectTiles(targetOp, tiles);
         // sort the tiles for deterministic output

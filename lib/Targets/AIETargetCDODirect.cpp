@@ -151,9 +151,10 @@ translateToCDODirect(ModuleOp m, llvm::StringRef workDirPath,
   // devices share them (shim row 0, memory tiles from row 1, shim PL tile in
   // column 0); AIERTControl selects their device generation and array base
   // address.
-  assert((targetModel.hasProperty(AIETargetModel::IsNPU) ||
-          targetModel.getTargetArch() == AIEArch::AIE2) &&
-         "Only NPU and AIE-ML (AIE2) devices currently supported");
+  if (!targetModel.hasProperty(AIETargetModel::IsNPU) &&
+      targetModel.getTargetArch() != AIEArch::AIE2)
+    return targetOp.emitOpError(
+        "CDO generation supports only NPU and AIE-ML (AIE2) devices");
   if (failed(AIERTControl::isSupported(targetOp, targetModel)))
     return failure();
 

@@ -454,8 +454,8 @@ configureLocksInBdBlock(const AIE::AIETargetModel &targetModel,
     relLockId = acqLockId;
     relValue = 0;
   }
-  assert(acqLockId && acqValue && relLockId && relValue &&
-         "lock values must be resolved before init");
+  if (!acqLockId || !acqValue || !relLockId || !relValue)
+    llvm::reportFatalInternalError("lock values must be resolved before init");
   XAie_Lock acqLock = XAie_LockInit(acqLockId.value(), acqValue.value());
   XAie_Lock relLock = XAie_LockInit(relLockId.value(), relValue.value());
   TRY_XAIE_API_EMIT_ERROR((*block.getOps<AIE::UseLockOp>().begin()),
@@ -497,8 +497,10 @@ configureBdInBlock(const AIE::AIETargetModel &targetModel,
   // Below should go
   auto maybePacketOps = block.getOps<AIE::DMABDPACKETOp>();
   if (!maybePacketOps.empty()) {
-    assert(llvm::range_size(maybePacketOps) == 1 &&
-           "expected only one dma_bd_packet");
+    if (llvm::range_size(maybePacketOps) != 1)
+      return (*std::next(maybePacketOps.begin()))
+          .emitOpError("is a second aie.dma_bd_packet in this buffer "
+                       "descriptor block");
     auto packetOp = *maybePacketOps.begin();
     packetType = packetOp.getPacketType();
     packetID = packetOp.getPacketID();
@@ -786,9 +788,8 @@ xilinx::AIE::AIERTControl::configureLocksAndBd(Block &block, int col, int row,
                                                bool outOfOrder, bool writeBd) {
   DMABDOp bd = *block.getOps<DMABDOp>().begin();
   auto bdId = bd.getBdId();
-  assert(bdId.has_value() &&
-         "DMABDOp must have assigned bd_id; did you forget to run "
-         "aie-assign-bd-ids?");
+  if (!bdId.has_value())
+    return bd.emitOpError("has no bd_id; run --aie-assign-bd-ids first");
   TxnLocBracket bracket(*this, bd.getLoc());
   XAie_DmaDesc dmaTileBd;
   auto tileLoc = XAie_TileLoc(col, row);
@@ -890,9 +891,10 @@ xilinx::AIE::AIERTControl::configureSwitches(DeviceOp &targetOp,
     int32_t col = switchboxOp.colIndex();
     int32_t row = switchboxOp.rowIndex();
     XAie_LocType tileLoc = XAie_TileLoc(col, row);
-    assert((targetModel.hasProperty(AIETargetModel::IsNPU) ||
-            targetModel.getTargetArch() == AIEArch::AIE2) &&
-           "Only NPU and AIE-ML (AIE2) devices currently supported");
+    if (!targetModel.hasProperty(AIETargetModel::IsNPU) &&
+        targetModel.getTargetArch() != AIEArch::AIE2)
+      llvm::reportFatalInternalError(
+          "Only NPU and AIE-ML (AIE2) devices currently supported");
 
     Block &b = switchboxOp.getConnections().front();
     for (auto connectOp : b.getOps<ConnectOp>()) {
