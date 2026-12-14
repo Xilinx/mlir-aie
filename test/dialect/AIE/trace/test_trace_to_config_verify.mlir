@@ -49,3 +49,19 @@ module {
     }
   }
 }
+
+// -----
+
+module {
+  aie.device(npu1_1col) {
+    %tile02 = aie.tile(0, 2)
+
+    aie.trace @packet_without_id(%tile02) {
+      aie.trace.event<"INSTR_EVENT_0">
+      // expected-error@+1 {{'aie.trace.packet' op has no id; run -aie-insert-trace-flows first or give it one}}
+      aie.trace.packet type=core
+      aie.trace.start broadcast=15
+      aie.trace.stop broadcast=14
+    }
+  }
+}

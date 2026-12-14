@@ -104,8 +104,8 @@ void BdIdGenerator::assignBdId(int channelIndex, DMAChannelDir dir,
   std::optional<uint32_t> pool = poolOf(channelIndex, dir, bdId);
   if (!pool)
     return assignBdId(bdId);
-  assert(!alreadyAssigned.count({*pool, bdId}) &&
-         "bdId has already been assigned");
+  if (alreadyAssigned.count({*pool, bdId}))
+    llvm::reportFatalInternalError("bdId has already been assigned");
   alreadyAssigned.insert({*pool, bdId});
 }
 
@@ -508,8 +508,9 @@ struct AIEAssignBufferDescriptorIDsPass
             continue;
           DMABDOp bd = *block.getOps<DMABDOp>().begin();
           auto bdId = bd.getBdId();
-          assert(bdId.has_value() &&
-                 "DMABDOp should have bd_id assigned by now");
+          if (!bdId.has_value())
+            llvm::reportFatalInternalError(
+                "DMABDOp should have bd_id assigned by now");
           blockBdIdMap[&block] = *bdId;
         }
 
@@ -519,8 +520,9 @@ struct AIEAssignBufferDescriptorIDsPass
           DMABDOp bd = *block.getOps<DMABDOp>().begin();
           std::optional<int> nextBdId;
           if (block.getNumSuccessors()) {
-            assert(llvm::range_size(block.getSuccessors()) == 1 &&
-                   "should have only one successor block");
+            if (llvm::range_size(block.getSuccessors()) != 1)
+              llvm::reportFatalInternalError(
+                  "should have only one successor block");
             Block *nextBlock = block.getSuccessor(0);
             if (blockBdIdMap.contains(nextBlock)) {
               nextBdId = blockBdIdMap[nextBlock];

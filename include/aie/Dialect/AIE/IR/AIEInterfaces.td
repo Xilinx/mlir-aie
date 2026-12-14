@@ -133,17 +133,19 @@ def TileElement
         return llvm::dyn_cast_or_null<TileLike>($_op.getTile().getDefiningOp());
       }]>,
        InterfaceMethod<
-           [{Return the column index of this element's tile. Asserts if unplaced.}],
+           [{Return the column index of this element's tile. Aborts if unplaced.}],
            "int", "colIndex", (ins), [{}], [{
         std::optional<int> col = $_op.getTileLike().tryGetCol();
-        assert(col.has_value() && "TileElement called colIndex() on an unplaced tile.");
+        if (!col.has_value())
+          llvm::reportFatalInternalError("TileElement called colIndex() on an unplaced tile.");
         return *col;
       }]>,
        InterfaceMethod<
-           [{Return the row index of this element's tile. Asserts if unplaced.}],
+           [{Return the row index of this element's tile. Aborts if unplaced.}],
            "int", "rowIndex", (ins), [{}], [{
         std::optional<int> row = $_op.getTileLike().tryGetRow();
-        assert(row.has_value() && "TileElement called rowIndex() on an unplaced tile.");
+        if (!row.has_value())
+          llvm::reportFatalInternalError("TileElement called rowIndex() on an unplaced tile.");
         return *row;
       }]>,
        InterfaceMethod<[{Return the TileID of this element's tile.}], "TileID",

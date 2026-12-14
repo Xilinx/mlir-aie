@@ -35,7 +35,8 @@ constexpr int maxPeriods = 256;
 
 LogicalResult CoreTurns::read(ArrayRef<ObjectFifoCoreEndpointOp> ends,
                               std::string &reason) {
-  assert(!ends.empty() && "turns between no endpoints");
+  if (ends.empty())
+    llvm::reportFatalInternalError("turns between no endpoints");
   ObjectFifoCoreEndpointOp first = ends.front();
   Value tile = first.getTile();
   if (llvm::any_of(ends, [&](ObjectFifoCoreEndpointOp end) {
@@ -332,7 +333,8 @@ bool CoreTurns::wholeRunFits(ArrayRef<int64_t> counts) const {
 }
 
 bool CoreTurns::keepsUp(ArrayRef<int64_t> depths) {
-  assert(depths.size() == ends && "one depth per endpoint");
+  if (depths.size() != ends)
+    llvm::reportFatalInternalError("one depth per endpoint");
   // The shortest run of the period's order, in the same proportions, that the
   // channel can repeat, as a loop's steps do; the core's first and last steps
   // may move them in another order, which the pools' depths then absorb.

@@ -881,20 +881,21 @@ void AIEObjectFifoSplitPass::runOnOperation() {
     if (!end)
       continue;
     ObjectFifoPoolOp pool = endpoint.getPoolOp();
-    assert(end->bds == endpoint.getNumBDs() && end->depth == pool.getDepth() &&
-           end->walkable == pool.canWalkWhole() &&
-           end->objectBytes == pool.getObjectSizeInBytes() &&
-           end->contiguousObjects ==
-               (pool.getContiguous() ? pool.getObjectsPerBuffer() : 0) &&
-           end->channel ==
-               cast<RouteEndpoint>(endpoint.getOperation()).getRouteChannel() &&
-           "plannedDmaEnd disagrees with the endpoint the split made");
+    if (!(end->bds == endpoint.getNumBDs() && end->depth == pool.getDepth() &&
+          end->walkable == pool.canWalkWhole() &&
+          end->objectBytes == pool.getObjectSizeInBytes() &&
+          end->contiguousObjects ==
+              (pool.getContiguous() ? pool.getObjectsPerBuffer() : 0) &&
+          end->channel ==
+              cast<RouteEndpoint>(endpoint.getOperation()).getRouteChannel()))
+      llvm::reportFatalInternalError(
+          "plannedDmaEnd disagrees with the endpoint the split made");
     ++planned[endpoint];
   }
   for (auto [fifo, consumer, endpoint] : dmaEnds)
-    assert((endpoint.getTileLike().isShimTile() ||
-            planned.lookup(endpoint) == 1) &&
-           "an endpoint the split made is not planned exactly once");
+    if (!endpoint.getTileLike().isShimTile() && planned.lookup(endpoint) != 1)
+      llvm::reportFatalInternalError(
+          "an endpoint the split made is not planned exactly once");
 #endif
 
   SmallVector<Operation *> toErase;

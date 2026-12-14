@@ -318,7 +318,9 @@ struct LowerRelease : OpRewritePattern<ObjectFifoReleaseOp> {
       }
 
       memref::AllocaOp held = ctx.heldCount.lookup(key);
-      assert(held && "a held counter is created for every released endpoint");
+      if (!held)
+        llvm::reportFatalInternalError(
+            "a released endpoint has no held counter");
       Value current =
           memref::LoadOp::create(rewriter, loc, held.getResult(), ValueRange{});
       Value next = arith::SubIOp::create(rewriter, loc, current, amount);
@@ -373,7 +375,8 @@ struct LowerAcquire : OpRewritePattern<ObjectFifoAcquireOp> {
       // window [counter, counter + wanted). Redundant re-acquires of
       // still-held locks are pruned after unrolling.
       memref::AllocaOp index = ctx.objectIndex.lookup(key);
-      assert(index && "a rotation counter is created for every acquire");
+      if (!index)
+        llvm::reportFatalInternalError("an acquire has no rotation counter");
       SmallVector<LockOp> locks = pool.getLockOps();
       emitBinaryUseLocks(rewriter, loc, locks, pool.getDepth(),
                          endpoint.drains(), index.getResult(), wanted * repeat,
@@ -384,7 +387,8 @@ struct LowerAcquire : OpRewritePattern<ObjectFifoAcquireOp> {
     // An acquire names every object the core wants to hold, so only the ones
     // not already held are taken.
     memref::AllocaOp held = ctx.heldCount.lookup(key);
-    assert(held && "a held counter is created for every acquire");
+    if (!held)
+      llvm::reportFatalInternalError("an acquire has no held counter");
     Value current =
         memref::LoadOp::create(rewriter, loc, held.getResult(), ValueRange{});
     Value target = arith::ConstantOp::create(
