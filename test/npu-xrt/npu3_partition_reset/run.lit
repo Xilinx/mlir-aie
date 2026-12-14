@@ -1,0 +1,22 @@
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+// REQUIRES: ryzen_ai_npu3, peano_aie4, aiebu_aie4
+//
+// Run A, B, A with an in-line partition reset before each configuration.
+// Check the reset readback for core (0, 2) at all three sites and validate
+// every output across eight consecutive dispatches.
+//
+// RUN: rm -rf npu3_partition_reset_prj && mkdir -p npu3_partition_reset_prj
+// RUN: cd npu3_partition_reset_prj
+// RUN: %python %S/npu3_partition_reset_placed.py > design.mlir
+// RUN: %aiecc --tmpdir=prj --expand-load-pdis --get-full-elf --full-elf-name=reset.elf design.mlir
+// RUN: FileCheck %s --check-prefix=ASM --input-file=prj/full_elf_cert.asm
+// RUN: %host_clang %S/test.cpp -o test.exe -std=c++17 -Wall %xrt_flags %host_link_flags
+// RUN: %run_on_npu3% ./test.exe --elf reset.elf --n 8 | FileCheck %s
+//
+// ASM: uC_DMA_WRITE_DES_SYNC
+// ASM-COUNT-3: MASK_POLL_32 0x006a3000, 0x00000003, 0x00000002
+// ASM-NOT: MASK_POLL_32 0x006a3000, 0x00000003, 0x00000002
+// CHECK: 8/8 runs exact
+// CHECK: PASS
