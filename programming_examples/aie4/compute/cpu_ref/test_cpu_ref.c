@@ -97,6 +97,18 @@ void test_bf16(void) {
     float f = bf16_to_float(b);
     CHECK_NEAR(f, vals[i], fabsf(vals[i]) * 0.02f + 1e-10f, "bf16 round-trip");
   }
+
+  // NaNs stay NaN (sign kept); infinities are unchanged.
+  uint32_t nan_bits[] = {0x7FFFFFFF, 0x7F800001, 0x7FC00000, 0xFFFFFFFF};
+  for (int i = 0; i < 4; i++) {
+    float f;
+    memcpy(&f, &nan_bits[i], 4);
+    uint16_t b = float_to_bf16(f);
+    CHECK(isnan(bf16_to_float(b)) && (b >> 15) == (nan_bits[i] >> 31),
+          "bf16 NaN stays NaN");
+  }
+  CHECK(float_to_bf16(INFINITY) == 0x7F80, "bf16 +Inf");
+  CHECK(float_to_bf16(-INFINITY) == 0xFF80, "bf16 -Inf");
 }
 
 // ==================== FP4 E2M1 tests ====================

@@ -186,6 +186,10 @@ static inline float bf16_to_float(uint16_t x) {
 static inline uint16_t float_to_bf16(float x) {
   uint32_t bits;
   memcpy(&bits, &x, 4);
+  // NaN: truncate and set the quiet bit; the rounding bias below could carry
+  // a NaN payload into the exponent or sign and produce Inf or zero.
+  if ((bits & 0x7FFFFFFF) > 0x7F800000)
+    return (uint16_t)((bits >> 16) | 0x0040);
   // Round to nearest even
   uint32_t rounding_bias = ((bits >> 16) & 1) + 0x7FFF;
   return (uint16_t)((bits + rounding_bias) >> 16);
