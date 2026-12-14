@@ -33,6 +33,7 @@
 #include "mlir/Tools/mlir-translate/MlirTranslateMain.h"
 #include "mlir/Transforms/DialectConversion.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 
 namespace xilinx::AIE {
@@ -320,6 +321,27 @@ static void outlineFuncs(DeviceOp device, ModuleOp module, bool mergeDecls) {
     else
       f->moveBefore(device);
   }
+}
+
+// Keep LLVM helpers and their declarations alongside the outlined callers.
+// As with func.func, other helpers can still reference them after core
+// filtering.
+static LogicalResult outlineLLVMFuncs(DeviceOp device, ModuleOp module) {
+  for (auto f : llvm::make_early_inc_range(device.getOps<LLVM::LLVMFuncOp>())) {
+    if (Operation *existing = module.lookupSymbol(f.getSymNameAttr())) {
+      auto decl = dyn_cast<LLVM::LLVMFuncOp>(existing);
+      if (decl && decl.isExternal() && f.isExternal() &&
+          decl->getAttrDictionary() == f->getAttrDictionary()) {
+        f.erase();
+        continue;
+      }
+      return f.emitOpError("cannot outline LLVM function: module already "
+                           "contains symbol @")
+             << f.getSymName();
+    }
+    f->moveBefore(device);
+  }
+  return success();
 }
 
 // The outlined core function must not use values of the device, which is
@@ -1409,10 +1431,12 @@ struct AIECoreToStandardPass
                                       std::move(outlinePatterns))))
       return signalPassFailure();
 
-    // Move all the func.func ops and memref.globals from the device to the
-    // module
+    // Preserve device symbols referenced by the outlined code.
     outlineOps<memref::GlobalOp>(deviceOp);
-    outlineFuncs(deviceOp, m, targetModel.getTargetArch() == AIEArch::AIE4);
+    bool isAIE4 = targetModel.getTargetArch() == AIEArch::AIE4;
+    outlineFuncs(deviceOp, m, isAIE4);
+    if (isAIE4 && failed(outlineLLVMFuncs(deviceOp, m)))
+      return signalPassFailure();
 
     RewritePatternSet removepatterns(&getContext());
     removepatterns.add<
