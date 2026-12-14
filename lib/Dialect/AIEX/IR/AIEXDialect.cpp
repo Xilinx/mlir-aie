@@ -730,6 +730,12 @@ LogicalResult AIEX::NpuDmaMemcpyNdOp::verify() {
     return emitOpError("Minimum data transfer size required is ")
            << addressGranularity << "bits. ";
   }
+  if (getElementTypeBitwidth() % 8 != 0 &&
+      llvm::any_of(getMixedOffsets(),
+                   [](OpFoldResult o) { return getConstantIntValue(o) != 0; }))
+    return emitOpError("a non-zero offset needs a whole-byte element type, "
+                       "but the element type is ")
+           << buffer.getElementType();
   bool allStridesConstant = llvm::all_of(getMixedStrides(), [](OpFoldResult s) {
     return getConstantIntValue(s).has_value();
   });
@@ -761,12 +767,6 @@ LogicalResult AIEX::NpuDmaMemcpyNdOp::verify() {
       llvm::map_to_vector(llvm::reverse(getMixedStrides()), [](OpFoldResult s) {
         return getConstantIntValue(s).value();
       });
-  if (getElementTypeBitwidth() % 8 != 0 &&
-      llvm::any_of(getMixedOffsets(),
-                   [](OpFoldResult o) { return getConstantIntValue(o) != 0; }))
-    return emitOpError("a non-zero offset needs a whole-byte element type, "
-                       "but the element type is ")
-           << buffer.getElementType();
   int64_t offset = getOffsetInBytes();
 
   auto errorMessage = checkBurstLength(targetModel, getBurstLength());

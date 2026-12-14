@@ -260,6 +260,9 @@ LogicalResult guardWithinHostBuffer(
     int64_t baseByteOffset, int64_t elemWidthBytes,
     ArrayRef<OpFoldResult> offsets, ArrayRef<OpFoldResult> offsetStrides,
     ArrayRef<OpFoldResult> sizes, ArrayRef<OpFoldResult> strides) {
+  if (elemWidthBytes <= 0)
+    return emitError(loc) << "a transfer with runtime offsets, sizes or "
+                             "strides needs a whole-byte element type";
   // Elements addressable past the base offset. Capped at 2^32 so every term
   // below is a product of two values under 2^32 and no sum can wrap 64 bits.
   constexpr uint64_t kMaxElems = 1ULL << 32;

@@ -92,6 +92,16 @@ struct DMAStartBdChainForOpPattern : RewritePattern {
       return op.emitOpError("symbol does not reference valid BD chain");
     }
 
+    TypeRange actualArgTypes = op.getArgs().getTypes();
+    TypeRange expectedArgTypes = chain.getRegion().getArgumentTypes();
+    if (actualArgTypes.size() != expectedArgTypes.size())
+      return op.emitOpError("Number of arguments mismatches.");
+    for (unsigned i = 0, n = expectedArgTypes.size(); i < n; i++)
+      if (actualArgTypes[i] != expectedArgTypes[i])
+        return op.emitOpError("Argument ")
+               << (i + 1) << " types mismatch: expected " << expectedArgTypes[i]
+               << " but got " << actualArgTypes[i];
+
     inlineBDChain(rewriter, op, chain, op.getArgs(), tile.getResult(),
                   alloc_op.getChannelDir(), (int32_t)alloc_op.getChannelIndex(),
                   op.getIssueToken(), op.getRepeatCount(), op.getAllocAttr());

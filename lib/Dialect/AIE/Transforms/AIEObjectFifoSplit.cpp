@@ -625,14 +625,12 @@ void AIEObjectFifoSplitPass::runOnOperation() {
     return signalPassFailure();
   }
 
-#ifndef NDEBUG
   for (ObjectFifoCreateOp fifo : fifos) {
     plannedEnds[{fifo, -1}] = fifo.plannedDmaEnd(std::nullopt);
     for (unsigned consumer = 0, e = fifo.getConsumerTiles().size();
          consumer < e; ++consumer)
       plannedEnds[{fifo, consumer}] = fifo.plannedDmaEnd(consumer);
   }
-#endif
 
   for (ObjectFifoCreateOp fifo : fifos)
     if (fifo.sharesSendChannel())
@@ -871,7 +869,6 @@ void AIEObjectFifoSplitPass::runOnOperation() {
 
   createTimeLinkRoutes();
 
-#ifndef NDEBUG
   // The placers plan BD ids from plannedDmaEnd before any fifo is split: each
   // endpoint off a shim is the one end planned for it, with its BD ids.
   DenseMap<Operation *, int> planned;
@@ -881,13 +878,13 @@ void AIEObjectFifoSplitPass::runOnOperation() {
     if (!end)
       continue;
     ObjectFifoPoolOp pool = endpoint.getPoolOp();
-    if (!(end->bds == endpoint.getNumBDs() && end->depth == pool.getDepth() &&
-          end->walkable == pool.canWalkWhole() &&
-          end->objectBytes == pool.getObjectSizeInBytes() &&
-          end->contiguousObjects ==
-              (pool.getContiguous() ? pool.getObjectsPerBuffer() : 0) &&
-          end->channel ==
-              cast<RouteEndpoint>(endpoint.getOperation()).getRouteChannel()))
+    if (end->bds != endpoint.getNumBDs() || end->depth != pool.getDepth() ||
+        end->walkable != pool.canWalkWhole() ||
+        end->objectBytes != pool.getObjectSizeInBytes() ||
+        end->contiguousObjects !=
+            (pool.getContiguous() ? pool.getObjectsPerBuffer() : 0) ||
+        end->channel !=
+            cast<RouteEndpoint>(endpoint.getOperation()).getRouteChannel())
       llvm::reportFatalInternalError(
           "plannedDmaEnd disagrees with the endpoint the split made");
     ++planned[endpoint];
@@ -896,7 +893,6 @@ void AIEObjectFifoSplitPass::runOnOperation() {
     if (!endpoint.getTileLike().isShimTile() && planned.lookup(endpoint) != 1)
       llvm::reportFatalInternalError(
           "an endpoint the split made is not planned exactly once");
-#endif
 
   SmallVector<Operation *> toErase;
   for (ObjectFifoCreateOp fifo : fifos) {

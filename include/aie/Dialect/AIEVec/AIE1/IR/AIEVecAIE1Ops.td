@@ -185,20 +185,18 @@ def AIEVecAIE1_MulOp:
     lhs and rhs are 8/16/32 bits, and result is a 48-bit or 80-bit accumulator.
     `$result = `$lhs * $rhs`.
   }];
-  let builders = [
-    OpBuilder<(ins "mlir::Value":$lhs, "mlir::Value":$rhs, "mlir::Type":$accType,
-            "llvm::StringRef":$xstart,
-            "llvm::StringRef":$xoffsets, "llvm::StringRef":$xoffsets_hi,
-            "llvm::StringRef":$xstep, "llvm::StringRef":$xsquare,
-            "llvm::StringRef":$zstart,
-            "llvm::StringRef":$zoffsets, "llvm::StringRef":$zoffsets_hi,
-            "llvm::StringRef":$zstep, "llvm::StringRef":$zsquare),
-    [{build($_builder, $_state, accType, lhs, rhs, 
+  let builders = [OpBuilder<
+      (ins "mlir::Value":$lhs, "mlir::Value":$rhs, "mlir::Type":$accType,
+          "llvm::StringRef":$xstart, "llvm::StringRef":$xoffsets,
+          "llvm::StringRef":$xoffsets_hi, "llvm::StringRef":$xstep,
+          "llvm::StringRef":$xsquare, "llvm::StringRef":$zstart,
+          "llvm::StringRef":$zoffsets, "llvm::StringRef":$zoffsets_hi,
+          "llvm::StringRef":$zstep, "llvm::StringRef":$zsquare),
+      [{build($_builder, $_state, accType, lhs, rhs, 
             xstart, xoffsets, xoffsets_hi,
             xstep, xsquare,
             zstart, zoffsets, zoffsets_hi,
-            zstep, zsquare);}]>
-  ];
+            zstep, zsquare);}]>];
   let extraClassDeclaration = [{
     // Get the attributes
     llvm::StringRef getStart(int idx) {
@@ -284,22 +282,19 @@ def AIEVecAIE1_FMAOp :
     Note: the same operator can be used as fmsub operator by setting the
     'fmsub' bool to true.
   }];
-  let builders = [
-    OpBuilder<(ins "mlir::Value":$lhs, "mlir::Value":$rhs, "mlir::Value":$acc,
-            "llvm::StringRef":$xstart,
-            "llvm::StringRef":$xoffsets, "llvm::StringRef":$xoffsets_hi,
-            "llvm::StringRef":$xstep, "llvm::StringRef":$xsquare,
-            "llvm::StringRef":$zstart,
-            "llvm::StringRef":$zoffsets, "llvm::StringRef":$zoffsets_hi,
-            "llvm::StringRef":$zstep, "llvm::StringRef":$zsquare,
-            "bool":$fmsub),
-    [{build($_builder, $_state, acc.getType(), lhs, rhs, acc,
+  let builders = [OpBuilder<
+      (ins "mlir::Value":$lhs, "mlir::Value":$rhs, "mlir::Value":$acc,
+          "llvm::StringRef":$xstart, "llvm::StringRef":$xoffsets,
+          "llvm::StringRef":$xoffsets_hi, "llvm::StringRef":$xstep,
+          "llvm::StringRef":$xsquare, "llvm::StringRef":$zstart,
+          "llvm::StringRef":$zoffsets, "llvm::StringRef":$zoffsets_hi,
+          "llvm::StringRef":$zstep, "llvm::StringRef":$zsquare, "bool":$fmsub),
+      [{build($_builder, $_state, acc.getType(), lhs, rhs, acc,
             xstart, xoffsets, xoffsets_hi,
             xstep, xsquare,
             zstart, zoffsets, zoffsets_hi,
             zstep, zsquare,
-            fmsub);}]>
-  ];
+            fmsub);}]>];
   let extraClassDeclaration = [{
     // Get the attributes
     llvm::StringRef getStart(int idx) {
@@ -381,18 +376,16 @@ def AIEVecAIE1_SelectOp:
     set of lanes.
     `$result = `select32($select, $xbuff, $xstart, $xoffsets, $ystart, $yoffsets)`
   }];
-  let builders = [
-    OpBuilder<(ins "mlir::Type":$resultType, "mlir::Value":$xbuff, "llvm::StringRef":$select,
-            "llvm::StringRef":$xstart,
-            "llvm::StringRef":$xoffsets, "llvm::StringRef":$xoffsets_hi,
-            "llvm::StringRef":$xsquare,
-            "llvm::StringRef":$ystart,
-            "llvm::StringRef":$yoffsets, "llvm::StringRef":$yoffsets_hi,
-            "llvm::StringRef":$ysquare),
-    [{build($_builder, $_state, resultType, xbuff, select,
+  let builders = [OpBuilder<
+      (ins "mlir::Type":$resultType, "mlir::Value":$xbuff,
+          "llvm::StringRef":$select, "llvm::StringRef":$xstart,
+          "llvm::StringRef":$xoffsets, "llvm::StringRef":$xoffsets_hi,
+          "llvm::StringRef":$xsquare, "llvm::StringRef":$ystart,
+          "llvm::StringRef":$yoffsets, "llvm::StringRef":$yoffsets_hi,
+          "llvm::StringRef":$ysquare),
+      [{build($_builder, $_state, resultType, xbuff, select,
             xstart, xoffsets, xoffsets_hi, xsquare,
-            ystart, yoffsets, yoffsets_hi, ysquare, nullptr);}]>
-  ];
+            ystart, yoffsets, yoffsets_hi, ysquare, nullptr);}]>];
   let extraClassDeclaration = [{
     // Get the attributes
     llvm::StringRef getStart(int idx) {
