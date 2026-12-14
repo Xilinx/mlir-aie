@@ -146,3 +146,44 @@ func.func @scalar_shift_trunc(%a: i32) -> i8 {
   %1 = arith.trunci %0 : i32 to i8
   return %1 : i8
 }
+
+// -----
+
+// i64 lanes are wider than the i32 shift and have no broadcast: the mask is a
+// constant, applied to the vector as i32 lanes. A shift of 40 clears the low
+// half of each lane and the low 8 bits of the high half.
+// CHECK-LABEL: func.func @shift_trunc_i64_i32
+// CHECK-SAME: (%[[A:.*]]: vector<16xi64>)
+// CHECK-DAG: %[[K:.*]] = arith.constant dense<[0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256]> : vector<32xi32>
+// CHECK-DAG: %[[S:.*]] = arith.constant 40 : i32
+// CHECK: %[[B:.*]] = vector.bitcast %[[A]] : vector<16xi64> to vector<32xi32>
+// CHECK: %[[M:.*]] = arith.andi %[[B]], %[[K]] : vector<32xi32>
+// CHECK: %[[C:.*]] = vector.bitcast %[[M]] : vector<32xi32> to vector<16xi64>
+// CHECK: %[[U:.*]] = aievec.cast %[[C]] {isResAcc = true}
+// CHECK: aievec.srs %[[U]], %[[S]] : vector<16xi64>, i32, vector<16xi32>
+// CHECK-NOT: arith.shrsi
+func.func @shift_trunc_i64_i32(%a: vector<16xi64>) -> vector<16xi32> {
+  %c = arith.constant dense<40> : vector<16xi64>
+  %0 = arith.shrsi %a, %c : vector<16xi64>
+  %1 = arith.trunci %0 : vector<16xi64> to vector<16xi32>
+  return %1 : vector<16xi32>
+}
+
+// -----
+
+// A shift below 32 keeps the high half of each i64 lane whole.
+// CHECK-LABEL: func.func @shift_trunc_i64_i32_low
+// CHECK-SAME: (%[[A:.*]]: vector<16xi64>)
+// CHECK-DAG: %[[K:.*]] = arith.constant dense<[-8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1]> : vector<32xi32>
+// CHECK: %[[B:.*]] = vector.bitcast %[[A]] : vector<16xi64> to vector<32xi32>
+// CHECK: %[[M:.*]] = arith.andi %[[B]], %[[K]] : vector<32xi32>
+// CHECK: %[[C:.*]] = vector.bitcast %[[M]] : vector<32xi32> to vector<16xi64>
+// CHECK: %[[U:.*]] = aievec.cast %[[C]] {isResAcc = true}
+// CHECK: aievec.srs %[[U]], %{{.*}} : vector<16xi64>, i32, vector<16xi32>
+// CHECK-NOT: arith.shrsi
+func.func @shift_trunc_i64_i32_low(%a: vector<16xi64>) -> vector<16xi32> {
+  %c = arith.constant dense<3> : vector<16xi64>
+  %0 = arith.shrsi %a, %c : vector<16xi64>
+  %1 = arith.trunci %0 : vector<16xi64> to vector<16xi32>
+  return %1 : vector<16xi32>
+}
