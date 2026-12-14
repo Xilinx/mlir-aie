@@ -653,8 +653,7 @@ static AIEX::NpuBlockWriteOp
 findPatchedBlockWrite(AIEX::NpuAddressPatchOp patch) {
   const auto &tm = AIE::getTargetModel(patch);
   uint32_t addr = patch.getAddr();
-  int col = tm.getColumnFromAddress(addr);
-  int row = tm.getRowFromAddress(addr);
+  auto [col, row] = tm.getTileFromAddress(addr);
   if (!tm.isValidTile({col, row}))
     return {};
   for (Block::iterator it(patch); it != patch->getBlock()->begin();) {

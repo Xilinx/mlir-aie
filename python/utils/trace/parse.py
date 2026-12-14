@@ -649,9 +649,8 @@ def parse_mlir_trace_events(mlir_module_str, colshift=None, device_name=None):
                     "compile-time constant (trace config requires constant "
                     "operands)"
                 )
-            row = target_model.get_row_from_address(address)
-            col = target_model.get_column_from_address(address)
-            address = address - target_model.get_tile_address(col, row)
+            col, row = target_model.get_tile_from_address(address)
+            address = target_model.get_local_address(address)
 
         logger.debug(
             "write32: address=%s, row=%s, col=%s, value=%s",

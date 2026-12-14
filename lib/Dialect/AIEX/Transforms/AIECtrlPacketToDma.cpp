@@ -49,9 +49,8 @@ struct AIECtrlPacketInferTilesPass
     auto sequenceOps = device.getOps<AIE::RuntimeSequenceOp>();
     for (auto f : sequenceOps) {
       for (auto ctrlPktOp : f.getOps<NpuControlPacketOp>()) {
-        auto tOp = TileOp::getOrCreate(devBuilder, device,
-                                       (int)ctrlPktOp.getColumnFromAddr(),
-                                       (int)ctrlPktOp.getRowFromAddr());
+        TileID tile = ctrlPktOp.getTileFromAddr();
+        auto tOp = TileOp::getOrCreate(devBuilder, device, tile.col, tile.row);
         // Assign controller id
         auto tileIDMap = targetModel.getTileToControllerIdMap(true);
         if (tOp->hasAttr("controller_id"))
@@ -173,8 +172,8 @@ struct AIECtrlPacketToDmaPass
                          batches.back().delivery != interval.delivery ||
                          previousIntervalMulticast;
         for (NpuControlPacketOp ctrlPktOp : interval.packets) {
-          int col = ctrlPktOp.getColumnFromAddr();
-          int row = ctrlPktOp.getRowFromAddr();
+          TileID tile = ctrlPktOp.getTileFromAddr();
+          int col = tile.col, row = tile.row;
 
           // A read's length describes its response, not an outgoing payload.
           int64_t ctrlPktSize = 2; // ctrl info word + packet header
