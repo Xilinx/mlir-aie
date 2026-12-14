@@ -1569,6 +1569,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "allocator",
+   "id": "49205610039",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49205610039",
+   "date": "2026-12-14T03:28:50+00:00",
+   "commit": {
+    "id": "379cd377f6864bf43f2a659a89b03351a75ec1f3",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/379cd377f6864bf43f2a659a89b03351a75ec1f3",
+    "message": "[aiecc] Device cache: mark a reused entry with the time it was used (#4186)",
+    "timestamp": "2026-12-13T01:34:19Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V45 96-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "379cd377f6",
+    "cpu": "AMD EPYC 9V45 96-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 6,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }

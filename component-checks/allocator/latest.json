@@ -1,9 +1,9 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "49061484425",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49061484425",
- "date": "2026-12-13T03:26:01+00:00",
+ "id": "49205610039",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49205610039",
+ "date": "2026-12-14T03:28:50+00:00",
  "commit": {
   "id": "379cd377f6864bf43f2a659a89b03351a75ec1f3",
   "url": "https://github.com/Xilinx/mlir-aie/commit/379cd377f6864bf43f2a659a89b03351a75ec1f3",
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 223.8,
+    "value": 171.3,
     "unit": "s"
    }
   }
@@ -102,7 +102,7 @@
   {
    "name": "stress",
    "ok": true,
-   "detail": "300/300 placed in 0.1s (max 30s)"
+   "detail": "300/300 placed in 0.0s (max 30s)"
   }
  ]
 }
