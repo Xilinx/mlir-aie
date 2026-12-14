@@ -51,6 +51,66 @@ module @stated_vs_truncf {
 
 // -----
 
+module @stated_vs_llvm_fptrunc {
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    %a = aie.buffer(%t) {sym_name = "a"} : memref<64xi32>
+    %f = aie.buffer(%t) {sym_name = "f"} : memref<16xf32>
+    // expected-error@+1 {{'aie.core' op holds an op that needs crRnd = 0 (floor) and one that rounds to nearest even (crRnd = 12); a core has one crRnd}}
+    aie.core(%t) {
+      %c0 = arith.constant 0 : index
+      %acc = vector.load %a[%c0] : memref<64xi32>, vector<64xi32>
+      // expected-note@+1 {{needs crRnd = 0 (floor)}}
+      %x = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true, rounding = #aievec.aie4_rnd<floor>} : vector<64xi32> -> vector<64xi8>
+      %v = memref.load %f[%c0] : memref<16xf32>
+      // expected-note@+1 {{needs crRnd = 12}}
+      %h = llvm.fptrunc %v : f32 to bf16
+      aie.end
+    }
+  }
+}
+
+// -----
+
+module @stated_vs_llvm_fadd {
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    %a = aie.buffer(%t) {sym_name = "a"} : memref<64xi32>
+    %f = aie.buffer(%t) {sym_name = "f"} : memref<16xf16>
+    // expected-error@+1 {{'aie.core' op holds an op that needs crRnd = 0 (floor) and one that rounds to nearest even (crRnd = 12); a core has one crRnd}}
+    aie.core(%t) {
+      %c0 = arith.constant 0 : index
+      %acc = vector.load %a[%c0] : memref<64xi32>, vector<64xi32>
+      // expected-note@+1 {{needs crRnd = 0 (floor)}}
+      %x = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true, rounding = #aievec.aie4_rnd<floor>} : vector<64xi32> -> vector<64xi8>
+      %v = vector.load %f[%c0] : memref<16xf16>, vector<16xf16>
+      // expected-note@+1 {{needs crRnd = 12}}
+      %h = llvm.fadd %v, %v : vector<16xf16>
+      aie.end
+    }
+  }
+}
+
+// -----
+
+module @stated_with_llvm_fneg {
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    %a = aie.buffer(%t) {sym_name = "a"} : memref<64xi32>
+    %f = aie.buffer(%t) {sym_name = "f"} : memref<16xf16>
+    aie.core(%t) {
+      %c0 = arith.constant 0 : index
+      %acc = vector.load %a[%c0] : memref<64xi32>, vector<64xi32>
+      %x = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true, rounding = #aievec.aie4_rnd<floor>} : vector<64xi32> -> vector<64xi8>
+      %v = vector.load %f[%c0] : memref<16xf16>, vector<16xf16>
+      %h = llvm.fneg %v : vector<16xf16>
+      aie.end
+    }
+  }
+}
+
+// -----
+
 // The bf16 reader is in a callee.
 module @fptosi_vs_bf16 {
   aie.device(npu3) {

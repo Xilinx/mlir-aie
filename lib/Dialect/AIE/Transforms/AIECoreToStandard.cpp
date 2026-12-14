@@ -773,6 +773,20 @@ static bool isGenericAIE4RndReader(Operation *op) {
           vector::FMAOp, vector::ReductionOp, vector::MultiDimReductionOp,
           vector::ContractionOp, vector::OuterProductOp, vector::ScanOp>(op))
     return true;
+  // Mixed-dialect cores can already contain LLVM arithmetic. Match the
+  // operations that can round, excluding exact sign changes and min/max.
+  if (isa<LLVM::FAddOp, LLVM::FSubOp, LLVM::FMulOp, LLVM::FDivOp, LLVM::FRemOp,
+          LLVM::SIToFPOp, LLVM::UIToFPOp, LLVM::FPTruncOp, LLVM::FMAOp,
+          LLVM::FMulAddOp, LLVM::vector_reduce_fadd, LLVM::vector_reduce_fmul,
+          LLVM::VPReduceFAddOp, LLVM::VPReduceFMulOp, LLVM::MatrixMultiplyOp>(
+          op))
+    return true;
+  if (isa<LLVM::ACosOp, LLVM::ASinOp, LLVM::ATanOp, LLVM::ATan2Op, LLVM::CosOp,
+          LLVM::CoshOp, LLVM::ExpOp, LLVM::Exp2Op, LLVM::Exp10Op,
+          LLVM::LoadExpOp, LLVM::LogOp, LLVM::Log2Op, LLVM::Log10Op,
+          LLVM::PowOp, LLVM::PowIOp, LLVM::SinOp, LLVM::SinhOp, LLVM::SqrtOp,
+          LLVM::TanOp, LLVM::TanhOp>(op))
+    return true;
   return isa<math::MathDialect>(op->getDialect()) &&
          !isa<math::AbsFOp, math::CopySignOp>(op);
 }
