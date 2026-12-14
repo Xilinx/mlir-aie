@@ -1986,6 +1986,21 @@ ParseResult Exp2Op::parse(OpAsmParser &parser, OperationState &result) {
 void Exp2Op::print(OpAsmPrinter &p) { printAccFloatUnaryOp(p, *this); }
 LogicalResult Exp2Op::verify() { return verifyAccFloatUnaryOp(*this); }
 
+LogicalResult LinearApproxOp::verify() {
+  auto ab = cast<MemRefType>(getLutAb().getType());
+  if (ab != cast<MemRefType>(getLutCd().getType()))
+    return emitOpError("lut_ab and lut_cd must have the same type");
+  if (!ab.hasStaticShape() || ab.getNumElements() % 4 != 0 ||
+      ab.getNumElements() == 0)
+    return emitOpError("tables must have a static, nonzero multiple of 4 "
+                       "words, four per segment");
+  int64_t segments = ab.getNumElements() / 4;
+  if (getBias() < 0 || getBias() >= segments)
+    return emitOpError("bias must be a segment of the table, in [0, ")
+           << segments << ")";
+  return success();
+}
+
 //===----------------------------------------------------------------------===//
 // AIE4 min/max/compare/select
 //===----------------------------------------------------------------------===//

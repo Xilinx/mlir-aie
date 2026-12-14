@@ -581,6 +581,26 @@ def Vector16BF16ToV16AccFloatAIE2pIntrOp
                        TypeIs<"res", VectorOfLengthAndType<[16], [F32]>>]>,
       Arguments<(ins VectorOfLengthAndType<[16], [BF16]>:$src)>;
 
+// bf16 to i32 scaled by 2^shift; reads the rounding mode.
+def Vector16BF16ToV16I32AIE2pIntrOp
+    : AIEVec2p_IntrOp<"v16bf16.to.v16i32",
+                      [TypeIs<"res", VectorOfLengthAndType<[16], [I32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[16], [BF16]>:$src, I32:$shift)>;
+
+// ----- PARALLEL LOOKUP -----
+// Each takes eight addresses and loads the lo or hi half of the 4x64-bit
+// parallel lookup the lanes address.
+
+def Load4x64LoAIE2pIntrOp
+    : AIEVec2p_IntrOp<"load.4x64.lo",
+                      [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[8], [I32]>:$ptrs)>;
+
+def Load4x64HiAIE2pIntrOp
+    : AIEVec2p_IntrOp<"load.4x64.hi",
+                      [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[8], [I32]>:$ptrs)>;
+
 def Vector32BF16ToV32AccFloatAIE2pIntrOp
     : AIEVec2p_IntrOp<"v32bf16.to.v32accfloat",
                       [Pure,
