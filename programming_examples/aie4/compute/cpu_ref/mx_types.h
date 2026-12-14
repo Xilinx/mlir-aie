@@ -88,8 +88,11 @@ static inline uint8_t mxfp6_extract(const uint8_t *packed, int index) {
   int bit_offset = index * 6;
   int byte_idx = bit_offset >> 3;
   int bit_pos = bit_offset & 7;
-  uint16_t bits =
-      (uint16_t)packed[byte_idx] | ((uint16_t)packed[byte_idx + 1] << 8);
+  // Touch the next byte only when the 6-bit field crosses a byte boundary;
+  // the last element ends exactly at the end of the block.
+  uint16_t bits = packed[byte_idx];
+  if (bit_pos > 2)
+    bits |= (uint16_t)packed[byte_idx + 1] << 8;
   return (uint8_t)((bits >> bit_pos) & 0x3F);
 }
 
@@ -98,11 +101,13 @@ static inline void mxfp6_pack(uint8_t *packed, int index, uint8_t value) {
   int byte_idx = bit_offset >> 3;
   int bit_pos = bit_offset & 7;
   uint16_t mask = ~((uint16_t)0x3F << bit_pos);
-  uint16_t bits =
-      (uint16_t)packed[byte_idx] | ((uint16_t)packed[byte_idx + 1] << 8);
+  uint16_t bits = packed[byte_idx];
+  if (bit_pos > 2)
+    bits |= (uint16_t)packed[byte_idx + 1] << 8;
   bits = (bits & mask) | ((uint16_t)(value & 0x3F) << bit_pos);
   packed[byte_idx] = (uint8_t)bits;
-  packed[byte_idx + 1] = (uint8_t)(bits >> 8);
+  if (bit_pos > 2)
+    packed[byte_idx + 1] = (uint8_t)(bits >> 8);
 }
 
 static inline void mxfp6_block_to_float(const uint8_t *packed_mantissas,

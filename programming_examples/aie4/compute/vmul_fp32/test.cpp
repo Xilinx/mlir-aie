@@ -75,7 +75,8 @@ int main(int argc, const char *argv[]) {
     float rel_err = (ref_abs > 1e-30f) ? diff / ref_abs : diff;
     max_rel_err = std::max(max_rel_err, rel_err);
 
-    if (rel_err > 1e-6f) {
+    // Negated pass condition, so a NaN result counts as a mismatch.
+    if (!(rel_err <= 1e-6f)) {
       if (errors < 16)
         std::cout << "  mismatch @" << i << " got=" << buf_c[i]
                   << " ref=" << golden[i] << " rel_err=" << rel_err << "\n";

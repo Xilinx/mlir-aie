@@ -92,7 +92,8 @@ int main(int argc, const char *argv[]) {
     if (rel_err > max_rel_err)
       max_rel_err = rel_err;
 
-    if (rel_err > 1e-3f && diff > 1e-3f) {
+    // Negated pass condition, so a NaN result counts as a mismatch.
+    if (!(rel_err <= 1e-3f || diff <= 1e-3f)) {
       errs++;
       if (errs <= 10)
         std::cout << "  mismatch @ [" << (i / N) << "][" << (i % N) << "]: got "

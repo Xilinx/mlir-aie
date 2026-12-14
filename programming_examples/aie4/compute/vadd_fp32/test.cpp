@@ -68,18 +68,19 @@ int main(int argc, const char *argv[]) {
   bo_c.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
 
   uint32_t errs = 0;
-  int32_t max_ulp = 0;
+  int64_t max_ulp = 0;
   for (int i = 0; i < VECTOR_SIZE; i++) {
     uint32_t out_bits, ref_bits;
     std::memcpy(&out_bits, &buf_c[i], 4);
     std::memcpy(&ref_bits, &golden[i], 4);
-    int32_t ulp_diff = (int32_t)out_bits - (int32_t)ref_bits;
+    // 64-bit so that a sign-only difference (0x80000000) cannot overflow.
+    int64_t ulp_diff = (int64_t)(int32_t)out_bits - (int64_t)(int32_t)ref_bits;
     if (ulp_diff < 0)
       ulp_diff = -ulp_diff;
     if (ulp_diff > max_ulp)
       max_ulp = ulp_diff;
 
-    if (ulp_diff > 0) {
+    if (out_bits != ref_bits) {
       errs++;
       if (errs <= 10)
         printf("ERROR @ %d: got %.8f, expected %.8f\n", i, buf_c[i], golden[i]);

@@ -104,8 +104,11 @@ static inline void sparse_int8_unpack_column(const uint8_t *sparse_col,
   for (int g = 0; g < 32; g++) {
     int byte_idx = bit_offset >> 3;
     int bit_pos = bit_offset & 7;
-    uint16_t bits =
-        (uint16_t)mask[byte_idx] | ((uint16_t)mask[byte_idx + 1] << 8);
+    // Read the next byte only when the 3-bit code straddles a byte boundary;
+    // the last code ends exactly at the end of the mask.
+    uint16_t bits = mask[byte_idx];
+    if (bit_pos > 5)
+      bits |= (uint16_t)mask[byte_idx + 1] << 8;
     uint8_t encoding = (bits >> bit_pos) & 0x07;
     bit_offset += 3;
 

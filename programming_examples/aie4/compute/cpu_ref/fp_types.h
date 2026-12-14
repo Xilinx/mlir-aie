@@ -71,13 +71,13 @@ static inline uint8_t float_to_fp8_e4m3(float x) {
   if (abs_x > 448.0f)
     return (uint8_t)((sign << 7) | (15 << 3) | 6); // 0x7E / 0xFE
 
-  // Handle subnormals (exp would be <= 0)
+  // Handle subnormals (exp would be <= 0). Values in [2^-10, 2^-9) round up
+  // to the minimum subnormal; a rounded mantissa of 8 is the encoding of the
+  // minimum normal (0x08), so it is not clamped.
   if (fp32_exp < -6) {
-    if (fp32_exp < -9)
+    if (fp32_exp < -10)
       return (uint8_t)(sign << 7);
     int mant = (int)roundf(abs_x * 512.0f); // abs_x / 2^-9
-    if (mant > 7)
-      mant = 7;
     if (mant <= 0)
       return (uint8_t)(sign << 7);
     return (uint8_t)((sign << 7) | mant);
@@ -147,16 +147,16 @@ static inline uint16_t float_to_fp16(float x) {
   if (fp32_exp > 15)
     return (uint16_t)((sign << 15) | 0x7C00);
 
-  if (fp32_exp < -24)
+  // Values in [2^-25, 2^-24) round up to the minimum subnormal.
+  if (fp32_exp < -25)
     return (uint16_t)(sign << 15);
 
   if (fp32_exp < -14) {
-    // Subnormal fp16
+    // Subnormal fp16. A rounded mantissa of 0x400 is the encoding of the
+    // minimum normal, so it is not clamped.
     int shift = -14 - fp32_exp;
     uint32_t full_mant = (1 << 23) | fp32_mant;
     uint32_t mant10 = (full_mant + (1 << (12 + shift))) >> (13 + shift);
-    if (mant10 > 0x3FF)
-      mant10 = 0x3FF;
     return (uint16_t)((sign << 15) | mant10);
   }
 
@@ -221,11 +221,10 @@ static inline uint8_t float_to_fp6_e2m3(float x) {
   if (abs_x > 7.5f)
     abs_x = 7.5f;
 
-  // Try subnormal
+  // Subnormal. A rounded mantissa of 8 is the encoding of the minimum normal
+  // (1.0), so it is not clamped.
   if (abs_x < 1.0f) {
     int mant = (int)roundf(abs_x * 8.0f);
-    if (mant > 7)
-      mant = 7;
     if (mant <= 0)
       return (uint8_t)(sign << 5);
     return (uint8_t)((sign << 5) | mant);

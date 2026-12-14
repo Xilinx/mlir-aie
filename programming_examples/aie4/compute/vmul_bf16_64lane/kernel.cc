@@ -20,7 +20,7 @@ void vmul_bf16_64(bfloat16 *restrict a, bfloat16 *restrict b,
 
 void vmul_bf16_64(bfloat16 *restrict a, bfloat16 *restrict b,
                   bfloat16 *restrict c) {
-  constexpr int VECTOR_LEN = 32;
+  constexpr int VECTOR_LEN = 64;
   constexpr int TOTAL_ELEMS = 256;
 
   for (int i = 0; i < TOTAL_ELEMS; i += VECTOR_LEN) {
@@ -28,9 +28,9 @@ void vmul_bf16_64(bfloat16 *restrict a, bfloat16 *restrict b,
         aie::load_v<VECTOR_LEN>((bfloat16 *)(a + i));
     aie::vector<bfloat16, VECTOR_LEN> vb =
         aie::load_v<VECTOR_LEN>((bfloat16 *)(b + i));
-    aie::accum<accfloat, VECTOR_LEN> acc = aie::mul(va, vb);
-    aie::vector<bfloat16, VECTOR_LEN> result =
-        acc.template to_vector<bfloat16>();
+    // mul<bfloat16> returns a bf16 vector directly (mul_elem_64b), with no
+    // fp32 accumulator, unlike aie::mul(va, vb) in ../vmul_bf16.
+    aie::vector<bfloat16, VECTOR_LEN> result = aie::mul<bfloat16>(va, vb);
     aie::store_v((bfloat16 *)(c + i), result);
   }
 }

@@ -64,6 +64,22 @@ void test_fp8_e4m3(void) {
     float f2 = fp8_e4m3_to_float(back);
     CHECK_NEAR(f, f2, fabsf(f) * 0.01f + 1e-10f, "fp8 round-trip");
   }
+
+  // Subnormal boundaries: round up to the minimum subnormal (2^-9) and carry
+  // into the minimum normal (2^-6).
+  CHECK(float_to_fp8_e4m3(0.0015f) == 0x01, "fp8 rounds up to min subnormal");
+  CHECK(float_to_fp8_e4m3(0.015f) == 0x08, "fp8 rounds up to min normal");
+}
+
+// ==================== FP16 tests ====================
+
+void test_fp16(void) {
+  CHECK(float_to_fp16(1.0f) == 0x3C00, "fp16 1.0");
+  CHECK(float_to_fp16(ldexpf(3.0f, -26)) == 0x0001,
+        "fp16 rounds up to min subnormal");
+  CHECK(float_to_fp16(ldexpf(0.99999f, -14)) == 0x0400,
+        "fp16 rounds up to min normal");
+  CHECK(float_to_fp16(ldexpf(1.0f, -26)) == 0x0000, "fp16 flushes to zero");
 }
 
 // ==================== BF16 tests ====================
@@ -105,6 +121,20 @@ void test_fp6_e2m3(void) {
   CHECK_NEAR(fp6_e2m3_to_float(0x08), 1.0f, 0.0f, "fp6 1.0");
   CHECK_NEAR(fp6_e2m3_to_float(0x1F), 7.5f, 0.0f, "fp6 7.5 (max)");
   CHECK_NEAR(fp6_e2m3_to_float(0x28), -1.0f, 0.0f, "fp6 -1.0");
+  CHECK(float_to_fp6_e2m3(0.99f) == 0x08, "fp6 rounds up to min normal");
+
+  // The last element of a block ends exactly at the end of the 24 bytes.
+  uint8_t packed[MXFP6_MANTISSA_BYTES + 1];
+  memset(packed, 0, sizeof(packed));
+  packed[MXFP6_MANTISSA_BYTES] = 0xA5; // guard byte
+  for (int i = 0; i < MXFP6_BLOCK_SIZE; i++)
+    mxfp6_pack(packed, i, (uint8_t)(i + 1));
+  int fp6_errors = 0;
+  for (int i = 0; i < MXFP6_BLOCK_SIZE; i++)
+    if (mxfp6_extract(packed, i) != (uint8_t)(i + 1))
+      fp6_errors++;
+  CHECK(fp6_errors == 0, "mxfp6 pack/extract round-trip");
+  CHECK(packed[MXFP6_MANTISSA_BYTES] == 0xA5, "mxfp6 pack stays in block");
 }
 
 // ==================== INT4 tests ====================
@@ -223,6 +253,22 @@ void test_sparse_unpack(void) {
   CHECK(dense[1] == 2, "sparse[1]");
   CHECK(dense[2] == 0, "sparse[2]");
   CHECK(dense[3] == 0, "sparse[3]");
+
+  // The last group's code sits in bits 93..95 of the mask: encoding 5
+  // selects positions 2 and 3.
+  sparse[SPARSE_MANTISSA_BYTES + 11] = 5 << 5;
+  sparse_int8_unpack_column(sparse, dense);
+  CHECK(dense[124] == 0 && dense[125] == 0, "sparse last group zeros");
+  CHECK(dense[126] == 63 && dense[127] == 64, "sparse last group values");
+}
+
+// ==================== Comparison tests ====================
+
+void test_compare_float(void) {
+  float expected[2] = {1.0f, 2.0f};
+  float actual[2] = {1.0f, NAN};
+  CHECK(ref_compare_float(expected, actual, 2, 0.1f, 0.1f) == 1,
+        "compare_float rejects NaN");
 }
 
 // ==================== Main ====================
@@ -231,6 +277,7 @@ int main(void) {
   printf("Running CPU reference library tests...\n\n");
 
   test_fp8_e4m3();
+  test_fp16();
   test_bf16();
   test_fp4_e2m1();
   test_fp6_e2m3();
@@ -241,6 +288,7 @@ int main(void) {
   test_ref_vmul_int8();
   test_ref_matmul_int8();
   test_sparse_unpack();
+  test_compare_float();
 
   printf("\n%d tests passed, %d tests failed\n", tests_passed, tests_failed);
   return tests_failed > 0 ? 1 : 0;

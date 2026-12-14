@@ -414,7 +414,8 @@ static inline int ref_compare_float(const float *expected, const float *actual,
   for (int i = 0; i < n; i++) {
     float diff = fabsf(expected[i] - actual[i]);
     float mag = fabsf(expected[i]);
-    if (diff > abs_tol && diff > rel_tol * mag) {
+    // Written as the negated pass condition so that NaN fails.
+    if (!(diff <= abs_tol || diff <= rel_tol * mag)) {
       errors++;
     }
   }

@@ -182,7 +182,8 @@ int main(int argc, const char *argv[]) {
     if (rel_err > max_rel_err)
       max_rel_err = rel_err;
 
-    if (rel_err > 0.05f && diff > 0.1f) {
+    // Negated pass condition, so a NaN result counts as a mismatch.
+    if (!(rel_err <= 0.05f || diff <= 0.1f)) {
       errs++;
       if (errs <= 10)
         printf("ERROR @ [%d][%d]: got %.6f, expected %.6f (rel=%.6f)\n", i / N,
