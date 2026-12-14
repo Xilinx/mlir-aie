@@ -48,7 +48,6 @@ static void inlineBDChain(PatternRewriter &rewriter, Operation *start,
   for (unsigned i = 0, n = source_region.getNumArguments(); i < n; i++) {
     BlockArgument arg = source_region.getArgument(i);
     Value val = args[i];
-    assert(arg.getType() == val.getType());
     arg_map.map(arg, val);
   }
   source_region.cloneInto(&target_region, arg_map);
@@ -113,7 +112,6 @@ struct DMAInlineBDChainPattern : RewritePattern {
       return failure();
     }
     AIE::BDChainOp chain_def = start_op.getBDChainOp();
-    assert(chain_def);
     inlineBDChain(rewriter, start_op, chain_def, start_op.getArgs(),
                   start_op.getTile(), start_op.getDirection(),
                   start_op.getChannel(), start_op.getIssueToken(),

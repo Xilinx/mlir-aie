@@ -211,7 +211,8 @@ Value buildArgPlusValue(OpBuilder &builder, Location loc,
     for (auto [o, s] : llvm::zip(elementOffsets, strides)) {
       auto oc = getConstantIntValue(o);
       auto sc = getConstantIntValue(s);
-      assert(oc && sc && "allConst already verified these are constant");
+      if (!oc || !sc)
+        llvm::reportFatalInternalError("an offset or stride is not constant");
       bytes += (*oc) * (*sc) * elemWidthBytes;
     }
     if (bytes > std::numeric_limits<uint32_t>::max() || bytes < 0)
