@@ -830,7 +830,8 @@ ParseResult FMAElemOp::parse(OpAsmParser &parser, OperationState &result) {
 // Print out Concat op.
 void ConcatOp::print(OpAsmPrinter &p) {
   // Print the source vectors
-  assert(!getSources().empty() && "concat source empty");
+  if (getSources().empty())
+    llvm::reportFatalInternalError("concat source empty");
   p << " " << getSources();
 
   // Print the attributes
@@ -915,7 +916,7 @@ ParseResult ConcatOp::parse(OpAsmParser &parser, OperationState &result) {
 }
 
 LogicalResult
-ConcatOp::inferReturnTypes(MLIRContext *, std::optional<Location>,
+ConcatOp::inferReturnTypes(MLIRContext *, std::optional<Location> location,
                            ConcatOp::Adaptor adaptor,
                            SmallVectorImpl<Type> &inferredReturnTypes) {
   SmallVector<Value, 8> srcs(adaptor.getSources().begin(),
@@ -923,8 +924,11 @@ ConcatOp::inferReturnTypes(MLIRContext *, std::optional<Location>,
   unsigned totalLength = 0;
   for (auto source : srcs) {
     VectorType type = llvm::cast<VectorType>(source.getType());
-    assert(type.getRank() == 1 &&
-           "only rank 1 vectors currently supported by concat");
+    if (type.getRank() != 1)
+      return emitOptionalError(location,
+                               "'aievec.concat' op sources must be "
+                               "rank-1 vectors, but one is ",
+                               type);
     totalLength += type.getDimSize(0);
   }
   inferredReturnTypes.push_back(VectorType::get(
@@ -1597,8 +1601,8 @@ ShuffleModeShape xilinx::aievec::getShuffleModeShape(ShuffleMode mode) {
       name.consume_front("x") && !name.consumeInteger(10, shape.cols);
   shape.flip = name == "_flip";
   shape.hi = name == "_hi";
-  assert(parsed && (name.empty() || name == "_lo" || shape.hi || shape.flip) &&
-         "unexpected shuffle mode name");
+  if (!(parsed && (name.empty() || name == "_lo" || shape.hi || shape.flip)))
+    llvm::reportFatalInternalError("unexpected shuffle mode name");
   (void)parsed;
   return shape;
 }

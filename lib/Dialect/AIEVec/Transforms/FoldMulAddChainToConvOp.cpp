@@ -382,7 +382,9 @@ struct LongestConvMACChainAnalysis {
         }
       }
     }
-    assert(!convMacChain && "Convolution MAC chain unexpectedly not empty");
+    if (convMacChain)
+      llvm::reportFatalInternalError(
+          "Convolution MAC chain unexpectedly not empty");
     convMacChain = std::make_unique<ConvMacChain>();
     if (macConvChainElem->topOfChainMulConv)
       convMacChain->push_back(std::move(macConvChainElem->topOfChainMulConv));

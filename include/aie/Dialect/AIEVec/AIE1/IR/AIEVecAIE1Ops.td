@@ -51,23 +51,47 @@ def AIEVecAIE1_AddOp:
   }];
   let extraClassDeclaration = [{
     // Get the attributes
-    llvm::StringRef getStart(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? getXstart() : getZstart(); }
-    llvm::StringRef getOffset(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? getXoffsets() : getZoffsets(); }
-    llvm::StringRef getOffsetHi(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? getXoffsetsHi() : getZoffsetsHi(); }
-    llvm::StringRef getSquare(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? getXsquare() : getZsquare(); }
+    llvm::StringRef getStart(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXstart() : getZstart();
+    }
+    llvm::StringRef getOffset(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXoffsets() : getZoffsets();
+    }
+    llvm::StringRef getOffsetHi(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXoffsetsHi() : getZoffsetsHi();
+    }
+    llvm::StringRef getSquare(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXsquare() : getZsquare();
+    }
     // Get the attribute names
-    llvm::StringRef getStartAttrName(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? "xstart" : "zstart"; }
-    llvm::StringRef getOffsetAttrName(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? "xoffsets" : "zoffsets"; }
-    llvm::StringRef getOffsetHiAttrName(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? "xoffsets_hi" : "zoffsets_hi"; }
-    llvm::StringRef getSquareAttrName(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? "xsquare" : "zsquare"; }
+    llvm::StringRef getStartAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xstart" : "zstart";
+    }
+    llvm::StringRef getOffsetAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xoffsets" : "zoffsets";
+    }
+    llvm::StringRef getOffsetHiAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xoffsets_hi" : "zoffsets_hi";
+    }
+    llvm::StringRef getSquareAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xsquare" : "zsquare";
+    }
   }];
 }
 
@@ -93,23 +117,47 @@ def AIEVecAIE1_SubOp:
   }];
   let extraClassDeclaration = [{
     // Get the attributes
-    llvm::StringRef getStart(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? getXstart() : getZstart(); }
-    llvm::StringRef getOffset(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? getXoffsets() : getZoffsets(); }
-    llvm::StringRef getOffsetHi(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? getXoffsetsHi() : getZoffsetsHi(); }
-    llvm::StringRef getSquare(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? getXsquare() : getZsquare(); }
+    llvm::StringRef getStart(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXstart() : getZstart();
+    }
+    llvm::StringRef getOffset(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXoffsets() : getZoffsets();
+    }
+    llvm::StringRef getOffsetHi(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXoffsetsHi() : getZoffsetsHi();
+    }
+    llvm::StringRef getSquare(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXsquare() : getZsquare();
+    }
     // Get the attribute names
-    llvm::StringRef getStartAttrName(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? "xstart" : "zstart"; }
-    llvm::StringRef getOffsetAttrName(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? "xoffsets" : "zoffsets"; }
-    llvm::StringRef getOffsetHiAttrName(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? "xoffsets_hi" : "zoffsets_hi"; }
-    llvm::StringRef getSquareAttrName(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? "xsquare" : "zsquare"; }
+    llvm::StringRef getStartAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xstart" : "zstart";
+    }
+    llvm::StringRef getOffsetAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xoffsets" : "zoffsets";
+    }
+    llvm::StringRef getOffsetHiAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xoffsets_hi" : "zoffsets_hi";
+    }
+    llvm::StringRef getSquareAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xsquare" : "zsquare";
+    }
   }];
 }
 
@@ -153,27 +201,57 @@ def AIEVecAIE1_MulOp:
   ];
   let extraClassDeclaration = [{
     // Get the attributes
-    llvm::StringRef getStart(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? getXstart() : getZstart(); }
-    llvm::StringRef getOffset(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? getXoffsets() : getZoffsets(); }
-    llvm::StringRef getOffsetHi(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? getXoffsetsHi() : getZoffsetsHi(); }
-    llvm::StringRef getStep(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? getXstep() : getZstep(); }
-    llvm::StringRef getSquare(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? getXsquare() : getZsquare(); }
+    llvm::StringRef getStart(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXstart() : getZstart();
+    }
+    llvm::StringRef getOffset(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXoffsets() : getZoffsets();
+    }
+    llvm::StringRef getOffsetHi(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXoffsetsHi() : getZoffsetsHi();
+    }
+    llvm::StringRef getStep(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXstep() : getZstep();
+    }
+    llvm::StringRef getSquare(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXsquare() : getZsquare();
+    }
     // Get the attribute names
-    llvm::StringRef getStartAttrName(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? "xstart" : "zstart"; }
-    llvm::StringRef getOffsetAttrName(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? "xoffsets" : "zoffsets"; }
-    llvm::StringRef getOffsetHiAttrName(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? "xoffsets_hi" : "zoffsets_hi"; }
-    llvm::StringRef getStepAttrName(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? "xstep" : "zstep"; }
-    llvm::StringRef getSquareAttrName(int idx) { assert(idx==0 || idx==1);
-                            return idx==0 ? "xsquare" : "zsquare"; }
+    llvm::StringRef getStartAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xstart" : "zstart";
+    }
+    llvm::StringRef getOffsetAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xoffsets" : "zoffsets";
+    }
+    llvm::StringRef getOffsetHiAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xoffsets_hi" : "zoffsets_hi";
+    }
+    llvm::StringRef getStepAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xstep" : "zstep";
+    }
+    llvm::StringRef getSquareAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xsquare" : "zsquare";
+    }
   }];
 }
 
@@ -224,27 +302,57 @@ def AIEVecAIE1_FMAOp :
   ];
   let extraClassDeclaration = [{
     // Get the attributes
-    llvm::StringRef getStart(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? getXstart() : getZstart(); }
-    llvm::StringRef getOffset(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? getXoffsets() : getZoffsets(); }
-    llvm::StringRef getOffsetHi(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? getXoffsetsHi() : getZoffsetsHi(); }
-    llvm::StringRef getStep(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? getXstep() : getZstep(); }
-    llvm::StringRef getSquare(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? getXsquare() : getZsquare(); }
+    llvm::StringRef getStart(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXstart() : getZstart();
+    }
+    llvm::StringRef getOffset(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXoffsets() : getZoffsets();
+    }
+    llvm::StringRef getOffsetHi(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXoffsetsHi() : getZoffsetsHi();
+    }
+    llvm::StringRef getStep(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXstep() : getZstep();
+    }
+    llvm::StringRef getSquare(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXsquare() : getZsquare();
+    }
     // Get the attribute names
-    llvm::StringRef getStartAttrName(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? "xstart" : "zstart"; }
-    llvm::StringRef getOffsetAttrName(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? "xoffsets" : "zoffsets"; }
-    llvm::StringRef getOffsetHiAttrName(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? "xoffsets_hi" : "zoffsets_hi"; }
-    llvm::StringRef getStepAttrName(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? "xstep" : "zstep"; }
-    llvm::StringRef getSquareAttrName(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? "xsquare" : "zsquare"; }
+    llvm::StringRef getStartAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xstart" : "zstart";
+    }
+    llvm::StringRef getOffsetAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xoffsets" : "zoffsets";
+    }
+    llvm::StringRef getOffsetHiAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xoffsets_hi" : "zoffsets_hi";
+    }
+    llvm::StringRef getStepAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xstep" : "zstep";
+    }
+    llvm::StringRef getSquareAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xsquare" : "zsquare";
+    }
     llvm::StringRef getSubAttrName() { return "fmsub"; }
   }];
 }
@@ -287,23 +395,47 @@ def AIEVecAIE1_SelectOp:
   ];
   let extraClassDeclaration = [{
     // Get the attributes
-    llvm::StringRef getStart(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? getXstart() : getYstart(); }
-    llvm::StringRef getOffset(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? getXoffsets() : getYoffsets(); }
-    llvm::StringRef getOffsetHi(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? getXoffsetsHi() : getYoffsetsHi(); }
-    llvm::StringRef getSquare(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? getXsquare() : getYsquare(); }
+    llvm::StringRef getStart(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXstart() : getYstart();
+    }
+    llvm::StringRef getOffset(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXoffsets() : getYoffsets();
+    }
+    llvm::StringRef getOffsetHi(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXoffsetsHi() : getYoffsetsHi();
+    }
+    llvm::StringRef getSquare(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? getXsquare() : getYsquare();
+    }
     // Get the attribute names
-    llvm::StringRef getStartAttrName(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? "xstart" : "ystart"; }
-    llvm::StringRef getOffsetAttrName(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? "xoffsets" : "yoffsets"; }
-    llvm::StringRef getOffsetHiAttrName(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? "xoffsets_hi" : "yoffsets_hi"; }
-    llvm::StringRef getSquareAttrName(int idx) { assert(idx==0 || idx==1);
-                        return idx==0 ? "xsquare" : "ysquare"; }
+    llvm::StringRef getStartAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xstart" : "ystart";
+    }
+    llvm::StringRef getOffsetAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xoffsets" : "yoffsets";
+    }
+    llvm::StringRef getOffsetHiAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xoffsets_hi" : "yoffsets_hi";
+    }
+    llvm::StringRef getSquareAttrName(int idx) {
+      if (idx != 0 && idx != 1)
+        llvm::reportFatalInternalError("operand index must be 0 or 1");
+      return idx==0 ? "xsquare" : "ysquare";
+    }
   }];
 }
 
