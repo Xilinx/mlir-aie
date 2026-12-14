@@ -1951,13 +1951,12 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
                         if (log.contains("will not fit in region 'program'")) {
                           llvm::errs()
                               << "aiecc: core " << key
-                              << ": its code exceeds the tile's program "
-                                 "memory. That region covers all of the "
-                                 "program memory, so only the code itself can "
-                                 "shrink. Split the work across more cores, "
-                                 "remove unused kernels from link_files, or "
-                                 "build the core at a lower optimization "
-                                 "level.\n";
+                              << ": its code exceeds the program memory "
+                                 "available to code on this tile, so only "
+                                 "the code itself can shrink. Split the work "
+                                 "across more cores, remove unused kernels "
+                                 "from link_files, or build the core at a "
+                                 "lower optimization level.\n";
                         }
                       }),
                       {},

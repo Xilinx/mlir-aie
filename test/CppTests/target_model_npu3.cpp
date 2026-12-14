@@ -90,6 +90,14 @@ static void testMemoryAndLocks() {
     check(!tm.isLegalMemAffinity(1, 3, c, r), "core neighbour memory");
   check(tm.getLocalMemorySize() == 0x20000, "local memory size");
   check(tm.getProgramMemorySize() == 0x8000, "program memory size");
+  // Code stays out of the top 256 bytes of program memory.
+  for (AIEDevice dev :
+       {AIEDevice::npu3, AIEDevice::npu3_1col, AIEDevice::npu3_2col}) {
+    const AIETargetModel &m = getTargetModel(dev);
+    check(m.getProgramMemoryTopReserve() == 0x100 &&
+              m.getUsableProgramMemorySize() == 0x7F00,
+          "program memory top reserve");
+  }
   check(tm.getMemTileSize() == 0x300000, "memtile size");
   check(tm.getAccumulatorCascadeSize() == 512, "cascade size");
   check(tm.getNumLocks(2, 2) == 16 && tm.getNumLocks(1, 1) == 64 &&
