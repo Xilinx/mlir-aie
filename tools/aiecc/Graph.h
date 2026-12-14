@@ -123,7 +123,9 @@ struct Item : ItemBase {
   const T &get() const {
     if (aliasSource)
       return aliasSource->get();
-    assert(value && "Item has no value (producing action did not populate it)");
+    if (!value)
+      llvm::reportFatalInternalError(
+          "Item has no value (producing action did not populate it)");
     return *value;
   }
 
@@ -142,7 +144,8 @@ struct Item : ItemBase {
     if constexpr (IsFileLikeV<T>)
       llvm_unreachable("asString() not valid for file-like payloads");
     else {
-      assert(value && "Item has no value to render");
+      if (!value)
+        llvm::reportFatalInternalError("Item has no value to render");
       std::string out;
       llvm::raw_string_ostream os(out);
       Serializer<T>::write(*value, os);
@@ -158,7 +161,8 @@ struct Item : ItemBase {
   const std::string &asFile() const override {
     if (aliasSource)
       return aliasSource->asFile();
-    assert(!filePath.empty() && "Item has no assigned filePath");
+    if (filePath.empty())
+      llvm::reportFatalInternalError("Item has no assigned filePath");
     if constexpr (IsFileLikeV<T>)
       return filePath;
     else {
@@ -167,7 +171,8 @@ struct Item : ItemBase {
       std::lock_guard<std::mutex> lock(fileWriteMutex());
       if (fileWritten)
         return filePath;
-      assert(value && "Item has no value to write");
+      if (!value)
+        llvm::reportFatalInternalError("Item has no value to write");
       std::error_code ec;
       llvm::raw_fd_ostream os(filePath, ec);
       if (ec) {
@@ -456,7 +461,8 @@ struct Node : NodeBase {
   using NodeBase::NodeBase;
 
   const T &get() const {
-    assert(items.size() == 1 && "Node::get() requires a singleton");
+    if (items.size() != 1)
+      llvm::reportFatalInternalError("Node::get() requires a singleton");
     return items.front().get();
   }
 

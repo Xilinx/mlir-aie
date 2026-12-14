@@ -85,7 +85,8 @@ asModule(const Item<mlir::OwningOpRef<mlir::ModuleOp>> &in,
 inline mlir::OwningOpRef<mlir::ModuleOp>
 asModule(Item<mlir::OwningOpRef<mlir::ModuleOp>> &&in,
          mlir::MLIRContext * /*ctx*/) {
-  assert(!in.aliasSource && in.value && "only an owned payload can be taken");
+  if (in.aliasSource || !in.value)
+    llvm::reportFatalInternalError("only an owned payload can be taken");
   mlir::OwningOpRef<mlir::ModuleOp> mod = std::move(*in.value);
   in.value.reset();
   return mod;

@@ -187,7 +187,9 @@ struct DeserializeContext {
 // handler `ctx` already has, which names an IRON design's objects in them.
 inline mlir::OwningOpRef<mlir::ModuleOp>
 parseModuleFromFile(llvm::StringRef path, mlir::MLIRContext *ctx) {
-  assert(ctx && "parseModuleFromFile requires an MLIRContext");
+  if (!ctx)
+    llvm::reportFatalInternalError(
+        "parseModuleFromFile requires an MLIRContext");
   std::string err;
   auto buf = mlir::openInputFile(path, &err);
   if (!buf) {

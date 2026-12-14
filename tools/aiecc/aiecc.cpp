@@ -789,8 +789,9 @@ buildHostExeSubgraph(EdgeWithTypedOutput<std::string> &aieInc,
                   << " were found; select one with --device-name\n";
               return mlir::failure();
             }
-            assert(arches.items.size() == 1 && incs.items.size() == 1 &&
-                   "host exe expects one device's arch and include dir");
+            if (arches.items.size() != 1 || incs.items.size() != 1)
+              llvm::reportFatalInternalError(
+                  "host exe expects one device's arch and include dir");
             // Materialize aie_inc.cpp; its directory goes on the include path.
             std::string incDir = std::string(
                 llvm::sys::path::parent_path(incs.items.front().asFile()));
@@ -904,7 +905,9 @@ buildAiesimSubgraph(mlir::MLIRContext &context,
                aietoolsRoot](const Node<OpInModule<DeviceOp>> &devs,
                              const Node<std::string> &incs,
                              Item<File> &out) -> mlir::LogicalResult {
-                assert(!devs.items.empty() && !incs.items.empty());
+                if (devs.items.empty() || incs.items.empty())
+                  llvm::reportFatalInternalError(
+                      "ps.so needs a device and its include directory");
                 mlir::ModuleOp mod = devs.items.front().get().module.get();
                 DeviceOp d = devs.items.front().get().op;
                 std::string aieTarget = detectAIETarget(mod, d.getSymName());
