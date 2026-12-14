@@ -1729,12 +1729,16 @@ public:
           std::iota(lowMask.begin(), lowMask.end(), 0);
           Value padded = vector::ShuffleOp::create(rewriter, loc, opSrcVal,
                                                    opSrcVal, padMask);
-          Value wide = xllvm::Acc32V32I256UpsAIE2pIntrOp::create(
-              rewriter, loc, VectorType::get({32}, rewriter.getI32Type()),
+          Value wide = xllvm::Acc32V32I256UpsAIE2IntrOp::create(
+              rewriter, loc, VectorType::get({16}, rewriter.getI64Type()),
               forceCastOperandsToSignature(
                   rewriter, loc, {padded, shiftCst, signCst},
                   {VectorType::get({32}, rewriter.getI8Type()),
                    rewriter.getI32Type(), rewriter.getI32Type()}));
+          // AIE2 packs the 32 accumulator lanes into 16 x i64.
+          wide = LLVM::BitcastOp::create(
+              rewriter, loc, VectorType::get({32}, rewriter.getI32Type()),
+              wide);
           upsIntrOp =
               vector::ShuffleOp::create(rewriter, loc, wide, wide, lowMask);
         } else if (resultBitWidth == 32 && srcBitWidth == 16) {
