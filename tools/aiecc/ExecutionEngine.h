@@ -32,6 +32,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -298,6 +299,7 @@ struct Engine {
       size_t itemsDone = 0;
       std::vector<uint8_t> itemState; // 0 pending, 1 queued/running, 2 done
       llvm::StringMap<size_t> keyIndex;
+      std::vector<NodeBase *> inputs; // edge->inputNodes(), fixed
     };
 
     // A unit of work: `item < 0` is a whole-edge task, `item >= 0` a per-key
@@ -327,9 +329,19 @@ struct Engine {
     std::chrono::steady_clock::time_point schedulerStart =
         std::chrono::steady_clock::now();
 
+    // The edges that read each node.
+    llvm::DenseMap<NodeBase *, llvm::SmallVector<unsigned, 2>> consumers;
+
     std::mutex mtx;
     std::condition_variable cv;
-    std::vector<Task> ready;
+    // Runnable tasks in the order they became runnable, threadSafe and
+    // exclusive ones apart so that pickTask takes either kind in O(1).
+    struct Queued {
+      uint64_t seq;
+      Task task;
+    };
+    std::deque<Queued> readySafe, readyExclusive;
+    uint64_t readySeq = 0;
     // Duplicate-output-path guard: each written path and the item key it holds.
     llvm::StringMap<std::string> seenPaths;
     unsigned numEdges = 0;
@@ -353,7 +365,19 @@ struct Engine {
         st[u].edge = edges[u];
         st[u].fan = edges[u]->isFanOut();
         st[u].threadSafe = edges[u]->isThreadSafe;
+        st[u].inputs = edges[u]->inputNodes();
+        for (NodeBase *n : st[u].inputs)
+          if (n)
+            consumers[n].push_back(u);
       }
+    }
+
+    void enqueue(Task t) {
+      (st[t.edge].threadSafe ? readySafe : readyExclusive)
+          .push_back({readySeq++, t});
+    }
+    bool readyEmpty() const {
+      return readySafe.empty() && readyExclusive.empty();
     }
 
     // An edge's `name` doubles as its output-path template and may embed
@@ -486,7 +510,7 @@ struct Engine {
           EdgeState &s = st[u];
           if (s.finished)
             continue;
-          std::vector<NodeBase *> ins = s.edge->inputNodes();
+          const std::vector<NodeBase *> &ins = s.inputs;
           if (!s.fan) {
             if (s.wholeQueued || s.running)
               continue;
@@ -497,7 +521,7 @@ struct Engine {
                 break;
               }
             if (depsMet) {
-              ready.push_back({u, -1});
+              enqueue({u, -1});
               s.wholeQueued = true;
               changed = true;
             }
@@ -528,7 +552,7 @@ struct Engine {
                   break;
                 }
               if (depsMet) {
-                ready.push_back({u, static_cast<int>(i)});
+                enqueue({u, static_cast<int>(i)});
                 s.itemState[i] = 1;
                 changed = true;
               }
@@ -538,21 +562,47 @@ struct Engine {
       }
     }
 
+    // Enqueue what item `i` of the fan-out edge `u` unblocked. A fan-out item
+    // waits on the item of its own key in each input (nodeItemDone), so only
+    // the consumers' items of that key can have become runnable; key sets,
+    // openings and whole edges change only when an edge finishes, which
+    // rescans. Called under `mtx`.
+    void itemDone(unsigned u, size_t i) {
+      NodeBase *out = st[u].edge->outputNode();
+      auto it = consumers.find(out);
+      if (!out || it == consumers.end())
+        return;
+      llvm::StringRef key = st[u].edge->itemKey(i);
+      for (unsigned c : it->second) {
+        EdgeState &cs = st[c];
+        if (!cs.fan || !cs.opened || cs.finished)
+          continue;
+        auto k = cs.keyIndex.find(key);
+        if (k == cs.keyIndex.end() || cs.itemState[k->second] != 0)
+          continue;
+        if (llvm::all_of(cs.inputs,
+                         [&](NodeBase *n) { return nodeItemDone(n, key); })) {
+          enqueue({c, static_cast<int>(k->second)});
+          cs.itemState[k->second] = 1;
+        }
+      }
+    }
+
     // Pick the first dispatchable ready task: threadSafe tasks always qualify;
     // an exclusive (non-threadSafe) task only when the exclusive slot is free.
     // Removes and returns it, claiming the slot if needed. Called under `mtx`.
     bool pickTask(Task &out) {
-      for (size_t i = 0; i < ready.size(); ++i) {
-        bool ts = st[ready[i].edge].threadSafe;
-        if (ts || !exclusiveBusy) {
-          out = ready[i];
-          ready.erase(ready.begin() + i);
-          if (!ts)
-            exclusiveBusy = true;
-          return true;
-        }
-      }
-      return false;
+      std::deque<Queued> *q = readySafe.empty() ? nullptr : &readySafe;
+      if (!exclusiveBusy && !readyExclusive.empty() &&
+          (!q || readyExclusive.front().seq < q->front().seq))
+        q = &readyExclusive;
+      if (!q)
+        return false;
+      out = q->front().task;
+      q->pop_front();
+      if (q == &readyExclusive)
+        exclusiveBusy = true;
+      return true;
     }
 
     // Verbose "(x/y) name (a inputs) took N ms" line for a just-finished edge.
@@ -582,7 +632,7 @@ struct Engine {
       for (;;) {
         Task task{0, -1};
         while (!failed && finishedEdges < numEdges && !pickTask(task)) {
-          if (ready.empty() && inFlight == 0) {
+          if (readyEmpty() && inFlight == 0) {
             // Nothing runnable and nothing in flight, yet work remains: a
             // dependency stall (a scheduler bug). Fail rather than hang.
             stalled = true;
@@ -656,8 +706,12 @@ struct Engine {
           if (!recordPaths(task.edge))
             failed = true;
         }
-        if (!failed)
-          rescan();
+        if (!failed) {
+          if (edgeJustFinished)
+            rescan();
+          else
+            itemDone(task.edge, task.item);
+        }
         renderProgress();
         cv.notify_all();
         if (finishedEdges >= numEdges)
