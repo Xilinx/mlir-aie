@@ -85,6 +85,7 @@ jobs:
     outputs:
       LLVM_PROJECT_COMMIT: ${{ steps.get_llvm_project_commit.outputs.LLVM_PROJECT_COMMIT }}
       DATETIME: ${{ steps.get_llvm_project_commit.outputs.DATETIME }}
+      BUILD_MATRIX: ${{ steps.build_matrix.outputs.BUILD_MATRIX }}
 
     steps:
       - name: Checkout clone-llvm.sh
@@ -142,6 +143,31 @@ jobs:
           DATETIME=$(date +"%Y%m%d%H")
           echo "DATETIME=${DATETIME}" | tee -a $GITHUB_OUTPUT
 
+      # The schedule only keeps the build caches warm and uploads nothing, so it
+      # skips the assertions-off wheels, which are only ever published.
+      - name: Build matrix
+        id: build_matrix
+        shell: bash
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          builds = [
+              (os, arch, rtti, asserts)
+              for asserts in ("ON", "OFF")
+              for rtti in ("ON", "OFF")
+              for os, arch in (
+                  ("ubuntu-26.04", "x86_64"),
+                  ("ubuntu-26.04", "aarch64"),
+                  ("windows-2022", "AMD64"),
+              )
+              if asserts == "ON" or arch != "aarch64"
+          ]
+          if "${{ github.event_name }}" == "schedule":
+              builds = [b for b in builds if b[3] == "ON"]
+          keys = ("OS", "ARCH", "ENABLE_RTTI", "ENABLE_ASSERTIONS")
+          print("BUILD_MATRIX=" + json.dumps([dict(zip(keys, b)) for b in builds]))
+          PY
+
   build:
 
     needs: get_llvm_project_commit
@@ -160,56 +186,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - OS: ubuntu-26.04
-            ARCH: x86_64
-            ENABLE_RTTI: ON
-            ENABLE_ASSERTIONS: ON
-
-          - OS: ubuntu-26.04
-            ARCH: aarch64
-            ENABLE_RTTI: ON
-            ENABLE_ASSERTIONS: ON
-
-          - OS: windows-2022
-            ARCH: AMD64
-            ENABLE_RTTI: ON
-            ENABLE_ASSERTIONS: ON
-
-          - OS: ubuntu-26.04
-            ARCH: x86_64
-            ENABLE_RTTI: OFF
-            ENABLE_ASSERTIONS: ON
-
-          - OS: ubuntu-26.04
-            ARCH: aarch64
-            ENABLE_RTTI: OFF
-            ENABLE_ASSERTIONS: ON
-
-          - OS: windows-2022
-            ARCH: AMD64
-            ENABLE_RTTI: OFF
-            ENABLE_ASSERTIONS: ON
-
-          - OS: ubuntu-26.04
-            ARCH: x86_64
-            ENABLE_RTTI: ON
-            ENABLE_ASSERTIONS: OFF
-
-          - OS: windows-2022
-            ARCH: AMD64
-            ENABLE_RTTI: ON
-            ENABLE_ASSERTIONS: OFF
-
-          - OS: ubuntu-26.04
-            ARCH: x86_64
-            ENABLE_RTTI: OFF
-            ENABLE_ASSERTIONS: OFF
-
-          - OS: windows-2022
-            ARCH: AMD64
-            ENABLE_RTTI: OFF
-            ENABLE_ASSERTIONS: OFF
+        include: ${{ fromJSON(needs.get_llvm_project_commit.outputs.BUILD_MATRIX) }}
 
     steps:
 
