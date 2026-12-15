@@ -572,6 +572,30 @@ using SubElemOpAIE2pConversion =
     AccFloatAddSubAIE2pConversion<aievec::SubElemOp,
                                   xllvm::SubACC2048AccFloatAIE2pIntrOp>;
 
+// AIE2p version of AddElemOp and SubElemOp conversion for 512-bit vectors of
+// i8 and i16. These have no accumulator form; the vector unit adds them in
+// vector registers, which Peano selects for a plain LLVM add or sub.
+template <typename SrcOpTy, typename LLVMOpTy>
+class NarrowIntAddSubAIE2pConversion
+    : public mlir::ConvertOpToLLVMPattern<SrcOpTy> {
+public:
+  using mlir::ConvertOpToLLVMPattern<SrcOpTy>::ConvertOpToLLVMPattern;
+  using OpAdaptor = typename SrcOpTy::Adaptor;
+
+  LogicalResult
+  matchAndRewrite(SrcOpTy op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto type = cast<VectorType>(adaptor.getLhs().getType());
+    Type elTy = type.getElementType();
+    if (type.getRank() != 1 || !(elTy.isInteger(8) || elTy.isInteger(16)) ||
+        type.getNumElements() * elTy.getIntOrFloatBitWidth() != 512)
+      return failure();
+    rewriter.replaceOpWithNewOp<LLVMOpTy>(op, adaptor.getLhs(),
+                                          adaptor.getRhs());
+    return success();
+  }
+};
+
 // AIE2 version of NegOp conversion.
 //
 // aievec.neg operates on an accumulator. For floats the accumulator is
@@ -2382,6 +2406,31 @@ public:
                   rewriter, loc, operands,
                   {VectorType::get({8}, rewriter.getI64Type()),
                    rewriter.getI32Type(), rewriter.getI32Type()}));
+        }
+      } else if (resultVectorSize == 128) {
+        Value src = adaptor.getSource();
+        auto srcType = cast<VectorType>(src.getType());
+        unsigned srcBitWidth = srcType.getElementType().getIntOrFloatBitWidth();
+
+        if (resultBitWidth == 8 && srcBitWidth == 32 && resultLanes == 16) {
+          // v16acc32 -> v16int8: the narrowest i8 SRS takes 32 lanes, so pad
+          // the source and keep the low half of the result.
+          SmallVector<int64_t> padMask(32, -1);
+          SmallVector<int64_t> lowMask(16);
+          std::iota(padMask.begin(), padMask.begin() + 16, 0);
+          std::iota(lowMask.begin(), lowMask.end(), 0);
+          Value flatSrc = forceCastValueToType(
+              rewriter, loc, src, VectorType::get({16}, rewriter.getI32Type()));
+          Value padded = vector::ShuffleOp::create(rewriter, loc, flatSrc,
+                                                   flatSrc, padMask);
+          Value wide = xllvm::I256V32Acc32SrsAIE2pIntrOp::create(
+              rewriter, loc, VectorType::get({32}, rewriter.getI8Type()),
+              forceCastOperandsToSignature(
+                  rewriter, loc, {padded, adaptor.getShift(), signCst},
+                  {VectorType::get({32}, rewriter.getI32Type()),
+                   rewriter.getI32Type(), rewriter.getI32Type()}));
+          srsIntrOp =
+              vector::ShuffleOp::create(rewriter, loc, wide, wide, lowMask);
         }
       } else if (resultVectorSize == 1024) {
         Value src = adaptor.getSource();
@@ -5860,7 +5909,10 @@ void populateAIEVecToLLVMAIE2pConversionPatterns(
   // Takes precedence over the common pattern, which emits the AIE2 intrinsic.
   patterns.add<ShuffleOpAIE2pConversion>(converter, /*benefit=*/2);
   // Patterns specific to AIE2p backend
-  patterns.add<AddElemOpI32AIE2pConversion>(converter, /*benefit=*/2);
+  patterns.add<AddElemOpI32AIE2pConversion,
+               NarrowIntAddSubAIE2pConversion<aievec::AddElemOp, LLVM::AddOp>,
+               NarrowIntAddSubAIE2pConversion<aievec::SubElemOp, LLVM::SubOp>>(
+      converter, /*benefit=*/2);
   patterns.add<AddElemOpAIE2pConversion, SubElemOpAIE2pConversion>(converter);
   patterns.add<NegOpAIE2pConversion>(converter);
   patterns.add<MulElemOpAIE2pConversion>(converter);

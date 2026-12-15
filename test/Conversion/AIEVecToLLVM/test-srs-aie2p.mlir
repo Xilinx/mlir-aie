@@ -92,3 +92,22 @@ func.func @v64bfp16_from_v64f32(%arg0 : vector<64xf32>) -> !llvm.struct<(vector<
 // CHECK-SAME: %[[ARG0:.*]]: vector<64xf32>
 // CHECK-NEXT: %[[BFP:.*]] = "xllvm.intr.aie2p.v64accfloat.to.v64bfp16ebs8"(%[[ARG0]]) : (vector<64xf32>) -> !llvm.struct<(vector<64xi8>, vector<8xi8>)>
 // CHECK-NEXT: return %[[BFP]] : !llvm.struct<(vector<64xi8>, vector<8xi8>)>
+
+// -----
+
+// The narrowest i8 SRS takes 32 lanes: 16 lanes are padded with poison, and
+// the low 16 lanes of the result are kept.
+func.func @v16i8_srs_v16i32(%arg0 : vector<16xi32>, %shift : i32) -> vector<16xi8> {
+  %0 = aievec.srs %arg0, %shift : vector<16xi32>, i32, vector<16xi8>
+  return %0 : vector<16xi8>
+}
+
+// CHECK-LABEL: @v16i8_srs_v16i32
+// CHECK-SAME: %[[ARG0:.*]]: vector<16xi32>, %[[SHIFT:.*]]: i32
+// CHECK-NEXT: %[[SIGN:.*]] = llvm.mlir.constant(1 : i32) : i32
+// CHECK-NEXT: %[[PAD:.*]] = vector.shuffle %[[ARG0]], %[[ARG0]] [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1] : vector<16xi32>, vector<16xi32>
+// CHECK-NEXT: %[[SRS:.*]] = "xllvm.intr.aie2p.I256.v32.acc32.srs"(
+// CHECK-SAME: %[[PAD]], %[[SHIFT]], %[[SIGN]]) :
+// CHECK-SAME: (vector<32xi32>, i32, i32) -> vector<32xi8>
+// CHECK-NEXT: %[[RES:.*]] = vector.shuffle %[[SRS]], %[[SRS]] [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] : vector<32xi8>, vector<32xi8>
+// CHECK-NEXT: return %[[RES]] : vector<16xi8>
