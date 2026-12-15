@@ -17547,6 +17547,10 @@ controls signed (1) vs unsigned (0) saturation.
 <p>The optional <code>roundingmode</code> is the rounding the op it was lowered from
 asks for (the <code>roundingmode</code> of an arith op). The core's rounding mode is
 set from it; without it, the compiler chooses.</p>
+<p>Whether values out of the result's range saturate or wrap around depends
+on the core's saturation mode. <code>saturate</code> marks an op whose result is only
+correct with saturation on, such as one that absorbed a clamp to the
+result's range; the core then turns saturation on.</p>
 <p>Traits: <code>AlwaysSpeculatableImplTrait</code></p>
 <p>Interfaces: <code>ConditionallySpeculatable</code>, <code>NoMemoryEffect (MemoryEffectOpInterface)</code></p>
 <p>Effects: <code>MemoryEffects::Effect{}</code></p>
@@ -17555,6 +17559,7 @@ set from it; without it, the compiler chooses.</p>
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>sign</code></td><td>::mlir::IntegerAttr</td><td>32-bit signless integer attribute whose minimum value is 0 whose maximum value is 1</td></tr>
 <tr><td><code>roundingmode</code></td><td>::mlir::arith::RoundingModeAttr</td><td>Floating point rounding mode</td></tr>
+<tr><td><code>saturate</code></td><td>::mlir::UnitAttr</td><td>unit attribute</td></tr>
 </table>
 
 <h4 id="operands_66">Operands:<a class="headerlink" href="#operands_66" title="Permanent link">&para;</a></h4>
