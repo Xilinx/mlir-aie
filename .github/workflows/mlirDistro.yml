@@ -146,7 +146,7 @@ jobs:
 
     needs: get_llvm_project_commit
 
-    name: ${{ matrix.OS }} ${{ matrix.ARCH }} rtti=${{ matrix.ENABLE_RTTI }}
+    name: ${{ matrix.OS }} ${{ matrix.ARCH }} rtti=${{ matrix.ENABLE_RTTI }} assert=${{ matrix.ENABLE_ASSERTIONS }}
 
     continue-on-error: true
 
@@ -164,26 +164,52 @@ jobs:
           - OS: ubuntu-26.04
             ARCH: x86_64
             ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: ON
 
           - OS: ubuntu-26.04
             ARCH: aarch64
             ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: ON
 
           - OS: windows-2022
             ARCH: AMD64
             ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: ON
 
           - OS: ubuntu-26.04
             ARCH: x86_64
             ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: ON
 
           - OS: ubuntu-26.04
             ARCH: aarch64
             ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: ON
 
           - OS: windows-2022
             ARCH: AMD64
             ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: ON
+
+          - OS: ubuntu-26.04
+            ARCH: x86_64
+            ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: OFF
+
+          - OS: windows-2022
+            ARCH: AMD64
+            ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: OFF
+
+          - OS: ubuntu-26.04
+            ARCH: x86_64
+            ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: OFF
+
+          - OS: windows-2022
+            ARCH: AMD64
+            ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: OFF
 
     steps:
 
@@ -197,6 +223,7 @@ jobs:
         fi
         echo "PIP_FIND_LINKS=$PIP_FIND_LINKS_URL" | tee -a $GITHUB_ENV
         echo "ENABLE_RTTI=${{ matrix.ENABLE_RTTI }}" | tee -a $GITHUB_ENV
+        echo "ENABLE_ASSERTIONS=${{ matrix.ENABLE_ASSERTIONS }}" | tee -a $GITHUB_ENV
 
     - name: Checkout actions
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -228,7 +255,7 @@ jobs:
       with:
         MATRIX_OS: ${{ matrix.OS }}
         MATRIX_ARCH: ${{ matrix.ARCH }}
-        EXTRA_KEY: mlir-distro-enable-rtti-${{ matrix.ENABLE_RTTI }}
+        EXTRA_KEY: mlir-distro-enable-rtti-${{ matrix.ENABLE_RTTI }}-assert-${{ matrix.ENABLE_ASSERTIONS }}
         # 0.9-1.5 GB per entry: one PR's saves would evict main's LLVM caches.
         SAVE_FROM_PULL_REQUESTS: 'false'
 
@@ -377,7 +404,7 @@ jobs:
     # instead of asking/expecting someone to download the entire distro just for tblgen.
     - name: Build native_tools wheel
       working-directory: ${{ steps.workspace_root.outputs.WORKSPACE_ROOT }}
-      if: matrix.ENABLE_RTTI == 'ON'
+      if: matrix.ENABLE_RTTI == 'ON' && matrix.ENABLE_ASSERTIONS == 'ON'
       shell: bash
       id: build_native_tools_wheel
       run: |
@@ -432,13 +459,13 @@ jobs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
       with:
         path: ${{ steps.workspace_root.outputs.WORKSPACE_ROOT }}/wheelhouse/*.whl
-        name: build_artifact_${{ matrix.OS }}_${{ matrix.ARCH }}_rtti_${{ matrix.ENABLE_RTTI }}
+        name: build_artifact_${{ matrix.OS }}_${{ matrix.ARCH }}_rtti_${{ matrix.ENABLE_RTTI }}_assert_${{ matrix.ENABLE_ASSERTIONS }}
 
   smoke_test_wheels:
 
     if: github.event_name != 'schedule'
 
-    name: test ${{ matrix.OS }} ${{ matrix.ARCH }} rtti=${{ matrix.ENABLE_RTTI }}
+    name: test ${{ matrix.OS }} ${{ matrix.ARCH }} rtti=${{ matrix.ENABLE_RTTI }} assert=${{ matrix.ENABLE_ASSERTIONS }}
 
     needs: [build]
 
@@ -450,23 +477,47 @@ jobs:
           - OS: ubuntu-26.04
             ARCH: x86_64
             ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: ON
 
           - OS: windows-2022
             ARCH: AMD64
             ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: ON
 
           - OS: ubuntu-26.04
             ARCH: x86_64
             ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: ON
 
           - OS: windows-2022
             ARCH: AMD64
             ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: ON
+
+          - OS: ubuntu-26.04
+            ARCH: x86_64
+            ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: OFF
+
+          - OS: windows-2022
+            ARCH: AMD64
+            ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: OFF
+
+          - OS: ubuntu-26.04
+            ARCH: x86_64
+            ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: OFF
+
+          - OS: windows-2022
+            ARCH: AMD64
+            ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: OFF
 
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
-          name: build_artifact_${{ matrix.OS }}_${{ matrix.ARCH }}_rtti_${{ matrix.ENABLE_RTTI }}
+          name: build_artifact_${{ matrix.OS }}_${{ matrix.ARCH }}_rtti_${{ matrix.ENABLE_RTTI }}_assert_${{ matrix.ENABLE_ASSERTIONS }}
           path: dist
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -495,7 +546,7 @@ jobs:
 
     if: github.event_name != 'schedule'
 
-    name: upload ${{ matrix.OS }} ${{ matrix.ARCH }} rtti=${{ matrix.ENABLE_RTTI }}
+    name: upload ${{ matrix.OS }} ${{ matrix.ARCH }} rtti=${{ matrix.ENABLE_RTTI }} assert=${{ matrix.ENABLE_ASSERTIONS }}
 
     needs: smoke_test_wheels
 
@@ -508,26 +559,52 @@ jobs:
           - OS: ubuntu-26.04
             ARCH: x86_64
             ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: ON
 
           - OS: ubuntu-26.04
             ARCH: aarch64
             ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: ON
 
           - OS: windows-2022
             ARCH: AMD64
             ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: ON
 
           - OS: ubuntu-26.04
             ARCH: x86_64
             ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: ON
 
           - OS: ubuntu-26.04
             ARCH: aarch64
             ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: ON
 
           - OS: windows-2022
             ARCH: AMD64
             ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: ON
+
+          - OS: ubuntu-26.04
+            ARCH: x86_64
+            ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: OFF
+
+          - OS: windows-2022
+            ARCH: AMD64
+            ENABLE_RTTI: ON
+            ENABLE_ASSERTIONS: OFF
+
+          - OS: ubuntu-26.04
+            ARCH: x86_64
+            ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: OFF
+
+          - OS: windows-2022
+            ARCH: AMD64
+            ENABLE_RTTI: OFF
+            ENABLE_ASSERTIONS: OFF
 
     permissions:
       id-token: write
@@ -538,7 +615,7 @@ jobs:
         with:
           # unpacks default artifact into dist/
           # if `name: artifact` is omitted, the action will create extra parent dir
-          name: build_artifact_${{ matrix.OS }}_${{ matrix.ARCH }}_rtti_${{ matrix.ENABLE_RTTI }}
+          name: build_artifact_${{ matrix.OS }}_${{ matrix.ARCH }}_rtti_${{ matrix.ENABLE_RTTI }}_assert_${{ matrix.ENABLE_ASSERTIONS }}
           path: dist
 
       # Inject a PEP 427 build tag so concurrent CI runs (PR re-pushes, sibling
@@ -572,8 +649,8 @@ jobs:
         with:
           artifacts: "dist/*.whl"
           token: "${{ secrets.GITHUB_TOKEN }}"
-          tag: ${{ github.event_name == 'workflow_dispatch' && 'mlir-distro' || 'dev-wheels' }}
-          name: ${{ github.event_name == 'workflow_dispatch' && 'mlir-distro' || 'dev-wheels' }}
+          tag: ${{ format('{0}{1}', github.event_name == 'workflow_dispatch' && 'mlir-distro' || 'dev-wheels', matrix.ENABLE_ASSERTIONS == 'OFF' && '-no-assert' || '') }}
+          name: ${{ format('{0}{1}', github.event_name == 'workflow_dispatch' && 'mlir-distro' || 'dev-wheels', matrix.ENABLE_ASSERTIONS == 'OFF' && '-no-assert' || '') }}
           removeArtifacts: false
           allowUpdates: true
           replacesArtifacts: false
