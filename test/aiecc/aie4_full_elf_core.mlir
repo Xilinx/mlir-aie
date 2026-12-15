@@ -27,7 +27,9 @@
 // CHECK: END_JOB
 // CHECK: UC_DMA_BD {{ *}}0, 0x00680000,
 // The enable, Core_Control = 1, comes after the program.
-// CHECK: UC_DMA_BD {{ *}}0, 0x006a3000,
+// CHECK: UC_DMA_BD {{ *}}0, 0x006a3000, @[[ENABLE:[a-zA-Z0-9_]+]], 1, 0, 0
+// CHECK: [[ENABLE]]:
+// CHECK-NEXT: .long {{ *}}0x00000001
 
 // --device-name names the entry, and the cores of the devices it loads are
 // compiled too: @cfg's, and not @unused's. The loaded device's section is the

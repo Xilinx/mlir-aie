@@ -52,101 +52,27 @@ module {
   }
 }
 
-// The page cost model prices a fenced enqueue as an instruction of its own. 20
-// one-BD enqueues over one 1900-word payload cost 32 (header) + 8 + 4
-// (START_JOB, END_JOB) + 4 per priced enqueue + 20 * 16 (BDs) + 7600 (payload)
-// bytes: 7968 merged into one (it fits the 8000-byte page, see
-// aie4_page_cost_merged_enqueues.mlir), 8044 with all 20 priced. Every enqueue
-// but the first is a fence here, so all 20 are priced and the job is split.
-// Pages are filled as aiecc fills them (fill-pages=true).
+// The same two chains as in aie4_page_cost_merged_enqueues.mlir cost
+// 7996 bytes merged. The fence adds one 4-byte enqueue, reaching the
+// 8000-byte split threshold.
 // COST:      aiex.cert.page {
+// COST:        aiex.cert.uc_dma_write_des_sync(@c0)
 // COST:      aiex.cert.page {
+// COST:        aiex.cert.uc_dma_write_des_sync(@c1) {fence}
 // COST-NOT:  aiex.cert.page {
 //--- cost.mlir
-module {
-  aie.device(npu3) {
-    memref.global "private" constant @shared : memref<1900xi32> = dense<0>
-    aiex.cert.uc_dma_chain @c0 {
-      aiex.cert.uc_dma_bd @shared, 0, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c1 {
-      aiex.cert.uc_dma_bd @shared, 16, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c2 {
-      aiex.cert.uc_dma_bd @shared, 32, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c3 {
-      aiex.cert.uc_dma_bd @shared, 48, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c4 {
-      aiex.cert.uc_dma_bd @shared, 64, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c5 {
-      aiex.cert.uc_dma_bd @shared, 80, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c6 {
-      aiex.cert.uc_dma_bd @shared, 96, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c7 {
-      aiex.cert.uc_dma_bd @shared, 112, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c8 {
-      aiex.cert.uc_dma_bd @shared, 128, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c9 {
-      aiex.cert.uc_dma_bd @shared, 144, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c10 {
-      aiex.cert.uc_dma_bd @shared, 160, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c11 {
-      aiex.cert.uc_dma_bd @shared, 176, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c12 {
-      aiex.cert.uc_dma_bd @shared, 192, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c13 {
-      aiex.cert.uc_dma_bd @shared, 208, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c14 {
-      aiex.cert.uc_dma_bd @shared, 224, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c15 {
-      aiex.cert.uc_dma_bd @shared, 240, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c16 {
-      aiex.cert.uc_dma_bd @shared, 256, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c17 {
-      aiex.cert.uc_dma_bd @shared, 272, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c18 {
-      aiex.cert.uc_dma_bd @shared, 288, 1900, false
-    }
-    aiex.cert.uc_dma_chain @c19 {
-      aiex.cert.uc_dma_bd @shared, 304, 1900, false
-    }
+aie.device(npu3) {
+  memref.global "private" constant @shared : memref<1979xi32> = dense<0>
+  aiex.cert.uc_dma_chain @c0 {
+    aiex.cert.uc_dma_bd @shared, 0, 1979, false
+  }
+  aiex.cert.uc_dma_chain @c1 {
+    aiex.cert.uc_dma_bd @shared, 16, 1979, false
+  }
+  aiex.cert.page {
     aiex.cert.job(1) {
       aiex.cert.uc_dma_write_des_sync(@c0)
       aiex.cert.uc_dma_write_des_sync(@c1) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c2) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c3) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c4) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c5) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c6) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c7) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c8) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c9) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c10) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c11) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c12) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c13) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c14) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c15) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c16) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c17) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c18) {fence}
-      aiex.cert.uc_dma_write_des_sync(@c19) {fence}
     }
   }
 }
