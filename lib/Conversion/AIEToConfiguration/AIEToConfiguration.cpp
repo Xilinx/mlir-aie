@@ -1273,7 +1273,7 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
         // The clone follows the reset site directly.
         ClonedRange range = cloned[at];
         Operation *before = (range.first ? range.first : at)->getPrevNode();
-        inlined->push_back({before && isa<AIEX::NpuWriteResetOp>(before)
+        inlined->push_back({isa_and_nonnull<AIEX::NpuWriteResetOp>(before)
                                 ? cloned[before]
                                 : ClonedRange{},
                             range});

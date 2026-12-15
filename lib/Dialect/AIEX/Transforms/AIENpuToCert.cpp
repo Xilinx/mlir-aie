@@ -162,9 +162,12 @@ ConfigUcDmaWriter::payloadWords(AIEX::NpuBlockWriteOp op) {
   if (!get)
     return std::nullopt;
   memref::GlobalOp global = globals.lookup(get.getNameAttr().getAttr());
-  if (!global || !global.getInitialValue())
+  if (!global)
     return std::nullopt;
-  auto data = dyn_cast<DenseIntElementsAttr>(*global.getInitialValue());
+  auto initialValue = global.getInitialValue();
+  if (!initialValue)
+    return std::nullopt;
+  auto data = dyn_cast<DenseIntElementsAttr>(*initialValue);
   if (!data || data.getElementType().getIntOrFloatBitWidth() != 32)
     return std::nullopt;
   SmallVector<uint32_t> words;
