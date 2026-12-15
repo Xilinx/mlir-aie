@@ -43,9 +43,13 @@ jobs:
           cutoff=$(date -u -d "${MAX_AGE_DAYS} days ago" +%s)
           echo "cutoff: $(date -u -d "@$cutoff" --iso-8601=seconds)"
 
-          if ! gh api "repos/${{ github.repository }}/releases/tags/${{ matrix.TAG }}" >/dev/null 2>&1; then
-            echo "::notice::no ${{ matrix.TAG }} release; nothing to prune"
-            exit 0
+          if ! err=$(gh api "repos/${{ github.repository }}/releases/tags/${{ matrix.TAG }}" 2>&1 >/dev/null); then
+            if grep -q "HTTP 404" <<<"$err"; then
+              echo "::notice::no ${{ matrix.TAG }} release; nothing to prune"
+              exit 0
+            fi
+            echo "$err" >&2
+            exit 1
           fi
           gh api "repos/${{ github.repository }}/releases/tags/${{ matrix.TAG }}" --paginate \
             -q '.assets[] | "\(.created_at)\t\(.id)\t\(.name)"' > /tmp/assets.tsv
