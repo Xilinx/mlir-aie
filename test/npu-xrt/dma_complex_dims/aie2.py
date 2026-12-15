@@ -122,18 +122,16 @@ def my_passthrough(m, k, K, r, s):
             # To/from AIE-array data movement
             @runtime_sequence(runtime_ty, runtime_ty, runtime_ty)
             def sequence(A, B, C):
-                npu_dma_memcpy_nd(
-                    metadata=of_in_shim_to_mem,
-                    bd_id=1,
-                    mem=A,
-                    sizes=[1, 1, 1, m * K],
-                )
-
-                npu_dma_memcpy_nd(
-                    metadata=of_out_mem_to_shim, bd_id=0, mem=C, sizes=[1, 1, 1, m * K]
+                in_task = shim_dma_single_bd_task(
+                    of_in_shim_to_mem, A, sizes=[1, 1, 1, m * K]
                 )
                 # wait only on output since input will have completed before output
-                dma_wait(of_out_mem_to_shim)
+                out_task = shim_dma_single_bd_task(
+                    of_out_mem_to_shim, C, sizes=[1, 1, 1, m * K], issue_token=True
+                )
+                dma_start_task(in_task, out_task)
+                dma_free_task(in_task)
+                dma_await_task(out_task)
 
     print(ctx.module)
 
