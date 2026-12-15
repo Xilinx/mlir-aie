@@ -51,6 +51,7 @@ assert isinstance(SAT, AIE4SaturationMode)
 # CHECK-NEXT: aievec.aie4.set_ctrl_reg crSat, %[[SAT]] : i32
 # CHECK-NEXT: aievec.aie4.set_ctrl_reg crRnd, %[[RND]] : i32
 
+
 # CHECK-NEXT: %[[RNE:.*]] = arith.constant 12 : i32
 # CHECK-NEXT: %[[RND2:.*]] = aievec.aie4.get_ctrl_reg crRnd : i32
 # CHECK-NEXT: aievec.aie4.set_ctrl_reg crRnd, %[[RNE]] : i32
