@@ -2049,19 +2049,23 @@ inline mlir::LogicalResult appendLoweredCores(
     }
   });
 
+  // Each core's module is the lowered module without the other cores'
+  // functions. Cloning just what it keeps, not the whole module, keeps the
+  // carve linear in the device's cores.
+  mlir::ModuleOp loweredMod = lowered.get().get();
   for (const auto &core : cores) {
     llvm::StringRef keep = core.first;
     std::pair<int, int> keepCoords = core.second;
-    mlir::OwningOpRef<mlir::ModuleOp> clone = lowered.get().get().clone();
-
-    llvm::SmallVector<mlir::Operation *> drop;
-    clone->walk([&](mlir::LLVM::LLVMFuncOp f) {
-      if (coreCoords(f.getSymName()) && f.getSymName() != keep) {
-        drop.push_back(f);
+    mlir::OwningOpRef<mlir::ModuleOp> clone(
+        mlir::cast<mlir::ModuleOp>(loweredMod->cloneWithoutRegions()));
+    clone->getBodyRegion().emplaceBlock();
+    mlir::OpBuilder builder = mlir::OpBuilder::atBlockEnd(clone->getBody());
+    mlir::IRMapping mapping;
+    for (mlir::Operation &op : *loweredMod.getBody()) {
+      auto f = mlir::dyn_cast<mlir::LLVM::LLVMFuncOp>(op);
+      if (!f || !coreCoords(f.getSymName()) || f.getSymName() == keep) {
+        builder.clone(op, mapping);
       }
-    });
-    for (mlir::Operation *op : drop) {
-      op->erase();
     }
 
     clone->walk([&](mlir::LLVM::GlobalOp g) {
