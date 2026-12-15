@@ -8,14 +8,20 @@
 // RUN: aie-opt --split-input-file --verify-diagnostics --aie-expand-load-pdi="inline-config=true" %s | FileCheck %s
 
 // aiex.npu.write_reset written in line on npu3_1col: the reset of the
-// partition, step by step. Core tiles (0, 2..5) have Core_Control at
-// 0x6a3000, 0x7a3000, 0x8a3000 and 0x9a3000 (Reset 0x2, Enable 0x1).
+// partition, step by step, as plain writes (a uC DMA can carry them). Core
+// tiles (0, 2..5) have Core_Control at 0x6a3000, 0x7a3000, 0x8a3000 and
+// 0x9a3000 (Reset 0x2, Enable 0x1).
 
-// Hold each core in reset, enable cleared.
+// Hold each core in reset, enable cleared: Core_Control = Reset.
 // CHECK-LABEL: aie.device(npu3_1col)
-// CHECK: aiex.npu.maskwrite32(%c6959104_i32, %c2_i32, %c2_i32)
-// CHECK-NEXT: aiex.npu.maskwrite32(%c6959104_i32, %c0_i32, %c1_i32)
-// CHECK: aiex.npu.maskwrite32(%c10104832_i32, %c0_i32, %c1_i32)
+// CHECK-DAG: memref.global "private" constant @[[RESET:.*]] : memref<1xi32> = dense<2>
+// CHECK-DAG: memref.global "private" constant @[[ZERO:.*]] : memref<1xi32> = dense<0>
+// CHECK-DAG: %[[R:.*]] = memref.get_global @[[RESET]]
+// CHECK-DAG: %[[Z:.*]] = memref.get_global @[[ZERO]]
+// CHECK: aiex.npu.blockwrite(%[[R]]) {address = 6959104 : ui32}
+// CHECK-NEXT: aiex.npu.blockwrite(%[[R]]) {address = 8007680 : ui32}
+// CHECK-NEXT: aiex.npu.blockwrite(%[[R]]) {address = 9056256 : ui32}
+// CHECK-NEXT: aiex.npu.blockwrite(%[[R]]) {address = 10104832 : ui32}
 // Read each Core_Control back.
 // CHECK-NEXT: aiex.npu.maskpoll(%c6959104_i32, %c2_i32, %c3_i32)
 // CHECK-NEXT: aiex.npu.maskpoll(%c8007680_i32, %c2_i32, %c3_i32)
@@ -24,13 +30,13 @@
 // Zero the stream switches, one block write per run of registers.
 // CHECK-NEXT: aiex.npu.blockwrite
 // Assert, then release, each memtile and core-tile DMA channel reset.
-// CHECK: aiex.npu.maskwrite32(%c1089024_i32, %c2_i32, %c2_i32)
-// CHECK: aiex.npu.write32(%c1089024_i32, %c0_i32)
-// Release the cores' reset, leaving them disabled.
-// CHECK: aiex.npu.maskwrite32(%c6959104_i32, %c0_i32, %c2_i32)
-// CHECK-NEXT: aiex.npu.maskwrite32(%c8007680_i32, %c0_i32, %c2_i32)
-// CHECK-NEXT: aiex.npu.maskwrite32(%c9056256_i32, %c0_i32, %c2_i32)
-// CHECK-NEXT: aiex.npu.maskwrite32(%c10104832_i32, %c0_i32, %c2_i32)
+// CHECK: aiex.npu.blockwrite(%[[R]]) {address = 1089024 : ui32}
+// CHECK: aiex.npu.blockwrite(%[[Z]]) {address = 1089024 : ui32}
+// Release the cores' reset, leaving them disabled: Core_Control = 0.
+// CHECK: aiex.npu.blockwrite(%[[Z]]) {address = 6959104 : ui32}
+// CHECK-NEXT: aiex.npu.blockwrite(%[[Z]]) {address = 8007680 : ui32}
+// CHECK-NEXT: aiex.npu.blockwrite(%[[Z]]) {address = 9056256 : ui32}
+// CHECK-NEXT: aiex.npu.blockwrite(%[[Z]]) {address = 10104832 : ui32}
 // CHECK-NEXT: }
 module {
   aie.device(npu3_1col) @main {
