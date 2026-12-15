@@ -16,7 +16,9 @@
 // CHECK-NEXT:    aiex.cert.page {
 // CHECK-NEXT:      aiex.cert.job
 // CHECK-NOT:       aiex.cert.page
-// CHECK:           aiex.cert.write32(1114112, 1)
+// CHECK-NOT:       aiex.cert.write32
+// CHECK:           aiex.cert.maskpoll32(43659264, 3, 2)
+// CHECK-NEXT:      aiex.cert.uc_dma_write_des_sync
 // CHECK-NEXT:      }
 // CHECK-NEXT:    }
 // CHECK-NEXT:  }
@@ -29,7 +31,9 @@ module {
 
 // -----
 
-// The 3-column reset takes two pages; neither holds a single op.
+// The 3-column reset takes two pages. The first holds the polls between its
+// chains; the second the rest of the reset and the configuration, merged into
+// one enqueue.
 // CHECK-LABEL: aie.device(npu3)
 // CHECK:       aiex.cert.section @main {
 // CHECK-NEXT:    aiex.cert.page {
@@ -38,12 +42,11 @@ module {
 // CHECK-NEXT:        aiex.cert.{{[a-z_0-9]+}}
 // CHECK:         aiex.cert.page {
 // CHECK-NEXT:      aiex.cert.job
-// CHECK-NEXT:        aiex.cert.{{[a-z_0-9]+}}
-// CHECK-NOT:       aiex.cert.page
-// CHECK:           aiex.cert.write32(1114112, 1)
+// CHECK-NEXT:        aiex.cert.uc_dma_write_des_sync
 // CHECK-NEXT:      }
 // CHECK-NEXT:    }
 // CHECK-NEXT:  }
+// CHECK-NOT:     aiex.cert.page
 module {
   aie.device(npu3) @main {
     %tile = aie.tile(0, 1)

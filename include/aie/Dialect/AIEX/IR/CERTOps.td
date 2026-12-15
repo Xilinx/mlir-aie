@@ -323,12 +323,16 @@ def AIE_CertUcDmaWriteDesSyncOp
     This operation enqueues a uC DMA transfer. The symbol operand refers to a
     cert.uc_dma_bd_chain operation.
 
+    With `fence`, this enqueue starts a new chain: it is never merged into the
+    enqueue before it, so the writes of the chains before it have landed when
+    it starts.
+
     Example:
     ```
       cert.uc_dma_write_des_sync(@dma_descriptor)
     ```
   }];
-  let arguments = (ins FlatSymbolRefAttr:$symbol);
+  let arguments = (ins FlatSymbolRefAttr:$symbol, UnitAttr:$fence);
   let assemblyFormat = [{
     `(` $symbol `)` attr-dict
   }];

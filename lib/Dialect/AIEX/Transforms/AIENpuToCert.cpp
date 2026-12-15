@@ -105,6 +105,234 @@ static LogicalResult prependPartitionReset(AIE::DeviceOp device) {
       /*incoming=*/device);
 }
 
+// Marks an aiex.npu.blockwrite whose enqueue is a fence (see
+// cert.uc_dma_write_des_sync). Private to this file.
+static constexpr llvm::StringLiteral kChainStart =
+    "aie_npu_to_cert.chain_start";
+
+// Rewrites the configuration writes of an AIE4 device as block writes, which
+// NpuBlockWriteToCertUcDma lowers to uC-DMA chains. See
+// docs/AIE4ConfigurationDelivery.md.
+class ConfigUcDmaWriter {
+public:
+  explicit ConfigUcDmaWriter(AIE::DeviceOp device)
+      : device(device), targetModel(device.getTargetModel()),
+        payloads(device, "config_") {
+    for (auto global : device.getBody()->getOps<memref::GlobalOp>())
+      globals[global.getSymNameAttr()] = global;
+  }
+
+  // Converts the writes of the ops in [begin, end). The register values known
+  // there are those the writes from `windowBegin` on leave.
+  void convert(Block::iterator windowBegin, Block::iterator begin,
+               Block::iterator end);
+
+private:
+  struct Word {
+    Operation *op;
+    uint32_t address, value;
+  };
+  // Words written together by one block write.
+  struct Run {
+    SmallVector<Word> words;
+    bool fence = false;
+  };
+  enum class Starter { None, Queue, Core };
+
+  AIE::DeviceOp device;
+  const AIE::AIETargetModel &targetModel;
+  AIEX::BlockwriteData payloads;
+  llvm::DenseMap<StringAttr, memref::GlobalOp> globals;
+
+  // The words `op` writes, or nullopt if they are not known.
+  std::optional<SmallVector<uint32_t>> payloadWords(AIEX::NpuBlockWriteOp op);
+  // Whether a mask write to the register at `address` may fold to a plain
+  // write: only software writes it (core and DMA channel control).
+  bool isPlainRegister(uint32_t address);
+  // Whether writing `value` to `address` pushes a DMA queue entry or enables a
+  // core.
+  Starter starterAt(uint32_t address, uint32_t value);
+  bool continues(const Word &prev, uint32_t address);
+  void emit(const Run &run);
+};
+
+std::optional<SmallVector<uint32_t>>
+ConfigUcDmaWriter::payloadWords(AIEX::NpuBlockWriteOp op) {
+  auto get = op.getData().getDefiningOp<memref::GetGlobalOp>();
+  if (!get)
+    return std::nullopt;
+  memref::GlobalOp global = globals.lookup(get.getNameAttr().getAttr());
+  if (!global || !global.getInitialValue())
+    return std::nullopt;
+  auto data = dyn_cast<DenseIntElementsAttr>(*global.getInitialValue());
+  if (!data || data.getElementType().getIntOrFloatBitWidth() != 32)
+    return std::nullopt;
+  SmallVector<uint32_t> words;
+  for (const APInt &word : data.getValues<APInt>())
+    words.push_back(word.getZExtValue());
+  return words;
+}
+
+bool ConfigUcDmaWriter::isPlainRegister(uint32_t address) {
+  // The register database does not record field access types, and a
+  // read-write register such as a lock value can still be changed by a running
+  // DMA or core, so the registers that fold are listed by name.
+  const AIE::RegisterInfo *reg = targetModel.lookupRegisterByAddress(address);
+  if (!reg)
+    return false;
+  StringRef name = reg->name;
+  return name.equals_insensitive("Core_Control") ||
+         (name.starts_with_insensitive("DMA_") &&
+          name.ends_with_insensitive("_Ctrl"));
+}
+
+ConfigUcDmaWriter::Starter ConfigUcDmaWriter::starterAt(uint32_t address,
+                                                        uint32_t value) {
+  const AIE::RegisterInfo *reg = targetModel.lookupRegisterByAddress(address);
+  if (!reg)
+    return Starter::None;
+  StringRef name = reg->name;
+  if (name.ends_with_insensitive("_Start_Queue") ||
+      name.ends_with_insensitive("_Task_Queue"))
+    return Starter::Queue;
+  if (name.equals_insensitive("Core_Control"))
+    if (const AIE::BitFieldInfo *enable = reg->getField("Enable"))
+      if (std::optional<uint32_t> mask = targetModel.getFieldMask(*enable))
+        return value & *mask ? Starter::Core : Starter::None;
+  return Starter::None;
+}
+
+bool ConfigUcDmaWriter::continues(const Word &prev, uint32_t address) {
+  return address == prev.address + 4 &&
+         targetModel.getTileFromAddress(address) ==
+             targetModel.getTileFromAddress(prev.address);
+}
+
+void ConfigUcDmaWriter::convert(Block::iterator windowBegin,
+                                Block::iterator begin, Block::iterator end) {
+  // The value of each register word the writes so far fix.
+  llvm::DenseMap<uint32_t, uint32_t> known;
+  SmallVector<Run> runs;
+  Run current;
+  auto flush = [&] {
+    if (!current.words.empty())
+      runs.push_back(std::move(current));
+    current = Run();
+  };
+  bool queueSeen = false, coreSeen = false;
+  auto add = [&](Operation *op, uint32_t address, uint32_t value) {
+    // The first queue push and the first core enable each get a chain of their
+    // own, which starts a new one.
+    Starter kind = starterAt(address, value);
+    bool starter = kind == Starter::Queue  ? !std::exchange(queueSeen, true)
+                   : kind == Starter::Core ? !std::exchange(coreSeen, true)
+                                           : false;
+    if (starter ||
+        (!current.words.empty() && !continues(current.words.back(), address)))
+      flush();
+    current.words.push_back({op, address, value});
+    if (starter) {
+      current.fence = true;
+      flush();
+    }
+  };
+
+  bool inRange = false;
+  for (auto it = windowBegin; it != end; ++it) {
+    inRange |= it == begin;
+    Operation &op = *it;
+    if (isa<arith::ConstantOp, memref::GetGlobalOp>(op))
+      continue;
+    if (isa<AIEX::NpuMaskPollOp, AIEX::NpuSyncOp>(op)) {
+      flush();
+      continue;
+    }
+    if (auto write = dyn_cast<AIEX::NpuWrite32Op>(op)) {
+      std::optional<uint32_t> address;
+      if (!write.getBuffer())
+        address = write.getAbsoluteAddress();
+      std::optional<uint32_t> value =
+          AIEX::getConstantIntOperand(write.getValue());
+      if (address && value) {
+        known[*address] = *value;
+        if (inRange) {
+          add(&op, *address, *value);
+          continue;
+        }
+      } else if (address) {
+        known.erase(*address);
+      } else {
+        known.clear();
+      }
+      flush();
+      continue;
+    }
+    if (auto write = dyn_cast<AIEX::NpuMaskWrite32Op>(op)) {
+      std::optional<uint32_t> address;
+      if (!write.getBuffer())
+        address = write.getAbsoluteAddress();
+      std::optional<uint32_t> value =
+          AIEX::getConstantIntOperand(write.getValue());
+      std::optional<uint32_t> mask =
+          AIEX::getConstantIntOperand(write.getMask());
+      bool folded = false;
+      if (!address) {
+        known.clear();
+      } else if (!value || !mask) {
+        known.erase(*address);
+      } else if (auto word = known.find(*address); word != known.end()) {
+        word->second = (word->second & ~*mask) | (*value & *mask);
+        folded = inRange && isPlainRegister(*address);
+        if (folded)
+          add(&op, *address, word->second);
+      }
+      if (!folded)
+        flush();
+      continue;
+    }
+    flush();
+    if (auto write = dyn_cast<AIEX::NpuBlockWriteOp>(op)) {
+      std::optional<uint32_t> address;
+      if (!write.getBuffer())
+        address = write.getAbsoluteAddress();
+      std::optional<SmallVector<uint32_t>> words = payloadWords(write);
+      if (!address || !words) {
+        known.clear();
+        continue;
+      }
+      for (auto [i, word] : llvm::enumerate(*words))
+        known[*address + 4 * i] = word;
+      continue;
+    }
+    known.clear();
+  }
+  flush();
+  for (const Run &run : runs)
+    emit(run);
+}
+
+void ConfigUcDmaWriter::emit(const Run &run) {
+  Operation *first = run.words.front().op;
+  Location loc = first->getLoc();
+  SmallVector<uint32_t> values;
+  for (const Word &word : run.words)
+    values.push_back(word.value);
+  OpBuilder globalBuilder = OpBuilder::atBlockBegin(device.getBody());
+  memref::GlobalOp global =
+      payloads.getOrCreate(globalBuilder, device.getLoc(), values);
+  globals[global.getSymNameAttr()] = global;
+  OpBuilder builder(first);
+  auto data = memref::GetGlobalOp::create(builder, loc, global.getType(),
+                                          global.getName());
+  auto write = AIEX::NpuBlockWriteOp::create(
+      builder, loc, builder.getUI32IntegerAttr(run.words.front().address),
+      data.getResult(), nullptr, nullptr, nullptr);
+  if (run.fence)
+    write->setAttr(kChainStart, builder.getUnitAttr());
+  for (const Word &word : run.words)
+    word.op->erase();
+}
+
 // Returns the PDI id to use for a cert.load_pdi that references `deviceSymName`
 // within `parentDevice`. If a load_pdi for that symbol already exists, its id
 // is reused so repeated loads of the same PDI share an id; otherwise a fresh id
@@ -308,7 +536,8 @@ struct NpuBlockWriteToCertUcDma : OpConversionPattern<AIEX::NpuBlockWriteOp> {
       symbolName = "chain_" + std::to_string(nextChainId++);
 
     // Create a new uc_dma_write_des_sync operation
-    rewriter.replaceOpWithNewOp<AIEX::CertUcDmaWriteDesSyncOp>(op, symbolName);
+    rewriter.replaceOpWithNewOp<AIEX::CertUcDmaWriteDesSyncOp>(
+        op, symbolName, op->hasAttr(kChainStart));
 
     // Create the uc_dma_chain operation
     // Find the nearest device to insert the chain
@@ -797,8 +1026,8 @@ struct NpuAddressPatchToCertApplyOffset57
 };
 
 // Returns the enqueue that MergeConsecutiveCertUcDmaWriteDesSyncOps would fold
-// into `op`, or null. The AIE4 page cost model calls this too, so pricing and
-// merging agree.
+// into `op`, or null; null for a `fence` enqueue. The AIE4 page cost model
+// calls this too, so pricing and merging agree.
 //
 // Merging moves the earlier enqueue to `op`'s position, so only cert.nop (no
 // side effects) may lie between them; any other op, including ops added to the
@@ -808,6 +1037,8 @@ static AIEX::CertUcDmaWriteDesSyncOp
 findMergeablePrevious(AIEX::CertUcDmaWriteDesSyncOp op,
                       const SymbolTable &symbolTable,
                       const llvm::DenseMap<StringAttr, unsigned> &useCounts) {
+  if (op.getFence())
+    return nullptr;
   Block::iterator it(op);
   AIEX::CertUcDmaWriteDesSyncOp prev = nullptr;
   while (it != op->getBlock()->begin() && !prev) {
@@ -872,6 +1103,10 @@ struct MergeConsecutiveCertUcDmaWriteDesSyncOps
       if ((chainSize(chain) + chainSize(prevChain)) >= cert_page_size)
         return failure();
     }
+
+    // The merged enqueue starts where the earlier one did.
+    if (prevWriteDesSync.getFence())
+      rewriter.modifyOpInPlace(op, [&] { op.setFence(true); });
 
     IRMapping map;
     rewriter.setInsertionPointToStart(&chain.getBody().front());
@@ -999,9 +1234,11 @@ struct SplitNpuBlockWriteOpPattern : OpRewritePattern<AIEX::NpuBlockWriteOp> {
 
     uint32_t baseAddr = op.getAddress();
 
-    AIEX::NpuBlockWriteOp::create(rewriter, loc, baseAddr,
-                                  firstGetGlobal.getResult(), nullptr, nullptr,
-                                  nullptr);
+    auto first = AIEX::NpuBlockWriteOp::create(rewriter, loc, baseAddr,
+                                               firstGetGlobal.getResult(),
+                                               nullptr, nullptr, nullptr);
+    if (Attribute start = op->getAttr(kChainStart))
+      first->setAttr(kChainStart, start);
 
     AIEX::NpuBlockWriteOp::create(rewriter, loc, baseAddr + firstChunkSize * 4,
                                   secondGetGlobal.getResult(), nullptr, nullptr,
@@ -1169,13 +1406,39 @@ struct AIENpuToCertPass
         return signalPassFailure();
       }
     }
+    auto convertsConfig = [&](AIE::DeviceOp dev) {
+      return configUcDma && isa<AIE::AIE4TargetModel>(dev.getTargetModel());
+    };
     // Before inlineWriteConfigs, which hides whether a device is a pure
-    // dispatcher, and before the name fallback tags hand-written configuration.
-    for (auto dev : moduleOp.getOps<AIE::DeviceOp>())
+    // dispatcher, and before the name fallback tags hand-written configuration,
+    // which stays as written.
+    for (auto dev : moduleOp.getOps<AIE::DeviceOp>()) {
       if (failed(prependPartitionReset(dev)))
         return signalPassFailure();
-    if (failed(AIE::inlineWriteConfigs(moduleOp)))
+      AIE::RuntimeSequenceOp configure = findGeneratedConfigure(dev);
+      if (convertsConfig(dev) && configure && !AIE::isPureDispatcher(dev)) {
+        Block &body = configure.getBody().front();
+        ConfigUcDmaWriter(dev).convert(body.begin(), body.begin(), body.end());
+      }
+    }
+    SmallVector<AIE::ClonedConfig> inlined;
+    if (failed(AIE::inlineWriteConfigs(moduleOp, &inlined)))
       return signalPassFailure();
+    llvm::DenseMap<AIE::DeviceOp, std::unique_ptr<ConfigUcDmaWriter>> writers;
+    for (const AIE::ClonedConfig &cloned : inlined) {
+      if (!cloned.config.first)
+        continue;
+      auto dev = cloned.config.first->getParentOfType<AIE::DeviceOp>();
+      if (!convertsConfig(dev))
+        continue;
+      std::unique_ptr<ConfigUcDmaWriter> &writer = writers[dev];
+      if (!writer)
+        writer = std::make_unique<ConfigUcDmaWriter>(dev);
+      Operation *window =
+          cloned.reset.first ? cloned.reset.first : cloned.config.first;
+      writer->convert(window->getIterator(), cloned.config.first->getIterator(),
+                      std::next(cloned.config.last->getIterator()));
+    }
 
     // Collect all devices
     llvm::SmallVector<AIE::DeviceOp, 4> devices;

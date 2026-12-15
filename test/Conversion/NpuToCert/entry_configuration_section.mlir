@@ -8,10 +8,13 @@
 // RUN: aie-opt -aie-npu-to-cert -split-input-file %s | FileCheck %s
 
 // On AIE4 the entry's configuration (starting with the partition reset) becomes
-// a cert.section; job 1 ({cert.configure}) only loads it.
-// 0x11111111 = 286331153, 0x22222222 = 572662306.
+// a cert.section; job 1 ({cert.configure}) only loads it. Its writes are uC-DMA
+// chains: the lock of the section is a block write of 0x11111111 = 286331153 to
+// 4096. 0x22222222 = 572662306.
 
 // CHECK-LABEL: aie.device(npu3)
+// CHECK: aiex.cert.uc_dma_bd @[[DATA:config_[0-9]+]], 4096, 1, false
+// CHECK: memref.global "private" constant @[[DATA]] : memref<1xi32> = dense<286331153>
 // CHECK: aiex.cert.job(1) {
 // CHECK-NEXT: aiex.cert.load_pdi({{[0-9]+}}, @main)
 // CHECK-NEXT: } {cert.configure}
@@ -19,7 +22,7 @@
 // CHECK-NEXT: aiex.cert.write32(8192, 572662306)
 // CHECK-NEXT: }{{$}}
 // CHECK: aiex.cert.section @main
-// CHECK: aiex.cert.write32(4096, 286331153)
+// CHECK: aiex.cert.uc_dma_write_des_sync(@chain_{{[0-9]+}})
 module {
   aie.device(npu3) @main {
     aie.runtime_sequence @configure() attributes {aie.generated_configure} {
@@ -66,9 +69,11 @@ module {
 // A program on more than one microcontroller keeps its configuration as job 1.
 
 // CHECK-LABEL: aie.device(npu3)
+// CHECK: aiex.cert.uc_dma_bd @config_{{[0-9]+}}, 4096, 1, false
 // CHECK: aiex.cert.job(1) {
-// CHECK: aiex.cert.write32(4096, 286331153)
-// CHECK-NEXT: } {cert.configure}
+// CHECK: aiex.cert.uc_dma_write_des_sync(@chain_{{[0-9]+}})
+// CHECK-NOT: aiex.cert.write32
+// CHECK: } {cert.configure}
 // CHECK-NOT: aiex.cert.section @main
 module {
   aie.device(npu3) @main {

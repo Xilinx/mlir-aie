@@ -68,8 +68,9 @@
 // MLIR-NEXT: aiex.npu.blockwrite(%[[ZERO]]) {address = 10104832 : ui32} : memref<1xi32>
 
 // In CERT (npu3_1col, one page): Q0 is one chain with two descriptors per core,
-// the polls follow, and everything else up to the end of the job is a second
-// chain. Both chains' last descriptor ends the chain; the others continue it.
+// the polls follow, and everything else up to the end of the job, the design's
+// own configuration included, is a second chain. Both chains' last descriptor
+// ends the chain; the others continue it.
 // CHECK-LABEL: .partition 1column
 // CHECK: START_JOB {{[0-9]+}}
 // CHECK-NEXT: uC_DMA_WRITE_DES_SYNC {{ *}}@[[C0:chain_[0-9]+]]
@@ -78,9 +79,7 @@
 // CHECK-NEXT: MASK_POLL_32 {{ *}}0x008a3000, 0x00000003, 0x00000002
 // CHECK-NEXT: MASK_POLL_32 {{ *}}0x009a3000, 0x00000003, 0x00000002
 // CHECK-NEXT: uC_DMA_WRITE_DES_SYNC {{ *}}@[[CM:chain_[0-9]+]]
-// The design's own configuration (memtile lock 0) follows the reset.
-// CHECK-NEXT: WRITE_32 {{ *}}0x00110000, 0x00000001
-// CHECK-NOT: {{POLL_32|uC_DMA_WRITE_DES_SYNC}}
+// CHECK-NOT: {{POLL_32|WRITE_32|uC_DMA_WRITE_DES_SYNC}}
 // CHECK: END_JOB
 // CHECK: EOF
 // Q0's chain: for each core, 0 to its Enable_Events, then the held value, 2,
@@ -95,8 +94,8 @@
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x009a3008, @[[ZERO]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x009a3000, @[[HELD]], 1, 0, 0
 // The rest: S, then the DMA channels with Reset set (2, the same payload as
-// Q0's) and with defaults (0), the pad values, the shim channels, and the
-// cores released (0).
+// Q0's) and with defaults (0), the pad values, the shim channels, the cores
+// released (0), and the design's own configuration, memtile lock 0 (1).
 // CHECK: [[CM]]:
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x00008000, @reset_{{[0-9]+}}, 2, 0, 1
 // CHECK: UC_DMA_BD {{ *}}0, 0x00109e00, @[[HELD]], 1, 0, 1
@@ -111,11 +110,13 @@
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x006a3000, @[[ZERO]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x007a3000, @[[ZERO]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x008a3000, @[[ZERO]], 1, 0, 1
-// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x009a3000, @[[ZERO]], 1, 0, 0
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x009a3000, @[[ZERO]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x00110000, @[[LOCK:config_[0-9]+]], 1, 0, 0
 // CHECK-NOT: UC_DMA_BD
-// The two payloads those descriptors share.
+// The payloads those descriptors share.
 // CHECK-DAG: [[HELD]]:{{[[:space:]]+}}.long {{ *}}0x00000002
 // CHECK-DAG: [[ZERO]]:{{[[:space:]]+}}.long {{ *}}0x00000000
+// CHECK-DAG: [[LOCK]]:{{[[:space:]]+}}.long {{ *}}0x00000001
 
 // The whole npu3 partition, three columns: more descriptors than fit one cert
 // page. Q0 is still one chain, ahead of all twelve polls (column 0 first,
@@ -141,12 +142,11 @@
 // CHECK: END_JOB
 // CHECK: .eop
 // The reset continues on later pages, however many the split makes, as chains
-// only; the design's lock write comes after them.
+// only; the design's lock write is a chain too, the last of them.
 // CHECK-NOT: {{POLL_32|WRITE_32}}
-// CHECK: uC_DMA_WRITE_DES_SYNC {{ *}}@chain_{{[0-9]+}}
+// CHECK: uC_DMA_WRITE_DES_SYNC {{ *}}@[[LAST:chain_[0-9]+]]
 // CHECK-NOT: {{POLL_32|WRITE_32}}
-// CHECK: {{^ *}}WRITE_32 {{ *}}0x00110000, 0x00000001
-// CHECK-NEXT: END_JOB
+// CHECK: END_JOB
 // CHECK: .eop
 // CHECK-NOT: .eop
 // CHECK: EOF
@@ -175,11 +175,13 @@
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x048a3000, @[[HELD3]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x049a3008, @[[ZERO3]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x049a3000, @[[HELD3]], 1, 0, 0
-// The first chain after the polls starts with S; the last descriptor of all
-// ends the cores' release.
+// The first chain after the polls starts with S. The last chain ends with the
+// cores' release and the lock write.
 // CHECK: [[M1]]:
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x00008000, @reset_{{[0-9]+}}, 2, 0, 1
-// CHECK: UC_DMA_BD {{ *}}0, 0x049a3000, @reset_{{[0-9]+}}, 1, 0, 0
+// CHECK: [[LAST]]:
+// CHECK: UC_DMA_BD {{ *}}0, 0x049a3000, @reset_{{[0-9]+}}, 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x00110000, @config_{{[0-9]+}}, 1, 0, 0
 // CHECK-NOT: UC_DMA_BD
 
 //--- seq.mlir

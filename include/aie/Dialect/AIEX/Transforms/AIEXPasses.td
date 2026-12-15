@@ -236,7 +236,14 @@ def AIENpuToCert : Pass<"aie-npu-to-cert", "mlir::ModuleOp"> {
   let options = [Option<"deviceName", "device-name", "std::string",
                         /*default=*/"\"main\"",
                         "Name of the main device to emit (other devices are "
-                        "removed after absorption)">];
+                        "removed after absorption)">,
+                   Option<"configUcDma", "config-uc-dma", "bool",
+                          /*default=*/"true",
+                          "On AIE4, write the generated configuration through "
+                          "uC-DMA chains: plain writes, and masked writes "
+                          "whose result the writes before them determine. Off "
+                          "keeps one CERT register write each (for debugging "
+                          "and bisecting)">];
 
   let constructor = "xilinx::AIEX::createAIENpuToCertPass()";
   let dependentDialects = ["mlir::arith::ArithDialect",

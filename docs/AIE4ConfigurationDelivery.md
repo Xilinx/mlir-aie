@@ -60,6 +60,31 @@ The configuration that follows also zeroes every declared memtile lock without
 an initializer (tiles with a core already zero all their locks), so a lock does
 not keep the count the previous dispatch left.
 
+`aie-npu-to-cert` also uses uC-DMA chains for generated configuration sections
+and configurations it inlines after `aiex.npu.write_reset`. All columns stay
+on the issuing uC. The pass introduces no worker uCs or remote barriers.
+
+The pass combines consecutive plain writes to adjacent words on the same tile
+into a single block write. It converts a masked write to a full write only
+when earlier writes determine the entire word and the register is
+`Core_Control` or `DMA_*_Ctrl`. The pass tracks values from the start of the
+immediately preceding reset, if present. It identifies these software-controlled
+registers by name because the register database lacks field access types.
+Other registers can change in hardware or have write-one-to-clear fields.
+A remaining `MASK_WRITE_32` ends the chain.
+
+The first queue push and the first core enable each start a new chain.
+This lets writes to locks, buffers and routes complete before a DMA or core
+can use them. The page legalizer preserves these boundaries when it merges
+adjacent enqueues.
+
+To keep individual `WRITE_32` and `MASK_WRITE_32` instructions for debugging,
+use `aiecc --no-config-uc-dma` or `aie-npu-to-cert{config-uc-dma=false}`.
+The partition reset still uses uC DMA. The optimization leaves teardown,
+hand-written `configure` sequences, configurations already inlined by
+`aie-expand-load-pdi` with `inline-config=true`, control packets and transaction
+binaries unchanged.
+
 Not reset:
 
 - memtile and core data memory. Buffers with initializers are written again;
