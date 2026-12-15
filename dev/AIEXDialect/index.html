@@ -12605,6 +12605,7 @@ No timeout operand is encoded; polling behavior is controlled by firmware.</p>
 <p>Example:
 <div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>  cert.nop
 </code></pre></div></p>
+<p>Traits: <code>HasParent&lt;CertJobOp&gt;</code></p>
 <h3 id="aiexcertpage-xilinxaiexcertpageop"><code>aiex.cert.page</code> (::xilinx::AIEX::CertPageOp)<a class="headerlink" href="#aiexcertpage-xilinxaiexcertpageop" title="Permanent link">&para;</a></h3>
 <p><em>A control code page</em></p>
 <p>Syntax:</p>
@@ -12909,10 +12910,15 @@ cert.uc_dma_bd_chain operation.</p>
 <p>Syntax:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a>operation ::= `aiex.cert.wait_tcts` `(` $tile_id `,` $channel_id `,` $target_tcts `)` attr-dict
 </code></pre></div>
-<p>This operation waits for a specified number of Task Completion Tokens (TCTs)
-for a given shim tile and channel.</p>
+<p>Wait for <code>target_tcts</code> task completion tokens from a shim or memory tile
+DMA channel. The <code>channel_id</code> operand holds the ISA's <code>actor_id</code>, which
+the target model derives from the tile, DMA direction and channel number.</p>
+<p>Any job may enqueue tasks, but only one job at a time may wait on a given
+channel. Enable TCTs for the tasks and route them to the uC executing
+this wait. If too few tokens arrive, the job remains blocked indefinitely.
+Other runnable jobs can continue executing.</p>
 <p>Example:
-<div class="highlight"><pre><span></span><code><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a>  cert.wait_tcts(1, 2, 3) // Wait for 3 TCTs on shim column 1, channel 2
+<div class="highlight"><pre><span></span><code><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a>  cert.wait_tcts(1, 2, 3) // Wait for 3 TCTs from actor 2 on tile 1
 </code></pre></div></p>
 <p>Traits: <code>HasParent&lt;CertJobOp&gt;</code></p>
 <h4 id="attributes_23">Attributes:<a class="headerlink" href="#attributes_23" title="Permanent link">&para;</a></h4>
