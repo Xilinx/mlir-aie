@@ -154,6 +154,9 @@ class CMakeBuild(build_ext):
             "-DLLVM_BUILD_UTILS=ON",
             "-DLLVM_CCACHE_BUILD=ON",
             f"-DLLVM_ENABLE_ASSERTIONS={os.getenv('ENABLE_ASSERTIONS', 'ON')}",
+            # Statistics otherwise follow assertions; --mlir-pass-statistics
+            # reports and the tests that check them need them either way.
+            "-DLLVM_FORCE_ENABLE_STATS=ON",
             f"-DLLVM_ENABLE_RTTI={os.getenv('ENABLE_RTTI', 'ON')}",
             "-DLLVM_ENABLE_ZSTD=OFF",
             "-DLLVM_INCLUDE_BENCHMARKS=OFF",
