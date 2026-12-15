@@ -295,12 +295,18 @@ def AIE_CertApplyOffset57Op
 def AIE_CertWaitTCTSOp : AIEX_Op<"cert.wait_tcts", [HasParent<"CertJobOp">]> {
   let summary = "Wait for a specified number of TCTs (Task Completion Tokens)";
   let description = [{
-    This operation waits for a specified number of Task Completion Tokens (TCTs)
-    for a given shim tile and channel.
+    Wait for `target_tcts` task completion tokens from a shim or memory tile
+    DMA channel. The `channel_id` operand holds the ISA's `actor_id`, which
+    the target model derives from the tile, DMA direction and channel number.
+
+    Any job may enqueue tasks, but only one job at a time may wait on a given
+    channel. Enable TCTs for the tasks and route them to the uC executing
+    this wait. If too few tokens arrive, the job remains blocked indefinitely.
+    Other runnable jobs can continue executing.
 
     Example:
     ```
-      cert.wait_tcts(1, 2, 3) // Wait for 3 TCTs on shim column 1, channel 2
+      cert.wait_tcts(1, 2, 3) // Wait for 3 TCTs from actor 2 on tile 1
     ```
   }];
   let arguments = (ins I32Attr:$tile_id, I32Attr:$channel_id,
@@ -501,7 +507,7 @@ def AIE_CertSaveRegisterOp
   }];
 }
 
-def AIE_CertNopOp : AIEX_Op<"cert.nop", []> {
+def AIE_CertNopOp : AIEX_Op<"cert.nop", [HasParent<"CertJobOp">]> {
   let summary = "No operation (NOP)";
   let description = [{
     This operation represents a no-op instruction. It does nothing.
