@@ -297,9 +297,8 @@ def SubFp32AIE4IntrOp : AIE4AddSubFp32IntrOp<"sub">;
 // in order with every op that has effects, such as the mode-reading
 // intrinsics; a pure op may still move across them.
 
-def GetCtrlRegAIE4IntrOp
-    : AIEVec4_IntrOp<"get.ctrl.reg", [TypeIs<"res", I32>]>,
-      Arguments<(ins I32Attr:$reg)> {
+def GetCtrlRegAIE4IntrOp : AIEVec4_IntrOp<"get.ctrl.reg", [TypeIs<"res", I32>]>,
+                           Arguments<(ins I32Attr:$reg)> {
   let summary = "AIE4 read a control register";
 
   let llvmBuilder = [{
@@ -311,9 +310,8 @@ def GetCtrlRegAIE4IntrOp
   }];
 }
 
-def SetCtrlRegAIE4IntrOp
-    : AIEVec4_IntrOp<"set.ctrl.reg", [], /*numResults=*/0>,
-      Arguments<(ins I32:$value, I32Attr:$reg)> {
+def SetCtrlRegAIE4IntrOp : AIEVec4_IntrOp<"set.ctrl.reg", [], /*numResults=*/0>,
+                           Arguments<(ins I32:$value, I32Attr:$reg)> {
   let summary = "AIE4 write a control register";
 
   let llvmBuilder = [{

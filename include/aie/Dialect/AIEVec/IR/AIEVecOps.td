@@ -67,9 +67,8 @@ defvar AIEVec_AIE4FloatMacEffects =
 
 // Separate from `aievec.mul_elem`, whose types are AIE2 accumulator shapes.
 def AIEVec_AIE4MulEwiseF32Op
-    : AIEVec_Op<"aie4.mul_ewise_f32",
-                [AllTypesMatch<["lhs", "rhs", "result"]>,
-                 AIEVec_AIE4FloatMacEffects]>,
+    : AIEVec_Op<"aie4.mul_ewise_f32", [AllTypesMatch<["lhs", "rhs", "result"]>,
+                                       AIEVec_AIE4FloatMacEffects]>,
       Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$lhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$rhs)>,
       Results<(
@@ -114,9 +113,9 @@ def AIEVec_AIE4MacEwiseI16I32Op
 }
 
 def AIEVec_AIE4MacEwiseF32Op
-    : AIEVec_Op<"aie4.mac_ewise_f32",
-                [AllTypesMatch<["lhs", "rhs", "acc", "result"]>,
-                 AIEVec_AIE4FloatMacEffects]>,
+    : AIEVec_Op<
+          "aie4.mac_ewise_f32", [AllTypesMatch<["lhs", "rhs", "acc", "result"]>,
+                                 AIEVec_AIE4FloatMacEffects]>,
       Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$lhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$rhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$acc)>,
@@ -136,9 +135,9 @@ def AIEVec_AIE4MacEwiseF32Op
 }
 
 def AIEVec_AIE4MscEwiseF32Op
-    : AIEVec_Op<"aie4.msc_ewise_f32",
-                [AllTypesMatch<["lhs", "rhs", "acc", "result"]>,
-                 AIEVec_AIE4FloatMacEffects]>,
+    : AIEVec_Op<
+          "aie4.msc_ewise_f32", [AllTypesMatch<["lhs", "rhs", "acc", "result"]>,
+                                 AIEVec_AIE4FloatMacEffects]>,
       Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$lhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$rhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$acc)>,
@@ -239,8 +238,7 @@ class AIEVec_AIE4AddSubF32Op<string mnemonic, string operation, string symbol,
                              string vectorInstr>
     : AIEVec_Op<mnemonic, [AllTypesMatch<["lhs", "rhs", "result"]>,
                            AIEVec_AIE4FloatMacEffects]>,
-      Arguments<(ins AIEVec_AIE4F32OrV32F32:$lhs,
-          AIEVec_AIE4F32OrV32F32:$rhs)>,
+      Arguments<(ins AIEVec_AIE4F32OrV32F32:$lhs, AIEVec_AIE4F32OrV32F32:$rhs)>,
       Results<(outs AIEVec_AIE4F32OrV32F32:$result)> {
   let summary = "AIE4 f32 "#operation#", rounded by crVecRnd";
   let description = [{
@@ -468,8 +466,8 @@ def AIEVec_AIE4ConvF32I32Op
 //===----------------------------------------------------------------------===//
 
 def AIEVec_AIE4GetCtrlRegOp
-    : AIEVec_Op<"aie4.get_ctrl_reg",
-                [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]>,
+    : AIEVec_Op<"aie4.get_ctrl_reg", [DeclareOpInterfaceMethods<
+                                         MemoryEffectsOpInterface>]>,
       Arguments<(ins AIEVec_AIE4ModeRegisterAttr:$reg)>,
       Results<(outs I32:$result)> {
   let summary = "AIE4 read a rounding, saturation or float mode register";
@@ -483,8 +481,8 @@ def AIEVec_AIE4GetCtrlRegOp
 }
 
 def AIEVec_AIE4SetCtrlRegOp
-    : AIEVec_Op<"aie4.set_ctrl_reg",
-                [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]>,
+    : AIEVec_Op<"aie4.set_ctrl_reg", [DeclareOpInterfaceMethods<
+                                         MemoryEffectsOpInterface>]>,
       Arguments<(ins AIEVec_AIE4ModeRegisterAttr:$reg, I32:$value)> {
   let summary = "AIE4 write a rounding, saturation or float mode register";
   let description = [{
