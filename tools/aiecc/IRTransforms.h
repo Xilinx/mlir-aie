@@ -1559,11 +1559,13 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
     if (optLevel >= 3) {
       pm->addPass(createAIEHoistVectorTransferPointersPass());
     }
+    // Nested under DeviceOp, where every core is, so that the devices convert
+    // in parallel.
     if (mlir::failed(mlir::parsePassPipeline(
             llvm::formatv("convert-vector-to-aievec{{aie-target={0}{1}}",
                           target, bf16Emulation ? " bf16-emulation=true" : "")
                 .str(),
-            *pm))) {
+            pm->nest<DeviceOp>()))) {
       return nullptr;
     }
   }
