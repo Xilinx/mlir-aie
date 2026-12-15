@@ -5407,6 +5407,53 @@
     "offered": 100,
     "checked": 98
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu1",
+   "id": "49477585620",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49477585620",
+   "date": "2026-12-15T06:14:37+00:00",
+   "commit": {
+    "id": "55f6a3b9f307abb8415a8ee597f1a02e7e59497d",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/55f6a3b9f307abb8415a8ee597f1a02e7e59497d",
+    "message": "[AIEVec] Turn on AIE2P saturation for an SRS that absorbed a clamp (#4197)",
+    "timestamp": "2026-12-15T04:16:23Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Phoenix",
+   "device_raw": "RyzenAI-npu1",
+   "provenance": {
+    "commit": "55f6a3b9f3",
+    "peano": "22.0.0+ec00ccf6",
+    "kernels": "b52df5cd3a13",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie1",
+    "device": "RyzenAI-npu1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2201,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 847,
+    "failed": 0,
+    "timed": 372,
+    "timing_failed": 0,
+    "untimed": 479,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 100,
+    "checked": 98
+   }
   }
  ]
 }
