@@ -960,6 +960,13 @@ def AIEGenerateColumnControlOverlay
     Adaptive placement avoids application reservations; fixed placement uses
     shim MM2S channel zero. Supplied overlays must be explicitly referenced.
 
+    On AIE4 the pass builds an overlay only with configuration. The shim's
+    ControlMM2S DMA feeds the column's TileControl ports from the memory tile
+    up: its flows, multicasts included, start at the shim's DMAControl port,
+    and packets reach TileControl without their stream header. Task-complete
+    tokens return over the Control32 ports, outside the overlay, so without
+    configuration AIE4 devices are left alone.
+
     With configuration and `multicast-span=w` for `w > 0`, the pass groups core
     tiles into spans of `w` consecutive columns. The first span begins at the
     lowest column containing a core. The pass creates a multicast route for
