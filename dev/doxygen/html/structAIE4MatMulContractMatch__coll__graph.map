@@ -1,9 +1,0 @@
-<map id="AIE4MatMulContractMatch" name="AIE4MatMulContractMatch">
-<area shape="rect" id="Node000001" title="A vector.contract that computes exactly one aievec.aie4.matmul." alt="" coords="14,128,208,156"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,63,33"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="47,45,80,103,100,128,95,128,76,106,45,50"/>
-<area shape="rect" id="Node000003" href="$classbool.html" title=" " alt="" coords="87,5,136,33"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="114,47,114,128,109,127,109,50"/>
-<area shape="rect" id="Node000004" title=" " alt="" coords="177,5,310,33"/>
-<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="242,46,234,78,216,106,198,120,176,130,175,125,195,116,212,103,229,76,238,50"/>
-</map>
