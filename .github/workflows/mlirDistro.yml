@@ -620,6 +620,20 @@ jobs:
           done
           ls -la
 
+      # Several upload jobs can reach a release that does not exist yet; let
+      # one create it and the others find it, rather than race inside the
+      # release action.
+      - name: Make sure the release exists
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ format('{0}{1}', github.event_name == 'workflow_dispatch' && 'mlir-distro' || 'dev-wheels', matrix.ENABLE_ASSERTIONS == 'OFF' && '-no-assert' || '') }}
+        run: |
+          gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create "$TAG" -R "${{ github.repository }}" --title "$TAG" --notes "" --latest=false \
+            || gh release view "$TAG" -R "${{ github.repository }}" >/dev/null
+
       - name: Release current commit
         if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd  # v1.21.0
