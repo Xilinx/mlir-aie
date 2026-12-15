@@ -1,8 +1,5 @@
 {
   "dma_memcpy_nd": {
-    "programming_examples/vision/vision_passthrough/aie2_lineBased_8b_1080.mlir": 2,
-    "programming_examples/vision/vision_passthrough/aie2_lineBased_8b_8k.mlir": 2,
-    "programming_examples/vision/vision_passthrough/aie2_lineBased_8b_tiny.mlir": 2,
     "python/dialects/aie.py": 1,
     "test/Conversion/AIEXToEmitC/runtime_guard.mlir": 1,
     "test/Conversion/DmaToNpu/aiert_insts.mlir": 2,
