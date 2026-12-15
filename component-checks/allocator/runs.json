@@ -1596,6 +1596,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "allocator",
+   "id": "49455030005",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49455030005",
+   "date": "2026-12-15T03:26:41+00:00",
+   "commit": {
+    "id": "230d7173ecdd4315559c974afbbca90481265b94",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/230d7173ecdd4315559c974afbbca90481265b94",
+    "message": "[aie4] Add AIE4 compute examples  (#4205)",
+    "timestamp": "2026-12-14T23:56:57Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V45 96-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "230d7173ec",
+    "cpu": "AMD EPYC 9V45 96-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 6,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
