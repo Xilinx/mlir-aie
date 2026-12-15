@@ -1928,6 +1928,34 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer",
+   "id": "49482380107",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49482380107",
+   "date": "2026-12-15T06:48:30+00:00",
+   "commit": {
+    "id": "a086eea734fbf9385555c639e9bdcfed6f0abca1",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/a086eea734fbf9385555c639e9bdcfed6f0abca1",
+    "message": "[AIEVecToLLVM] Lower AIE2P narrow-int add_elem/sub_elem and 16-lane i32->i8 srs (#4198)",
+    "timestamp": "2026-12-15T04:17:02Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V45 96-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "a086eea734",
+    "fixtures": "9b6b41d42657",
+    "cpu": "AMD EPYC 9V45 96-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 12,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }

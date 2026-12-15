@@ -2670,6 +2670,46 @@
     "full": 1.0
    },
    "iters": 20
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer-hw",
+   "id": "49482380107",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49482380107",
+   "date": "2026-12-15T06:48:30+00:00",
+   "commit": {
+    "id": "a086eea734fbf9385555c639e9bdcfed6f0abca1",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/a086eea734fbf9385555c639e9bdcfed6f0abca1",
+    "message": "[AIEVecToLLVM] Lower AIE2P narrow-int add_elem/sub_elem and 16-lane i32->i8 srs (#4198)",
+    "timestamp": "2026-12-15T04:17:02Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "a086eea734",
+    "peano": "22.0.0+ec00ccf6",
+    "kernels": "b52df5cd3a13",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "dispatch": "dynamic"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 391,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "efforts": {
+    "default": 0.05,
+    "full": 1.0
+   },
+   "iters": 20
   }
  ]
 }
