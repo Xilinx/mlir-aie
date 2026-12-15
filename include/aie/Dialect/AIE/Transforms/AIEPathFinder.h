@@ -639,7 +639,12 @@ private:
 class DynamicTileAnalysis {
 public:
   // A RoutingFailure if the flows in `device` have no legal routing.
+  // `device` must pass checkCoordinates.
   llvm::Error runAnalysis(DeviceOp &device);
+
+  // Fails, with a diagnostic, if two tiles, switchboxes or shim muxes in
+  // `device` sit at the same coordinates.
+  static mlir::LogicalResult checkCoordinates(DeviceOp device);
 
   int getMaxCol() const { return maxCol; }
   int getMaxRow() const { return maxRow; }

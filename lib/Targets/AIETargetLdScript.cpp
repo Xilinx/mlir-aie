@@ -90,6 +90,8 @@ writeLdScript(ModuleOp module, raw_ostream &output, int tileCol, int tileRow,
   if (!targetOp) {
     return failure();
   }
+  if (!probe && failed(checkBufferAddresses(targetOp)))
+    return failure();
 
   collectTiles(targetOp, tiles);
   collectBuffers(targetOp, buffers);

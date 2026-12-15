@@ -249,8 +249,9 @@ struct AIEObjectFifoLowerDMAsPass
       auto tags =
           drains ? endpoint.getOutOfOrderTags() : pool.getOutOfOrderTags();
       if (tags) {
-        assert(descriptor.object < static_cast<int64_t>(tags->size()) &&
-               "the allocator names every descriptor of an out-of-order pool");
+        if (descriptor.object >= static_cast<int64_t>(tags->size()))
+          llvm::reportFatalInternalError(
+              "a descriptor of an out-of-order pool has no tag");
         int64_t slot = transmittedObject >= 0 && drains
                            ? transmittedObject % tags->size()
                            : descriptor.object;
@@ -264,8 +265,9 @@ struct AIEObjectFifoLowerDMAsPass
     if (descriptor.iteration && descriptor.iteration.getSize() > 1)
       bd.setIterationAttr(descriptor.iteration);
     if (!sendTags.empty()) {
-      assert(descriptor.object < static_cast<int64_t>(sendTags.size()) &&
-             "a send tag names every buffer of a core-pushed pool");
+      if (descriptor.object >= static_cast<int64_t>(sendTags.size()))
+        llvm::reportFatalInternalError(
+            "a buffer of a core-pushed pool has no send tag");
       bd.setBdTag(sendTags[descriptor.object]);
     }
 

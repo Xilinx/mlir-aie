@@ -123,9 +123,13 @@ void AIEX::getHardwareStridesWraps(const AIE::AIETargetModel &targetModel,
                                    llvm::SmallVector<int64_t, 4> &sizes,
                                    llvm::SmallVector<int64_t, 4> &strides) {
   size_t n = inputSizes.size();
-  assert((n == 4 || n == 5) && inputStrides.size() == n);
-  assert(sizes.size() == n);
-  assert(strides.size() == n);
+  if ((n != 4 && n != 5) || inputStrides.size() != n)
+    llvm::reportFatalInternalError("expected 4 or 5 sizes and as many strides");
+  if (sizes.size() != n)
+    llvm::reportFatalInternalError("expected one hardware size per input size");
+  if (strides.size() != n)
+    llvm::reportFatalInternalError(
+        "expected one hardware stride per input stride");
 
   DataLayout dataLayout = DataLayout::closest(op);
   auto elemWidth =
@@ -194,9 +198,10 @@ mlir::LogicalResult AIEX::verifyStridesWraps(
   uint32_t step_bits = targetModel.getDmaBdStepBits(tileCol, tileRow);
 
   int n = inputSizes.size();
-  assert((n == 4 || n == 5) && inputStrides.size() == (size_t)n &&
-         hardwareSizes.size() == (size_t)n &&
-         hardwareStrides.size() == (size_t)n);
+  if ((n != 4 && n != 5) || inputStrides.size() != (size_t)n ||
+      hardwareSizes.size() != (size_t)n || hardwareStrides.size() != (size_t)n)
+    llvm::reportFatalInternalError(
+        "expected 4 or 5 sizes and strides of each kind");
   int iter = n - 1;
 
   for (int i = 0; i < n; i++) {
@@ -350,8 +355,8 @@ LogicalResult AIEX::UseTokenOp::verify() {
 
 LogicalResult AIEX::MulticastOp::verify() {
   Region &body = getPorts();
-  assert(getOperation()->getNumRegions());
-  assert(!body.empty());
+  if (body.empty())
+    return emitOpError("must have a body block");
   for (auto &ops : body.front())
     if (!isa<MultiDestOp, AIE::EndOp>(ops))
       return ops.emitOpError("cannot be contained in a Multicast op");
@@ -365,8 +370,8 @@ LogicalResult AIEX::MulticastOp::verify() {
 
 LogicalResult AIEX::BroadcastPacketOp::verify() {
   Region &body = getPorts();
-  assert(getOperation()->getNumRegions());
-  assert(!body.empty());
+  if (body.empty())
+    return emitOpError("must have a body block");
   for (auto &ops : body.front())
     if (!isa<BPIDOp, AIE::EndOp>(ops))
       return ops.emitOpError("cannot be contained in a BroadcastPacket op");
@@ -393,8 +398,6 @@ int64_t AIEX::NpuDmaMemcpyNdOp::getOffsetInBytes() {
   size_t offset = 0;
   size_t R = offsets.size();
   size_t el_bit_width = getElementTypeBitwidth();
-  assert(el_bit_width % 8 == 0 &&
-         "Expected Memref element bitwidth to be multiple of 8.");
   size_t S = el_bit_width / 8;
   // A dimension only contributes to the byte offset when its (constant) offset
   // is non-zero; a runtime stride paired with a zero offset is fine and must
@@ -403,10 +406,13 @@ int64_t AIEX::NpuDmaMemcpyNdOp::getOffsetInBytes() {
   for (size_t i = 0; i < R; i++) {
     if (offsets[i] == 0)
       continue;
+    if (el_bit_width % 8 != 0)
+      llvm::reportFatalInternalError(
+          "a non-zero offset needs a whole-byte element type");
     auto strideConst = getConstantIntValue(strides[i]);
-    assert(strideConst &&
-           "verifier requires a stride paired with a non-zero offset to be "
-           "constant");
+    if (!strideConst)
+      llvm::reportFatalInternalError(
+          "a stride paired with a non-zero offset is not constant");
     offset += offsets[i] * (*strideConst) * S;
   }
   return offset;
@@ -442,7 +448,8 @@ bool AIEX::isLinearModeD3Transfer(const AIE::AIETargetModel &targetModel,
                                   int col, int row,
                                   llvm::ArrayRef<int64_t> sizes,
                                   llvm::ArrayRef<int64_t> strides) {
-  assert(sizes.size() == 5 && strides.size() == 5);
+  if (sizes.size() != 5 || strides.size() != 5)
+    llvm::reportFatalInternalError("expected 5 sizes and 5 strides");
   if (!targetModel.isShimNOCTile(col, row) || strides[0] != 1)
     return false;
   int64_t inner = sizes[0];
@@ -723,6 +730,12 @@ LogicalResult AIEX::NpuDmaMemcpyNdOp::verify() {
     return emitOpError("Minimum data transfer size required is ")
            << addressGranularity << "bits. ";
   }
+  if (getElementTypeBitwidth() % 8 != 0 &&
+      llvm::any_of(getMixedOffsets(),
+                   [](OpFoldResult o) { return getConstantIntValue(o) != 0; }))
+    return emitOpError("a non-zero offset needs a whole-byte element type, "
+                       "but the element type is ")
+           << buffer.getElementType();
   bool allStridesConstant = llvm::all_of(getMixedStrides(), [](OpFoldResult s) {
     return getConstantIntValue(s).has_value();
   });

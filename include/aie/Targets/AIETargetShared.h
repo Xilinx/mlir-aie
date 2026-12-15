@@ -57,6 +57,10 @@ collectUnchainedBlocks(const llvm::SetVector<mlir::Block *> &blockVector);
 std::optional<std::vector<char>>
 denseAttrToBytes(mlir::DenseElementsAttr denseInit);
 
+/// Fails, with a diagnostic, on the first buffer in `device` that has no
+/// address.
+mlir::LogicalResult checkBufferAddresses(DeviceOp device);
+
 /// The extent the core compiler gets for its own .data, .rodata and .bss,
 /// tile-relative. A `core_data` buffer among `buffers` fixes the extent;
 /// otherwise it is the largest run the buffers leave above the stack.

@@ -142,7 +142,8 @@ struct AIECreateLocksPass
     OpBuilder builder = OpBuilder::atBlockTerminator(device.getBody());
 
     TokenAnalysis TA(device);
-    TA.runAnalysis();
+    if (failed(TA.runAnalysis()))
+      return signalPassFailure();
     LLVM_DEBUG(TA.print(llvm::dbgs()));
     SmallVector<std::pair<Operation *, Operation *>, 4> tokenChains(
         TA.getTokenChains());
@@ -165,6 +166,11 @@ struct AIECreateLocksPass
       bool IsRelUserCore = isa<CoreOp>(relUser);
       bool IsAcqUserCore = isa<CoreOp>(acqUser);
 
+      if (!IsRelUserCore && !IsAcqUserCore) {
+        acquire->emitOpError("acquires a token value that only another DMA "
+                             "releases; a lock cannot link two DMAs");
+        return signalPassFailure();
+      }
       Operation *tileOp = TA.getShareableTileOp(relUser, acqUser);
 
       LLVM_DEBUG(llvm::dbgs() << "\n=== CHECKING TOKEN CHAIN ===\n";
@@ -189,12 +195,21 @@ struct AIECreateLocksPass
       if (!tileOp && ((!IsRelUserCore && IsAcqUserCore) ||
                       (!IsAcqUserCore && IsRelUserCore)))
         continue;
-      assert(tileOp &&
-             "the lock users of this chain do not have a common lock");
+      if (!tileOp) {
+        acquire->emitOpError("acquires a token value released on a tile that "
+                             "shares no memory with this one, so no lock can "
+                             "link them");
+        return signalPassFailure();
+      }
 
       TileOp tile = cast<TileOp>(tileOp);
       int lockID = getLockID(locks, tileOp);
-      assert(lockID >= 0 && "No more locks to allocate!");
+      if (lockID < 0) {
+        acquire->emitOpError("needs a lock on tile (")
+            << tile.getCol() << ", " << tile.getRow()
+            << "), which has none left";
+        return signalPassFailure();
+      }
       LLVM_DEBUG(llvm::dbgs() << "Shared tile \n"; tileOp->print(llvm::dbgs()));
       LLVM_DEBUG(llvm::dbgs() << " LockID: " << lockID << '\n');
       builder.setInsertionPointAfter(tileOp);

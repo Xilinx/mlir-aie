@@ -824,8 +824,8 @@ static aievec::ExtElemOp
 generateAIEVecOpsForReductionOp(ConversionPatternRewriter &rewriter,
                                 vector::ReductionOp srcOp, int shiftIndex,
                                 Value curValue) {
-  assert(shiftIndex > 0 && (shiftIndex & (shiftIndex - 1)) == 0 &&
-         "shiftIndex must be power of 2");
+  if (shiftIndex <= 0 || (shiftIndex & (shiftIndex - 1)) != 0)
+    llvm::reportFatalInternalError("shiftIndex must be power of 2");
 
   Location loc = srcOp.getLoc();
   auto vType = cast<VectorType>(curValue.getType());
@@ -2930,8 +2930,8 @@ struct LowerVectorReductionAddFloatOp
       return failure();
 
     int shiftIndex = laneSize / 2;
-    assert(shiftIndex > 0 && (shiftIndex & (shiftIndex - 1)) == 0 &&
-           "shiftIndex must be power of 2");
+    if (shiftIndex <= 0 || (shiftIndex & (shiftIndex - 1)) != 0)
+      llvm::reportFatalInternalError("shiftIndex must be power of 2");
 
     Location loc = srcOp.getLoc();
     Value curValue = srcOp.getVector();
@@ -6066,7 +6066,8 @@ static Value matchMacOperandSource(Value v) {
 
 static Value widenMacOperandToI16(OpBuilder &b, Location loc, Value ext) {
   Value src = matchMacOperandSource(ext);
-  assert(src && "not a MAC operand extension");
+  if (!src)
+    llvm::reportFatalInternalError("not a MAC operand extension");
   if (isVecOfIntN(src.getType(), 32, 16))
     return src;
   bool isSigned = isa<arith::ExtSIOp>(ext.getDefiningOp());

@@ -124,11 +124,12 @@ LockPlan::Assignment LockPlan::assign(llvm::ArrayRef<Group> groups, Memo *memo,
 #ifdef EXPENSIVE_CHECKS
       llvm::SmallVector<std::optional<unsigned>> freshPacked;
       llvm::SmallVector<unsigned> freshBlocked;
-      assert(pack(groups, eligible, before, freshPacked, freshBlocked) ==
-                 packing &&
-             freshBlocked == blocked &&
-             (packing != Packing::Found || freshPacked == packed) &&
-             "a recorded packing differs from a fresh one");
+      if (pack(groups, eligible, before, freshPacked, freshBlocked) !=
+              packing ||
+          freshBlocked != blocked ||
+          (packing == Packing::Found && freshPacked != packed))
+        llvm::reportFatalInternalError(
+            "a recorded packing differs from a fresh one");
 #endif
     } else {
       packing = pack(groups, eligible, before, packed, blocked);

@@ -1128,8 +1128,9 @@ struct AIEObjectFifoAllocatePass
       for (RouteEndpoint endpoint : onTile)
         if (roomOf(endpoint) < 0)
           starved.push_back(endpoint);
-      assert(!starved.empty() &&
-             "bdRoom and planBDChannels weigh the same BD ids");
+      if (starved.empty())
+        llvm::reportFatalInternalError(
+            "bdRoom and planBDChannels disagree on the BD ids");
       llvm::stable_sort(starved, [&](RouteEndpoint a, RouteEndpoint b) {
         return std::make_tuple(bdsOf(b), structuralRank.lookup(a)) <
                std::make_tuple(bdsOf(a), structuralRank.lookup(b));
@@ -2146,7 +2147,9 @@ struct AIEObjectFifoAllocatePass
       if (auto tile = localPools.lookup(pool)) {
         auto placed = cast<TileLike>(tile.getDefiningOp());
         auto col = placed.tryGetCol(), row = placed.tryGetRow();
-        assert(col && row && "locality repair requires resolved coordinates");
+        if (!col || !row)
+          llvm::reportFatalInternalError(
+              "locality repair requires resolved coordinates");
         key.push_back(index);
         key.push_back(*col);
         key.push_back(*row);
@@ -2255,7 +2258,9 @@ struct AIEObjectFifoAllocatePass
   /// Assigned before flows are lowered, so every endpoint has one by now.
   int channelOf(RouteEndpoint endpoint) {
     std::optional<int> channel = endpoint.getRouteChannel();
-    assert(channel && "channels are assigned before flows are lowered");
+    if (!channel)
+      llvm::reportFatalInternalError(
+          "an endpoint has no channel when its flow is lowered");
     return *channel;
   }
 
@@ -2549,7 +2554,8 @@ struct AIEObjectFifoAllocatePass
       if (starts.empty() && tasks.empty())
         continue;
       std::optional<int> channel = endpoint.getRouteChannel();
-      assert(channel && "assignChannels gives every routed endpoint one");
+      if (!channel)
+        llvm::reportFatalInternalError("a routed endpoint has no channel");
       for (DMAStartOp start : starts)
         if (failed(resolveStart(start, endpoint, flows, ids, *channel)))
           return failure();

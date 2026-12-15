@@ -203,9 +203,9 @@ AIETargetModel::getTileToControllerIdMap(bool columnWiseUniqueIDs) const {
   }
 
   // Devices with more than 6 rows use sequential assignment.
-  assert(columnWiseUniqueIDs &&
-         "Device has more tiles than candidate packet ids; "
-         "use column-wise unique IDs mode.");
+  if (!columnWiseUniqueIDs)
+    llvm::reportFatalInternalError(
+        "column-wise unique IDs are required on devices with more than 6 rows");
   DenseMap<TileID, int> tileIDMap;
   int unusedPacketIdFrom = 0;
   for (int col = 0; col < columns(); col++) {
@@ -1706,58 +1706,79 @@ void AIETargetModel::validate() const {
   // Every tile in a shimtile row must be a shimtile, and can only be one type
   // of shim tile.
   for (int j = 0; j < columns(); j++) {
-    assert(!isMemTile(j, 0) && (isShimPLTile(j, 0) || isShimNOCTile(j, 0)) &&
-           !isCoreTile(j, 0));
-    assert(isShimPLTile(j, 0) ^ isShimNOCTile(j, 0));
+    if (isMemTile(j, 0) || (!isShimPLTile(j, 0) && !isShimNOCTile(j, 0)) ||
+        isCoreTile(j, 0))
+      llvm::reportFatalInternalError("the shim row holds a non-shim tile");
+    if (isShimPLTile(j, 0) == isShimNOCTile(j, 0))
+      llvm::reportFatalInternalError(
+          "a shim tile must be exactly one of PL and NOC");
   }
 
   // Every tile in a memtile row must be a memtile.
   for (int i = 1; i < 1 + static_cast<int>(getNumMemTileRows()); i++)
     for (int j = 0; j < columns(); j++)
-      assert(isMemTile(j, i) && !isShimPLTile(j, i) && !isShimNOCTile(j, i) &&
-             !isCoreTile(j, i));
+      if (!isMemTile(j, i) || isShimPLTile(j, i) || isShimNOCTile(j, i) ||
+          isCoreTile(j, i))
+        llvm::reportFatalInternalError(
+            "a memtile row holds a non-memtile tile");
 
   // Every other tile is a coretile.
   for (int i = 1 + getNumMemTileRows(); i < rows(); i++)
     for (int j = 0; j < columns(); j++)
-      assert(!isMemTile(j, i) && !isShimPLTile(j, i) && !isShimNOCTile(j, i) &&
-             isCoreTile(j, i));
+      if (isMemTile(j, i) || isShimPLTile(j, i) || isShimNOCTile(j, i) ||
+          !isCoreTile(j, i))
+        llvm::reportFatalInternalError("a core row holds a non-core tile");
 
   // Looking North, buses must match
   for (int i = 0; i < rows() - 1; i++)
     for (int j = 0; j < columns(); j++)
-      assert(getNumSourceSwitchboxConnections(j, i, WireBundle::North) ==
-             getNumDestSwitchboxConnections(j, i + 1, WireBundle::South));
+      if (getNumSourceSwitchboxConnections(j, i, WireBundle::North) !=
+          getNumDestSwitchboxConnections(j, i + 1, WireBundle::South))
+        llvm::reportFatalInternalError(
+            "switchbox connection counts disagree between neighbouring tiles");
   // Looking South, buses must match
   for (int i = 1; i < rows(); i++)
     for (int j = 0; j < columns(); j++)
-      assert(getNumSourceSwitchboxConnections(j, i, WireBundle::South) ==
-             getNumDestSwitchboxConnections(j, i - 1, WireBundle::North));
+      if (getNumSourceSwitchboxConnections(j, i, WireBundle::South) !=
+          getNumDestSwitchboxConnections(j, i - 1, WireBundle::North))
+        llvm::reportFatalInternalError(
+            "switchbox connection counts disagree between neighbouring tiles");
   // Looking East, buses must match
   for (int i = 0; i < rows(); i++)
     for (int j = 0; j < columns() - 1; j++)
-      assert(getNumSourceSwitchboxConnections(j, i, WireBundle::East) ==
-             getNumDestSwitchboxConnections(j + 1, i, WireBundle::West));
+      if (getNumSourceSwitchboxConnections(j, i, WireBundle::East) !=
+          getNumDestSwitchboxConnections(j + 1, i, WireBundle::West))
+        llvm::reportFatalInternalError(
+            "switchbox connection counts disagree between neighbouring tiles");
   // Looking West, buses must match
   for (int i = 0; i < rows(); i++)
     for (int j = 1; j < columns(); j++)
-      assert(getNumSourceSwitchboxConnections(j, i, WireBundle::West) ==
-             getNumDestSwitchboxConnections(j - 1, i, WireBundle::East));
+      if (getNumSourceSwitchboxConnections(j, i, WireBundle::West) !=
+          getNumDestSwitchboxConnections(j - 1, i, WireBundle::East))
+        llvm::reportFatalInternalError(
+            "switchbox connection counts disagree between neighbouring tiles");
   // Edges have no connections
   for (int j = 0; j < columns(); j++)
-    assert(getNumSourceSwitchboxConnections(j, rows() - 1, WireBundle::North) ==
-           0);
+    if (getNumSourceSwitchboxConnections(j, rows() - 1, WireBundle::North) != 0)
+      llvm::reportFatalInternalError(
+          "an edge switchbox has connections off the array");
   for (int i = 0; i < rows(); i++)
-    assert(getNumSourceSwitchboxConnections(columns() - 1, i,
-                                            WireBundle::East) == 0);
+    if (getNumSourceSwitchboxConnections(columns() - 1, i, WireBundle::East) !=
+        0)
+      llvm::reportFatalInternalError(
+          "an edge switchbox has connections off the array");
   for (int i = 0; i < rows(); i++)
-    assert(getNumSourceSwitchboxConnections(0, i, WireBundle::West) == 0);
+    if (getNumSourceSwitchboxConnections(0, i, WireBundle::West) != 0)
+      llvm::reportFatalInternalError(
+          "an edge switchbox has connections off the array");
 
   // FIFOS are consistent
   for (int i = 0; i < rows(); i++)
     for (int j = 0; j < columns(); j++)
-      assert(getNumSourceSwitchboxConnections(j, i, WireBundle::FIFO) ==
-             getNumDestSwitchboxConnections(j, i, WireBundle::FIFO));
+      if (getNumSourceSwitchboxConnections(j, i, WireBundle::FIFO) !=
+          getNumDestSwitchboxConnections(j, i, WireBundle::FIFO))
+        llvm::reportFatalInternalError(
+            "switchbox FIFO source and destination counts differ");
 }
 
 std::optional<uint32_t>

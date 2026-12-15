@@ -1065,9 +1065,9 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                               : "the task starts here, after the copy");
         return failure();
       }
-      assert(llvm::none_of(forbidden[task],
-                           [&](auto &entry) { return entry.first == id; }) &&
-             "a forbidden id was handed out again");
+      if (!llvm::none_of(forbidden[task],
+                         [&](auto &entry) { return entry.first == id; }))
+        llvm::reportFatalInternalError("a forbidden id was handed out again");
       forbidden[task].push_back({id, copy});
       roundState.reallocate = true;
       return success();

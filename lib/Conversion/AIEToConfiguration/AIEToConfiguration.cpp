@@ -753,10 +753,11 @@ insertRecordedTransaction(AIERTControl &ctl, OpBuilder &builder,
   // model has drifted from the pinned aie-codegen and every index past the
   // divergence is mislabeled -- fail loudly instead of silently. An empty
   // vector just means nothing was bracketed.
-  assert((opLocs.empty() || opLocs.size() == operations.size()) &&
-         "txn loc/op count mismatch: AIERTControl's command-to-operation "
-         "projection disagrees with the transaction parser; aie-codegen's "
-         "serializer has drifted from projectCmdLocsOntoSerializedOps");
+  if (!opLocs.empty() && opLocs.size() != operations.size())
+    llvm::reportFatalInternalError(
+        "txn loc/op count mismatch: AIERTControl's command-to-operation "
+        "projection disagrees with the transaction parser; aie-codegen's "
+        "serializer has drifted from projectCmdLocsOntoSerializedOps");
   for (size_t i = 0, e = std::min(opLocs.size(), operations.size()); i < e; ++i)
     if (!isa<UnknownLoc>(opLocs[i]))
       operations[i].sourceLoc = opLocs[i];

@@ -70,7 +70,8 @@ private:
   /// Returns the allocation operation for `value` in `block` if it exists.
   /// nullptr otherwise.
   Operation *getAllocationOpInBlock(Value value, Block *block) {
-    assert(block && "Block cannot be null");
+    if (!block)
+      llvm::reportFatalInternalError("Block cannot be null");
     Operation *op = value.getDefiningOp();
     if (op && op->getBlock() == block) {
       auto effects = dyn_cast<MemoryEffectOpInterface>(op);
@@ -83,7 +84,8 @@ private:
   /// Returns the deallocation operation for `value` in `block` if it exists.
   /// nullptr otherwise.
   Operation *getDeallocationOpInBlock(Value value, Block *block) {
-    assert(block && "Block cannot be null");
+    if (!block)
+      llvm::reportFatalInternalError("Block cannot be null");
     auto valueUsers = value.getUsers();
     auto it = llvm::find_if(valueUsers, [&](Operation *op) {
       auto effects = dyn_cast<MemoryEffectOpInterface>(op);
@@ -95,9 +97,11 @@ private:
   /// Returns true if an operation between start and end operations has memory
   /// effect.
   bool hasMemoryEffectOpBetween(Operation *start, Operation *end) {
-    assert((start || end) && "Start and end operations cannot be null");
-    assert(start->getBlock() == end->getBlock() &&
-           "Start and end operations should be in the same block.");
+    if (!start && !end)
+      llvm::reportFatalInternalError("Start and end operations cannot be null");
+    if (start->getBlock() != end->getBlock())
+      llvm::reportFatalInternalError(
+          "Start and end operations should be in the same block.");
     Operation *op = start->getNextNode();
     while (op->isBeforeInBlock(end)) {
       if (isa<MemoryEffectOpInterface>(op))
@@ -110,10 +114,12 @@ private:
   /// Returns true if `val` value has at least a user between `start` and
   /// `end` operations.
   bool hasUsersBetween(Value val, Operation *start, Operation *end) {
-    assert((start || end) && "Start and end operations cannot be null");
+    if (!start && !end)
+      llvm::reportFatalInternalError("Start and end operations cannot be null");
     Block *block = start->getBlock();
-    assert(block == end->getBlock() &&
-           "Start and end operations should be in the same block.");
+    if (block != end->getBlock())
+      llvm::reportFatalInternalError(
+          "Start and end operations should be in the same block.");
     return llvm::any_of(val.getUsers(), [&](Operation *op) {
       return op->getBlock() == block && start->isBeforeInBlock(op) &&
              op->isBeforeInBlock(end);
@@ -121,8 +127,9 @@ private:
   };
 
   bool areOpsInTheSameBlock(ArrayRef<Operation *> operations) {
-    assert(!operations.empty() &&
-           "The operations list should contain at least a single operation");
+    if (operations.empty())
+      llvm::reportFatalInternalError(
+          "The operations list should contain at least a single operation");
     Block *block = operations.front()->getBlock();
     return llvm::none_of(
         operations, [&](Operation *op) { return block != op->getBlock(); });

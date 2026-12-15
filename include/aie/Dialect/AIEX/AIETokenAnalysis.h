@@ -9,6 +9,8 @@
 #ifndef AIEX_TOKENANALYSIS_H
 #define AIEX_TOKENANALYSIS_H
 
+#include "mlir/Support/LogicalResult.h"
+
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Debug.h"
@@ -40,7 +42,9 @@ class TokenAnalysis {
 public:
   TokenAnalysis(AIE::DeviceOp &d) : device(d) {}
 
-  void runAnalysis();
+  // Fails, with a diagnostic, on a token use that names no aiex.token or an
+  // acquire that nothing releases later.
+  mlir::LogicalResult runAnalysis();
 
   auto getTokenSymbols() const { return tokenSymbols; }
 

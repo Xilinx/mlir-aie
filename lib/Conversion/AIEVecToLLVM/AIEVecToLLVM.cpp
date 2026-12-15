@@ -85,7 +85,9 @@ static Value forceCastValueToType(OpBuilder &builder, Location loc, Value val,
   auto dstVecTy = dyn_cast<VectorType>(type);
 
   if (srcVecTy) {
-    assert(dstVecTy && "vector values cannot be forced into a non-vector type");
+    if (!dstVecTy)
+      llvm::reportFatalInternalError(
+          "vector values cannot be forced into a non-vector type");
 
     // Flatten source vector if it's not rank-1
     auto flatSrcVecTy = getFlattenedVectorType(srcVecTy);
@@ -100,11 +102,12 @@ static Value forceCastValueToType(OpBuilder &builder, Location loc, Value val,
     int64_t srcVecLength =
         flatSrcVecTy.getElementTypeBitWidth() * flatSrcVecTy.getShape()[0];
     if (srcVecLength != dstVecLength) {
-      assert(srcVecLength < dstVecLength &&
-             "only widening forced casts are supported");
-      assert(dstVecLength == 512 &&
-             (srcVecLength == 128 || srcVecLength == 256) &&
-             "only 128b to 512b and 256b to 512b forced casts are supported");
+      if (srcVecLength >= dstVecLength)
+        llvm::reportFatalInternalError(
+            "only widening forced casts are supported");
+      if (dstVecLength != 512 || (srcVecLength != 128 && srcVecLength != 256))
+        llvm::reportFatalInternalError(
+            "only 128b to 512b and 256b to 512b forced casts are supported");
       if (srcVecLength == 128)
         val = widen128bVectorValueTo512b(builder, loc, val);
       else
@@ -122,7 +125,8 @@ static Value forceCastValueToType(OpBuilder &builder, Location loc, Value val,
   }
 
   // Non-vector types can be bitcast directly
-  assert(!dstVecTy && "cannot force cast scalar to vector type");
+  if (dstVecTy)
+    llvm::reportFatalInternalError("cannot force cast scalar to vector type");
   return bitcastValueToType(builder, loc, val, type);
 }
 
@@ -3555,7 +3559,8 @@ static Value buildCmpBitmask(OpBuilder &builder, Location loc, StringRef rel,
     return compare(/*lessThan=*/true, rhs, lhs);
   if (rel == "le")
     return compare(/*lessThan=*/false, rhs, lhs);
-  assert((rel == "eq" || rel == "ne") && "unexpected compare predicate");
+  if (rel != "eq" && rel != "ne")
+    llvm::reportFatalInternalError("unexpected compare predicate");
   // Separate statements fix the order in which the two compares are emitted.
   bool isEq = rel == "eq";
   Value forward = compare(/*lessThan=*/!isEq, lhs, rhs);
@@ -4307,7 +4312,8 @@ static Value transposeTile(OpBuilder &b, Location loc, Value v, int64_t rows,
   auto vecTy = cast<VectorType>(v.getType());
   std::optional<SmallVector<aievec::ShuffleMode, 2>> modes =
       aievec::getTileTransposeModes(aie2p, vecTy.getElementType(), rows, cols);
-  assert(modes && "the matmul verifier admits only transposable tiles");
+  if (!modes)
+    llvm::reportFatalInternalError("a matmul tile is not transposable");
   if (modes->empty())
     return v;
   Type i32ty = b.getI32Type();
@@ -5897,8 +5903,8 @@ void populateAIEVecToLLVMConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns,
     Aie2Fp32Emulation aie2Fp32EmulationOption, AIEVecTargetInfo aieTarget,
     bool aie4FlushSubnormals) {
-  assert(aieTarget.hasAIEVecToLLVMLowering() &&
-         "no AIEVec lowering for target");
+  if (!aieTarget.hasAIEVecToLLVMLowering())
+    llvm::reportFatalInternalError("no AIEVec lowering for target");
   // AIE4 shares no intrinsics with AIE1/AIE2/AIE2P.
   if (aieTarget.isAIE4()) {
     populateAIEVecToLLVMAIE4ConversionPatterns(converter, patterns,

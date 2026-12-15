@@ -217,8 +217,10 @@ LogicalResult AIEX::emitUpdateBdAddressFromOffsetParameter(
     int row, std::optional<uint64_t> staticByteAddress,
     OpFoldResult lengthField) {
   auto idxAttr = bdOp->getAttrOfType<IntegerAttr>("offset_state_table_idx");
-  assert(idxAttr && "emitUpdateBdAddressFromOffsetParameter called without "
-                    "offset_state_table_idx attribute");
+  if (!idxAttr)
+    llvm::reportFatalInternalError(
+        "emitUpdateBdAddressFromOffsetParameter called without "
+        "offset_state_table_idx attribute");
 
   uint8_t stateIdx = static_cast<uint8_t>(idxAttr.getUInt());
   uint32_t elemBytes = bufType.getElementTypeBitWidth() / 8;
@@ -298,8 +300,9 @@ LogicalResult AIEX::emitUpdateBdLengthFromParameter(
     int64_t lengthUnit, const AIE::AIETargetModel &targetModel, int col,
     int row, int bdId) {
   auto idxAttr = bdOp->getAttrOfType<IntegerAttr>("length_state_table_idx");
-  assert(idxAttr && "emitUpdateBdLengthFromParameter called without "
-                    "length_state_table_idx attribute");
+  if (!idxAttr)
+    llvm::reportFatalInternalError("emitUpdateBdLengthFromParameter called "
+                                   "without length_state_table_idx attribute");
 
   if (failed(AIE::verifyLengthParameterTile(bdOp, targetModel, col, row)))
     return failure();
@@ -468,8 +471,10 @@ void AIEX::emitScratchpadParamsFile(ModuleOp moduleOp, llvm::raw_ostream &os) {
     p.getType().print(ts);
     ts.flush();
     auto kind = p.getKind();
-    assert(kind && "expected --aie-lower-scratchpad-parameters to have "
-                   "assigned every parameter a kind");
+    if (!kind)
+      llvm::reportFatalInternalError(
+          "expected --aie-lower-scratchpad-parameters to have assigned every "
+          "parameter a kind");
     StringRef kindStr = AIEX::stringifyScratchpadParameterKind(*kind);
     os << p.getSymName() << " ";
     if (std::optional<uint8_t> stateTableIdx = p.getStateTableIdx())

@@ -31,7 +31,7 @@ static void tokenMapPushBack(
   map.push_back({tokenName, {op}});
 }
 
-void xilinx::AIEX::TokenAnalysis::runAnalysis() {
+LogicalResult xilinx::AIEX::TokenAnalysis::runAnalysis() {
 
   // Collecting token symbols
   for (auto op : device.getOps<TokenOp>()) {
@@ -44,11 +44,18 @@ void xilinx::AIEX::TokenAnalysis::runAnalysis() {
 
   // collect all the UseTokenOps and MemcpyOps
   std::map<StringRef, SmallVector<UseTokenOp, 4>> visitors;
-  device.getBodyRegion().walk([&](Operation *Op) {
+  auto unknownToken = [&](Operation *op, StringRef tokenName) {
+    if (tokenSymbols.contains(tokenName))
+      return false;
+    op->emitOpError("names token '")
+        << tokenName << "', which no aiex.token defines";
+    return true;
+  };
+  WalkResult walked = device.getBodyRegion().walk([&](Operation *Op) {
     if (auto op = dyn_cast<UseTokenOp>(Op)) {
       StringRef tokenName = op.getTokenName();
-      assert(tokenSymbols.find(tokenName) != tokenSymbols.end() &&
-             "Token not found!");
+      if (unknownToken(op, tokenName))
+        return WalkResult::interrupt();
       if (op.acquire()) {
         tokenMapPushBack(tokenAcqMap, tokenName, op.getOperation());
         visitors[tokenName].push_back(op);
@@ -61,21 +68,24 @@ void xilinx::AIEX::TokenAnalysis::runAnalysis() {
       }
     } else if (auto op = dyn_cast<MemcpyOp>(Op)) {
       StringRef tokenName = op.getTokenName();
-      assert(tokenSymbols.find(tokenName) != tokenSymbols.end() &&
-             "Token not found!");
+      if (unknownToken(op, tokenName))
+        return WalkResult::interrupt();
       Operation *Op = op.getOperation();
       tokenMapPushBack(tokenAcqMap, tokenName, op.getOperation());
       tokenMapPushBack(tokenRelMap, tokenName, op.getOperation());
       tokenPairs.push_back({Op, Op});
     }
+    return WalkResult::advance();
   });
+  if (walked.wasInterrupted())
+    return failure();
 
   // sanity check: ensure that acquiring a token is followed by releasing a
   // token
   for (const auto &map : tokenAcqMap) {
     StringRef tokenName = map.first;
     for (auto *Op : map.second) {
-      [[maybe_unused]] bool isReleased = false;
+      bool isReleased = false;
       if (auto op = dyn_cast<MemcpyOp>(Op))
         isReleased = true;
 
@@ -88,8 +98,9 @@ void xilinx::AIEX::TokenAnalysis::runAnalysis() {
         }
       }
 
-      assert(isReleased && "No release found for acquire!"
-                           "This might potentially lead to deadlock");
+      if (!isReleased)
+        return Op->emitOpError("acquires token '")
+               << tokenName << "', but nothing releases it afterwards";
     }
   }
 
@@ -139,6 +150,7 @@ void xilinx::AIEX::TokenAnalysis::runAnalysis() {
     int rowIndex = tile.rowIndex();
     tiles[{colIndex, rowIndex}] = tile;
   }
+  return success();
 }
 
 Operation *xilinx::AIEX::TokenAnalysis::getTokenUserOp(Operation *Op) {
@@ -177,8 +189,8 @@ Operation *xilinx::AIEX::TokenAnalysis::getShareableTileOp(Operation *Op1,
   bool IsOp1Mem = isa<MemOp>(Op1) || isa<ShimDMAOp>(Op1);
   bool IsOp2Mem = isa<MemOp>(Op2) || isa<ShimDMAOp>(Op2);
 
-  assert((!IsOp1Mem || !IsOp2Mem) &&
-         "Op1 and Op2 cannot be both Mem operation!");
+  if (IsOp1Mem && IsOp2Mem)
+    llvm::reportFatalInternalError("Op1 and Op2 cannot be both Mem operation!");
 
   TileID coord1 = getCoord(Op1);
   TileID coord2 = getCoord(Op2);
