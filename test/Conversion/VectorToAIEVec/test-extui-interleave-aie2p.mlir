@@ -81,3 +81,27 @@ func.func @low_byte_set(%a: vector<32xi8>) -> vector<32xi16> {
   %1 = arith.ori %0, %c : vector<32xi16>
   return %1 : vector<32xi16>
 }
+
+// -----
+
+// Nibbles loaded as another type are the same bytes.
+// CHECK-LABEL: func @nibbles_of_bf16
+// CHECK-SAME: %[[A:.*]]: vector<16xbf16>
+// CHECK: %[[B:.*]] = vector.bitcast %[[A]] : vector<16xbf16> to vector<32xi8>
+// CHECK: aievec.unpack %[[B]] : vector<32xi8>, vector<64xi8>
+func.func @nibbles_of_bf16(%a: vector<16xbf16>) -> vector<64xi16> {
+  %n = vector.bitcast %a : vector<16xbf16> to vector<64xi4>
+  %0 = arith.extui %n : vector<64xi4> to vector<64xi16>
+  return %0 : vector<64xi16>
+}
+
+// -----
+
+// CHECK-LABEL: func @unpack_of_bf16
+// CHECK: %[[B:.*]] = vector.bitcast %{{.*}} : vector<16xbf16> to vector<32xi8>
+// CHECK: aievec.unpack %[[B]] : vector<32xi8>, vector<64xi8>
+func.func @unpack_of_bf16(%a: vector<16xbf16>) -> vector<64xi8> {
+  %n = vector.bitcast %a : vector<16xbf16> to vector<64xi4>
+  %0 = arith.extui %n : vector<64xi4> to vector<64xi8>
+  return %0 : vector<64xi8>
+}

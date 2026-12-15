@@ -4209,17 +4209,15 @@ struct LowerExtUIOfBitcastI4ToUnpackPattern
       return failure();
 
     auto bitcastOp = adaptor.getIn().getDefiningOp<vector::BitCastOp>();
-    if (!bitcastOp)
+    if (!bitcastOp || bitcastOp.getSource().getType().getRank() != 1)
       return failure();
-    auto bitcastSrcTy = bitcastOp.getSource().getType();
-    if (!bitcastSrcTy || bitcastSrcTy.getRank() != 1 ||
-        !bitcastSrcTy.getElementType().isInteger(8))
-      return failure();
-    if (bitcastSrcTy.getNumElements() * 2 != lanes)
-      return failure();
-
-    rewriter.replaceOpWithNewOp<aievec::UnpackOp>(extOp, dstTy,
-                                                  bitcastOp.getSource());
+    // The packed bytes, whatever type they were loaded as.
+    auto bytesTy = VectorType::get({lanes / 2}, rewriter.getI8Type());
+    Value bytes = bitcastOp.getSource();
+    if (bytes.getType() != bytesTy)
+      bytes =
+          vector::BitCastOp::create(rewriter, extOp.getLoc(), bytesTy, bytes);
+    rewriter.replaceOpWithNewOp<aievec::UnpackOp>(extOp, dstTy, bytes);
     return success();
   }
 };
@@ -4240,14 +4238,18 @@ static Value getAIE2PExtUIBytes(arith::ExtUIOp op, Value in,
   if (!srcTy.getElementType().isInteger(4) || lanes != 64)
     return nullptr;
   auto bitcast = op.getIn().getDefiningOp<vector::BitCastOp>();
-  if (!bitcast || !bitcast.getSource().getType().getElementType().isInteger(8))
+  if (!bitcast || bitcast.getSource().getType().getRank() != 1)
     return nullptr;
   if (!rewriter)
     return op.getIn();
+  // The packed bytes, whatever type they were loaded as.
+  Location loc = op.getLoc();
+  Value packed = rewriter->getRemappedValue(bitcast.getSource());
+  auto v32i8 = VectorType::get({32}, rewriter->getI8Type());
+  if (packed.getType() != v32i8)
+    packed = vector::BitCastOp::create(*rewriter, loc, v32i8, packed);
   auto v64i8 = VectorType::get({64}, rewriter->getI8Type());
-  return aievec::UnpackOp::create(
-      *rewriter, op.getLoc(), v64i8,
-      rewriter->getRemappedValue(bitcast.getSource()));
+  return aievec::UnpackOp::create(*rewriter, loc, v64i8, packed);
 }
 
 // `bytes` (32 or 64 x i8) widened to i16 with `high` as every lane's upper
@@ -8250,12 +8252,7 @@ static void configureAIEVecCommonLegalizations(ConversionTarget &target) {
     if (lanes != 64 && lanes != 128)
       return true;
     auto bitcastOp = extuiOp.getIn().getDefiningOp<vector::BitCastOp>();
-    if (!bitcastOp)
-      return true;
-    auto bitcastSrcType = bitcastOp.getSource().getType();
-    return !bitcastSrcType || bitcastSrcType.getRank() != 1 ||
-           !bitcastSrcType.getElementType().isInteger(8) ||
-           bitcastSrcType.getNumElements() * 2 != lanes;
+    return !bitcastOp || bitcastOp.getSource().getType().getRank() != 1;
   });
 
   target.addDynamicallyLegalOp<arith::TruncFOp>([](arith::TruncFOp truncfOp) {
@@ -8651,7 +8648,7 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
     unsigned lanes = srcType.getNumElements();
     auto bitcast = op.getIn().getDefiningOp<vector::BitCastOp>();
     return (lanes != 64 && lanes != 128) || !bitcast ||
-           !bitcast.getSource().getType().getElementType().isInteger(8);
+           bitcast.getSource().getType().getRank() != 1;
   });
   target.addDynamicallyLegalOp<arith::OrIOp>(
       [](arith::OrIOp op) { return !matchOrOfExtUIAIE2P(op); });
