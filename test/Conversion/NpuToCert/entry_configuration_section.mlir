@@ -111,3 +111,34 @@ module {
     }
   }
 }
+
+// -----
+
+// The first self-load is folded into the generated configuration. Its write
+// must still precede the next sequence's load.
+// CHECK-LABEL: aie.device(npu3)
+// CHECK: aiex.cert.load_pdi({{[0-9]+}}, @main)
+// CHECK: aiex.cert.page {
+// CHECK-NEXT: aiex.cert.job
+// CHECK-NEXT: aiex.cert.write32(8192, 2)
+// CHECK: aiex.cert.page {
+// CHECK-NEXT: aiex.cert.job
+// CHECK-NEXT: aiex.cert.load_pdi({{[0-9]+}}, @main)
+module {
+  aie.device(npu3) @main {
+    aie.runtime_sequence @configure() attributes {aie.generated_configure} {
+      %a = arith.constant 4096 : i32
+      %v = arith.constant 1 : i32
+      aiex.npu.write32(%a, %v) : i32, i32
+    }
+    aie.runtime_sequence @first() {
+      aiex.npu.load_pdi {device_ref = @main}
+      %a = arith.constant 8192 : i32
+      %v = arith.constant 2 : i32
+      aiex.npu.write32(%a, %v) : i32, i32
+    }
+    aie.runtime_sequence @second() {
+      aiex.npu.load_pdi {device_ref = @main}
+    }
+  }
+}

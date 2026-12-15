@@ -42,10 +42,11 @@ using namespace xilinx;
 
 namespace {
 
-// Trigger splitting below the 8 KB page limit to allow for estimated padding.
-// An unsplittable page is an error only if it exceeds cert_page_limit.
+// Leave headroom when splitting blockwrites and merging DMA chains.
 static constexpr uint32_t cert_page_size = 8000;
 static constexpr uint32_t cert_page_limit = 8192;
+// AIEBU page header, EOF and up to 12 bytes of data alignment padding.
+static constexpr uint32_t cert_page_overhead = 32;
 
 // Per-job control-code overhead: START_JOB (ISA_OPSIZE_START_JOB = 0x08) plus
 // END_JOB (ISA_OPSIZE_END_JOB = 0x04), emitted around every job's body by
@@ -1209,7 +1210,15 @@ struct AIENpuToCertPass
       return;
     }
 
-    if (failed(loadEntryConfiguration(mainDevice)))
+    // If lowering owns the whole uC stream, it can form ordered configuration
+    // pages before user jobs are grouped for cooperative execution.
+    bool loweringOwnsStream =
+        mainDevice.getOps<AIEX::CertJobOp>().empty() &&
+        mainDevice.getOps<AIEX::CertPageOp>().empty() &&
+        mainDevice.getOps<AIEX::CertAttachToGroupOp>().empty();
+
+    bool elidedEntryLoad = false;
+    if (failed(loadEntryConfiguration(mainDevice, elidedEntryLoad)))
       return signalPassFailure();
 
     migrateGlobalsIntoMainDevice(mainDevice, devices);
@@ -1234,13 +1243,50 @@ struct AIENpuToCertPass
     for (auto dev : devicesToRemove) {
       dev.erase();
     }
+    // Form dispatch pages only after absorbing device configurations.
+    if (loweringOwnsStream)
+      formConfigurationSequencePages(mainDevice, elidedEntryLoad);
+  }
+
+  static void formConfigurationSequencePages(AIE::DeviceOp entry,
+                                             bool elidedEntryLoad) {
+    // A sequence that starts by loading a configuration must run its writes
+    // before the next sequence loads again. If the entire single-uC program
+    // consists of such sequences, establish their page order at lowering.
+    // A mixed program may contain cooperating jobs; leave its scheduling to
+    // its explicit page boundaries.
+    SmallVector<AIEX::CertJobOp> jobs;
+    for (auto job : entry.getOps<AIEX::CertJobOp>())
+      if (!job->hasAttr("cert.configure"))
+        jobs.push_back(job);
+    auto isConfigSequence = [&](AIEX::CertJobOp job) {
+      Block &body = job.getBody().front();
+      // The generated configuration may already perform the first self-load.
+      if (!(elidedEntryLoad && job == jobs.front()) &&
+          !isa<AIEX::CertLoadPdiOp>(body.front()))
+        return false;
+      return llvm::all_of(body.without_terminator(), [](Operation &op) {
+        return isa<AIEX::CertLoadPdiOp, AIEX::CertWrite32Op,
+                   AIEX::CertMaskWrite32Op, AIEX::CertUcDmaWriteDesSyncOp>(op);
+      });
+    };
+    if (jobs.size() < 2 || !llvm::all_of(jobs, isConfigSequence))
+      return;
+    for (auto job : jobs) {
+      OpBuilder builder(job);
+      auto page = AIEX::CertPageOp::create(builder, job.getLoc());
+      page.getBody().push_back(new Block());
+      AIEX::CertPageOp::ensureTerminator(page.getBody(), builder, job.getLoc());
+      job->moveBefore(page.getBody().front().getTerminator());
+    }
   }
 
   // On AIE4, moves the entry's generated configuration into a cert.section and
   // leaves job 1 as just its LOAD_PDI, which the uC skips while the entry is
   // still loaded. Multi-uC programs keep the configuration as job 1: a LOAD_PDI
   // on uC 0 alone would leave the others out of step at the post-load barrier.
-  LogicalResult loadEntryConfiguration(AIE::DeviceOp entry) {
+  LogicalResult loadEntryConfiguration(AIE::DeviceOp entry,
+                                       bool &elidedEntryLoad) {
     if (!isa<AIE::AIE4TargetModel>(entry.getTargetModel()))
       return success();
     AIE::RuntimeSequenceOp configure = findGeneratedConfigure(entry);
@@ -1284,8 +1330,10 @@ struct AIENpuToCertPass
       Block &body = seq.getBody().front();
       if (!body.empty())
         if (auto load = dyn_cast<AIEX::NpuLoadPdiOp>(body.front()))
-          if (load.getDeviceRef() == self)
+          if (load.getDeviceRef() == self) {
+            elidedEntryLoad = true;
             load.erase();
+          }
       break;
     }
 
@@ -1776,6 +1824,17 @@ struct PageDataSeen {
   llvm::DenseSet<Operation *> payloads;
 };
 
+// Both APPLY_OFFSET_57 and DMA pushes pull the payload into this page.
+static void addPayloadCost(StringRef name, const SymbolTable &symbolTable,
+                           uint32_t &dataCost, PageDataSeen &seen) {
+  auto global = symbolTable.lookup<memref::GlobalOp>(name);
+  if (!global || !seen.payloads.insert(global).second)
+    return;
+  if (auto init = global.getInitialValue())
+    if (auto data = dyn_cast<DenseIntElementsAttr>(*init))
+      dataCost += data.getNumElements() * 4;
+}
+
 // A pushed chain's BDs and payloads, charged the first time the page names
 // them.
 static void addChainDataCost(StringRef sym_name, const SymbolTable &symbolTable,
@@ -1785,16 +1844,7 @@ static void addChainDataCost(StringRef sym_name, const SymbolTable &symbolTable,
     return;
   for (auto bdOp : chain.getBody().front().getOps<AIEX::CertUcDmaBdOp>()) {
     data_cost += 16; // bd op
-    auto global = symbolTable.lookup<memref::GlobalOp>(bdOp.getRemoteAddress());
-    if (!global || !seen.payloads.insert(global).second)
-      continue;
-    auto initVal = global.getInitialValue();
-    if (!initVal)
-      continue;
-    auto data = dyn_cast<DenseIntElementsAttr>(*initVal);
-    if (!data)
-      continue;
-    data_cost += data.getNumElements() * 4; // 4 bytes per element
+    addPayloadCost(bdOp.getRemoteAddress(), symbolTable, data_cost, seen);
   }
 }
 
@@ -1821,7 +1871,8 @@ static void updateCostForOp(Operation &o, const SymbolTable &symbolTable,
     text_cost += 16; // mask write / poll
   } else if (isa<AIEX::CertWrite32Op>(o)) {
     text_cost += 12; // ISA_OPSIZE_WRITE_32
-  } else if (isa<AIEX::CertApplyOffset57Op>(o)) {
+  } else if (auto patch = dyn_cast<AIEX::CertApplyOffset57Op>(o)) {
+    addPayloadCost(patch.getSymbol(), symbolTable, data_cost, seen);
     text_cost += 8; // ISA_OPSIZE_APPLY_OFFSET_57
   } else if (isa<AIEX::CertNopOp>(o)) {
     text_cost += 4; // ISA_OPSIZE_NOP
@@ -1851,55 +1902,16 @@ static void updateCostForOp(Operation &o, const SymbolTable &symbolTable,
   }
 }
 
-static uint32_t estimateCost(AIEX::CertPageOp op,
-                             const SymbolTable &symbolTable,
-                             uint32_t split_target, AIEX::CertJobOp &split_job,
-                             Block::iterator &split_iter,
-                             bool &found_split_point) {
-  uint32_t text_cost = 32; // page header: `.align 16` padding plus `.eop`
-  uint32_t data_cost = 0;
+static uint32_t estimatePageCost(AIEX::CertPageOp page,
+                                 const SymbolTable &symbolTable) {
+  uint32_t text = cert_page_overhead, data = 0;
   PageDataSeen seen;
-  found_split_point = false;
-
-  for (auto job : op.getBody().front().getOps<AIEX::CertJobOp>()) {
-    // Cuts inside a job that uses local registers would lose their values.
-    bool splittable = !jobUsesLocalRegister(job);
-    // START_JOB precedes the body, so it is already spent at every candidate
-    // split point inside this job; END_JOB is charged after the body below.
-    text_cost += cert_job_start_cost;
-    for (auto &o : job.getBody().front().getOperations()) {
-      Block::iterator current(&o);
-      if (splittable && !found_split_point && !isa<AIE::EndOp>(o) &&
-          current != job.getBody().front().begin() &&
-          (text_cost + data_cost) >= split_target) {
-        split_job = job;
-        split_iter = current;
-        found_split_point = true;
-      }
-
-      updateCostForOp(o, symbolTable, text_cost, data_cost, seen);
-
-      if (splittable && !found_split_point &&
-          (text_cost + data_cost) >= split_target) {
-        Block::iterator next = current;
-        ++next;
-        if (next != job.getBody().front().end() && !isa<AIE::EndOp>(*next)) {
-          split_job = job;
-          split_iter = next;
-          found_split_point = true;
-        } else if (!isa<AIE::EndOp>(o) &&
-                   current != job.getBody().front().begin()) {
-          // Cutting after the last real op would leave an empty second half.
-          // Cut before it; exclude the terminator to guarantee progress.
-          split_job = job;
-          split_iter = current;
-          found_split_point = true;
-        }
-      }
-    }
-    text_cost += cert_job_end_cost;
+  for (auto job : page.getBody().front().getOps<AIEX::CertJobOp>()) {
+    text += cert_job_start_cost + cert_job_end_cost;
+    for (Operation &op : job.getBody().front())
+      updateCostForOp(op, symbolTable, text, data, seen);
   }
-  return text_cost + data_cost;
+  return text + data;
 }
 
 // A cut before flat index p separates a span [lo, hi] when lo < p <= hi.
@@ -1907,11 +1919,8 @@ static uint32_t estimateCost(AIEX::CertPageOp op,
 // checkLocalBarrierColocation). A payload patch must share a page with every
 // later uC-DMA push of that payload: each page carries its own payload copy,
 // so a push on another page would use the unpatched addresses.
-enum class SpanKind { LocalBarrier, PatchedPayload };
-
 struct IndivisibleSpan {
   int lo, hi;
-  SpanKind kind;
 };
 
 // Index non-terminator ops in textual order and record indivisible spans.
@@ -1954,106 +1963,50 @@ static void computeIndivisibleSpans(AIEX::CertPageOp page,
         for (StringRef payload : payloadsOf(pushed)) {
           auto it = firstPatch.find(payload);
           if (it != firstPatch.end())
-            spans.push_back({it->second, idx, SpanKind::PatchedPayload});
+            spans.push_back({it->second, idx});
         }
       }
       ++idx;
     }
   }
   for (auto &[id, span] : barriers)
-    spans.push_back({span.first, span.second, SpanKind::LocalBarrier});
+    spans.push_back({span.first, span.second});
 }
 
-// Return whether the cut separates a span, optionally reporting its kind.
-static bool cutSeparatesSpan(ArrayRef<IndivisibleSpan> spans, int p,
-                             SpanKind *kind = nullptr) {
-  const auto *it = llvm::find_if(
-      spans, [p](const IndivisibleSpan &s) { return s.lo < p && s.hi >= p; });
-  if (it == spans.end())
-    return false;
-  if (kind)
-    *kind = it->kind;
-  return true;
-}
-
-// Choose the span-safe cut closest to split_target, allowing both interior
-// and job-boundary cuts. Each half needs content so repeated splitting
-// progresses. With `fill`, choose instead the cut that fills the earlier page
-// most without exceeding split_target, else the one that exceeds it least.
-static bool
-findLegalSplitPoint(AIEX::CertPageOp page, const SymbolTable &symbolTable,
-                    uint32_t split_target,
-                    const std::map<Operation *, int> &flatIndex,
-                    ArrayRef<IndivisibleSpan> spans, AIEX::CertJobOp &split_job,
-                    Block::iterator &split_iter, bool fill = false) {
-  uint32_t text_cost = 32; // page header, mirrors estimateCost
-  uint32_t data_cost = 0;
-  PageDataSeen seen;
-  bool found = false;
-  uint32_t best_delta = 0;
-  bool best_fits = false;
-  uint32_t best_cost = 0;
-  // Whether some job already visited holds a real op, i.e. whether cutting at
-  // the current job's first op would leave content on the earlier page.
-  bool sawOpInEarlierJob = false;
-  for (auto job : page.getBody().front().getOps<AIEX::CertJobOp>()) {
-    text_cost += cert_job_start_cost;             // mirrors estimateCost
-    bool splittable = !jobUsesLocalRegister(job); // mirrors estimateCost
-    bool sawOpInJob = false;
-    for (auto &o : job.getBody().front().getOperations()) {
-      if (isa<AIE::EndOp>(o))
-        continue;
-      Block::iterator current(&o);
-      // Candidate: cut before `o`, legal as an interior cut when an op of this
-      // job precedes it, or as a job-boundary cut when an earlier job does.
-      // Admitting the latter matters for a page built of small jobs whose sizes
-      // only sum over the limit: no job has an interior point worth cutting at,
-      // yet a cut between two whole jobs splits it perfectly well.
-      if (sawOpInJob ? splittable : sawOpInEarlierJob) {
-        auto fi = flatIndex.find(&o);
-        int p = fi == flatIndex.end() ? 0 : fi->second;
-        if (!cutSeparatesSpan(spans, p)) {
-          uint32_t cost = text_cost + data_cost;
-          uint32_t delta =
-              cost > split_target ? cost - split_target : split_target - cost;
-          // Filling compares what the earlier page will cost: an interior cut
-          // ends it with this job's END_JOB, and a job-boundary cut leaves
-          // this job's START_JOB to the later page.
-          uint32_t pageCost = sawOpInJob ? cost + cert_job_end_cost
-                                         : cost - cert_job_start_cost;
-          bool fits = pageCost <= split_target;
-          bool better = fill ? (fits && (!best_fits || pageCost > best_cost)) ||
-                                   (!fits && !best_fits && pageCost < best_cost)
-                             : delta < best_delta;
-          if (!found || better) {
-            found = true;
-            best_delta = delta;
-            best_fits = fits;
-            best_cost = pageCost;
-            split_job = job;
-            split_iter = current;
-          }
-        }
-      }
-      updateCostForOp(o, symbolTable, text_cost, data_cost, seen);
-      sawOpInJob = true;
-    }
-    text_cost += cert_job_end_cost; // mirrors estimateCost
-    sawOpInEarlierJob |= sawOpInJob;
-  }
-  return found;
+static bool cutSeparatesSpan(ArrayRef<IndivisibleSpan> spans, int p) {
+  return llvm::any_of(spans, [p](const IndivisibleSpan &span) {
+    return span.lo < p && p <= span.hi;
+  });
 }
 
 namespace {
+
+// With a single job on the page, a page boundary only orders the two halves
+// as program order already does, so these operations may sit on either side
+// of it. Their state outlives the job: TCT counts and remote barrier slots are
+// per microcontroller, rel_acq_sync completes before advancing, and save
+// records only write the debug buffer. Synchronous descriptor writes complete
+// before advancing. Excluded: asynchronous descriptor writes (the wait handle
+// is job-private) and local barriers (they need a second job). A
+// register-based instruction also needs the job-private register check below.
+static bool isSequentialConfigOp(Operation &op) {
+  return isa<AIEX::CertWrite32Op, AIEX::CertMaskWrite32Op, AIEX::CertWrite32DOp,
+             AIEX::CertUcDmaWriteDesSyncOp, AIEX::CertApplyOffset57Op,
+             AIEX::CertMaskPoll32Op, AIEX::CertNopOp, AIEX::CertWaitTCTSOp,
+             AIEX::CertRemoteBarrierOp, AIEX::CertRelAcqSyncOp,
+             AIEX::CertSaveRegisterOp, AIEX::CertSaveTimestampsOp, AIE::EndOp>(
+      op);
+}
 
 // Pattern to isolate load_pdi and preempt operations into their own job and
 // page According to CERT spec: "load_pdi and preempt should take one whole job
 // which in turn should take one whole page"
 struct IsolateFullPageOpsPattern : OpRewritePattern<AIEX::CertJobOp> {
-  // `hadError` is raised with an error diagnostic, as in
-  // SplitCertPageOpPattern.
-  IsolateFullPageOpsPattern(MLIRContext *context, bool *hadError)
-      : OpRewritePattern(context), hadError(hadError) {}
+  // See SplitCertPageOpPattern for why an error needs an out-param: a pattern
+  // returning failure() is ordinary control flow and does not fail the pass.
+  IsolateFullPageOpsPattern(MLIRContext *context, const SymbolTable &symbols,
+                            bool *hadError)
+      : OpRewritePattern(context), symbols(symbols), hadError(hadError) {}
 
   // Create an empty, terminated cert.page directly after `after`, in the same
   // block. Staying in `after`'s block is what keeps a page that was moved into
@@ -2089,115 +2042,120 @@ struct IsolateFullPageOpsPattern : OpRewritePattern<AIEX::CertJobOp> {
     if (!parentPage)
       return failure(); // No parent page (unusual but skip)
 
-    // Real ops in this job (the terminator does not count).
-    size_t opCount = 0;
-    for (Operation &op : jobOp.getBody().front().getOperations())
-      if (!isa<AIE::EndOp>(op))
-        opCount++;
-
-    // Pages execute in order, so the rewrite has to preserve this job's
-    // position among its *siblings*, not just relative to the parent page:
-    // anchoring every new page on the parent page's boundary hoists the jobs
-    // that surround this one across the isolated load_pdi/preempt. Nothing
-    // downstream checks op order, so that reordering is silent.
-    SmallVector<Operation *> leadingSiblings, trailingSiblings;
-    bool pastSelf = false;
-    for (Operation &op : parentPage.getBody().front()) {
-      if (isa<AIE::EndOp>(op))
-        continue;
-      if (&op == jobOp.getOperation()) {
-        pastSelf = true;
-        continue;
-      }
-      (pastSelf ? trailingSiblings : leadingSiblings).push_back(&op);
+    // Peeling a job out of a cooperative page would impose an order on its
+    // siblings. Only a sole job already has the order this rewrite needs.
+    if (!llvm::hasSingleElement(
+            parentPage.getBody().front().getOps<AIEX::CertJobOp>())) {
+      *hadError = true;
+      return jobOp.emitError(
+          "place cert.load_pdi or cert.preempt on a dedicated page; isolating "
+          "it would serialize sibling jobs");
     }
-
-    // Already properly isolated: sole op of the sole job of its page.
-    if (opCount == 1 && leadingSiblings.empty() && trailingSiblings.empty())
+    if (llvm::hasSingleElement(jobOp.getBody().front().without_terminator()))
       return failure();
 
+    std::map<Operation *, int> index;
+    SmallVector<IndivisibleSpan> spans;
+    computeIndivisibleSpans(parentPage, symbols, index, spans);
+    int pos = index.at(fullPageOp);
+    if (cutSeparatesSpan(spans, pos) || cutSeparatesSpan(spans, pos + 1)) {
+      *hadError = true;
+      return jobOp.emitError(
+          "isolating the full-page operation would separate local barrier "
+          "participants or a payload patch from its DMA push");
+    }
+
     auto loc = jobOp.getLoc();
-
-    // The parent page stays where it is and keeps the leading siblings; every
-    // page created below is chained after it, in program order.
     Operation *anchor = parentPage.getOperation();
+    // Split the job into up to three jobs, each on its own page, in
+    // source order (ops before the full-page op, it, then the ops after).
+    auto parentDevice = jobOp->getParentOfType<AIE::DeviceOp>();
+    uint32_t maxJobId = 0;
+    parentDevice.walk([&](AIEX::CertJobOp certJobOp) {
+      maxJobId = std::max(maxJobId, certJobOp.getJobId());
+    });
+    uint32_t beforeJobId = jobOp.getJobId();
+    uint32_t fullPageJobId = maxJobId + 1;
+    uint32_t afterJobId = maxJobId + 2;
 
-    if (opCount == 1) {
-      // The job is exactly the full-page op: it just needs a page of its own.
-      auto isolatedPage = makePageAfter(rewriter, anchor, loc);
-      jobOp->moveBefore(isolatedPage.getBody().front().getTerminator());
-      anchor = isolatedPage;
-    } else {
-      // Mixed job: split it into up to three jobs, each on its own page, in
-      // source order (ops before the full-page op, it, then the ops after).
-      auto parentDevice = jobOp->getParentOfType<AIE::DeviceOp>();
-      uint32_t maxJobId = 0;
-      parentDevice.walk([&](AIEX::CertJobOp certJobOp) {
-        maxJobId = std::max(maxJobId, certJobOp.getJobId());
-      });
-      uint32_t beforeJobId = jobOp.getJobId();
-      uint32_t fullPageJobId = maxJobId + 1;
-      uint32_t afterJobId = maxJobId + 2;
+    SmallVector<Operation *> beforeOps, afterOps;
+    for (Block::iterator it = jobOp.getBody().front().begin();
+         it != fullPageOpIter; ++it)
+      if (!isa<AIE::EndOp>(*it))
+        beforeOps.push_back(&*it);
+    Block::iterator afterStart = std::next(fullPageOpIter);
+    for (Block::iterator it = afterStart; it != jobOp.getBody().front().end();
+         ++it)
+      if (!isa<AIE::EndOp>(*it))
+        afterOps.push_back(&*it);
 
-      SmallVector<Operation *> beforeOps, afterOps;
-      for (Block::iterator it = jobOp.getBody().front().begin();
-           it != fullPageOpIter; ++it)
-        if (!isa<AIE::EndOp>(*it))
-          beforeOps.push_back(&*it);
-      Block::iterator afterStart = std::next(fullPageOpIter);
-      for (Block::iterator it = afterStart; it != jobOp.getBody().front().end();
-           ++it)
-        if (!isa<AIE::EndOp>(*it))
-          afterOps.push_back(&*it);
+    // Isolation is mandatory, so a local register written before the
+    // full-page op and read after it cannot be kept; reject the job.
+    if (auto crossing = findLocalRegisterCrossingIn(afterOps)) {
+      StringRef name = fullPageOp->getName().getStringRef();
+      *hadError = true;
+      return jobOp.emitError()
+             << "job " << jobOp.getJobId() << " must be split around its "
+             << name << ", but local register r" << *crossing
+             << " is written before it and read after it; keep that "
+                "register's uses on one side of the "
+             << name << ", or put them in a separate job";
+    }
 
-      // Isolation is mandatory, so a local register written before the
-      // full-page op and read after it cannot be kept; reject the job.
-      if (auto crossing = findLocalRegisterCrossingIn(afterOps)) {
-        StringRef name = fullPageOp->getName().getStringRef();
+    // An outstanding transfer may still read the previous page. A completed
+    // push/wait pair entirely before the cut is safe. Reject handle reuse
+    // while a transfer is pending, including overwrites by register reads.
+    llvm::SmallDenseSet<uint32_t> pending;
+    SmallVector<uint32_t> uses, defs;
+    for (Operation *op : beforeOps) {
+      uses.clear();
+      defs.clear();
+      collectLocalRegisterDefsUses(*op, uses, defs);
+      if (llvm::any_of(defs, [&](uint32_t r) { return pending.contains(r); })) {
         *hadError = true;
-        return jobOp.emitError()
-               << "job " << jobOp.getJobId() << " must be split around its "
-               << name << ", but local register r" << *crossing
-               << " is written before it and read after it; keep that "
-                  "register's uses on one side of the "
-               << name << ", or put them in a separate job";
+        return jobOp.emitError(
+            "overwritten outstanding DMA handle before full-page operation");
       }
-
-      auto emitJobPage = [&](uint32_t jobId, ArrayRef<Operation *> ops) {
-        auto page = makePageAfter(rewriter, anchor, loc);
-        rewriter.setInsertionPoint(page.getBody().front().getTerminator());
-        auto job = AIEX::CertJobOp::create(rewriter, loc, jobId);
-        job.getBody().push_back(new Block());
-        AIEX::CertJobOp::ensureTerminator(job.getBody(), rewriter, loc);
-        for (Operation *op : ops)
-          op->moveBefore(job.getBody().front().getTerminator());
-        anchor = page;
-      };
-
-      if (!beforeOps.empty())
-        emitJobPage(beforeJobId, beforeOps);
-      emitJobPage(fullPageJobId, {fullPageOp});
-      if (!afterOps.empty())
-        emitJobPage(afterJobId, afterOps);
-
-      rewriter.eraseOp(jobOp);
+      if (auto push = dyn_cast<AIEX::CertUcDmaWriteDesOp>(op))
+        pending.insert(push.getWaitHandle());
+      if (auto wait = dyn_cast<AIEX::CertWaitUcDmaOp>(op))
+        pending.erase(wait.getWaitHandle());
+    }
+    if (!pending.empty() ||
+        !llvm::all_of(jobOp.getBody().front(), [](Operation &op) {
+          return isSequentialConfigOp(op) ||
+                 isa<AIEX::CertRead32Op, AIEX::CertRead32DOp,
+                     AIEX::CertUcDmaWriteDesOp, AIEX::CertWaitUcDmaOp,
+                     AIEX::CertLoadPdiOp, AIEX::CertPreemptOp>(op);
+        })) {
+      *hadError = true;
+      return jobOp.emitError("cannot isolate the full-page operation across "
+                             "job state; supply explicit page boundaries");
     }
 
-    // The trailing siblings cannot stay on the parent page, which now precedes
-    // the isolated page, so they move to a page of their own behind it.
-    if (!trailingSiblings.empty()) {
-      auto tailPage = makePageAfter(rewriter, anchor, loc);
-      for (Operation *op : trailingSiblings)
-        op->moveBefore(tailPage.getBody().front().getTerminator());
-    }
+    auto emitJobPage = [&](uint32_t jobId, ArrayRef<Operation *> ops) {
+      auto page = makePageAfter(rewriter, anchor, loc);
+      rewriter.setInsertionPoint(page.getBody().front().getTerminator());
+      auto job = AIEX::CertJobOp::create(rewriter, loc, jobId);
+      job.getBody().push_back(new Block());
+      AIEX::CertJobOp::ensureTerminator(job.getBody(), rewriter, loc);
+      for (Operation *op : ops)
+        op->moveBefore(job.getBody().front().getTerminator());
+      anchor = page;
+    };
 
-    if (llvm::all_of(parentPage.getBody().front(),
-                     [](Operation &op) { return isa<AIE::EndOp>(op); }))
-      rewriter.eraseOp(parentPage);
+    if (!beforeOps.empty())
+      emitJobPage(beforeJobId, beforeOps);
+    emitJobPage(fullPageJobId, {fullPageOp});
+    if (!afterOps.empty())
+      emitJobPage(afterJobId, afterOps);
 
+    rewriter.eraseOp(parentPage);
     return success();
   }
 
+private:
+  const SymbolTable &symbols;
   bool *hadError;
 };
 
@@ -2207,246 +2165,88 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
   // the pass -- so without this the "cannot split" error below would print and
   // the oversized page would still reach codegen. The pass checks the flag
   // after applyPatternsGreedily and calls signalPassFailure().
-  // symbolTable is the device's; splitting only clones jobs, so it stays
-  // current.
+  // `symbolTable` is the device's; splitting only moves operations into new
+  // jobs and pages and creates no symbols, so it never goes stale.
   SplitCertPageOpPattern(MLIRContext *context, const SymbolTable &symbolTable,
-                         bool *hadError, bool fillPages)
-      : OpRewritePattern(context), symbolTable(symbolTable), hadError(hadError),
-        fill(fillPages) {}
+                         bool *hadError)
+      : OpRewritePattern(context), symbolTable(symbolTable),
+        hadError(hadError) {}
 
   LogicalResult matchAndRewrite(AIEX::CertPageOp op,
                                 PatternRewriter &rewriter) const override {
 
-    constexpr uint32_t split_threshold = cert_page_size;
-
-    AIEX::CertJobOp split_job;
-    Block::iterator split_iter;
-    bool found_split_point = false;
-    // A page is split once its cost reaches split_threshold, so a filled
-    // page has to stay below it.
-    uint32_t split_target = fill ? split_threshold - 1 : cert_page_size / 2;
-    uint32_t cost = estimateCost(op, symbolTable, split_target, split_job,
-                                 split_iter, found_split_point);
-    LLVM_DEBUG(llvm::outs()
-               << "Estimate cost for page: " << " is " << cost << "\n");
-
-    if (cost < split_threshold)
+    uint32_t cost = estimatePageCost(op, symbolTable);
+    if (cost <= cert_page_limit)
       return failure();
 
-    bool isImplicit = op->hasAttr("cert.implicit");
+    auto jobs = op.getBody().front().getOps<AIEX::CertJobOp>();
+    if (!llvm::hasSingleElement(jobs)) {
+      *hadError = true;
+      return op.emitError()
+             << "cert.page is an estimated " << cost << " bytes, over the "
+             << cert_page_limit
+             << "-byte microcontroller page limit; insert explicit page "
+                "boundaries to preserve cooperation between jobs";
+    }
+    auto job = *jobs.begin();
+    Block &body = job.getBody().front();
+    if (jobUsesLocalRegister(job)) {
+      *hadError = true;
+      return op.emitError()
+             << "cert.page is an estimated " << cost << " bytes, over the "
+             << cert_page_limit
+             << "-byte microcontroller page limit, and cannot be split: job "
+             << job.getJobId() << " uses job-private local registers r0..r7";
+    }
+    if (!llvm::all_of(body, isSequentialConfigOp)) {
+      *hadError = true;
+      return op.emitError(
+          "oversized cert.page contains an operation that a page split "
+          "cannot carry; supply explicit page boundaries");
+    }
 
-    std::map<Operation *, int> flatIndex;
+    std::map<Operation *, int> index;
     SmallVector<IndivisibleSpan> spans;
-    computeIndivisibleSpans(op, symbolTable, flatIndex, spans);
-
-    // The initial estimate can miss a job-boundary cut or an earlier candidate;
-    // search all positions before declaring the page unsplittable (always,
-    // when filling). Spans are not applied here: a page whose cuts are all
-    // blocked by a span has split points, and the span check below reports
-    // which constraint blocks them.
-    if (fill || !found_split_point)
-      found_split_point =
-          findLegalSplitPoint(op, symbolTable, split_target, flatIndex, {},
-                              split_job, split_iter, fill);
-
-    // Over the split trigger but with nowhere to cut. Every cut has to leave at
-    // least one op on each side, so a page whose bulk sits in a single one-op
-    // job offers none. Leave the page alone -- but if it is also over the hard
-    // limit, it will not load, so say so instead of emitting a page the
-    // firmware will reject.
-    if (!found_split_point) {
-      if (cost > cert_page_limit) {
-        auto jobs = op.getBody().front().getOps<AIEX::CertJobOp>();
-        auto blocker = llvm::find_if(jobs, jobUsesLocalRegister);
-        if (blocker != jobs.end())
-          op.emitError() << "cert.page is an estimated " << cost
-                         << " bytes, over the " << cert_page_limit
-                         << "-byte microcontroller page limit, and cannot be "
-                            "split: job "
-                         << (*blocker).getJobId()
-                         << " uses local registers r0..r7, which do not "
-                            "survive a split; break it into smaller jobs "
-                            "that each keep a register's definition and "
-                            "uses together";
-        else
-          op.emitError() << "cert.page is an estimated " << cost
-                         << " bytes, over the " << cert_page_limit
-                         << "-byte microcontroller page limit, and offers no "
-                            "split point (a split must leave at least one op "
-                            "on each page); break the oversized job into "
-                            "smaller jobs";
-        *hadError = true;
-      }
+    computeIndivisibleSpans(op, symbolTable, index, spans);
+    uint32_t text =
+        cert_page_overhead + cert_job_start_cost + cert_job_end_cost;
+    uint32_t data = 0;
+    PageDataSeen seen;
+    Operation *cut = nullptr;
+    for (Operation &o : body.without_terminator()) {
+      if (&o != &body.front() && !cutSeparatesSpan(spans, index.at(&o)))
+        cut = &o;
+      updateCostForOp(o, symbolTable, text, data, seen);
+      if (text + data > cert_page_limit)
+        break;
+    }
+    if (!cut) {
+      *hadError = true;
+      auto diagnostic = op.emitError();
+      diagnostic << "cert.page is an estimated " << cost << " bytes, over the "
+                 << cert_page_limit
+                 << "-byte microcontroller page limit; no complete "
+                    "configuration chunk fits";
+      if (!spans.empty())
+        diagnostic << " (a payload patch must stay with its DMA pushes)";
       return failure();
     }
-
-    // Never split a local_barrier participant set, or a payload patch from a
-    // later push of that payload, across an .eop. If the cost-chosen split
-    // point would, retarget to a legal split point; if none exists the page
-    // cannot be made legal, so fail the compile rather than emit something
-    // broken. An implicit page (formed by formImplicitPages) groups jobs meant
-    // to be cooperatively scheduled together; an explicit page is a
-    // user-authored boundary. This governs the wording of the diagnostics
-    // below (the remedy differs), not whether they fire.
-    if (!spans.empty()) {
-      auto fi = flatIndex.find(&*split_iter);
-      int p = fi == flatIndex.end() ? 0 : fi->second;
-      SpanKind kind = SpanKind::LocalBarrier;
-      if (cutSeparatesSpan(spans, p, &kind)) {
-        if (!findLegalSplitPoint(op, symbolTable, split_target, flatIndex,
-                                 spans, split_job, split_iter, fill)) {
-          // Leave the page whole: a severed span hangs the firmware or pushes
-          // stale addresses, so an oversized page is the better of the two.
-          // That is only survivable while the page still fits; past
-          // cert_page_limit, diagnose and raise `hadError` so the pass fails
-          // rather than only this rewrite.
-          if (cost > cert_page_limit) {
-            bool barrier = kind == SpanKind::LocalBarrier;
-            StringRef what = barrier
-                                 ? "a local_barrier participant set"
-                                 : "a cert.apply_offset_57 from a uC-DMA push "
-                                   "of the payload it patches";
-            if (isImplicit)
-              op.emitError()
-                  << "implicit cert.page is an estimated " << cost
-                  << " bytes, over the " << cert_page_limit
-                  << "-byte microcontroller page limit, and cannot be split "
-                     "without separating "
-                  << what
-                  << " across pages; insert an explicit cert.page boundary to "
-                  << (barrier ? "co-locate the barrier participants"
-                              : "co-locate each apply_offset_57 with its "
-                                "pushes");
-            else
-              op.emitError()
-                  << "cert.page is an estimated " << cost << " bytes, over the "
-                  << cert_page_limit
-                  << "-byte microcontroller page limit, and cannot be split "
-                     "without separating "
-                  << what << " across pages; reduce the page's contents or "
-                  << (barrier ? "regroup its local_barrier participants"
-                              : "regroup its apply_offset_57 ops and their "
-                                "pushes")
-                  << " so that a legal split point exists";
-            *hadError = true;
-          }
-          return failure();
-        }
-      }
-    }
-
-    // splitting an implicit page turns jobs that were meant to run
-    // cooperatively on one page into strictly sequential pages. Warn so the
-    // user can insert an explicit boundary if the serialization is unintended.
-    if (isImplicit)
-      op.emitRemark()
-          << "auto-split of implicit cert.page serializes cooperatively-"
-             "scheduled jobs into separate sequential pages; insert an "
-             "explicit "
-             "cert.page boundary to control where the split occurs";
-
-    auto loc = op.getLoc();
-
-    // Preserve source order across both pages so cross-page dependencies stay
-    // backward. A job-boundary cut moves split_job whole onto the later page.
-    bool jobBoundaryCut = split_iter == split_job.getBody().front().begin();
-    auto earlierJobHasRealOp = [&]() {
-      for (auto job : op.getBody().front().getOps<AIEX::CertJobOp>()) {
-        if (job == split_job)
-          break;
-        for (auto &o : job.getBody().front().getOperations())
-          if (!isa<AIE::EndOp>(o))
-            return true;
-      }
-      return false;
-    };
-    if (jobBoundaryCut && !earlierJobHasRealOp())
-      llvm::reportFatalInternalError(
-          "a job-boundary cut needs a preceding job with content, else the "
-          "earlier page is empty and the split makes no progress");
-
-    // The second half of a split job takes the next ID, which may collide
-    // with another job on its page; allocateJobIds resolves that after all
-    // splitting is done.
-    auto cloneJobRange = [&](AIEX::CertJobOp sourceJob, uint32_t jobId,
-                             Block::iterator begin, Block::iterator end) {
-      auto newJobOp = AIEX::CertJobOp::create(rewriter, loc, jobId);
-      Block *newJobBlock = new Block();
-      newJobOp.getBody().push_back(newJobBlock);
-
-      IRMapping mapper;
-      Block &sourceBlock = sourceJob.getBody().front();
-      for (BlockArgument arg : sourceBlock.getArguments()) {
-        BlockArgument newArg =
-            newJobBlock->addArgument(arg.getType(), arg.getLoc());
-        mapper.map(arg, newArg);
-      }
-
-      rewriter.setInsertionPointToStart(newJobBlock);
-      for (Block::iterator oi = begin; oi != end; ++oi) {
-        if (!isa<AIE::EndOp>(*oi))
-          rewriter.clone(*oi, mapper);
-      }
-      AIEX::CertJobOp::ensureTerminator(newJobOp.getBody(), rewriter, loc);
-    };
-
-    rewriter.setInsertionPoint(op);
-    auto newPageOp0 = AIEX::CertPageOp::create(rewriter, loc);
-    Block *newPageBlock0 = new Block();
-    newPageOp0.getBody().push_back(newPageBlock0);
-
-    auto newPageOp1 = AIEX::CertPageOp::create(rewriter, loc);
-    Block *newPageBlock1 = new Block();
-    newPageOp1.getBody().push_back(newPageBlock1);
-
-    // propagate the implicit tag so a later re-split of either fragment
-    // still knows it came from an implicit page and diagnoses consistently.
-    if (isImplicit) {
-      newPageOp0->setAttr("cert.implicit", rewriter.getUnitAttr());
-      newPageOp1->setAttr("cert.implicit", rewriter.getUnitAttr());
-    }
-
-    for (auto job : op.getBody().front().getOps<AIEX::CertJobOp>()) {
-      if (job == split_job) {
-        if (jobBoundaryCut) {
-          // Whole job to the later page: partitioning it at its own first op
-          // would leave an empty half behind on the earlier page.
-          rewriter.setInsertionPointToEnd(newPageBlock1);
-          cloneJobRange(job, job.getJobId(), job.getBody().front().begin(),
-                        job.getBody().front().end());
-          continue;
-        }
-        rewriter.setInsertionPointToEnd(newPageBlock0);
-        cloneJobRange(job, job.getJobId(), job.getBody().front().begin(),
-                      split_iter);
-
-        rewriter.setInsertionPointToEnd(newPageBlock1);
-        cloneJobRange(job, job.getJobId() + 1, split_iter,
-                      job.getBody().front().end());
-        continue;
-      }
-
-      if (job->isBeforeInBlock(split_job)) {
-        rewriter.setInsertionPointToEnd(newPageBlock0);
-        cloneJobRange(job, job.getJobId(), job.getBody().front().begin(),
-                      job.getBody().front().end());
-      } else {
-        rewriter.setInsertionPointToEnd(newPageBlock1);
-        cloneJobRange(job, job.getJobId(), job.getBody().front().begin(),
-                      job.getBody().front().end());
-      }
-    }
-
-    AIEX::CertPageOp::ensureTerminator(newPageOp0.getBody(), rewriter, loc);
-    AIEX::CertPageOp::ensureTerminator(newPageOp1.getBody(), rewriter, loc);
-
-    rewriter.eraseOp(op);
+    auto next =
+        IsolateFullPageOpsPattern::makePageAfter(rewriter, op, op.getLoc());
+    rewriter.setInsertionPoint(next.getBody().front().getTerminator());
+    auto tail =
+        AIEX::CertJobOp::create(rewriter, job.getLoc(), job.getJobId() + 1);
+    tail.getBody().push_back(new Block());
+    AIEX::CertJobOp::ensureTerminator(tail.getBody(), rewriter, job.getLoc());
+    auto &tailBody = tail.getBody().front();
+    for (Operation &o : llvm::make_early_inc_range(llvm::make_range(
+             cut->getIterator(), body.getTerminator()->getIterator())))
+      o.moveBefore(tailBody.getTerminator());
     return success();
   }
 
   const SymbolTable &symbolTable;
   bool *hadError;
-  bool fill;
 };
 
 // Explicit group 0 shares the default stream. Flatten it before page formation
@@ -2471,18 +2271,13 @@ static void inlineDefaultGroup(AIE::DeviceOp dev) {
 // Group a block's maximal runs of contiguous top-level cert.job ops into
 // implicit cert.page ops (only an explicit cert.page delimits; the
 // {cert.configure} job stays isolated in its own page). Applied per uC stream.
-static void formImplicitPagesInBlock(Block *body, OpBuilder &builder) {
+static LogicalResult formImplicitPagesInBlock(Block *body, OpBuilder &builder) {
   // Snapshot top-level ops; the body is mutated while iterating.
   SmallVector<Operation *> topOps;
   for (Operation &op : *body)
     topOps.push_back(&op);
 
-  // `cert.implicit` marks a page formed from a run of *user* jobs -- a
-  // boundary the author could have drawn but didn't. The splitter's diagnostics
-  // are keyed off it and all advise editing page boundaries, so it must not be
-  // set on a page the user cannot restructure. The compiler-synthesized
-  // @configure page is exactly that case, and it is isolated by construction,
-  // so the tag would buy nothing there anyway.
+  // Preserve the distinction between user jobs and the compiler configuration.
   auto openPage = [&](Location loc, Operation *before,
                       bool implicit) -> AIEX::CertPageOp {
     builder.setInsertionPoint(before);
@@ -2517,28 +2312,21 @@ static void formImplicitPagesInBlock(Block *body, OpBuilder &builder) {
   for (Operation *op : topOps) {
     if (auto job = dyn_cast<AIEX::CertJobOp>(op)) {
       if (job->hasAttr("cert.configure")) {
-        // Keep the configuration job isolated in its own page. Not tagged
-        // implicit: the user did not author this job and cannot add a boundary
-        // inside it, so the auto-split remark would be noise on every compile
-        // whose
-        // config transaction is large enough to split (and it usually is).
+        // Configuration must finish before the user jobs start.
         auto page = openPage(job.getLoc(), job, /*implicit=*/false);
         job->moveBefore(page.getBody().front().getTerminator());
         closePage();
         continue;
       }
-      // G-tct: at most one job per page may wait on a given actor. Two jobs
-      // that each legally wait on the same (tile, channel) -- an ordinary shape
-      // for two runtime sequences sharing a shim channel -- are only legal
-      // while they sit on separate pages, so grouping them would manufacture a
-      // verifier error out of valid input. Cut a page boundary instead, exactly
-      // as an over-size job would.
+      // A shared actor identifies a page conflict, but does not tell us which
+      // jobs can finish before the others start.
       auto actors = waitTctsActors(job);
       if (currentPage &&
           llvm::any_of(actors, [&](const std::pair<int, int> &actor) {
             return pageActors.count(actor);
           }))
-        closePage();
+        return job.emitError(
+            "jobs waiting on the same TCT actor need explicit page boundaries");
       if (!currentPage)
         currentPage = openPage(job.getLoc(), job, /*implicit=*/true);
       job->moveBefore(currentPage.getBody().front().getTerminator());
@@ -2549,18 +2337,22 @@ static void formImplicitPagesInBlock(Block *body, OpBuilder &builder) {
     }
     // All other ops (structural / control containers) do not delimit a run.
   }
+  return success();
 }
 
-static void formImplicitPages(AIE::DeviceOp dev) {
+static LogicalResult formImplicitPages(AIE::DeviceOp dev) {
   OpBuilder builder(dev.getContext());
-  formImplicitPagesInBlock(dev.getBody(), builder);
+  if (failed(formImplicitPagesInBlock(dev.getBody(), builder)))
+    return failure();
   // Each other uC (attach_to_group) forms implicit pages within its own stream,
   // so adjacent jobs on that uC are cooperatively co-located too.
   SmallVector<AIEX::CertAttachToGroupOp> groups;
   for (auto grp : dev.getBody()->getOps<AIEX::CertAttachToGroupOp>())
     groups.push_back(grp);
   for (auto grp : groups)
-    formImplicitPagesInBlock(&grp.getBody().front(), builder);
+    if (failed(formImplicitPagesInBlock(&grp.getBody().front(), builder)))
+      return failure();
+  return success();
 }
 
 // Force the implicit configuration page to be the first page on uC0:
@@ -2661,7 +2453,8 @@ struct AIECertPagesPass
   void runOnOperation() override {
     inlineDefaultGroup(getOperation());
 
-    formImplicitPages(getOperation());
+    if (failed(formImplicitPages(getOperation())))
+      return signalPassFailure();
 
     // Force the @configure page to be first on uC0.
     moveConfigPageFirst(getOperation());
@@ -2679,14 +2472,14 @@ struct AIECertPagesPass
     // them creates a symbol, and the merge removes the chains it erases.
     SymbolTable symbolTable(getOperation());
 
-    // First, isolate load_pdi and preempt operations into their own job/page
+    // First, isolate load_pdi and preempt operations on dedicated pages.
     bool isolateError = false;
     RewritePatternSet isolatePatterns(&getContext());
-    isolatePatterns.insert<IsolateFullPageOpsPattern>(&getContext(),
-                                                      &isolateError);
+    isolatePatterns.insert<IsolateFullPageOpsPattern>(
+        &getContext(), symbolTable, &isolateError);
     if (failed(
             applyPatternsGreedily(getOperation(), std::move(isolatePatterns))))
-      signalPassFailure();
+      return signalPassFailure();
     if (isolateError)
       return signalPassFailure();
 
@@ -2696,12 +2489,11 @@ struct AIECertPagesPass
     // illegal-to-split page would otherwise print an error and still compile.
     bool splitError = false;
     RewritePatternSet p1(&getContext());
-    p1.insert<SplitCertPageOpPattern>(&getContext(), symbolTable, &splitError,
-                                      fillPages);
+    p1.insert<SplitCertPageOpPattern>(&getContext(), symbolTable, &splitError);
     if (failed(applyPatternsGreedily(getOperation(), std::move(p1))))
-      signalPassFailure();
+      return signalPassFailure();
     if (splitError)
-      signalPassFailure();
+      return signalPassFailure();
 
     if (failed(allocateJobIds(getOperation())))
       return signalPassFailure();
