@@ -6,19 +6,24 @@
 Formats are INT8, UINT8, INT4, BF16 and FP8. UINT8 means INT8 with
 rhs_signed=False. Plain integer slots and ports become i32 constants.
 
-`srs` narrows i32 accumulators and can state its rounding and saturation
-modes.
+`srs` narrows i32 accumulators, in other rounding and saturation modes if
+asked.
 """
+
+from contextlib import contextmanager
 
 from ...dialects.aievec import (  # pyright: ignore[reportMissingImports]
     AIE4MatrixFormat,  # pyright: ignore[reportAttributeAccessIssue]
     AIE4MatrixRegionOp,  # pyright: ignore[reportAttributeAccessIssue]
+    AIE4ModeRegister,  # pyright: ignore[reportAttributeAccessIssue]
     AIE4RoundingMode,  # pyright: ignore[reportAttributeAccessIssue]
     AIE4SaturationMode,  # pyright: ignore[reportAttributeAccessIssue]
     aie4_commit,  # pyright: ignore[reportAttributeAccessIssue]
+    aie4_get_ctrl_reg,  # pyright: ignore[reportAttributeAccessIssue]
     aie4_matrix_yield,  # pyright: ignore[reportAttributeAccessIssue]
     aie4_mmac,  # pyright: ignore[reportAttributeAccessIssue]
     aie4_mmac_active,  # pyright: ignore[reportAttributeAccessIssue]
+    aie4_set_ctrl_reg,  # pyright: ignore[reportAttributeAccessIssue]
     aie4_srs,  # pyright: ignore[reportAttributeAccessIssue]
     aie4_stage,  # pyright: ignore[reportAttributeAccessIssue]
     aie4_stage_stream,  # pyright: ignore[reportAttributeAccessIssue]
@@ -269,10 +274,10 @@ def matrix_region(b, inits, fmt, *, rhs_signed=None, results=None, loc=None, ip=
 
 
 # ===----------------------------------------------------------------------=== #
-# SRS rounding and saturation
+# Mode registers and SRS
 # ===----------------------------------------------------------------------=== #
 
-# crRnd encodings.
+# crRnd and crVecRnd encodings.
 FLOOR = AIE4RoundingMode.Floor
 CEIL = AIE4RoundingMode.Ceil
 SYM_FLOOR = AIE4RoundingMode.SymFloor
@@ -284,7 +289,7 @@ SYM_INF = AIE4RoundingMode.SymInf
 CONV_EVEN = AIE4RoundingMode.ConvEven
 CONV_ODD = AIE4RoundingMode.ConvOdd
 
-# crSat encodings.
+# crSat and crVecSat encodings.
 TRUNCATE = AIE4SaturationMode.Truncate
 SAT = AIE4SaturationMode.Saturate
 SYM_SAT = AIE4SaturationMode.Symmetric
@@ -292,6 +297,30 @@ SYM_SAT = AIE4SaturationMode.Symmetric
 # Accumulator lanes -> result element width.
 _SRS_SHAPES = {64: 8, 32: 16}
 _SRS_MAX_SHIFT = 59
+
+
+@contextmanager
+def _override_modes(modes, *, loc=None, ip=None):
+    """Build the ops in the `with` block under other modes.
+
+    `modes` maps an AIE4ModeRegister to an int value. Each register's current
+    value is read and the new one written, in order; afterwards the saved
+    values are written back in reverse order (see aievec.aie4.set_ctrl_reg).
+    """
+    i32 = IntegerType.get_signless(32)
+    values = [
+        (reg, _arith_constant(i32, int(value), loc=loc, ip=ip))
+        for reg, value in modes.items()
+    ]
+    saved = []
+    for reg, value in values:
+        saved.append((reg, aie4_get_ctrl_reg(reg, loc=loc, ip=ip)))
+        aie4_set_ctrl_reg(reg, value, loc=loc, ip=ip)
+    try:
+        yield
+    finally:
+        for reg, old in reversed(saved):
+            aie4_set_ctrl_reg(reg, old, loc=loc, ip=ip)
 
 
 def srs(
@@ -310,10 +339,11 @@ def srs(
     vector<32xi16>.
 
     `shift` is a right shift in 0..59. `signed` selects the signed or
-    unsigned output range. `rounding` and `saturation` are an
-    `AIE4RoundingMode` and an `AIE4SaturationMode` (e.g. POS_INF, SAT), or
-    None to read the current mode. Only code in an AIE4 device may state
-    modes (see the aievec.aie4.srs op).
+    unsigned output range. With `rounding` and `saturation` None, the op
+    rounds and saturates by the current crRnd and crSat. Given (an
+    `AIE4RoundingMode` and an `AIE4SaturationMode`, e.g. POS_INF and SAT),
+    the op is wrapped in an override of those registers that restores their
+    previous values after it.
     """
     acc_ty = acc.type
     lanes = None
@@ -348,13 +378,10 @@ def srs(
             f"{saturation!r}"
         )
     result_ty = VectorType.get([lanes], IntegerType.get_signless(_SRS_SHAPES[lanes]))
-    return aie4_srs(
-        result_ty,
-        acc,
-        shift,
-        signed,
-        rounding=rounding,
-        saturation=saturation,
-        loc=loc,
-        ip=ip,
-    )
+    modes = {}
+    if rounding is not None:
+        modes[AIE4ModeRegister.crRnd] = rounding
+    if saturation is not None:
+        modes[AIE4ModeRegister.crSat] = saturation
+    with _override_modes(modes, loc=loc, ip=ip):
+        return aie4_srs(result_ty, acc, shift, signed, loc=loc, ip=ip)

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 // bf16 add, subtract and fma on vector<32xbf16> compile with Peano in an
-// AIE4 core; a second core converts f32 to i32 natively (crRnd = 2).
+// AIE4 core; a second core converts f32 to i32 natively in any mode.
 //
 // REQUIRES: peano_aie4
 // RUN: rm -rf bf16_arith_aie4_peano && mkdir -p bf16_arith_aie4_peano
@@ -27,7 +27,8 @@
 // No generic bf16 vector arithmetic, truncation or float -> int conversion
 // is left for Peano.
 // IR-LABEL: define void @core_0_3()
-// IR: call void @llvm.aie4.set.ctrl.reg(i32 46, i32 2)
+// IR: call void @llvm.aie4.set.ctrl.reg(i32 46, i32 12)
+// IR: call <32 x i32> @llvm.aie4.v32float.to.v32int32(<32 x float> %{{.*}}, i32 0, i32 0)
 // IR: call <32 x i32> @llvm.aie4.v32float.to.v32int32(<32 x float> %{{.*}}, i32 0, i32 1)
 // IR-LABEL: define void @core_0_2()
 // IR: call void @llvm.aie4.set.ctrl.reg(i32 24, i32 12)
@@ -37,7 +38,7 @@
 // Mode writes are scheduled freely up to their first reader, so only their
 // presence is checked.
 // CHECK-LABEL: <core_0_3>:
-// CHECK-DAG: movx{{[[:blank:]]+}}crrnd, #0x2
+// CHECK-DAG: movx{{[[:blank:]]+}}crrnd, #0xc
 // CHECK-DAG: conv.i32.fp32
 // CHECK-LABEL: <core_0_2>:
 // CHECK-DAG: movx{{[[:blank:]]+}}crvecrnd, #0xc

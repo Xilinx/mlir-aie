@@ -253,6 +253,76 @@ def MscEwiseBf16ConfAIE4IntrOp
 }
 
 //===----------------------------------------------------------------------===//
+// f32 add and subtract
+//===----------------------------------------------------------------------===//
+//
+// VADD.f, VSUB.f, ADD.f and SUB.f, which round by crVecRnd (see
+// aievec.aie4.set_ctrl_reg for why they, not a generic fadd, are used). The
+// vector forms take conf 0: no operand zeroed or negated.
+
+class AIE4VAddSubFloatIntrOp<string name>
+    : AIEVec4_IntrOp<
+          name#".I1024.I1024",
+          [TypeIs<"res", FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>>]>,
+      Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$lhs,
+          FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$rhs)> {
+  let summary = "AIE4 elementwise f32 vector "#name#" (by crVecRnd)";
+  let llvmBuilder = [{
+    auto *inst = ::xilinx::xllvm::createAIE4ConfIntrinsicCall(builder,
+                      moduleTranslation, &opInst,
+                      "llvm.aie4.}]#name#[{.I1024.I1024", /*conf=*/0u);
+    (void) inst;
+    $res = inst;
+  }];
+}
+
+def VAdd32fAIE4IntrOp : AIE4VAddSubFloatIntrOp<"vadd32f">;
+def VSub32fAIE4IntrOp : AIE4VAddSubFloatIntrOp<"vsub32f">;
+
+class AIE4AddSubFp32IntrOp<string name>
+    : AIEVec4_IntrOp<name#".fp32", [TypeIs<"res", F32>]>,
+      Arguments<(ins F32:$lhs, F32:$rhs)> {
+  let summary = "AIE4 scalar f32 "#name#" (by crVecRnd)";
+}
+
+def AddFp32AIE4IntrOp : AIE4AddSubFp32IntrOp<"add">;
+def SubFp32AIE4IntrOp : AIE4AddSubFp32IntrOp<"sub">;
+
+//===----------------------------------------------------------------------===//
+// Control registers
+//===----------------------------------------------------------------------===//
+//
+// `reg` is an attribute: the intrinsics take the register id as an
+// immediate. Without traits both ops have unknown effects, which keeps them
+// in order with every op that has effects, such as the mode-reading
+// intrinsics; a pure op may still move across them.
+
+def GetCtrlRegAIE4IntrOp
+    : AIEVec4_IntrOp<"get.ctrl.reg", [TypeIs<"res", I32>]>,
+      Arguments<(ins I32Attr:$reg)> {
+  let summary = "AIE4 read a control register";
+
+  let llvmBuilder = [{
+    auto *inst = ::xilinx::xllvm::createAIE4ConfIntrinsicCall(builder,
+                      moduleTranslation, &opInst, "llvm.aie4.get.ctrl.reg",
+                      op.getReg());
+    (void) inst;
+    $res = inst;
+  }];
+}
+
+def SetCtrlRegAIE4IntrOp
+    : AIEVec4_IntrOp<"set.ctrl.reg", [], /*numResults=*/0>,
+      Arguments<(ins I32:$value, I32Attr:$reg)> {
+  let summary = "AIE4 write a control register";
+
+  let llvmBuilder = [{
+    ::xilinx::xllvm::createAIE4SetCtrlRegCall(builder, moduleTranslation,
+                                              &opInst, op.getReg());
+  }];
+}
+
+//===----------------------------------------------------------------------===//
 // SRS
 //===----------------------------------------------------------------------===//
 
@@ -280,9 +350,8 @@ def I512V32Acc32SrsAIE4IntrOp
     in that order. The hardware encodes left shifts as 60..63; they are not
     exposed.
 
-    Rounding and saturation depend on `crRnd` and `crSat`; this op does not
-    establish or restore those modes. It reads the mode registers and writes
-    SRS overflow status. Peano sets `crSRSMode` to zero before the SRS.
+    Rounds by the current `crRnd` and saturates by the current `crSat`, and
+    writes SRS overflow status. Peano sets `crSRSMode` to zero before the SRS.
   }];
 
   let llvmBuilder = [{
@@ -402,18 +471,26 @@ def V32Bf16ToV32AccFloatAIE4IntrOp
       "AIE4 widen bf16 vector -> f32 accumulator, exact (vconv.fp32.bf16)";
 }
 
-// Reads crRnd/crFPConvSat/crF2FMask and updates srF2FFlags. crRnd == 0
-// rounds toward negative infinity, so this is not arith.truncf.
-def V32AccFloatToV32Bfloat16AIE4IntrOp
+// Reads crRnd and crF2FMask, and to f16 also crFPConvSat; updates
+// srF2FFlags. crRnd == 0 rounds toward negative infinity.
+class AIE4AccFloatNarrowIntrOp<int lanes, Type elemTy, string elemName,
+                               string format>
     : AIEVec4_IntrOp<
-          "v32accfloat.to.v32bfloat16",
+          "v"#lanes#"accfloat.to.v"#lanes#elemName,
           [TypeIs<"res",
-                  FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>>]>,
+                  FixedVectorOfRankAndLengthAndType<[1], [lanes], [elemTy]>>]>,
       Arguments<(
-          ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$src)> {
-  let summary = "AIE4 narrow f32 accumulator -> bf16 vector, ambient rounding "
-                "(vconv.bf16.fp32)";
+          ins FixedVectorOfRankAndLengthAndType<[1], [lanes], [F32]>:$src)> {
+  let summary = "AIE4 narrow f32 accumulator -> "#format#" vector, ambient "
+                "rounding (vconv."#format#".fp32)";
 }
+
+def V32AccFloatToV32Bfloat16AIE4IntrOp
+    : AIE4AccFloatNarrowIntrOp<32, BF16, "bfloat16", "bf16">;
+def V64AccFloatToV64Bfloat16AIE4IntrOp
+    : AIE4AccFloatNarrowIntrOp<64, BF16, "bfloat16", "bf16">;
+def V64AccFloatToV64Float16AIE4IntrOp
+    : AIE4AccFloatNarrowIntrOp<64, F16, "float16", "fp16">;
 
 //===----------------------------------------------------------------------===//
 // Float -> integer conversion

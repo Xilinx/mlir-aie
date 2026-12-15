@@ -8,7 +8,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "aie/Conversion/AIEVecToLLVM/AIEVecToLLVM.h"
-#include "aie/Dialect/AIEVec/IR/AIE4StatedModes.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecOps.h"
 #include "aie/Dialect/XLLVM/XLLVMDialect.h"
 
@@ -17,6 +16,14 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "mlir/IR/Matchers.h"
+#include "mlir/Interfaces/CallInterfaces.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
+
+#include "llvm/ADT/Sequence.h"
+
+#include <array>
+#include <optional>
 
 using namespace mlir;
 
@@ -168,7 +175,6 @@ struct AIE4SRSI32I16OpConversion
   }
 };
 
-// Reads the current crRnd and crSat (see rejectAIE4StatedModes).
 struct AIE4SRSOpConversion : ConvertOpToLLVMPattern<aievec::AIE4SRSOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
@@ -184,6 +190,32 @@ struct AIE4SRSOpConversion : ConvertOpToLLVMPattern<aievec::AIE4SRSOp> {
     else
       rewriter.replaceOpWithNewOp<xllvm::I512V32Acc32SrsAIE4IntrOp>(
           op, resTy, adaptor.getSource(), op.getShift(), sign);
+    return success();
+  }
+};
+
+struct AIE4GetCtrlRegOpConversion
+    : ConvertOpToLLVMPattern<aievec::AIE4GetCtrlRegOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4GetCtrlRegOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<xllvm::GetCtrlRegAIE4IntrOp>(
+        op, rewriter.getI32Type(), static_cast<int32_t>(op.getReg()));
+    return success();
+  }
+};
+
+struct AIE4SetCtrlRegOpConversion
+    : ConvertOpToLLVMPattern<aievec::AIE4SetCtrlRegOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4SetCtrlRegOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<xllvm::SetCtrlRegAIE4IntrOp>(
+        op, adaptor.getValue(), static_cast<int32_t>(op.getReg()));
     return success();
   }
 };
@@ -260,19 +292,18 @@ struct AIE4ConvF32I32OpConversion
 };
 
 // Peano cannot select the generic <32 x bfloat> fptrunc. The intrinsic rounds
-// by crRnd and always flushes subnormals (see aie4-flush-subnormals); NaN
-// payloads are implementation-defined.
+// by the current crRnd, also for a truncf that names a mode (see
+// convert-aievec-to-llvm), and always flushes subnormals (see
+// aie4-flush-subnormals); NaN payloads are implementation-defined.
 struct AIE4TruncFBF16Conversion : ConvertOpToLLVMPattern<arith::TruncFOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
   static bool matches(arith::TruncFOp op) {
     auto srcTy = dyn_cast<VectorType>(op.getIn().getType());
     auto dstTy = dyn_cast<VectorType>(op.getType());
-    if (!srcTy || !dstTy || srcTy.isScalable() || srcTy.getRank() != 1 ||
-        srcTy.getShape()[0] != 32 || !srcTy.getElementType().isF32() ||
-        !dstTy.getElementType().isBF16())
-      return false;
-    return !op.getRoundingmode();
+    return srcTy && dstTy && !srcTy.isScalable() && srcTy.getRank() == 1 &&
+           srcTy.getShape()[0] == 32 && srcTy.getElementType().isF32() &&
+           dstTy.getElementType().isBF16();
   }
 
   LogicalResult
@@ -282,6 +313,107 @@ struct AIE4TruncFBF16Conversion : ConvertOpToLLVMPattern<arith::TruncFOp> {
       return failure();
     rewriter.replaceOpWithNewOp<xllvm::V32AccFloatToV32Bfloat16AIE4IntrOp>(
         op, op.getType(), adaptor.getIn());
+    return success();
+  }
+};
+
+// f32 and vector<32xf32>, the shapes of the f32 add and subtract intrinsics.
+bool isAIE4AddSubFloatType(Type type) {
+  if (type.isF32())
+    return true;
+  auto vecTy = dyn_cast<VectorType>(type);
+  return vecTy && !vecTy.isScalable() && vecTy.getRank() == 1 &&
+         vecTy.getNumElements() == 32 && vecTy.getElementType().isF32();
+}
+
+// An f32 addf or subf that names a rounding mode (see convert-aievec-to-llvm),
+// and aievec.aie4.add_f32 and sub_f32, use the intrinsics, which round by the
+// current crVecRnd (see aievec.aie4.set_ctrl_reg for why not a generic fadd).
+template <typename OpTy, typename VectorIntrOpTy, typename ScalarIntrOpTy>
+struct AIE4AddSubF32Conversion : ConvertOpToLLVMPattern<OpTy> {
+  using ConvertOpToLLVMPattern<OpTy>::ConvertOpToLLVMPattern;
+  using OpAdaptor = typename OpTy::Adaptor;
+
+  static bool matches(OpTy op) {
+    if constexpr (std::is_same_v<OpTy, arith::AddFOp> ||
+                  std::is_same_v<OpTy, arith::SubFOp>)
+      return op.getRoundingmodeAttr() && isAIE4AddSubFloatType(op.getType());
+    return true;
+  }
+
+  LogicalResult
+  matchAndRewrite(OpTy op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(op))
+      return failure();
+    if (isa<VectorType>(op.getType()))
+      rewriter.replaceOpWithNewOp<VectorIntrOpTy>(
+          op, op.getType(), adaptor.getLhs(), adaptor.getRhs());
+    else
+      rewriter.replaceOpWithNewOp<ScalarIntrOpTy>(
+          op, op.getType(), adaptor.getLhs(), adaptor.getRhs());
+    return success();
+  }
+};
+
+using AIE4NamedAddFConversion =
+    AIE4AddSubF32Conversion<arith::AddFOp, xllvm::VAdd32fAIE4IntrOp,
+                            xllvm::AddFp32AIE4IntrOp>;
+using AIE4NamedSubFConversion =
+    AIE4AddSubF32Conversion<arith::SubFOp, xllvm::VSub32fAIE4IntrOp,
+                            xllvm::SubFp32AIE4IntrOp>;
+using AIE4AddF32OpConversion =
+    AIE4AddSubF32Conversion<aievec::AIE4AddF32Op, xllvm::VAdd32fAIE4IntrOp,
+                            xllvm::AddFp32AIE4IntrOp>;
+using AIE4SubF32OpConversion =
+    AIE4AddSubF32Conversion<aievec::AIE4SubF32Op, xllvm::VSub32fAIE4IntrOp,
+                            xllvm::SubFp32AIE4IntrOp>;
+
+// A scalar f32 -> bf16/f16 truncf that names a rounding mode, whose
+// constrained fptrunc Peano cannot select: lane 0 of the 64-lane narrowing,
+// which rounds by the current crRnd. The pad is 1.0, which raises no flag,
+// and grows 16 -> 32 -> 64 lanes: Peano moves a direct pad to 64 lane by
+// lane, and llc crashes on the 16- and 32-lane narrowing of two results
+// stored side by side.
+struct AIE4NamedScalarTruncFConversion
+    : ConvertOpToLLVMPattern<arith::TruncFOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  static bool matches(arith::TruncFOp op) {
+    Type resultTy = op.getType();
+    return op.getRoundingmodeAttr() && op.getIn().getType().isF32() &&
+           (resultTy.isBF16() || resultTy.isF16());
+  }
+
+  LogicalResult
+  matchAndRewrite(arith::TruncFOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(op))
+      return failure();
+    Location loc = op.getLoc();
+    Type f32Ty = rewriter.getF32Type();
+    auto ones = [&](int64_t lanes) -> Value {
+      return arith::ConstantOp::create(
+          rewriter, loc,
+          DenseElementsAttr::get(VectorType::get({lanes}, f32Ty),
+                                 rewriter.getF32FloatAttr(1.0f)));
+    };
+    Value lanes = vector::InsertOp::create(rewriter, loc, adaptor.getIn(),
+                                           ones(16), ArrayRef<int64_t>{0});
+    for (int64_t n = 16; n < 64; n *= 2)
+      lanes = vector::ShuffleOp::create(
+          rewriter, loc, lanes, ones(n),
+          llvm::to_vector(llvm::seq<int64_t>(0, 2 * n)));
+    auto narrowTy = VectorType::get({64}, op.getType());
+    Value narrowed;
+    if (op.getType().isBF16())
+      narrowed = xllvm::V64AccFloatToV64Bfloat16AIE4IntrOp::create(
+          rewriter, loc, narrowTy, lanes);
+    else
+      narrowed = xllvm::V64AccFloatToV64Float16AIE4IntrOp::create(
+          rewriter, loc, narrowTy, lanes);
+    rewriter.replaceOpWithNewOp<vector::ExtractOp>(op, narrowed,
+                                                   ArrayRef<int64_t>{0});
     return success();
   }
 };
@@ -812,38 +944,288 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
                AIE4InvOpConversion>(converter);
   patterns.add<AIE4RsqrtOpConversion>(converter, flushSubnormals);
   patterns.add<AIE4UnpackI8I16OpConversion>(converter);
-  patterns.add<AIE4SRSOpConversion, AIE4TruncFBF16Conversion>(converter);
+  patterns.add<AIE4SRSOpConversion, AIE4TruncFBF16Conversion,
+               AIE4NamedScalarTruncFConversion, AIE4NamedAddFConversion,
+               AIE4NamedSubFConversion, AIE4AddF32OpConversion,
+               AIE4SubF32OpConversion, AIE4GetCtrlRegOpConversion,
+               AIE4SetCtrlRegOpConversion>(converter);
 }
 
 void configureAIEVecToLLVMAIE4Legalizations(ConversionTarget &target) {
   target.addDynamicallyLegalOp<arith::TruncFOp>([](arith::TruncFOp op) {
-    return !AIE4TruncFBF16Conversion::matches(op);
+    return !AIE4TruncFBF16Conversion::matches(op) &&
+           !AIE4NamedScalarTruncFConversion::matches(op);
+  });
+  target.addDynamicallyLegalOp<arith::AddFOp>(
+      [](arith::AddFOp op) { return !AIE4NamedAddFConversion::matches(op); });
+  target.addDynamicallyLegalOp<arith::SubFOp>(
+      [](arith::SubFOp op) { return !AIE4NamedSubFConversion::matches(op); });
+}
+
+namespace {
+
+// Where known, the value of each mode register at a program point.
+class AIE4KnownModes {
+public:
+  std::optional<int32_t> get(AIE4ModeRegister reg) const {
+    return values[index(reg)];
+  }
+  void set(AIE4ModeRegister reg, std::optional<int32_t> value) {
+    values[index(reg)] = value;
+  }
+  void forgetAll() { values.fill(std::nullopt); }
+
+  // Keeps the values `other` agrees on; returns whether any was dropped.
+  bool meet(const AIE4KnownModes &other) {
+    bool changed = false;
+    for (auto [mine, theirs] : llvm::zip_equal(values, other.values)) {
+      if (mine && mine != theirs) {
+        mine = std::nullopt;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+private:
+  static size_t index(AIE4ModeRegister reg) {
+    switch (reg) {
+    case AIE4ModeRegister::crVecSat:
+      return 0;
+    case AIE4ModeRegister::crVecRnd:
+      return 1;
+    case AIE4ModeRegister::crFPConvSat:
+      return 2;
+    case AIE4ModeRegister::crSat:
+      return 3;
+    case AIE4ModeRegister::crRnd:
+      return 4;
+    case AIE4ModeRegister::crFPOrder:
+      return 5;
+    }
+    llvm_unreachable("unknown AIE4 mode register");
+  }
+
+  std::array<std::optional<int32_t>, 6> values;
+};
+
+// A write of `reg` (every mode register if none) with `value`, if known.
+struct AIE4ModeWrite {
+  std::optional<AIE4ModeRegister> reg;
+  std::optional<int32_t> value;
+};
+
+// The value of a constant i32; another type cannot be decoded.
+std::optional<int32_t> getConstantI32(Value v) {
+  APInt value;
+  if (!v.getType().isInteger(32) || !matchPattern(v, m_ConstantInt(&value)))
+    return std::nullopt;
+  return static_cast<int32_t>(value.getSExtValue());
+}
+
+unsigned getAIE4ModeRegisterWidth(AIE4ModeRegister reg) {
+  switch (reg) {
+  case AIE4ModeRegister::crVecSat:
+  case AIE4ModeRegister::crFPConvSat:
+  case AIE4ModeRegister::crSat:
+    return 2;
+  case AIE4ModeRegister::crVecRnd:
+    return 4;
+  case AIE4ModeRegister::crRnd:
+    return 5;
+  case AIE4ModeRegister::crFPOrder:
+    return 1;
+  }
+  llvm_unreachable("unknown AIE4 mode register");
+}
+
+// A write of `value` to `reg`; a value that does not fit the register leaves
+// it unknown.
+AIE4ModeWrite makeAIE4ModeWrite(AIE4ModeRegister reg, Value value) {
+  std::optional<int32_t> known = getConstantI32(value);
+  if (known && (*known < 0 || *known >= (1 << getAIE4ModeRegisterWidth(reg))))
+    known = std::nullopt;
+  return AIE4ModeWrite{reg, known};
+}
+
+// A write by llvm.aie4.set.ctrl.reg(`args`), if it may write a mode register.
+std::optional<AIE4ModeWrite> getAIE4CtrlRegWrite(ValueRange args) {
+  std::optional<int32_t> regId;
+  if (args.size() == 2)
+    regId = getConstantI32(args[0]);
+  if (!regId)
+    return AIE4ModeWrite{};
+  std::optional<AIE4ModeRegister> reg =
+      symbolizeAIE4ModeRegister(static_cast<uint32_t>(*regId));
+  if (!reg)
+    return std::nullopt;
+  return makeAIE4ModeWrite(*reg, args[1]);
+}
+
+// What `op` writes of the mode registers. A call writes all of them, but an
+// LLVM intrinsic writes only what llvm.aie4.set.ctrl.reg names.
+std::optional<AIE4ModeWrite> getAIE4ModeWrite(Operation *op) {
+  if (auto set = dyn_cast<AIE4SetCtrlRegOp>(op))
+    return makeAIE4ModeWrite(set.getReg(), set.getValue());
+  if (auto set = dyn_cast<xllvm::SetCtrlRegAIE4IntrOp>(op)) {
+    std::optional<AIE4ModeRegister> reg =
+        symbolizeAIE4ModeRegister(set.getReg());
+    if (!reg)
+      return std::nullopt;
+    return makeAIE4ModeWrite(*reg, set.getValue());
+  }
+  if (isa<LLVM::InlineAsmOp>(op))
+    return AIE4ModeWrite{};
+  StringRef callee;
+  ValueRange args;
+  if (auto call = dyn_cast<LLVM::CallIntrinsicOp>(op)) {
+    callee = call.getIntrin();
+    args = call.getArgs();
+  } else if (auto call = dyn_cast<CallOpInterface>(op)) {
+    auto symbol = dyn_cast<SymbolRefAttr>(call.getCallableForCallee());
+    if (!symbol)
+      return AIE4ModeWrite{};
+    callee = symbol.getLeafReference().getValue();
+    args = call.getArgOperands();
+  } else {
+    return std::nullopt;
+  }
+  if (callee == "llvm.aie4.set.ctrl.reg")
+    return getAIE4CtrlRegWrite(args);
+  if (callee.starts_with("llvm."))
+    return std::nullopt;
+  return AIE4ModeWrite{};
+}
+
+// The mode register an arith op that names a rounding mode reads instead,
+// if it lowers to an intrinsic that rounds by one (see
+// convert-aievec-to-llvm).
+std::optional<AIE4ModeRegister> getAIE4NamedRoundingReader(Operation *op) {
+  if (auto trunc = dyn_cast<arith::TruncFOp>(op))
+    if ((trunc.getRoundingmodeAttr() &&
+         AIE4TruncFBF16Conversion::matches(trunc)) ||
+        AIE4NamedScalarTruncFConversion::matches(trunc))
+      return AIE4ModeRegister::crRnd;
+  if (auto add = dyn_cast<arith::AddFOp>(op))
+    if (AIE4NamedAddFConversion::matches(add))
+      return AIE4ModeRegister::crVecRnd;
+  if (auto sub = dyn_cast<arith::SubFOp>(op))
+    if (AIE4NamedSubFConversion::matches(sub))
+      return AIE4ModeRegister::crVecRnd;
+  return std::nullopt;
+}
+
+AIE4RoundingMode getAIE4Rounding(arith::RoundingMode mode) {
+  switch (mode) {
+  case arith::RoundingMode::downward:
+    return AIE4RoundingMode::Floor;
+  case arith::RoundingMode::upward:
+    return AIE4RoundingMode::Ceil;
+  case arith::RoundingMode::toward_zero:
+    return AIE4RoundingMode::SymFloor;
+  case arith::RoundingMode::to_nearest_away:
+    return AIE4RoundingMode::SymInf;
+  case arith::RoundingMode::to_nearest_even:
+    return AIE4RoundingMode::ConvEven;
+  }
+  llvm_unreachable("unknown arith::RoundingMode");
+}
+
+std::string describeAIE4Rounding(int32_t value) {
+  std::string text = std::to_string(value);
+  if (std::optional<AIE4RoundingMode> mode =
+          symbolizeAIE4RoundingMode(static_cast<uint32_t>(value)))
+    text += (" (" + stringifyAIE4RoundingMode(*mode) + ")").str();
+  return text;
+}
+
+void warnIfAIE4ModeDiffers(Operation *op, const AIE4KnownModes &modes) {
+  std::optional<AIE4ModeRegister> reg = getAIE4NamedRoundingReader(op);
+  if (!reg)
+    return;
+  std::optional<int32_t> current = modes.get(*reg);
+  arith::RoundingMode named = cast<arith::ArithRoundingModeInterface>(op)
+                                  .getRoundingModeAttr()
+                                  .getValue();
+  auto wanted = static_cast<int32_t>(getAIE4Rounding(named));
+  if (!current || *current == wanted)
+    return;
+  StringRef regName = stringifyAIE4ModeRegister(*reg);
+  op->emitWarning() << "names rounding mode "
+                    << arith::stringifyRoundingMode(named) << ", but rounds by "
+                    << regName << ", which is "
+                    << describeAIE4Rounding(*current) << " here; to round "
+                    << arith::stringifyRoundingMode(named) << ", set "
+                    << regName << " to " << describeAIE4Rounding(wanted)
+                    << " around it (see aievec.aie4.set_ctrl_reg)";
+}
+
+void applyAIE4ModeWrite(const AIE4ModeWrite &write, AIE4KnownModes &modes) {
+  if (write.reg)
+    modes.set(*write.reg, write.value);
+  else
+    modes.forgetAll();
+}
+
+// The modes after `op`. An op with regions loses the modes that anything in
+// them may write.
+void transferAIE4Modes(Operation &op, AIE4KnownModes &modes) {
+  if (std::optional<AIE4ModeWrite> write = getAIE4ModeWrite(&op)) {
+    applyAIE4ModeWrite(*write, modes);
+    return;
+  }
+  if (op.getNumRegions() == 0 || op.hasTrait<OpTrait::IsIsolatedFromAbove>())
+    return;
+  op.walk([&](Operation *nested) {
+    if (nested == &op)
+      return;
+    if (std::optional<AIE4ModeWrite> write = getAIE4ModeWrite(nested))
+      applyAIE4ModeWrite(AIE4ModeWrite{write->reg, std::nullopt}, modes);
   });
 }
 
-LogicalResult rejectAIE4StatedModes(ModuleOp module) {
-  bool ok = true;
-  module.walk([&](Operation *op) {
-    if (!statesAIE4Modes(op))
-      return;
-    std::optional<int32_t> rnd = getAIE4StatedRnd(op);
-    std::optional<int32_t> sat = getAIE4StatedSat(op);
-    InFlightDiagnostic diag = op->emitOpError();
-    if (isa<arith::TruncFOp>(op))
-      diag << "names to_nearest_even, which ";
-    diag << "states ";
-    if (rnd)
-      diag << describeAIE4Rnd(*rnd);
-    if (rnd && sat)
-      diag << " and ";
-    if (sat)
-      diag << describeAIE4Sat(*sat);
-    diag << ", but only code in an AIE4 device lowered by "
-            "aie-standard-lowering may state modes; elsewhere, omit them and "
-            "rely on the caller's modes";
-    ok = false;
+// Warns about the ops in `region` whose known mode differs from the one they
+// name, from the modes known on entry. Blocks merge the modes their
+// predecessors agree on; a nested region starts with the modes nothing in
+// its op writes.
+void checkAIE4NamedModes(Region &region, const AIE4KnownModes &entry) {
+  if (region.empty())
+    return;
+  DenseMap<Block *, AIE4KnownModes> blockEntry;
+  blockEntry[&region.front()] = entry;
+  SmallVector<Block *> worklist{&region.front()};
+  while (!worklist.empty()) {
+    Block *block = worklist.pop_back_val();
+    AIE4KnownModes modes = blockEntry[block];
+    for (Operation &op : *block)
+      transferAIE4Modes(op, modes);
+    for (Block *succ : block->getSuccessors()) {
+      auto [it, inserted] = blockEntry.try_emplace(succ, modes);
+      if (inserted || it->second.meet(modes))
+        worklist.push_back(succ);
+    }
+  }
+  for (Block &block : region) {
+    AIE4KnownModes modes;
+    if (auto it = blockEntry.find(&block); it != blockEntry.end())
+      modes = it->second;
+    for (Operation &op : block) {
+      warnIfAIE4ModeDiffers(&op, modes);
+      transferAIE4Modes(op, modes);
+      if (!op.hasTrait<OpTrait::IsIsolatedFromAbove>())
+        for (Region &nested : op.getRegions())
+          checkAIE4NamedModes(nested, modes);
+    }
+  }
+}
+
+} // namespace
+
+void warnAIE4NamedRoundingModes(ModuleOp module) {
+  module.walk([](FunctionOpInterface fn) {
+    if (!fn.isExternal())
+      checkAIE4NamedModes(fn.getFunctionBody(), AIE4KnownModes());
   });
-  return success(ok);
 }
 
 } // namespace xilinx::aievec

@@ -6474,12 +6474,16 @@ struct ConvertExtFToAIE4ConvPattern : OpConversionPattern<arith::ExtFOp> {
   }
 };
 
-// The arith ops truncate toward zero, so the conversion states sym_floor; an
-// integral input converts exactly in any crRnd and states none. Out-of-range
-// inputs (poison) saturate. Outside an aie.device nothing may state a mode or
-// checks crSat, whose bit 1 makes the signed form clip -2^31, so a signed
-// conversion, or one of a non-integral input, is scalarized there: run this
-// pass before aie-standard-lowering.
+// fptosi/fptoui of vector<32xf32> to vector<32xi32>, in any mode: integer ops
+// clear the fraction (truncating toward zero), and the native conversion of
+// the integral result is exact in any crRnd. With biased exponent e in
+// [127, 150], the fraction is the low 150 - e bits, and their mask comes from
+// converting the integral 2^(150 - e): Peano has no per-lane vector shift.
+// |x| < 1 keeps only its sign; e >= 150 is integral. The signed conversion's
+// symmetric clipping (see aievec.aie4.conv_f32_i32) turns -2^31 into
+// -2^31 + 1, which no other in-range input gives, so that is mapped back.
+// Out-of-range inputs are poison. The compares and selects are native ops,
+// which LLVM cannot turn into float compares.
 template <typename FPToIntOp>
 struct ConvertFPToIntToAIE4ConvPattern : OpConversionPattern<FPToIntOp> {
   using OpConversionPattern<FPToIntOp>::OpConversionPattern;
@@ -6491,7 +6495,7 @@ struct ConvertFPToIntToAIE4ConvPattern : OpConversionPattern<FPToIntOp> {
   }
 
   // The original input still names a producer that another pattern replaced;
-  // missing one only costs the refinement.
+  // missing one only costs the truncation.
   static bool hasIntegralInput(FPToIntOp op) {
     Operation *def = op.getIn().getDefiningOp();
     return isa_and_present<math::RoundEvenOp, math::RoundOp, math::FloorOp,
@@ -6504,21 +6508,55 @@ struct ConvertFPToIntToAIE4ConvPattern : OpConversionPattern<FPToIntOp> {
                   ConversionPatternRewriter &rewriter) const override {
     if (!matches(op))
       return failure();
-    Operation *raw = op.getOperation();
-    bool inDevice = raw->getParentOfType<xilinx::AIE::DeviceOp>() != nullptr;
     constexpr bool isSigned = std::is_same_v<FPToIntOp, arith::FPToSIOp>;
-    if (!inDevice && isSigned)
-      return failure();
-    aievec::AIE4RoundingModeAttr rounding;
+    Location loc = op.getLoc();
+    auto intTy = cast<VectorType>(op.getType());
+    auto floatTy = cast<VectorType>(op.getIn().getType());
+    // One mask bit per lane.
+    Type maskTy = rewriter.getIntegerType(32, /*isSigned=*/false);
+    auto splat = [&](uint32_t value) -> Value {
+      return arith::ConstantOp::create(
+          rewriter, loc,
+          DenseElementsAttr::get(
+              intTy, rewriter.getI32IntegerAttr(static_cast<int32_t>(value))));
+    };
+    auto signedLess = [&](Value a, Value b) -> Value {
+      return aievec::AIE4CmpOp::create(rewriter, loc, maskTy, a, b,
+                                       aievec::AIE4CmpPredicate::Lt,
+                                       /*isSigned=*/true);
+    };
+    auto convert = [&](Value x, bool isSignedConv) -> Value {
+      return aievec::AIE4ConvF32I32Op::create(rewriter, loc, intTy, x,
+                                              isSignedConv);
+    };
+
+    Value x = adaptor.getIn();
     if (!hasIntegralInput(op)) {
-      if (!inDevice)
-        return failure();
-      rounding = aievec::AIE4RoundingModeAttr::get(
-          rewriter.getContext(), aievec::AIE4RoundingMode::SymFloor);
+      Value bits = vector::BitCastOp::create(rewriter, loc, intTy, x);
+      Value exp = arith::AndIOp::create(rewriter, loc, bits, splat(0x7f800000));
+      Value capped = aievec::AIE4MinMaxOp::create(
+          rewriter, loc, intTy, exp, splat(150u << 23),
+          aievec::AIE4MinMaxKind::Min, /*isSigned=*/true);
+      // The f32 2^(150 - e) has biased exponent 277 - e; |x| < 1 takes 2^31.
+      Value power =
+          arith::SubIOp::create(rewriter, loc, splat(277u << 23), capped);
+      Value belowOne = signedLess(exp, splat(127u << 23));
+      power = aievec::AIE4SelOp::create(rewriter, loc, intTy, power,
+                                        splat(158u << 23), belowOne);
+      Value scale = convert(
+          vector::BitCastOp::create(rewriter, loc, floatTy, power), false);
+      // -2^k sets the bits from k up.
+      Value keep = arith::SubIOp::create(rewriter, loc, splat(0), scale);
+      Value truncated = arith::AndIOp::create(rewriter, loc, bits, keep);
+      x = vector::BitCastOp::create(rewriter, loc, floatTy, truncated);
     }
-    rewriter.replaceOpWithNewOp<aievec::AIE4ConvF32I32Op>(
-        op, op.getType(), adaptor.getIn(), rewriter.getBoolAttr(isSigned),
-        rounding);
+    Value result = convert(x, isSigned);
+    if (isSigned) {
+      Value clipped = signedLess(result, splat(0x80000002u));
+      result = aievec::AIE4SelOp::create(rewriter, loc, intTy, result,
+                                         splat(0x80000000u), clipped);
+    }
+    rewriter.replaceOp(op, result);
     return success();
   }
 };
@@ -7216,8 +7254,9 @@ static bool isAIE4BF16x32(VectorType vecTy) {
 }
 
 // No bf16 vector add/sub: widen (exact), operate in f32, narrow. f32 has more
-// than twice bf16's precision, so with round-to-nearest-even f32 ops
-// (crVecRnd = 12, set at core entry) the result is correctly rounded.
+// than twice bf16's precision, so with round-to-nearest-even f32 ops (the
+// core-entry crVecRnd, see aie-standard-lowering) the result is correctly
+// rounded.
 template <typename SrcOpTy>
 struct ConvertBF16ArithToAIE4F32Pattern : OpConversionPattern<SrcOpTy> {
   using OpConversionPattern<SrcOpTy>::OpConversionPattern;
@@ -7422,7 +7461,7 @@ struct ConvertBF16FMAToAIE4F32Pattern : AIE4FloatPattern<vector::FMAOp> {
 // VEXP2 and VTANH are approximations, so only afn ops use them. VTANH has up
 // to ~8% relative error; exp/exp2 ~2^-10 relative with an f32 result, about
 // one ULP with bf16. The biases assume the log2(e) multiply and bias add
-// round to nearest even (crVecRnd = 12, set at core entry).
+// round to nearest even (the core-entry crVecRnd, see aie-standard-lowering).
 
 static constexpr int64_t kAIE4NlfLanes = 32;
 // VEXP2 subtracts 895 and floors to a 2^-11 grid. For an f32 result, the
@@ -7770,9 +7809,9 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
     return !ConvertExtFToAIE4ConvPattern::matches(op);
   });
 
-  // Integer narrowing stays arith: SRS rounds and saturates by the mode
-  // registers, and a shifted narrowing would need crRnd = 0 for the whole
-  // core. convert-aievec-to-llvm lowers the <32xf32> -> <32xbf16> truncf.
+  // Integer narrowing stays arith: SRS rounds and saturates by the current
+  // modes, which the source ops do not name. convert-aievec-to-llvm lowers
+  // the <32xf32> -> <32xbf16> truncf.
   target.addLegalOp<arith::ShRSIOp, arith::TruncIOp, arith::TruncFOp>();
 
   auto isFixedRank1Vector = [](Type t) {

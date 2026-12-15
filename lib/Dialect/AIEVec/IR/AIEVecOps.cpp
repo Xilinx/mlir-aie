@@ -2107,6 +2107,44 @@ LogicalResult AIE4SRSOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// AIE4GetCtrlRegOp / AIE4SetCtrlRegOp
+//===----------------------------------------------------------------------===//
+
+// The resource the AIEVec ops that read `reg` name.
+static SideEffects::Resource *
+getAIE4ModeRegisterResource(AIE4ModeRegister reg) {
+  switch (reg) {
+  case AIE4ModeRegister::crVecSat:
+    return xllvm::AIE4CRVecSatResource::get();
+  case AIE4ModeRegister::crVecRnd:
+    return xllvm::AIE4CRVecRndResource::get();
+  case AIE4ModeRegister::crFPConvSat:
+    return xllvm::AIE4CRFPConvSatResource::get();
+  case AIE4ModeRegister::crSat:
+    return xllvm::AIE4CRSatResource::get();
+  case AIE4ModeRegister::crRnd:
+    return xllvm::AIE4CRRndResource::get();
+  case AIE4ModeRegister::crFPOrder:
+    return xllvm::AIE4CRFPOrderResource::get();
+  }
+  llvm_unreachable("unknown AIE4 mode register");
+}
+
+void AIE4GetCtrlRegOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  effects.emplace_back(MemoryEffects::Read::get(),
+                       getAIE4ModeRegisterResource(getReg()));
+}
+
+void AIE4SetCtrlRegOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  effects.emplace_back(MemoryEffects::Write::get(),
+                       getAIE4ModeRegisterResource(getReg()));
+}
+
+//===----------------------------------------------------------------------===//
 // AIE4ShuffleOp
 //===----------------------------------------------------------------------===//
 

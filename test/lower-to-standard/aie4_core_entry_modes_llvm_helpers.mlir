@@ -45,11 +45,11 @@ module {
     llvm.func @external()
     llvm.func @direct(%acc : vector<64xi32>) -> vector<64xi8> {
       llvm.call @external() : () -> ()
-      %y = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true, rounding = #aievec.aie4_rnd<pos_inf>} : vector<64xi32> -> vector<64xi8>
+      %y = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true} : vector<64xi32> -> vector<64xi8>
       llvm.return %y : vector<64xi8>
     }
     llvm.func @indirect(%acc : vector<64xi32>) -> vector<64xi8> {
-      %y = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true, saturation = #aievec.aie4_sat<symmetric>} : vector<64xi32> -> vector<64xi8>
+      %y = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true} : vector<64xi32> -> vector<64xi8>
       llvm.return %y : vector<64xi8>
     }
     aie.core(%t) {
@@ -59,6 +59,6 @@ module {
       %p = llvm.mlir.addressof @indirect : !llvm.ptr
       %y = llvm.call %p(%acc) : !llvm.ptr, (vector<64xi32>) -> vector<64xi8>
       aie.end
-    }
+    } {aie4.modes = {crRnd = #aievec.aie4_rnd<pos_inf>, crSat = #aievec.aie4_sat<symmetric>}}
   }
 }

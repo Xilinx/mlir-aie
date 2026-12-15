@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// aievec.aie4.srs lowers to the v64 / v32 XLLVM SRS. Only the modeless form
-// reaches this pass; aie-standard-lowering drops stated modes.
+// aievec.aie4.srs lowers to the v64 / v32 XLLVM SRS, which reads the current
+// crRnd and crSat.
 //
 // RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie4" | FileCheck %s
 
@@ -33,7 +33,7 @@ func.func @v32_shift59(%acc : vector<32xi32>) -> vector<32xi16> {
 
 // -----
 
-// An SRS without stated modes reads whatever the function set.
+// An SRS reads whatever the function set.
 func.func private @llvm.aie4.set.ctrl.reg(i32, i32)
 // CHECK-LABEL: func.func @modeless_after_write
 // CHECK: call @llvm.aie4.set.ctrl.reg

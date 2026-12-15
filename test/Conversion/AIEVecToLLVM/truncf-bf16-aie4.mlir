@@ -8,8 +8,8 @@
 // RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie4" | FileCheck %s
 // RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie2p" | FileCheck %s --check-prefix=AIE2P
 
-// The native conversion rounds by crRnd, which core entry sets to 12, round
-// to nearest even: the rounding of arith.truncf.
+// The native conversion rounds by the current crRnd; the core-entry value
+// (see aie-standard-lowering) rounds to nearest even, as arith.truncf does.
 
 // CHECK-LABEL: @trunc_default
 // CHECK: "xllvm.intr.aie4.v32accfloat.to.v32bfloat16"(%{{.*}}) : (vector<32xf32>) -> vector<32xbf16>
@@ -23,10 +23,13 @@ func.func @trunc_default(%a: vector<32xf32>) -> vector<32xbf16> {
 
 // -----
 
-// A truncf that names another rounding mode is left alone.
+// A truncf that names a rounding mode reads crRnd too (see
+// named-rounding-aie4.mlir); other targets keep the mode.
 // CHECK-LABEL: @trunc_downward
-// CHECK: arith.truncf %{{.*}} downward
-// CHECK-NOT: xllvm.intr.aie4.v32accfloat.to.v32bfloat16
+// CHECK: "xllvm.intr.aie4.v32accfloat.to.v32bfloat16"(%{{.*}}) : (vector<32xf32>) -> vector<32xbf16>
+// CHECK-NOT: arith.truncf
+// AIE2P-LABEL: @trunc_downward
+// AIE2P: arith.truncf %{{.*}} downward
 func.func @trunc_downward(%a: vector<32xf32>) -> vector<32xbf16> {
   %0 = arith.truncf %a downward : vector<32xf32> to vector<32xbf16>
   return %0 : vector<32xbf16>

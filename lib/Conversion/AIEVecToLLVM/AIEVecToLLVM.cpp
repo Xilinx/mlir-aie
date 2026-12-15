@@ -6096,9 +6096,8 @@ struct ConvertAIEVecToLLVMPass
                                  failed(expandAIE4MatrixRegionOps(module))))
       return signalPassFailure();
 
-    // The patterns lower only modeless ops.
-    if (targetInfo->isAIE4() && failed(rejectAIE4StatedModes(module)))
-      return signalPassFailure();
+    if (targetInfo->isAIE4())
+      warnAIE4NamedRoundingModes(module);
 
     RewritePatternSet patterns(&getContext());
     // Index and memref descriptor types as the later lowerings make them,

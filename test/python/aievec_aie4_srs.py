@@ -3,8 +3,9 @@
 
 # RUN: %python %s | FileCheck %s
 
-# The srs helper builds aievec.aie4.srs with checked arguments; an omitted
-# mode reads the core's current mode.
+# The srs helper builds aievec.aie4.srs with checked arguments. Without modes
+# it reads the current crRnd and crSat; with them it overrides those
+# registers around the op and restores them.
 
 from aie.extras import types as T
 from aie.helpers.dialects.func import func
@@ -14,9 +15,14 @@ from aie.helpers.dialects.aievec_aie4 import (
     SAT,
     SYM_SAT,
     TRUNCATE,
+    _override_modes,
     srs,
 )
-from aie.dialects.aievec import AIE4RoundingMode, AIE4SaturationMode
+from aie.dialects.aievec import (
+    AIE4ModeRegister,
+    AIE4RoundingMode,
+    AIE4SaturationMode,
+)
 from aie.ir import Module
 from util import construct_and_print_module
 
@@ -24,18 +30,34 @@ from util import construct_and_print_module
 # CHECK: pos_inf 9
 # CHECK: truncate 0
 # CHECK: symmetric 3
+# CHECK: crRnd 46
 print("\nTEST: test_enum_strings")
 assert str(AIE4RoundingMode.PosInf) == "pos_inf"
 print(POS_INF, int(POS_INF))
 print(TRUNCATE, int(TRUNCATE))
 print(SYM_SAT, int(SYM_SAT))
+print(AIE4ModeRegister.crRnd, int(AIE4ModeRegister.crRnd))
 assert isinstance(SAT, AIE4SaturationMode)
 
 
 # CHECK-LABEL: TEST: test_srs
-# CHECK: aievec.aie4.srs %{{.*}} {isSigned = true, rounding = #aievec.aie4_rnd<pos_inf>, saturation = #aievec.aie4_sat<saturate>, shift = 12 : i32} : vector<64xi32> -> vector<64xi8>
-# CHECK: aievec.aie4.srs %{{.*}} {isSigned = false, rounding = #aievec.aie4_rnd<conv_even>, shift = 0 : i32} : vector<64xi32> -> vector<64xi8>
-# CHECK: aievec.aie4.srs %{{.*}} {isSigned = true, shift = 59 : i32} : vector<32xi32> -> vector<32xi16>
+# CHECK: %[[POS_INF:.*]] = arith.constant 9 : i32
+# CHECK-NEXT: %[[SATURATE:.*]] = arith.constant 1 : i32
+# CHECK-NEXT: %[[RND:.*]] = aievec.aie4.get_ctrl_reg crRnd : i32
+# CHECK-NEXT: aievec.aie4.set_ctrl_reg crRnd, %[[POS_INF]] : i32
+# CHECK-NEXT: %[[SAT:.*]] = aievec.aie4.get_ctrl_reg crSat : i32
+# CHECK-NEXT: aievec.aie4.set_ctrl_reg crSat, %[[SATURATE]] : i32
+# CHECK-NEXT: aievec.aie4.srs %{{.*}} {isSigned = true, shift = 12 : i32} : vector<64xi32> -> vector<64xi8>
+# CHECK-NEXT: aievec.aie4.set_ctrl_reg crSat, %[[SAT]] : i32
+# CHECK-NEXT: aievec.aie4.set_ctrl_reg crRnd, %[[RND]] : i32
+
+# CHECK-NEXT: %[[RNE:.*]] = arith.constant 12 : i32
+# CHECK-NEXT: %[[RND2:.*]] = aievec.aie4.get_ctrl_reg crRnd : i32
+# CHECK-NEXT: aievec.aie4.set_ctrl_reg crRnd, %[[RNE]] : i32
+# CHECK-NEXT: aievec.aie4.srs %{{.*}} {isSigned = false, shift = 0 : i32} : vector<64xi32> -> vector<64xi8>
+# CHECK-NEXT: aievec.aie4.set_ctrl_reg crRnd, %[[RND2]] : i32
+# CHECK-NEXT: aievec.aie4.srs %{{.*}} {isSigned = true, shift = 59 : i32} : vector<32xi32> -> vector<32xi16>
+# CHECK-NEXT: return
 # CHECK: ROUND TRIP OK
 @construct_and_print_module
 def test_srs(module):
@@ -51,6 +73,26 @@ def test_srs(module):
     print(module)
     assert str(Module.parse(str(module))) == str(module)
     print("ROUND TRIP OK")
+    return None
+
+
+# The override is restored even when building the op inside it fails.
+# CHECK-LABEL: TEST: test_override_restores
+# CHECK: %[[OLD:.*]] = aievec.aie4.get_ctrl_reg crFPOrder : i32
+# CHECK-NEXT: aievec.aie4.set_ctrl_reg crFPOrder, %{{.*}} : i32
+# CHECK-NEXT: aievec.aie4.set_ctrl_reg crFPOrder, %[[OLD]] : i32
+@construct_and_print_module
+def test_override_restores(module):
+    @func(emit=True)
+    def body():
+        try:
+            with _override_modes({AIE4ModeRegister.crFPOrder: 1}):
+                raise RuntimeError("failed op")
+        except RuntimeError:
+            pass
+
+    assert module.operation.verify()
+    print(module)
     return None
 
 

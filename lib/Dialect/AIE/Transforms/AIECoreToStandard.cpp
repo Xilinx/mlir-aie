@@ -9,8 +9,8 @@
 #include "aie/Dialect/AIE/IR/AIECoreSymbols.h"
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h"
-#include "aie/Dialect/AIEVec/IR/AIE4StatedModes.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecDialect.h"
+#include "aie/Dialect/AIEVec/IR/AIEVecOps.h"
 
 #include "mlir/Conversion/FuncToLLVM/ConvertFuncToLLVM.h"
 #include "mlir/Conversion/FuncToLLVM/ConvertFuncToLLVMPass.h"
@@ -26,7 +26,6 @@
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/IRMapping.h"
-#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
@@ -34,7 +33,6 @@
 #include "mlir/Transforms/DialectConversion.h"
 
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallPtrSet.h"
 
 namespace xilinx::AIE {
 #define GEN_PASS_DEF_AIECORETOSTANDARD
@@ -750,321 +748,104 @@ struct AIEBufferToStandard : OpConversionPattern<BufferOp> {
   }
 };
 
-// AIE4 mode registers; the rules are in the aie-standard-lowering pass
-// description. They are written once per core rather than around each op
-// because Peano can fold a conversion into its store past a later
-// control-register write. Sign registers, and those Peano sets before each
-// use, are left alone.
+// The AIE4 mode registers a core writes at entry, in order, and their values
+// (see aie-standard-lowering). Sign registers, and those Peano sets before
+// each use, are left alone.
+using AIE4EntryModes =
+    SmallVector<std::pair<aievec::AIE4ModeRegister, int32_t>, 6>;
 
-// Control-register ids taken by llvm.aie4.set.ctrl.reg.
-static constexpr int32_t kAIE4CrVecSat = 23;
-static constexpr int32_t kAIE4CrVecRnd = 24;
-static constexpr int32_t kAIE4CrFPConvSat = 44;
-static constexpr int32_t kAIE4CrSat = 45;
-static constexpr int32_t kAIE4CrRnd = 46;
-static constexpr int32_t kAIE4CrFPOrder = 47;
+static constexpr StringLiteral kAIE4ModesAttrName = "aie4.modes";
 
-// The core-entry mode values.
-static constexpr int32_t kAIE4DefaultVecRnd =
-    static_cast<int32_t>(aievec::AIE4RoundingMode::ConvEven);
-static constexpr int32_t kAIE4DefaultRnd =
-    static_cast<int32_t>(aievec::AIE4RoundingMode::ConvEven);
-static constexpr int32_t kAIE4DefaultSat =
-    static_cast<int32_t>(aievec::AIE4SaturationMode::Truncate);
-static constexpr int32_t kAIE4DefaultVecSat = 0;
-static constexpr int32_t kAIE4DefaultFPOrder = 0;
-static constexpr int32_t kAIE4DefaultFPConvSat = 0;
-
-namespace {
-struct AIE4CoreEntryModes {
-  int32_t rnd = kAIE4DefaultRnd;
-  int32_t sat = kAIE4DefaultSat;
-};
-} // namespace
-
-// Whether `op` needs crRnd = 12 (round to nearest even): Peano computes its
-// bf16/f16 result in f32 or integers and narrows with a crRnd-reading VCONV.
-static bool isGenericAIE4RndReader(Operation *op) {
-  if (op->getNumResults() == 0)
-    return false;
-  Type elemTy = getElementTypeOrSelf(op->getResult(0).getType());
-  if (!elemTy.isBF16() && !elemTy.isF16())
-    return false;
-  if (isa<arith::AddFOp, arith::SubFOp, arith::MulFOp, arith::DivFOp,
-          arith::RemFOp, arith::SIToFPOp, arith::UIToFPOp, arith::TruncFOp,
-          vector::FMAOp, vector::ReductionOp, vector::MultiDimReductionOp,
-          vector::ContractionOp, vector::OuterProductOp, vector::ScanOp>(op))
-    return true;
-  // Mixed-dialect cores can already contain LLVM arithmetic. Match the
-  // operations that can round, excluding exact sign changes and min/max.
-  if (isa<LLVM::FAddOp, LLVM::FSubOp, LLVM::FMulOp, LLVM::FDivOp, LLVM::FRemOp,
-          LLVM::SIToFPOp, LLVM::UIToFPOp, LLVM::FPTruncOp, LLVM::FMAOp,
-          LLVM::FMulAddOp, LLVM::vector_reduce_fadd, LLVM::vector_reduce_fmul,
-          LLVM::VPReduceFAddOp, LLVM::VPReduceFMulOp, LLVM::MatrixMultiplyOp>(
-          op))
-    return true;
-  if (isa<LLVM::ACosOp, LLVM::ASinOp, LLVM::ATanOp, LLVM::ATan2Op, LLVM::CosOp,
-          LLVM::CoshOp, LLVM::ExpOp, LLVM::Exp2Op, LLVM::Exp10Op,
-          LLVM::LoadExpOp, LLVM::LogOp, LLVM::Log2Op, LLVM::Log10Op,
-          LLVM::PowOp, LLVM::PowIOp, LLVM::SinOp, LLVM::SinhOp, LLVM::SqrtOp,
-          LLVM::TanOp, LLVM::TanhOp>(op))
-    return true;
-  return isa<math::MathDialect>(op->getDialect()) &&
-         !isa<math::AbsFOp, math::CopySignOp>(op);
-}
-
-// Whether `op` converts float to signed int. The conversion saturates to the
-// symmetric bound when crSat bit 1 is set, clipping the in-range -2^31.
-static bool isSignedAIE4FloatToInt(Operation *op) {
-  auto conv = dyn_cast<aievec::AIE4ConvF32I32Op>(op);
-  return conv && conv.getIsSigned();
-}
-
-// The (register, value) operands of `op` if it calls llvm.aie4.set.ctrl.reg,
-// through func.call, llvm.call or llvm.call_intrinsic.
-static std::optional<std::pair<Value, Value>>
-getAIE4SetCtrlRegOperands(Operation *op) {
-  std::optional<StringRef> callee;
-  if (auto call = dyn_cast<func::CallOp>(op))
-    callee = call.getCallee();
-  else if (auto call = dyn_cast<LLVM::CallOp>(op))
-    callee = call.getCallee();
-  else if (auto call = dyn_cast<LLVM::CallIntrinsicOp>(op))
-    callee = call.getIntrin();
-  if (callee != "llvm.aie4.set.ctrl.reg" || op->getNumOperands() != 2)
-    return std::nullopt;
-  return std::make_pair(op->getOperand(0), op->getOperand(1));
-}
-
-// Whether `op` may write crRnd or crSat: inline asm, or set.ctrl.reg of those
-// or an unknown register. Calls are not mode writes.
-static bool mayWriteAIE4Modes(Operation *op) {
-  if (isa<LLVM::InlineAsmOp>(op))
-    return true;
-  std::optional<std::pair<Value, Value>> operands =
-      getAIE4SetCtrlRegOperands(op);
-  if (!operands)
-    return false;
-  APInt id;
-  if (!matchPattern(operands->first, m_ConstantInt(&id)))
-    return true;
-  return id == kAIE4CrRnd || id == kAIE4CrSat;
-}
-
-// Whether `op` may set crSat bit 1 (symmetric saturation): inline asm, or
-// set.ctrl.reg of crSat or an unknown register, with a value not known to
-// have bit 1 clear.
-static bool maySetAIE4SymmetricSat(Operation *op) {
-  if (isa<LLVM::InlineAsmOp>(op))
-    return true;
-  std::optional<std::pair<Value, Value>> operands =
-      getAIE4SetCtrlRegOperands(op);
-  if (!operands)
-    return false;
-  APInt id;
-  if (matchPattern(operands->first, m_ConstantInt(&id)) && id != kAIE4CrSat)
-    return false;
-  APInt value;
-  if (!matchPattern(operands->second, m_ConstantInt(&value)))
-    return true;
-  return value.getBitWidth() > 1 && value[1];
-}
-
-// Visit `root` and, once each, every func.func or llvm.func body it calls or
-// takes the address of, so that an indirect call counts as a call.
-static void walkAIE4ModesAndCallees(Operation *root,
-                                    function_ref<WalkResult(Operation *)> fn) {
-  SmallVector<Operation *> worklist{root};
-  SmallPtrSet<Operation *, 8> visited{root};
-  auto visit = [&](Operation *callee) {
-    if (callee && visited.insert(callee).second)
-      worklist.push_back(callee);
-  };
-  auto visitFunc = [&](Operation *from, FlatSymbolRefAttr symbol) {
-    auto callee =
-        SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(from, symbol);
-    if (callee && !callee.isExternal())
-      visit(callee);
-  };
-  auto visitLLVMFunc = [&](Operation *from, FlatSymbolRefAttr symbol) {
-    auto callee =
-        SymbolTable::lookupNearestSymbolFrom<LLVM::LLVMFuncOp>(from, symbol);
-    if (callee && !callee.isExternal())
-      visit(callee);
-  };
-  while (!worklist.empty()) {
-    Operation *body = worklist.pop_back_val();
-    WalkResult r = body->walk([&](Operation *op) -> WalkResult {
-      if (auto call = dyn_cast<func::CallOp>(op)) {
-        visitFunc(call, call.getCalleeAttr());
-      } else if (auto ref = dyn_cast<func::ConstantOp>(op)) {
-        visitFunc(ref, ref.getValueAttr());
-      } else if (auto call = dyn_cast<LLVM::CallOp>(op)) {
-        if (FlatSymbolRefAttr symbol = call.getCalleeAttr())
-          visitLLVMFunc(call, symbol);
-      } else if (auto ref = dyn_cast<LLVM::AddressOfOp>(op)) {
-        visitLLVMFunc(ref, ref.getGlobalNameAttr());
-      }
-      return fn(op);
-    });
-    if (r.wasInterrupted())
-      return;
+// The value `attr` gives `reg` in an aie4.modes dictionary: an
+// #aievec.aie4_rnd for crRnd and crVecRnd, an #aievec.aie4_sat for crSat and
+// crVecSat, and an i32 that fits the two-bit crFPConvSat or one-bit crFPOrder.
+static std::optional<int32_t>
+getAIE4ModeValue(CoreOp core, aievec::AIE4ModeRegister reg, Attribute attr) {
+  StringRef expected;
+  switch (reg) {
+  case aievec::AIE4ModeRegister::crRnd:
+  case aievec::AIE4ModeRegister::crVecRnd:
+    if (auto mode = dyn_cast<aievec::AIE4RoundingModeAttr>(attr))
+      return static_cast<int32_t>(mode.getValue());
+    expected = "an #aievec.aie4_rnd rounding mode";
+    break;
+  case aievec::AIE4ModeRegister::crSat:
+  case aievec::AIE4ModeRegister::crVecSat:
+    if (auto mode = dyn_cast<aievec::AIE4SaturationModeAttr>(attr))
+      return static_cast<int32_t>(mode.getValue());
+    expected = "an #aievec.aie4_sat saturation mode";
+    break;
+  case aievec::AIE4ModeRegister::crFPConvSat:
+  case aievec::AIE4ModeRegister::crFPOrder: {
+    int64_t max = reg == aievec::AIE4ModeRegister::crFPConvSat ? 3 : 1;
+    if (auto value = dyn_cast<IntegerAttr>(attr);
+        value && value.getType().isSignlessInteger(32) && value.getInt() >= 0 &&
+        value.getInt() <= max)
+      return static_cast<int32_t>(value.getInt());
+    expected = max == 3 ? "an i32 from 0 to 3" : "an i32, 0 or 1";
+    break;
   }
+  }
+  core.emitOpError("'") << kAIE4ModesAttrName << "' sets "
+                        << aievec::stringifyAIE4ModeRegister(reg) << " to "
+                        << attr << ", but expects " << expected;
+  return std::nullopt;
 }
 
-// Collect what the core and its callees need of crRnd and crSat, and reject
-// conflicting needs.
-static FailureOr<AIE4CoreEntryModes> scanAIE4CoreEntryModes(CoreOp core) {
-  Operation *rneReader = nullptr;
-  // The first op stating each register, and the first one stating another
-  // value.
-  Operation *rndOp[2] = {nullptr, nullptr};
-  Operation *satOp[2] = {nullptr, nullptr};
-  int32_t rndVal[2] = {0, 0};
-  int32_t satVal[2] = {0, 0};
-  Operation *floatToInt = nullptr;
-  Operation *clobber = nullptr;
-  Operation *symmetricSatWriter = nullptr;
-  bool failedScan = false;
-  walkAIE4ModesAndCallees(core, [&](Operation *op) -> WalkResult {
-    if (auto truncOp = dyn_cast<arith::TruncFOp>(op)) {
-      std::optional<arith::RoundingMode> mode = truncOp.getRoundingmode();
-      if (mode && *mode != arith::RoundingMode::to_nearest_even &&
-          isGenericAIE4RndReader(op)) {
-        truncOp.emitOpError("rounds ")
-            << arith::stringifyRoundingMode(*mode)
-            << ", but AIE4 cores round float narrowing to nearest even "
-               "(crRnd = 12)";
-        failedScan = true;
-        return WalkResult::interrupt();
-      }
-    }
-    if (!rneReader && isGenericAIE4RndReader(op))
-      rneReader = op;
-    if (std::optional<int32_t> rnd = aievec::getAIE4StatedRnd(op)) {
-      if (!rndOp[0]) {
-        rndOp[0] = op;
-        rndVal[0] = *rnd;
-      } else if (!rndOp[1] && rndVal[0] != *rnd) {
-        rndOp[1] = op;
-        rndVal[1] = *rnd;
-      }
-    }
-    if (std::optional<int32_t> sat = aievec::getAIE4StatedSat(op)) {
-      if (!satOp[0]) {
-        satOp[0] = op;
-        satVal[0] = *sat;
-      } else if (!satOp[1] && satVal[0] != *sat) {
-        satOp[1] = op;
-        satVal[1] = *sat;
-      }
-    }
-    if (!floatToInt && isSignedAIE4FloatToInt(op))
-      floatToInt = op;
-    if (!clobber && mayWriteAIE4Modes(op))
-      clobber = op;
-    if (!symmetricSatWriter && maySetAIE4SymmetricSat(op))
-      symmetricSatWriter = op;
-    return WalkResult::advance();
-  });
-  if (failedScan)
-    return failure();
-
-  AIE4CoreEntryModes modes;
-  if (rndOp[1]) {
-    int32_t a = rndVal[0];
-    int32_t b = rndVal[1];
-    auto diag = core.emitOpError("holds ops that need different rounding "
-                                 "modes (crRnd = ")
-                << a << " and crRnd = " << b << "); a core has one crRnd";
-    diag.attachNote(rndOp[0]->getLoc())
-        << "needs " << aievec::describeAIE4Rnd(a);
-    diag.attachNote(rndOp[1]->getLoc())
-        << "needs " << aievec::describeAIE4Rnd(b);
-    return failure();
-  }
-  if (rndOp[0]) {
-    modes.rnd = rndVal[0];
-    if (modes.rnd != kAIE4DefaultRnd && rneReader) {
-      auto diag = core.emitOpError("holds an op that needs ")
-                  << aievec::describeAIE4Rnd(modes.rnd)
-                  << " and one that rounds to nearest even (crRnd = 12); a "
-                     "core has one crRnd";
-      diag.attachNote(rndOp[0]->getLoc())
-          << "needs " << aievec::describeAIE4Rnd(modes.rnd);
-      diag.attachNote(rneReader->getLoc()) << "needs crRnd = 12";
+// The entry modes of an AIE4 core: the defaults, with any values its
+// aie4.modes dictionary gives.
+static LogicalResult getAIE4EntryModes(CoreOp core, AIE4EntryModes &modes) {
+  using aievec::AIE4ModeRegister;
+  auto nearestEven = static_cast<int32_t>(aievec::AIE4RoundingMode::ConvEven);
+  auto truncate = static_cast<int32_t>(aievec::AIE4SaturationMode::Truncate);
+  modes = {{AIE4ModeRegister::crVecSat, truncate},
+           {AIE4ModeRegister::crVecRnd, nearestEven},
+           {AIE4ModeRegister::crFPConvSat, 0},
+           {AIE4ModeRegister::crSat, truncate},
+           {AIE4ModeRegister::crRnd, nearestEven},
+           {AIE4ModeRegister::crFPOrder, 0}};
+  Attribute attr = core->getAttr(kAIE4ModesAttrName);
+  if (!attr)
+    return success();
+  auto dict = dyn_cast<DictionaryAttr>(attr);
+  if (!dict)
+    return core.emitOpError("'")
+           << kAIE4ModesAttrName
+           << "' must be a dictionary of mode register values, got " << attr;
+  for (NamedAttribute entry : dict) {
+    std::optional<AIE4ModeRegister> reg =
+        aievec::symbolizeAIE4ModeRegister(entry.getName().getValue());
+    if (!reg)
+      return core.emitOpError("'")
+             << kAIE4ModesAttrName << "' names " << entry.getName()
+             << ", which is not crRnd, crSat, crVecRnd, crVecSat, "
+                "crFPConvSat or crFPOrder";
+    std::optional<int32_t> value =
+        getAIE4ModeValue(core, *reg, entry.getValue());
+    if (!value)
       return failure();
-    }
+    for (auto &[modeReg, modeValue] : modes)
+      if (modeReg == *reg)
+        modeValue = *value;
   }
-  if (satOp[1]) {
-    int32_t a = satVal[0];
-    int32_t b = satVal[1];
-    auto diag = core.emitOpError("holds ops that need different saturation "
-                                 "modes (crSat = ")
-                << a << " and crSat = " << b << "); a core has one crSat";
-    diag.attachNote(satOp[0]->getLoc())
-        << "needs " << aievec::describeAIE4Sat(a);
-    diag.attachNote(satOp[1]->getLoc())
-        << "needs " << aievec::describeAIE4Sat(b);
-    return failure();
-  }
-  if (satOp[0]) {
-    modes.sat = satVal[0];
-    if (modes.sat ==
-            static_cast<int32_t>(aievec::AIE4SaturationMode::Symmetric) &&
-        floatToInt) {
-      auto diag = core.emitOpError("holds an op that needs ")
-                  << aievec::describeAIE4Sat(modes.sat)
-                  << " and a signed float -> int conversion, which would "
-                     "then clip -2^31";
-      diag.attachNote(satOp[0]->getLoc())
-          << "needs " << aievec::describeAIE4Sat(modes.sat);
-      diag.attachNote(floatToInt->getLoc()) << "needs crSat bit 1 clear";
-      return failure();
-    }
-  }
-  if ((rndOp[0] || satOp[0]) && clobber) {
-    Operation *stated = rndOp[0] ? rndOp[0] : satOp[0];
-    auto diag = core.emitOpError(
-        "holds an op that states a mode, which core entry establishes, and "
-        "an op that may write the mode registers");
-    diag.attachNote(stated->getLoc()) << "states a mode";
-    diag.attachNote(clobber->getLoc()) << "may write crRnd or crSat";
-    return failure();
-  }
-  if (floatToInt && symmetricSatWriter) {
-    auto diag = core.emitOpError(
-        "holds a signed float -> int conversion, which needs crSat bit 1 "
-        "clear, and an op that may set it");
-    diag.attachNote(floatToInt->getLoc()) << "needs crSat bit 1 clear";
-    diag.attachNote(symmetricSatWriter->getLoc()) << "may set crSat bit 1";
-    return failure();
-  }
-  return modes;
+  return success();
 }
 
 static void emitAIE4CoreEntryModes(func::FuncOp coreFunc,
-                                   const AIE4CoreEntryModes &modes,
-                                   ModuleOp module,
+                                   const AIE4EntryModes &modes, ModuleOp module,
                                    ConversionPatternRewriter &rewriter) {
   auto setCtrlReg = module.lookupSymbol<func::FuncOp>("llvm.aie4.set.ctrl.reg");
   assert(setCtrlReg && "AIE4 intrinsics are declared before outlining");
   OpBuilder::InsertionGuard guard(rewriter);
   rewriter.setInsertionPointToStart(&coreFunc.getBody().front());
   Location loc = coreFunc.getLoc();
-  auto write = [&](int32_t reg, int32_t value) {
-    Value r = arith::ConstantOp::create(rewriter, loc,
-                                        rewriter.getI32IntegerAttr(reg));
+  for (auto [reg, value] : modes) {
+    Value r = arith::ConstantOp::create(
+        rewriter, loc, rewriter.getI32IntegerAttr(static_cast<int32_t>(reg)));
     Value v = arith::ConstantOp::create(rewriter, loc,
                                         rewriter.getI32IntegerAttr(value));
     func::CallOp::create(rewriter, loc, setCtrlReg, ValueRange{r, v});
-  };
-  write(kAIE4CrVecSat, kAIE4DefaultVecSat);
-  write(kAIE4CrVecRnd, kAIE4DefaultVecRnd);
-  write(kAIE4CrFPConvSat, kAIE4DefaultFPConvSat);
-  write(kAIE4CrSat, modes.sat);
-  write(kAIE4CrRnd, modes.rnd);
-  write(kAIE4CrFPOrder, kAIE4DefaultFPOrder);
+  }
 }
 
 // Whether `core` is exported: tilecol and tilerow, where not -1, select it.
@@ -1078,15 +859,15 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
   ModuleOp &module;
   IRMapping &mapper;
   DenseMap<Operation *, SmallVector<BufferOp, 4>> &tileToBuffers;
-  // The checked entry modes of each exported AIE4 core.
-  const DenseMap<Operation *, AIE4CoreEntryModes> &aie4EntryModes;
+  // The entry modes of each exported AIE4 core.
+  const DenseMap<Operation *, AIE4EntryModes> &aie4EntryModes;
   int tileCol = 0;
   int tileRow = 0;
 
   AIECoreToStandardFunc(
       MLIRContext *context, ModuleOp &m, IRMapping &mapper,
       DenseMap<Operation *, SmallVector<BufferOp, 4>> &tileToBuffers,
-      const DenseMap<Operation *, AIE4CoreEntryModes> &aie4EntryModes,
+      const DenseMap<Operation *, AIE4EntryModes> &aie4EntryModes,
       PatternBenefit benefit = 1, int tileCol = 1, int tileRow = 1)
       : OpConversionPattern(context, benefit), module(m), mapper(mapper),
         tileToBuffers(tileToBuffers), aie4EntryModes(aie4EntryModes),
@@ -1167,11 +948,15 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
         }
       }
     };
-    coreFunc.walk(scan);
     auto device = op->getParentOfType<DeviceOp>();
-    // The ops may sit in a func the core calls. AIE4 sets its own modes
-    // below; the names scanned for are not AIE4 ops.
-    if (device) {
+    // AIE4 cores write their own modes below and reject none; the ops scanned
+    // for are AIE2-family ones.
+    bool isAIE4 =
+        device && device.getTargetModel().getTargetArch() == AIEArch::AIE4;
+    if (!isAIE4)
+      coreFunc.walk(scan);
+    // The ops may sit in a func the core calls.
+    if (device && !isAIE4) {
       SmallVector<func::FuncOp> worklist;
       DenseSet<Operation *> visited;
       auto addCallees = [&](Operation *root) {
@@ -1398,28 +1183,25 @@ struct AIECoreToStandardPass
         return signalPassFailure();
     }
 
-    // AIE4: check every exported core, then drop the statements from all of
-    // the device's code. A function shared by several cores is stripped only
-    // after all of them are checked, and device code that no exported core
-    // reaches does not run in this output.
-    DenseMap<Operation *, AIE4CoreEntryModes> aie4EntryModes;
-    if (targetModel.getTargetArch() == AIEArch::AIE4) {
-      bool failedCheck = false;
-      for (CoreOp core : deviceOp.getOps<CoreOp>()) {
-        if (!isExportedCore(core, col, row))
-          continue;
-        FailureOr<AIE4CoreEntryModes> modes = scanAIE4CoreEntryModes(core);
-        if (failed(modes)) {
-          failedCheck = true;
-          continue;
+    DenseMap<Operation *, AIE4EntryModes> aie4EntryModes;
+    bool isAIE4 = targetModel.getTargetArch() == AIEArch::AIE4;
+    bool failedModes = false;
+    for (CoreOp core : deviceOp.getOps<CoreOp>()) {
+      if (!isExportedCore(core, col, row))
+        continue;
+      if (!isAIE4) {
+        if (core->hasAttr(kAIE4ModesAttrName)) {
+          core.emitOpError("'")
+              << kAIE4ModesAttrName << "' applies only to AIE4 cores";
+          failedModes = true;
         }
-        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-        aie4EntryModes[core] = *modes;
+        continue;
       }
-      if (failedCheck)
-        return signalPassFailure();
-      deviceOp.walk([](Operation *op) { aievec::dropAIE4StatedModes(op); });
+      if (failed(getAIE4EntryModes(core, aie4EntryModes[core])))
+        failedModes = true;
     }
+    if (failedModes)
+      return signalPassFailure();
 
     RewritePatternSet outlinePatterns(&getContext());
     outlinePatterns.add<AIECoreToStandardFunc>(m.getContext(), m, mapper,
@@ -1433,7 +1215,6 @@ struct AIECoreToStandardPass
 
     // Preserve device symbols referenced by the outlined code.
     outlineOps<memref::GlobalOp>(deviceOp);
-    bool isAIE4 = targetModel.getTargetArch() == AIEArch::AIE4;
     outlineFuncs(deviceOp, m, isAIE4);
     if (isAIE4 && failed(outlineLLVMFuncs(deviceOp, m)))
       return signalPassFailure();

@@ -68,47 +68,9 @@ func.func @rank2_source(%a : vector<2x32xi32>) -> vector<64xi8> {
 
 // -----
 
-// isSigned is required: an explicit-mode op does not assume signedness.
+// isSigned is required: the op does not assume signedness.
 func.func @missing_is_signed(%a : vector<64xi32>) -> vector<64xi8> {
   // expected-error @+1 {{requires attribute 'isSigned'}}
   %0 = aievec.aie4.srs %a {shift = 4 : i32} : vector<64xi32> -> vector<64xi8>
   return %0 : vector<64xi8>
-}
-
-// -----
-
-// Stochastic rounding (16) is not exposed.
-func.func @stochastic(%a : vector<64xi32>) -> vector<64xi8> {
-  // expected-error @+2 {{failed to parse AIEVec_AIE4RoundingModeAttr parameter 'value' which is to be a `::xilinx::aievec::AIE4RoundingMode`}}
-  // expected-error @+1 {{expected ::xilinx::aievec::AIE4RoundingMode to be one of: floor, ceil, sym_floor, sym_ceil, neg_inf, pos_inf, sym_zero, sym_inf, conv_even, conv_odd}}
-  %0 = aievec.aie4.srs %a {shift = 4 : i32, isSigned = true, rounding = #aievec.aie4_rnd<stochastic>} : vector<64xi32> -> vector<64xi8>
-  return %0 : vector<64xi8>
-}
-
-// -----
-
-// Encoding 0 is spelled 'truncate', not 'none'.
-func.func @sat_none(%a : vector<64xi32>) -> vector<64xi8> {
-  // expected-error @+2 {{failed to parse AIEVec_AIE4SaturationModeAttr parameter 'value' which is to be a `::xilinx::aievec::AIE4SaturationMode`}}
-  // expected-error @+1 {{expected ::xilinx::aievec::AIE4SaturationMode to be one of: truncate, saturate, symmetric}}
-  %0 = aievec.aie4.srs %a {shift = 4 : i32, isSigned = true, saturation = #aievec.aie4_sat<none>} : vector<64xi32> -> vector<64xi8>
-  return %0 : vector<64xi8>
-}
-
-// -----
-
-func.func @sat_two(%a : vector<64xi32>) -> vector<64xi8> {
-  // expected-error @+2 {{failed to parse AIEVec_AIE4SaturationModeAttr parameter 'value' which is to be a `::xilinx::aievec::AIE4SaturationMode`}}
-  // expected-error @+1 {{expected valid keyword or string}}
-  %0 = aievec.aie4.srs %a {shift = 4 : i32, isSigned = true, saturation = #aievec.aie4_sat<2>} : vector<64xi32> -> vector<64xi8>
-  return %0 : vector<64xi8>
-}
-
-// -----
-
-func.func @conv_rounding_not_a_mode(%a : vector<32xf32>) -> vector<32xi32> {
-  // expected-error @+2 {{failed to parse AIEVec_AIE4RoundingModeAttr parameter 'value' which is to be a `::xilinx::aievec::AIE4RoundingMode`}}
-  // expected-error @+1 {{expected ::xilinx::aievec::AIE4RoundingMode to be one of: floor, ceil, sym_floor, sym_ceil, neg_inf, pos_inf, sym_zero, sym_inf, conv_even, conv_odd}}
-  %0 = aievec.aie4.conv_f32_i32 %a {rounding = #aievec.aie4_rnd<trunc>} : vector<32xf32>, vector<32xi32>
-  return %0 : vector<32xi32>
 }
