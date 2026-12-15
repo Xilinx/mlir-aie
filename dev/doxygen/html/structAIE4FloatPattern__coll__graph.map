@@ -1,7 +1,0 @@
-<map id="AIE4FloatPattern&lt; SrcOpTy &gt;" name="AIE4FloatPattern&lt; SrcOpTy &gt;">
-<area shape="rect" id="Node000001" title="Base for the AIE4 float patterns, which lower only where the caller accepts the native semantics (all..." alt="" coords="43,123,254,151"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,164,50"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="107,61,143,122,138,123,103,65"/>
-<area shape="rect" id="Node000003" href="$classbool.html" title=" " alt="" coords="188,14,237,42"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="200,54,158,124,154,121,195,56"/>
-</map>
