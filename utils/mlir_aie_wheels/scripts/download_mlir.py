@@ -17,6 +17,8 @@
 # Optional:
 #   MLIR_AIE_WHEEL_VERSION: override wheel version (bypass clone-llvm.sh parsing)
 #   MLIR_AIE_SOURCE_DIR:    explicit repo root (for clone-llvm.sh lookup)
+#   MLIR_FIND_LINKS:        find-links for the MLIR wheel only, in place of
+#                           PIP_FIND_LINKS (mlir-native-tools still uses that)
 ##===------------------------------------------------------------------------------===##
 
 import os
@@ -29,14 +31,14 @@ from importlib import metadata
 from pathlib import Path
 
 
-def _run(cmd):
+def _run(cmd, env=None):
     cmd = [str(c) for c in cmd]
     print("[run]", " ".join(cmd))
-    subprocess.check_call(cmd)
+    subprocess.check_call(cmd, env=env)
 
 
-def _pip(args):
-    _run([sys.executable, "-m", "pip", *args])
+def _pip(args, env=None):
+    _run([sys.executable, "-m", "pip", *args], env=env)
 
 
 def _remove_tree(path):
@@ -151,6 +153,10 @@ def _matching_wheels(directory, distribution, version):
 def _download_wheel(directory, distribution, version, platform_args):
     wheels = _matching_wheels(directory, distribution, version)
     if not wheels:
+        env = None
+        find_links = (os.environ.get("MLIR_FIND_LINKS") or "").strip()
+        if find_links:
+            env = dict(os.environ, PIP_FIND_LINKS=find_links)
         _pip(
             [
                 "-q",
@@ -160,7 +166,8 @@ def _download_wheel(directory, distribution, version, platform_args):
                 str(directory),
                 *platform_args,
                 f"{distribution}=={version}",
-            ]
+            ],
+            env=env,
         )
         wheels = _matching_wheels(directory, distribution, version)
 

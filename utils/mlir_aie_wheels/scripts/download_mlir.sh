@@ -30,6 +30,10 @@ VERSION=$($CLONE_LLVM --get-wheel-version)
 echo "Using MLIR version: $VERSION"
 
 pip install mlir-native-tools==$VERSION --force -U
+# MLIR_FIND_LINKS, if set, is where the MLIR wheel itself comes from.
+if [ -n "$MLIR_FIND_LINKS" ]; then
+  export PIP_FIND_LINKS="$MLIR_FIND_LINKS"
+fi
 
 if [ x"$ENABLE_RTTI" == x"OFF" ]; then
   NO_RTTI="-no-rtti"

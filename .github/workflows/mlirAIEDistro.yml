@@ -161,6 +161,12 @@ jobs:
           PIP_FIND_LINKS_URL="$PIP_FIND_LINKS_URL https://github.com/Xilinx/mlir-aie/releases/expanded_assets/dev-wheels"
         fi
         echo "PIP_FIND_LINKS=$PIP_FIND_LINKS_URL" | tee -a $GITHUB_ENV
+        # The released wheels are built on MLIR without assertions.
+        MLIR_FIND_LINKS_URL="https://github.com/Xilinx/mlir-aie/releases/expanded_assets/mlir-distro-no-assert"
+        if [ x"${{ github.event_name }}" == x"pull_request" ]; then
+          MLIR_FIND_LINKS_URL="$MLIR_FIND_LINKS_URL https://github.com/Xilinx/mlir-aie/releases/expanded_assets/dev-wheels-no-assert"
+        fi
+        echo "MLIR_FIND_LINKS=$MLIR_FIND_LINKS_URL" | tee -a $GITHUB_ENV
         echo "ENABLE_RTTI=${{ matrix.ENABLE_RTTI }}" | tee -a $GITHUB_ENV
 
     - name: set ENV macos
