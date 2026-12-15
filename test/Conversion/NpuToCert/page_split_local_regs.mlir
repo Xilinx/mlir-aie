@@ -37,8 +37,8 @@ aie.device(xcve3858) @no_cut_inside {
 
 // -----
 
-// All three jobs fit together. Keep the patch and asynchronous push on
-// the same page.
+// All three jobs fit together, with @qB charged to both the patching and the
+// pushing job. Keep the patch and asynchronous push on the same page.
 // CHECK-LABEL: aie.device(xcve3858) @async_patched_payload
 // CHECK: aiex.cert.page
 // CHECK: aiex.cert.uc_dma_write_des_sync(@chainQA)
@@ -48,12 +48,12 @@ aie.device(xcve3858) @no_cut_inside {
 // CHECK: aiex.cert.uc_dma_write_des(1, @chainQB)
 aie.device(xcve3858) @async_patched_payload {
   memref.global "private" constant @qA : memref<975xi32> = dense<0>
-  memref.global "private" constant @qB : memref<1000xi32> = dense<0>
+  memref.global "private" constant @qB : memref<500xi32> = dense<0>
   aiex.cert.uc_dma_chain @chainQA {
     aiex.cert.uc_dma_bd @qA, 0, 975, false
   }
   aiex.cert.uc_dma_chain @chainQB {
-    aiex.cert.uc_dma_bd @qB, 0, 1000, false
+    aiex.cert.uc_dma_bd @qB, 0, 500, false
   }
   aiex.cert.page {
     aiex.cert.job(1) {

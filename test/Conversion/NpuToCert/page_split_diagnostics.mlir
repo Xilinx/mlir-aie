@@ -122,6 +122,30 @@ aie.device(xcve3858) {
 
 // -----
 
+// AIEBU charges a payload to every job without a shared local barrier that
+// pushes it, so this page is over the limit even though it holds one copy.
+aie.device(xcve3858) {
+  memref.global "private" constant @p : memref<1100xi32> = dense<0>
+  aiex.cert.uc_dma_chain @c1 {
+    aiex.cert.uc_dma_bd @p, 0, 1100, false
+  }
+  aiex.cert.uc_dma_chain @c2 {
+    aiex.cert.uc_dma_bd @p, 0, 1100, false
+  }
+  // expected-error@+1 {{insert explicit page boundaries to preserve cooperation between jobs}}
+  aiex.cert.page {
+    aiex.cert.job(1) {
+      aiex.cert.wait_tcts(0, 0, 1)
+      aiex.cert.uc_dma_write_des_sync(@c1)
+    }
+    aiex.cert.job(2) {
+      aiex.cert.uc_dma_write_des_sync(@c2)
+    }
+  }
+}
+
+// -----
+
 // A single operation at the hardware limit fits.
 aie.device(xcve3858) {
   memref.global "private" constant @d1 : memref<2032xi32> = dense<0>

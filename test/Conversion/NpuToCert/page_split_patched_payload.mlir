@@ -46,7 +46,8 @@ aie.device(xcve3858) @interior {
 
 // -----
 
-// The three jobs fit on one page. Keep them together.
+// The three jobs fit on one page even with @qB charged to both the patching
+// and the pushing job, as AIEBU does. Keep them together.
 // CHECK-LABEL: aie.device(xcve3858) @job_boundary
 // CHECK: aiex.cert.page
 // CHECK: aiex.cert.apply_offset_57(@qA
@@ -58,12 +59,12 @@ aie.device(xcve3858) @interior {
 // CHECK: aiex.cert.uc_dma_write_des_sync(@chainQB)
 aie.device(xcve3858) @job_boundary {
   memref.global "private" constant @qA : memref<975xi32> = dense<0>
-  memref.global "private" constant @qB : memref<1000xi32> = dense<0>
+  memref.global "private" constant @qB : memref<500xi32> = dense<0>
   aiex.cert.uc_dma_chain @chainQA {
     aiex.cert.uc_dma_bd @qA, 0, 975, false
   }
   aiex.cert.uc_dma_chain @chainQB {
-    aiex.cert.uc_dma_bd @qB, 0, 1000, false
+    aiex.cert.uc_dma_bd @qB, 0, 500, false
   }
   aiex.cert.page {
     aiex.cert.job(1) {
@@ -156,10 +157,10 @@ aie.device(xcve3858) @repeated_push {
 
 // -----
 
-// Each page carries one copy of each chain and payload, however many pushes
-// name them. This page repeats @chainTA and shares @tA with @chainTA2; counted
-// once each, it fits the 8192-byte limit, so the indivisible span is kept
-// whole instead of being rejected.
+// Within one job, AIEBU charges each chain and payload once, however many
+// pushes name them. This page repeats @chainTA and shares @tA with
+// @chainTA2; counted once each, it fits the 8192-byte limit, so the
+// indivisible span is kept whole instead of being rejected.
 //
 // CHECK-LABEL: aie.device(xcve3858) @shared_payload_fits
 // CHECK: aiex.cert.page

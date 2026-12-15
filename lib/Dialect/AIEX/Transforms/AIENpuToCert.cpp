@@ -19,8 +19,11 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <bitset>
 #include <map>
@@ -45,8 +48,10 @@ namespace {
 // Leave headroom when splitting blockwrites and merging DMA chains.
 static constexpr uint32_t cert_page_size = 8000;
 static constexpr uint32_t cert_page_limit = 8192;
-// AIEBU page header, EOF and up to 12 bytes of data alignment padding.
-static constexpr uint32_t cert_page_overhead = 32;
+// AIEBU page header and EOF instruction. The data section after them starts
+// on a 16-byte boundary.
+static constexpr uint32_t cert_page_header = 16;
+static constexpr uint32_t cert_page_eof = 4;
 
 // Per-job control-code overhead: START_JOB (ISA_OPSIZE_START_JOB = 0x08) plus
 // END_JOB (ISA_OPSIZE_END_JOB = 0x04), emitted around every job's body by
@@ -1817,8 +1822,9 @@ findLocalRegisterCrossingIn(ArrayRef<Operation *> ops) {
   return std::nullopt;
 }
 
-// AIEBU lays down each chain and each payload global once per page, however
-// many pushes on that page name them, so data is charged once per page.
+// The chains and payloads already charged to one group of jobs. AIEBU sizes
+// the data of each group joined by local barriers on its own, so a chain or
+// payload is charged once per group.
 struct PageDataSeen {
   llvm::DenseSet<Operation *> chains;
   llvm::DenseSet<Operation *> payloads;
@@ -1826,7 +1832,7 @@ struct PageDataSeen {
 
 // Both APPLY_OFFSET_57 and DMA pushes pull the payload into this page.
 static void addPayloadCost(StringRef name, const SymbolTable &symbolTable,
-                           uint32_t &dataCost, PageDataSeen &seen) {
+                           uint64_t &dataCost, PageDataSeen &seen) {
   auto global = symbolTable.lookup<memref::GlobalOp>(name);
   if (!global || !seen.payloads.insert(global).second)
     return;
@@ -1835,10 +1841,10 @@ static void addPayloadCost(StringRef name, const SymbolTable &symbolTable,
       dataCost += data.getNumElements() * 4;
 }
 
-// A pushed chain's BDs and payloads, charged the first time the page names
-// them.
+// A pushed chain's BDs and payloads, charged the first time the job group
+// names them.
 static void addChainDataCost(StringRef sym_name, const SymbolTable &symbolTable,
-                             uint32_t &data_cost, PageDataSeen &seen) {
+                             uint64_t &data_cost, PageDataSeen &seen) {
   auto chain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(sym_name);
   if (!chain || !seen.chains.insert(chain).second)
     return;
@@ -1854,7 +1860,7 @@ static void addChainDataCost(StringRef sym_name, const SymbolTable &symbolTable,
 // an op the emitter can emit but this function ignores is counted as free,
 // which makes the page look smaller than it is.
 static void updateCostForOp(Operation &o, const SymbolTable &symbolTable,
-                            uint32_t &text_cost, uint32_t &data_cost,
+                            uint64_t &text_cost, uint64_t &data_cost,
                             PageDataSeen &seen) {
   // Several distinct op kinds share an encoded instruction size below --
   // an instruction-size table, not a copy-paste clone.
@@ -1902,16 +1908,44 @@ static void updateCostForOp(Operation &o, const SymbolTable &symbolTable,
   }
 }
 
-static uint32_t estimatePageCost(AIEX::CertPageOp page,
+// AIEBU checks whether a page fits one group of jobs at a time, where a group
+// is the jobs joined by local barriers, each charged with its own chains and
+// payloads. Shared data is merged only when the page is written out, so a
+// payload pushed by two jobs that share no barrier counts twice towards the
+// limit. Undercounting it would let AIEBU move one of the jobs to a later page.
+// Page bytes for `text` bytes of jobs and `data` bytes of chains and payloads,
+// as AIEBU lays them out: header, text, EOF, padding to 16 bytes, then data.
+static uint64_t pageBytes(uint64_t text, uint64_t data) {
+  uint64_t code = text + cert_page_eof;
+  if (data)
+    code = llvm::alignTo(code, 16);
+  return cert_page_header + code + data;
+}
+
+static uint64_t estimatePageCost(AIEX::CertPageOp page,
                                  const SymbolTable &symbolTable) {
-  uint32_t text = cert_page_overhead, data = 0;
-  PageDataSeen seen;
-  for (auto job : page.getBody().front().getOps<AIEX::CertJobOp>()) {
+  auto jobs = page.getBody().front().getOps<AIEX::CertJobOp>();
+  llvm::EquivalenceClasses<Operation *> groups;
+  llvm::DenseMap<int, Operation *> barrierJob;
+  for (auto job : jobs) {
+    groups.insert(job);
+    for (auto barrier :
+         job.getBody().front().getOps<AIEX::CertLocalBarrierOp>()) {
+      auto [it, inserted] = barrierJob.try_emplace(
+          static_cast<int>(barrier.getLocalBarrierId()), job);
+      if (!inserted)
+        groups.unionSets(it->second, job);
+    }
+  }
+  uint64_t text = 0, data = 0;
+  llvm::DenseMap<Operation *, PageDataSeen> seenByGroup;
+  for (auto job : jobs) {
+    PageDataSeen &seen = seenByGroup[groups.getLeaderValue(job)];
     text += cert_job_start_cost + cert_job_end_cost;
     for (Operation &op : job.getBody().front())
       updateCostForOp(op, symbolTable, text, data, seen);
   }
-  return text + data;
+  return pageBytes(text, data);
 }
 
 // A cut before flat index p separates a span [lo, hi] when lo < p <= hi.
@@ -2175,7 +2209,7 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
   LogicalResult matchAndRewrite(AIEX::CertPageOp op,
                                 PatternRewriter &rewriter) const override {
 
-    uint32_t cost = estimatePageCost(op, symbolTable);
+    uint64_t cost = estimatePageCost(op, symbolTable);
     if (cost <= cert_page_limit)
       return failure();
 
@@ -2208,40 +2242,80 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
     std::map<Operation *, int> index;
     SmallVector<IndivisibleSpan> spans;
     computeIndivisibleSpans(op, symbolTable, index, spans);
-    uint32_t text =
-        cert_page_overhead + cert_job_start_cost + cert_job_end_cost;
-    uint32_t data = 0;
-    PageDataSeen seen;
-    Operation *cut = nullptr;
-    for (Operation &o : body.without_terminator()) {
-      if (&o != &body.front() && !cutSeparatesSpan(spans, index.at(&o)))
-        cut = &o;
-      updateCostForOp(o, symbolTable, text, data, seen);
-      if (text + data > cert_page_limit)
+    SmallVector<Operation *> ops;
+    for (Operation &o : body.without_terminator())
+      ops.push_back(&o);
+    // The page holds only this job, so span indices are positions in `ops`.
+    // blocked[p]: a cut before op p would separate an indivisible span.
+    SmallVector<int> spanDelta(ops.size() + 1, 0);
+    for (const IndivisibleSpan &span : spans) {
+      ++spanDelta[span.lo + 1];
+      --spanDelta[span.hi + 1];
+    }
+    llvm::BitVector blocked(ops.size());
+    for (int p = 0, open = 0, e = ops.size(); p < e; ++p) {
+      open += spanDelta[p];
+      blocked[p] = open > 0;
+    }
+
+    // Fill each page greedily, cutting at the last allowed boundary before
+    // the page overflows. The next page restarts at that cut, so only the ops
+    // between a cut and the overflow are scanned again.
+    auto costFrom = [&](size_t from, size_t to) {
+      uint64_t text = cert_job_start_cost + cert_job_end_cost, data = 0;
+      PageDataSeen seen;
+      for (size_t i = from; i < to; ++i)
+        updateCostForOp(*ops[i], symbolTable, text, data, seen);
+      return pageBytes(text, data);
+    };
+    SmallVector<size_t> cuts;
+    for (size_t start = 0;;) {
+      uint64_t text = cert_job_start_cost + cert_job_end_cost, data = 0;
+      PageDataSeen seen;
+      std::optional<size_t> cut;
+      size_t i = start;
+      for (; i < ops.size(); ++i) {
+        if (i != start && !blocked[i])
+          cut = i;
+        updateCostForOp(*ops[i], symbolTable, text, data, seen);
+        if (pageBytes(text, data) > cert_page_limit)
+          break;
+      }
+      if (i == ops.size())
         break;
+      if (!cut) {
+        *hadError = true;
+        auto diagnostic = op.emitError();
+        diagnostic << "cert.page is an estimated "
+                   << costFrom(start, ops.size()) << " bytes, over the "
+                   << cert_page_limit
+                   << "-byte microcontroller page limit; no complete "
+                      "configuration chunk fits";
+        if (llvm::any_of(spans, [&](const IndivisibleSpan &span) {
+              return span.lo >= static_cast<int>(start);
+            }))
+          diagnostic << " (a payload patch must stay with its DMA pushes)";
+        return failure();
+      }
+      cuts.push_back(*cut);
+      start = *cut;
     }
-    if (!cut) {
-      *hadError = true;
-      auto diagnostic = op.emitError();
-      diagnostic << "cert.page is an estimated " << cost << " bytes, over the "
-                 << cert_page_limit
-                 << "-byte microcontroller page limit; no complete "
-                    "configuration chunk fits";
-      if (!spans.empty())
-        diagnostic << " (a payload patch must stay with its DMA pushes)";
-      return failure();
+
+    Operation *prev = op;
+    for (auto [k, from] : llvm::enumerate(cuts)) {
+      size_t to = k + 1 < cuts.size() ? cuts[k + 1] : ops.size();
+      auto page =
+          IsolateFullPageOpsPattern::makePageAfter(rewriter, prev, op.getLoc());
+      rewriter.setInsertionPoint(page.getBody().front().getTerminator());
+      auto part = AIEX::CertJobOp::create(rewriter, job.getLoc(),
+                                          job.getJobId() + k + 1);
+      part.getBody().push_back(new Block());
+      AIEX::CertJobOp::ensureTerminator(part.getBody(), rewriter, job.getLoc());
+      Block &partBody = part.getBody().front();
+      for (size_t i = from; i < to; ++i)
+        ops[i]->moveBefore(partBody.getTerminator());
+      prev = page;
     }
-    auto next =
-        IsolateFullPageOpsPattern::makePageAfter(rewriter, op, op.getLoc());
-    rewriter.setInsertionPoint(next.getBody().front().getTerminator());
-    auto tail =
-        AIEX::CertJobOp::create(rewriter, job.getLoc(), job.getJobId() + 1);
-    tail.getBody().push_back(new Block());
-    AIEX::CertJobOp::ensureTerminator(tail.getBody(), rewriter, job.getLoc());
-    auto &tailBody = tail.getBody().front();
-    for (Operation &o : llvm::make_early_inc_range(llvm::make_range(
-             cut->getIterator(), body.getTerminator()->getIterator())))
-      o.moveBefore(tailBody.getTerminator());
     return success();
   }
 

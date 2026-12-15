@@ -285,6 +285,15 @@ if _aiebu_asm is not None:
             f"env LD_LIBRARY_PATH={_aiebu_libdir}:$LD_LIBRARY_PATH {_aiebu_asm}",
         )
     )
+    _aiebu_dump = shutil.which("aiebu-dump", path=os.path.dirname(_aiebu_asm))
+    if _aiebu_dump is not None:
+        config.available_features.add("aiebu_dump")
+        config.substitutions.append(
+            (
+                "%aiebu_dump",
+                f"env LD_LIBRARY_PATH={_aiebu_libdir}:$LD_LIBRARY_PATH {_aiebu_dump}",
+            )
+        )
     # AIE4 full-ELF tests need an aiebu from 2026-05-08 or later (`.target`,
     # multi-uC control packets, repeated job numbers in one file).
     try:
