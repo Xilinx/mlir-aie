@@ -5052,6 +5052,9 @@ struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
     }
     auto srsOp = aievec::SRSOp::create(rewriter, loc, paddedDstType, accValue,
                                        *shiftVal, sign);
+    // The SRS takes the place of the clamp only if it saturates.
+    if (minOp)
+      srsOp.setSaturate(true);
 
     Value result = srsOp.getResult();
 
@@ -5169,6 +5172,8 @@ struct LowerScalarShiftClampTruncToSRS : OpConversionPattern<arith::TruncIOp> {
     // SRS: accumulator → narrowed output with shift and sign
     auto srsOp = aievec::SRSOp::create(rewriter, loc, srsOutType, accValue,
                                        shiftVal, sign);
+    if (minOp)
+      srsOp.setSaturate(true);
 
     // ExtElem needs 512-bit source. SRS output is 256-bit, so concat to 512.
     unsigned extLanes = 512 / dstBits; // 64 for i8, 32 for i16
