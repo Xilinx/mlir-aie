@@ -3,8 +3,8 @@
 
 // RUN: aie-opt --split-input-file --verify-diagnostics --aie-generate-column-control-overlay="configuration=true" %s
 
-// Each case but the last holds channel 0 with a packet-switched allocation and
-// keeps channel 1 from being shared. The last leaves no packet id.
+// Each case but the last holds channel 0 with a PLIO allocation and keeps
+// channel 1 from being shared. The last leaves no packet id.
 
 // -----
 
@@ -17,7 +17,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.flow(%shim, DMA : 1, %c2, DMA : 1)
     aie.shim_dma_allocation @b(%shim, MM2S, 1)
     aie.runtime_sequence @seq(%x: memref<16xi32>) {
@@ -43,7 +43,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     %ext = aie.external_buffer {sym_name = "ext"} : memref<16xi32>
     %shimdma = aie.shim_dma(%shim) {
       %0 = aie.dma_start(MM2S, 1, ^bb1, ^bb2)
@@ -77,7 +77,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     %ext = aie.external_buffer {sym_name = "ext"} : memref<16xi32>
     %lock = aie.lock(%shim, 0) {init = 1 : i32}
     %shimdma = aie.shim_dma(%shim) {
@@ -113,7 +113,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.flow(%shim, DMA : 1, %c2, DMA : 1)
     aie.shim_dma_allocation @b(%shim, MM2S, 1)
     aie.runtime_sequence @seq(%x: memref<16xi32>) {
@@ -143,7 +143,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.bd_chain @chain(%y: memref<16xi32>) {
       aie.dma_bd(%y : memref<16xi32> offset = 0 len = 16)
       aie.end
@@ -173,7 +173,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.flow(%shim, DMA : 1, %c2, DMA : 1)
     aie.shim_dma_allocation @b(%shim, MM2S, 1)
     aie.runtime_sequence @seq(%x: memref<16xi32>) {
@@ -200,7 +200,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.flow(%shim, DMA : 1, %c2, DMA : 1)
     aie.shim_dma_allocation @b(%shim, MM2S, 1)
     aie.runtime_sequence @seq(%x: memref<16xi32>) {
@@ -226,7 +226,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.flow(%shim, DMA : 1, %c2, DMA : 1)
     aie.shim_dma_allocation @b(%shim, MM2S, 1)
     aie.runtime_sequence @seq(%x: memref<16xi32>) {
@@ -252,7 +252,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.flow(%shim, DMA : 1, %c2, DMA : 1)
     aie.shim_dma_allocation @b(%shim, MM2S, 1)
     aie.runtime_sequence @seq(%x: memref<16xi32>) {
@@ -282,7 +282,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.bd_chain @chain(%y: memref<16xi32>) {
       aie.dma_bd(%y : memref<16xi32> offset = 0 len = 16) {packet = #aie.packet_info<pkt_type = 0, pkt_id = 2>}
       aie.end
@@ -312,7 +312,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.shim_dma_allocation @b(%shim, MM2S, 1)
     aie.runtime_sequence @seq(%x: memref<16xi32>) {
       %t = aiex.dma_configure_task_for @b {
@@ -336,7 +336,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     %mem = aie.tile(0, 1)
     aie.flow(%shim, DMA : 1, %c2, DMA : 1) via (%mem : South : 0 -> North : 0)
     aie.shim_dma_allocation @b(%shim, MM2S, 1)
@@ -355,14 +355,14 @@ module {
 
 // expected-error @+1 {{failed to generate control overlay: no available shim MM2S channel in column 0}}
 module {
-  aie.device(npu2_1col) @packet_alloc {
+  aie.device(npu2_1col) @packet_alloc_and_flow {
     %shim = aie.tile(0, 0)
     %c2 = aie.tile(0, 2)
     aie.packet_flow(1) {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.flow(%shim, DMA : 1, %c2, DMA : 1)
     aie.shim_dma_allocation @b(%shim, MM2S, 1, <pkt_type = 0, pkt_id = 2>)
     aie.runtime_sequence @seq(%x: memref<16xi32>) {
@@ -387,7 +387,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.flow(%shim, DMA : 1, %c2, DMA : 1)
     aie.shim_dma_allocation @b(%shim, MM2S, 1) {plio = true}
     aie.runtime_sequence @seq(%x: memref<16xi32>) {
@@ -412,7 +412,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.flow(%shim, DMA : 1, %c2, DMA : 1)
     aie.shim_dma_allocation @b(%shim, MM2S, 1) {aie.shareable_with = []}
     aie.runtime_sequence @seq(%x: memref<16xi32>) {
@@ -437,7 +437,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.shim_dma_allocation @out(%shim, S2MM, 0)
     aie.flow(%shim, DMA : 1, %c2, DMA : 1)
     aie.shim_dma_allocation @b(%shim, MM2S, 1) {consumed_by = [#aie.consumed_by<output = @out, input_bytes = 1, output_bytes = 1, device = @consumed_by>]}
@@ -463,7 +463,7 @@ module {
       aie.packet_source<%shim, DMA : 0>
       aie.packet_dest<%c2, DMA : 0>
     }
-    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
     aie.flow(%shim, DMA : 1, %c2, DMA : 1)
     aie.shim_dma_allocation @b(%shim, MM2S, 1)
     aie.runtime_sequence @seq(%x: memref<16xi32>) {
@@ -479,6 +479,204 @@ module {
     %shim = aie.tile(0, 0)
     %c2 = aie.tile(0, 2)
     aie.flow(%shim, DMA : 1, %c2, DMA : 1)
+  }
+}
+
+// -----
+
+// expected-error @+1 {{failed to generate control overlay: no available shim MM2S channel in column 0}}
+module {
+  aie.device(npu2_1col) @packet_alloc_interleaved {
+    %shim = aie.tile(0, 0)
+    %c2 = aie.tile(0, 2)
+    aie.packet_flow(1) {
+      aie.packet_source<%shim, DMA : 0>
+      aie.packet_dest<%c2, DMA : 0>
+    }
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
+    aie.packet_flow(2) {
+      aie.packet_source<%shim, DMA : 1>
+      aie.packet_dest<%c2, DMA : 1>
+    }
+    aie.shim_dma_allocation @b(%shim, MM2S, 1, <pkt_type = 0, pkt_id = 2>)
+    aie.runtime_sequence @seq(%x: memref<16xi32>) {
+      %t = aiex.dma_configure_task_for @b {
+        aie.dma_bd(%x : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t)
+      aiex.control_packet {address = 126976 : ui32, data = array<i32: 0>, opcode = 0 : i32, stream_id = 0 : i32}
+      aiex.dma_free_task(%t)
+    }
+  }
+}
+
+// -----
+
+// @b's flow on channel 1 could become packet switched, but @a's packet-switched
+// transfer there is in flight while the overlay sends.
+
+// expected-error @+1 {{failed to generate control overlay: no available shim MM2S channel in column 0}}
+module {
+  aie.device(npu2_1col) @packet_interleaved {
+    %shim = aie.tile(0, 0)
+    %c2 = aie.tile(0, 2)
+    aie.packet_flow(1) {
+      aie.packet_source<%shim, DMA : 0>
+      aie.packet_dest<%c2, DMA : 0>
+    }
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
+    aie.packet_flow(2) {
+      aie.packet_source<%shim, DMA : 1>
+      aie.packet_dest<%c2, DMA : 1>
+    }
+    aie.shim_dma_allocation @pa(%shim, MM2S, 1, <pkt_type = 0, pkt_id = 2>)
+    aie.runtime_sequence @seq(%x: memref<16xi32>) {
+      %t = aiex.dma_configure_task_for @pa {
+        aie.dma_bd(%x : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t)
+      aiex.control_packet {address = 126976 : ui32, data = array<i32: 0>, opcode = 0 : i32, stream_id = 0 : i32}
+      aiex.dma_free_task(%t)
+    }
+  }
+  aie.device(npu2_1col) @unpacketed {
+    %shim = aie.tile(0, 0)
+    %c2 = aie.tile(0, 2)
+    aie.packet_flow(1) {
+      aie.packet_source<%shim, DMA : 0>
+      aie.packet_dest<%c2, DMA : 0>
+    }
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
+    aie.flow(%shim, DMA : 1, %c2, DMA : 1)
+    aie.shim_dma_allocation @ub(%shim, MM2S, 1)
+    aie.runtime_sequence @seq(%x: memref<16xi32>) {
+      %t = aiex.dma_configure_task_for @ub {
+        aie.dma_bd(%x : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t)
+      aiex.dma_free_task(%t)
+    }
+  }
+}
+
+// -----
+
+// The overlay reconfigures for @c while @b's transfer is in flight.
+
+// expected-error @+1 {{failed to generate control overlay: no available shim MM2S channel in column 0}}
+module {
+  aie.device(npu2_1col) @configure_interleaved {
+    %shim = aie.tile(0, 0)
+    %c2 = aie.tile(0, 2)
+    aie.packet_flow(1) {
+      aie.packet_source<%shim, DMA : 0>
+      aie.packet_dest<%c2, DMA : 0>
+    }
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
+    aie.flow(%shim, DMA : 1, %c2, DMA : 1)
+    aie.shim_dma_allocation @b(%shim, MM2S, 1)
+    aie.runtime_sequence @seq(%x: memref<16xi32>) {
+      aiex.npu.dma_memcpy_nd(%x[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {id = 0 : i64, metadata = @b} : memref<16xi32>
+      aiex.configure @c {
+        aiex.run @s(%x) : (memref<16xi32>)
+      }
+    }
+  }
+  aie.device(npu2_1col) @c {
+    %shim = aie.tile(0, 0)
+    %c2 = aie.tile(0, 2)
+    aie.runtime_sequence @s(%y: memref<16xi32>) {
+    }
+  }
+}
+
+// -----
+
+// The control packet targets column 2, where @b's transfer is in flight.
+
+// expected-error @+1 {{failed to generate control overlay: no available shim MM2S channel in column 2}}
+module {
+  aie.device(npu2) @other_column {
+    %s0 = aie.tile(0, 0)
+    %shim = aie.tile(2, 0)
+    %c2 = aie.tile(2, 2)
+    aie.packet_flow(1) {
+      aie.packet_source<%shim, DMA : 0>
+      aie.packet_dest<%c2, DMA : 0>
+    }
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
+    aie.flow(%shim, DMA : 1, %c2, DMA : 1)
+    aie.shim_dma_allocation @b(%shim, MM2S, 1)
+    aie.runtime_sequence @seq(%x: memref<16xi32>) {
+      %t = aiex.dma_configure_task_for @b {
+        aie.dma_bd(%x : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t)
+      aiex.control_packet {address = 67235840 : ui32, data = array<i32: 0>, opcode = 0 : i32, stream_id = 0 : i32}
+      aiex.dma_free_task(%t)
+    }
+  }
+}
+
+// -----
+
+// The packet-switched route end keeps its own device's flow on channel 1
+// circuit switched.
+
+// expected-error @+1 {{failed to generate control overlay: no available shim MM2S channel in column 0}}
+module {
+  aie.device(npu2_1col) @packet_end_and_flow {
+    %shim = aie.tile(0, 0)
+    %c2 = aie.tile(0, 2)
+    %c3 = aie.tile(0, 3)
+    aie.packet_flow(1) {
+      aie.packet_source<%shim, DMA : 0>
+      aie.packet_dest<%c2, DMA : 0>
+    }
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
+    aie.flow(%shim, DMA : 1, %c3, DMA : 0)
+    aie.shim_dma_allocation @b(%shim, MM2S, 1)
+    aie.route_endpoint @in__prod__dma(%shim) DMA {channelIndex = 1 : i32, fifoName = "in"}
+    aie.objectfifo.pool @in__cons__pool(%c2) {depth = 2 : i32, fifoName = "in"} : memref<16xi32> {
+      aie.objectfifo.segment @s0 {offset = 0 : i32, size = 16 : i32}
+    }
+    aie.objectfifo.dma_endpoint @in__cons__dma(%c2) fills @in__cons__pool {fifoName = "in"}
+    aie.route from @in__prod__dma to [@in__cons__dma] {packet = #aie.packet_info<>}
+  }
+}
+
+// -----
+
+// A runtime task starts @b's channel, so its packet-switched allocation is not
+// shared.
+
+// expected-error @+1 {{failed to generate control overlay: no available shim MM2S channel in column 0}}
+module {
+  aie.device(npu2_1col) @packet_alloc_driven {
+    %shim = aie.tile(0, 0)
+    %c2 = aie.tile(0, 2)
+    aie.packet_flow(1) {
+      aie.packet_source<%shim, DMA : 0>
+      aie.packet_dest<%c2, DMA : 0>
+    }
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>) {plio = true}
+    aie.packet_flow(2) {
+      aie.packet_source<%shim, DMA : 1>
+      aie.packet_dest<%c2, DMA : 1>
+    }
+    aie.shim_dma_allocation @b(%shim, MM2S, 1, <pkt_type = 0, pkt_id = 2>)
+    aie.runtime_sequence @seq(%x: memref<16xi32>) {
+      %t = aiex.dma_configure_task(%shim, MM2S, 1) {
+        aie.dma_bd(%x : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t)
+      aiex.dma_free_task(%t)
+    }
   }
 }
 

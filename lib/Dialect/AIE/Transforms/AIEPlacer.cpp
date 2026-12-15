@@ -2160,6 +2160,9 @@ void Placer::collectOverlayUses(DeviceOp device) {
     for (auto &[key, switchable] : uses.packetSwitchable)
       if (isa<TileOp>(key.first))
         overlayUses.packetSwitchable[key] = switchable;
+    for (auto &[key, allocations] : uses.packetAllocations)
+      if (isa<TileOp>(key.first))
+        overlayUses.packetAllocations[key] = allocations;
     overlaySpans.add(uses);
   }
 }

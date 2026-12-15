@@ -557,10 +557,14 @@ ShimMM2SUses AIE::shimMM2SUses(DeviceOp device, bool packetSwitched) {
     if (alloc.getChannelDir() == DMAChannelDir::MM2S) {
       Operation *tile = alloc.getTile().getDefiningOp();
       int channel = static_cast<int>(alloc.getChannelIndex());
-      bool switchable = !alloc.getPacket() && !alloc.getPlio() &&
-                        !alloc.getConsumedBy() && !sharing.isAttrPresent(alloc);
-      hold(tile, channel, switchable);
-      if (switchable)
+      bool shareable = !alloc.getPlio() && !alloc.getConsumedBy() &&
+                       !sharing.isAttrPresent(alloc);
+      if (shareable && alloc.getPacket()) {
+        uses.packetAllocations[{tile, channel}].push_back(alloc);
+        continue;
+      }
+      hold(tile, channel, shareable);
+      if (shareable)
         uses.packetSwitchable[{tile, channel}].allocations.push_back(alloc);
     }
   for (auto flow : device.getOps<FlowOp>())
@@ -583,22 +587,37 @@ ShimMM2SUses AIE::shimMM2SUses(DeviceOp device, bool packetSwitched) {
   uses.packetSwitchable.remove_if([&](const auto &entry) {
     const auto &[at, switchable] = entry;
     return pinned.contains(at) || uses.packetFlows.contains(at) ||
+           uses.packetAllocations.contains(at) ||
            switchable.allocations.empty() || !switchable.flows;
   });
-  if (uses.packetSwitchable.empty())
+  auto candidates = [&] {
+    SmallVector<std::pair<Operation *, int>> channels;
+    for (auto &[at, _] : uses.packetSwitchable)
+      channels.push_back(at);
+    for (auto &[at, _] : uses.packetAllocations)
+      channels.push_back(at);
+    return channels;
+  };
+  auto reject = [&](std::pair<Operation *, int> at) {
+    uses.packetSwitchable.erase(at);
+    if (uses.packetAllocations.erase(at))
+      uses.circuits[at.first].insert(at.second);
+  };
+  if (candidates().empty())
     return uses;
 
   // Drop channels that something other than their allocations starts.
   auto drives = [&](Value tile, DMAChannelDir direction, int channel) {
     if (direction == DMAChannelDir::MM2S)
-      uses.packetSwitchable.erase({tile.getDefiningOp(), channel});
+      reject({tile.getDefiningOp(), channel});
   };
   auto drivesAt = [&](int col, int row, int channel) {
-    uses.packetSwitchable.remove_if([&](const auto &entry) {
-      auto tile = cast<TileLike>(entry.first.first);
-      return entry.first.second == channel && tile.tryGetCol() == col &&
-             tile.tryGetRow() == row;
-    });
+    for (std::pair<Operation *, int> at : candidates()) {
+      auto tile = cast<TileLike>(at.first);
+      if (at.second == channel && tile.tryGetCol() == col &&
+          tile.tryGetRow() == row)
+        reject(at);
+    }
   };
   for (auto program : device.getOps<DmaBody>())
     for (Block &block : program.getDmaBody()) {
@@ -652,16 +671,20 @@ ShimMM2SUses AIE::shimMM2SUses(DeviceOp device, bool packetSwitched) {
   for (auto &[at, switchable] : uses.packetSwitchable)
     for (ShimDMAAllocationOp alloc : switchable.allocations)
       channelOf[alloc.getSymNameAttr()] = at;
+  for (auto &[at, allocations] : uses.packetAllocations)
+    for (ShimDMAAllocationOp alloc : allocations)
+      channelOf[alloc.getSymNameAttr()] = at;
   std::optional<SymbolTable::UseRange> refs =
       SymbolTable::getSymbolUses(&device.getRegion());
   if (!refs) {
-    uses.packetSwitchable.clear();
+    for (std::pair<Operation *, int> at : candidates())
+      reject(at);
     return uses;
   }
   for (const SymbolTable::SymbolUse &use : *refs)
     if (auto at = channelOf.find(use.getSymbolRef().getRootReference());
         at != channelOf.end() && !takesAllocationHeader(use.getUser()))
-      uses.packetSwitchable.erase(at->second);
+      reject(at->second);
   return uses;
 }
 
@@ -672,6 +695,8 @@ SmallVector<Operation *> ShimMM2SUses::tileOps() const {
   for (auto &[key, _] : packetEnds)
     tiles.insert(key.first);
   for (auto &[key, _] : packetFlows)
+    tiles.insert(key.first);
+  for (auto &[key, _] : packetAllocations)
     tiles.insert(key.first);
   return tiles.takeVector();
 }
@@ -701,6 +726,11 @@ void AIE::addOverlayChannelUses(const ShimMM2SUses &uses, Operation *tile,
   for (auto &[key, flows] : uses.packetFlows)
     if (OverlayChannelUse *use = key.first == tile ? at(key.second) : nullptr)
       use->packetDemand += flows;
+  for (auto &[key, allocations] : uses.packetAllocations)
+    if (OverlayChannelUse *use = key.first == tile ? at(key.second) : nullptr) {
+      use->packetDemand += allocations.size();
+      llvm::append_range(use->packetAllocations, allocations);
+    }
 }
 
 void AIE::addPacketEnds(OverlayChannelUse &use, DeviceOp device,
@@ -718,16 +748,25 @@ std::optional<OverlayChannelChoice> AIE::chooseOverlayChannel(
   std::optional<OverlayChannelChoice> chosen;
   unsigned fewest = std::numeric_limits<unsigned>::max();
   for (auto [channel, use] : llvm::enumerate(channels))
-    if (!use.circuit && use.packetDemand < fewest) {
+    if (!use.circuit && use.packetAllocations.empty() &&
+        use.packetDemand < fewest) {
       chosen = {static_cast<int>(channel), /*switched=*/false};
       fewest = use.packetDemand;
     }
   if (chosen || !adaptive)
     return chosen;
   for (auto [channel, use] : llvm::enumerate(channels))
+    if (!use.circuit && !use.packetAllocations.empty() &&
+        use.packetDemand < fewest && apart(use.packetAllocations)) {
+      chosen = {static_cast<int>(channel), /*switched=*/false};
+      fewest = use.packetDemand;
+    }
+  if (chosen)
+    return chosen;
+  for (auto [channel, use] : llvm::enumerate(channels))
     if (!use.pinned && !use.switchable.allocations.empty() &&
         use.switchable.flows && use.switchable.flows < fewest &&
-        apart(use.switchable.allocations)) {
+        apart(use.switchable.allocations) && apart(use.packetAllocations)) {
       chosen = {static_cast<int>(channel), /*switched=*/true};
       fewest = use.switchable.flows;
     }
@@ -745,6 +784,8 @@ void PlannedOverlaySpans::add(const ShimMM2SUses &uses) {
   };
   for (auto &[_, switchable] : uses.packetSwitchable)
     share(switchable.allocations);
+  for (auto &[_, allocations] : uses.packetAllocations)
+    share(allocations);
   if (!device)
     return;
   auto endOf = [&](StringAttr symbol) -> std::optional<ShimTransferSpans::End> {

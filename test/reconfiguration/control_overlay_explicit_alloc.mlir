@@ -8,6 +8,10 @@
 // RUN: aie-opt --split-input-file --aie-import-overlay --aie-create-pathfinder-flows %t.mcast -o /dev/null
 // RUN: not aie-opt --split-input-file --aie-generate-column-control-overlay="configuration=true adaptive=false" %s 2>&1 | FileCheck %s --check-prefix=FIXED
 
+// Fixed placement takes only channel 0, which every case holds, so it shares in
+// none of them.
+// FIXED-COUNT-11: failed to generate control overlay: no available shim MM2S channel in column
+
 // CHECK-LABEL: aie.device(npu2_1col) @explicit
 // CHECK-DAG: aie.flow(%{{.*}}, DMA : 0, %{{.*}}, DMA : 0)
 // CHECK-DAG: aie.flow(%{{.*}}, DMA : 0, %{{.*}}, DMA : 0)
@@ -18,7 +22,6 @@
 // CHECK-DAG: aie.shim_dma_allocation @b(%{{.*}}, MM2S, 1, <pkt_id = 0>)
 // CHECK-LABEL: @ctrl_pkt_overlay
 // CHECK: aie.shim_dma_allocation @ctrlpkt_col0_mm2s_chan1
-// FIXED: failed to generate control overlay: no available shim MM2S channel in column 0
 
 module {
   aie.device(npu2_1col) @explicit {
@@ -196,6 +199,154 @@ module {
     aie.flow(%shim, DMA : 1, %c3, DMA : 1)
     aie.flow(%shim, DMA : 1, %c4, DMA : 0)
     aie.shim_dma_allocation @a(%shim, MM2S, 0)
+    aie.shim_dma_allocation @b(%shim, MM2S, 1)
+  }
+}
+
+// -----
+
+// A channel held by a packet-switched allocation is shared before one that
+// would need its flows merged, and its allocation keeps its header.
+
+// CHECK-LABEL: aie.device(npu2_1col) @packet_alloc
+// CHECK-DAG: aie.flow(%{{.*}}, DMA : 1, %{{.*}}, DMA : 1)
+// CHECK-DAG: aie.shim_dma_allocation @a(%{{.*}}, MM2S, 0, <pkt_id = 1>)
+// CHECK-DAG: aie.shim_dma_allocation @b(%{{.*}}, MM2S, 1){{$}}
+// CHECK-LABEL: @ctrl_pkt_overlay
+// CHECK: aie.shim_dma_allocation @ctrlpkt_col0_mm2s_chan0
+
+module {
+  aie.device(npu2_1col) @packet_alloc {
+    %shim = aie.tile(0, 0)
+    %c2 = aie.tile(0, 2)
+    aie.packet_flow(1) {
+      aie.packet_source<%shim, DMA : 0>
+      aie.packet_dest<%c2, DMA : 0>
+    }
+    aie.shim_dma_allocation @a(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.flow(%shim, DMA : 1, %c2, DMA : 1)
+    aie.shim_dma_allocation @b(%shim, MM2S, 1)
+    aie.runtime_sequence @seq(%x: memref<8xi32>) {
+      aiex.npu.dma_memcpy_nd(%x[0, 0, 0, 0][1, 1, 1, 8][0, 0, 0, 1]) {id = 0 : i64, metadata = @a} : memref<8xi32>
+      aiex.npu.dma_memcpy_nd(%x[0, 0, 0, 0][1, 1, 1, 8][0, 0, 0, 1]) {id = 1 : i64, metadata = @b} : memref<8xi32>
+      aiex.npu.dma_wait {symbol = @a}
+    }
+  }
+}
+
+// -----
+
+// Across configurations, a channel can hold packet-switched allocations and
+// flows that become packet switched.
+
+// CHECK-LABEL: aie.device(npu2_1col) @packet_and_unpacketed
+// CHECK: aie.shim_dma_allocation @pa(%{{.*}}, MM2S, 0, <pkt_id = 1>)
+// CHECK-LABEL: aie.device(npu2_1col) @unpacketed_and_packet
+// CHECK-DAG: aie.packet_flow(0) {
+// CHECK-DAG: aie.shim_dma_allocation @ua(%{{.*}}, MM2S, 0, <pkt_id = 0>)
+// CHECK-LABEL: @ctrl_pkt_overlay
+// CHECK: aie.shim_dma_allocation @ctrlpkt_col0_mm2s_chan0
+
+module {
+  aie.device(npu2_1col) @packet_and_unpacketed {
+    %shim = aie.tile(0, 0)
+    %c2 = aie.tile(0, 2)
+    aie.packet_flow(1) {
+      aie.packet_source<%shim, DMA : 0>
+      aie.packet_dest<%c2, DMA : 0>
+    }
+    aie.shim_dma_allocation @pa(%shim, MM2S, 0, <pkt_type = 0, pkt_id = 1>)
+    aie.flow(%shim, DMA : 1, %c2, DMA : 1)
+    aie.shim_dma_allocation @plio(%shim, MM2S, 1) {plio = true}
+    aie.runtime_sequence @seq(%x: memref<16xi32>) {
+      %t = aiex.dma_configure_task_for @pa {
+        aie.dma_bd(%x : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t)
+      aiex.dma_free_task(%t)
+    }
+  }
+  aie.device(npu2_1col) @unpacketed_and_packet {
+    %shim = aie.tile(0, 0)
+    %c2 = aie.tile(0, 2)
+    aie.flow(%shim, DMA : 0, %c2, DMA : 0)
+    aie.shim_dma_allocation @ua(%shim, MM2S, 0)
+    aie.flow(%shim, DMA : 1, %c2, DMA : 1)
+    aie.shim_dma_allocation @plio(%shim, MM2S, 1) {plio = true}
+    aie.runtime_sequence @seq(%x: memref<16xi32>) {
+      %t = aiex.dma_configure_task_for @ua {
+        aie.dma_bd(%x : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t)
+      aiex.dma_free_task(%t)
+    }
+  }
+}
+
+// -----
+
+// The control packet targets column 0, so the overlay's channel in column 2
+// sends nothing while @b's transfer is in flight, and that channel is shared.
+
+// CHECK-LABEL: aie.device(npu2) @column_2
+// CHECK-DAG: aie.packet_flow(0) {
+// CHECK-DAG: aie.shim_dma_allocation @b(%{{.*}}, MM2S, 1, <pkt_id = 0>)
+// CHECK-LABEL: @ctrl_pkt_overlay
+// CHECK: aie.shim_dma_allocation @ctrlpkt_col2_mm2s_chan1
+
+module {
+  aie.device(npu2) @column_2 {
+    %s0 = aie.tile(0, 0)
+    %shim = aie.tile(2, 0)
+    %c2 = aie.tile(2, 2)
+    aie.flow(%shim, DMA : 0, %c2, DMA : 0)
+    aie.shim_dma_allocation @p(%shim, MM2S, 0) {plio = true}
+    aie.flow(%shim, DMA : 1, %c2, DMA : 1)
+    aie.shim_dma_allocation @b(%shim, MM2S, 1)
+    aie.runtime_sequence @seq(%x: memref<16xi32>) {
+      %t = aiex.dma_configure_task_for @b {
+        aie.dma_bd(%x : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t)
+      aiex.control_packet {address = 126976 : ui32, data = array<i32: 0>, opcode = 0 : i32, stream_id = 0 : i32}
+      aiex.dma_free_task(%t)
+    }
+  }
+}
+
+// -----
+
+// A packet-switched route end in one configuration leaves another's flow on
+// the channel free to be merged.
+
+// CHECK-LABEL: aie.device(npu2_1col) @packet_end
+// CHECK-LABEL: aie.device(npu2_1col) @merges
+// CHECK: aie.shim_dma_allocation @b(%{{.*}}, MM2S, 1, <pkt_id = 0>)
+// CHECK-LABEL: @ctrl_pkt_overlay
+// CHECK: aie.shim_dma_allocation @ctrlpkt_col0_mm2s_chan1
+
+module {
+  aie.device(npu2_1col) @packet_end {
+    %shim = aie.tile(0, 0)
+    %c2 = aie.tile(0, 2)
+    aie.flow(%shim, DMA : 0, %c2, DMA : 0)
+    aie.shim_dma_allocation @p(%shim, MM2S, 0) {plio = true}
+    aie.route_endpoint @in__prod__dma(%shim) DMA {channelIndex = 1 : i32, fifoName = "in"}
+    aie.objectfifo.pool @in__cons__pool(%c2) {depth = 2 : i32, fifoName = "in"} : memref<16xi32> {
+      aie.objectfifo.segment @s0 {offset = 0 : i32, size = 16 : i32}
+    }
+    aie.objectfifo.dma_endpoint @in__cons__dma(%c2) fills @in__cons__pool {fifoName = "in"}
+    aie.route from @in__prod__dma to [@in__cons__dma] {packet = #aie.packet_info<>}
+  }
+  aie.device(npu2_1col) @merges {
+    %shim = aie.tile(0, 0)
+    %c3 = aie.tile(0, 3)
+    aie.flow(%shim, DMA : 0, %c3, DMA : 0)
+    aie.shim_dma_allocation @p(%shim, MM2S, 0) {plio = true}
+    aie.flow(%shim, DMA : 1, %c3, DMA : 1)
     aie.shim_dma_allocation @b(%shim, MM2S, 1)
   }
 }

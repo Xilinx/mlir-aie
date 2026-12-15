@@ -43,6 +43,11 @@ struct ShimMM2SUses {
   };
   llvm::DenseMap<std::pair<mlir::Operation *, int>, PacketSwitchable>
       packetSwitchable;
+  /// Allocations with a packet header whose channel nothing else starts and
+  /// whose transfers all send that header. `circuits` does not count them.
+  llvm::DenseMap<std::pair<mlir::Operation *, int>,
+                 llvm::SmallVector<ShimDMAAllocationOp>>
+      packetAllocations;
 
   llvm::SmallVector<mlir::Operation *> tileOps() const;
 };
@@ -53,6 +58,7 @@ struct OverlayChannelUse {
   /// Something keeps the channel's flows from being merged.
   bool pinned = false;
   unsigned packetDemand = 0;
+  llvm::SmallVector<ShimDMAAllocationOp> packetAllocations;
   ShimMM2SUses::PacketSwitchable switchable;
 };
 /// A circuit pins its channel unless `uses` finds the channel packet
@@ -68,8 +74,9 @@ struct OverlayChannelChoice {
   /// Whether makePacketSwitched rewrites the channel.
   bool switched;
 };
-/// Prefers a channel no circuit holds, then, with `adaptive`, a channel whose
-/// flows can be merged, as `apart` allows.
+/// Prefers a channel no circuit or allocation holds; with `adaptive`, then a
+/// channel only packet-switched allocations hold, then a channel whose flows
+/// can be merged, each as `apart` allows.
 std::optional<OverlayChannelChoice> chooseOverlayChannel(
     llvm::ArrayRef<OverlayChannelUse> channels, bool adaptive,
     llvm::function_ref<bool(llvm::ArrayRef<ShimDMAAllocationOp>)> apart);
