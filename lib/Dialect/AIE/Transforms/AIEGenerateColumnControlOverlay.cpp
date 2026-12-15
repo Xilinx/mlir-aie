@@ -16,6 +16,7 @@
 #include "mlir/IR/Attributes.h"
 #include "mlir/Pass/PassManager.h"
 
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallSet.h"
 
 #include <map>
@@ -64,10 +65,8 @@ struct AIEGenerateColumnControlOverlayPass
     : xilinx::AIE::impl::AIEGenerateColumnControlOverlayBase<
           AIEGenerateColumnControlOverlayPass> {
   using Base::Base;
-  DenseMap<std::pair<int, int>, unsigned> packetDemand;
-  DenseMap<int, llvm::SmallSet<int, 2>> fixedCircuits;
-  std::map<std::pair<int, int>, ShimMM2SUses::PacketSwitchable>
-      packetSwitchable;
+  std::map<int, SmallVector<OverlayChannelUse>> channelUses;
+  PlannedOverlaySpans overlaySpans;
 
   void runOnOperation() override {
     llvm::MapVector<AIEDevice, SmallVector<DeviceOp>> groups;
@@ -155,34 +154,6 @@ struct AIEGenerateColumnControlOverlayPass
       EndOp::create(builder, packet.getLoc());
     };
     std::map<int, int> controlChannel;
-    // The allocations of the channels the overlay may share, which the
-    // transfer spans track.
-    DenseSet<std::pair<Operation *, StringAttr>> candidates;
-    for (auto &[at, shared] : packetSwitchable)
-      for (ShimDMAAllocationOp alloc : shared.allocations)
-        candidates.insert({alloc->getParentOp(), alloc.getSymNameAttr()});
-    std::map<Operation *, ShimTransferSpans> spans;
-    // Whether no transfer through `allocations` is in flight while the overlay
-    // sends control packets in column `col`.
-    auto apartFromOverlay = [&](ArrayRef<ShimDMAAllocationOp> allocations,
-                                int col) {
-      return llvm::all_of(allocations, [&](ShimDMAAllocationOp alloc) {
-        auto device = cast<DeviceOp>(alloc->getParentOp());
-        auto endOf =
-            [&](StringAttr symbol) -> std::optional<ShimTransferSpans::End> {
-          if (!candidates.contains({device, symbol}))
-            return std::nullopt;
-          return ShimTransferSpans::End{symbol, /*sends=*/true};
-        };
-        const ShimTransferSpans &deviceSpans =
-            spans
-                .try_emplace(device, device, endOf, std::nullopt,
-                             /*plannedOverlay=*/true)
-                .first->second;
-        return deviceSpans.apart(deviceSpans.overlayEnd(col),
-                                 alloc.getSymNameAttr());
-      });
-    };
     SmallVector<std::pair<int, int>> switched;
     for (int col : columns) {
       if (col < 0 || col >= model.columns()) {
@@ -202,33 +173,21 @@ struct AIEGenerateColumnControlOverlayPass
         }
       if (!configuration)
         continue;
-      int channel = -1;
-      unsigned best = std::numeric_limits<unsigned>::max();
-      int count =
-          adaptive ? model.getNumDMAChannels(col, 0, DMAChannelDir::MM2S) : 1;
-      for (int ch = 0; ch < count; ++ch)
-        if (!fixedCircuits.lookup(col).contains(ch) &&
-            packetDemand.lookup({col, ch}) < best) {
-          channel = ch;
-          best = packetDemand.lookup({col, ch});
-        }
-      if (channel < 0 && adaptive) {
-        for (int ch = 0; ch < count; ++ch)
-          if (auto it = packetSwitchable.find({col, ch});
-              it != packetSwitchable.end() && it->second.flows < best &&
-              apartFromOverlay(it->second.allocations, col)) {
-            channel = ch;
-            best = it->second.flows;
-          }
-        if (channel >= 0)
-          switched.emplace_back(col, channel);
-      }
-      if (channel < 0) {
+      ArrayRef<OverlayChannelUse> uses = channelsAt(model, col);
+      std::optional<OverlayChannelChoice> choice =
+          chooseOverlayChannel(adaptive ? uses : uses.take_front(1), adaptive,
+                               [&](ArrayRef<ShimDMAAllocationOp> allocations) {
+                                 return overlaySpans.apart(allocations, col);
+                               });
+      if (!choice) {
         overlay.emitOpError("failed to generate control overlay: no available "
                             "shim MM2S channel in column ")
             << col;
         return failure();
       }
+      int channel = choice->channel;
+      if (choice->switched)
+        switched.emplace_back(col, channel);
       controlChannel[col] = channel;
       builder.setInsertionPoint(overlay.getBody()->getTerminator());
       auto alloc = ShimDMAAllocationOp::create(
@@ -344,7 +303,7 @@ struct AIEGenerateColumnControlOverlayPass
     for (FlowOp flow : flows)
       flow.erase();
     for (ShimDMAAllocationOp alloc :
-         packetSwitchable[{col, channel}].allocations)
+         channelUses[col][channel].switchable.allocations)
       if (alloc->getParentOp() == device)
         alloc.setPacketAttr(PacketInfoAttr::get(device.getContext(), 0, *id));
     return success();
@@ -463,36 +422,24 @@ struct AIEGenerateColumnControlOverlayPass
     return success();
   }
 
+  SmallVector<OverlayChannelUse> &channelsAt(const AIETargetModel &model,
+                                             int col) {
+    SmallVector<OverlayChannelUse> &channels = channelUses[col];
+    channels.resize(model.getNumDMAChannels(col, 0, DMAChannelDir::MM2S));
+    return channels;
+  }
+
   void collectShimMM2SUses(ArrayRef<DeviceOp> devices) {
-    packetDemand.clear();
-    fixedCircuits.clear();
-    packetSwitchable.clear();
-    std::set<std::pair<int, int>> held;
+    channelUses.clear();
+    overlaySpans = PlannedOverlaySpans();
     for (DeviceOp device : devices) {
       ShimMM2SUses uses = shimMM2SUses(device, packetSwitched);
-      for (auto &[tile, channels] : uses.circuits)
+      overlaySpans.add(uses);
+      for (Operation *tile : uses.tileOps())
         if (std::optional<int> col = cast<TileLike>(tile).tryGetCol())
-          for (int channel : channels) {
-            fixedCircuits[*col].insert(channel);
-            auto it = uses.packetSwitchable.find({tile, channel});
-            if (it == uses.packetSwitchable.end()) {
-              held.insert({*col, channel});
-              continue;
-            }
-            ShimMM2SUses::PacketSwitchable &shared =
-                packetSwitchable[{*col, channel}];
-            shared.flows += it->second.flows;
-            llvm::append_range(shared.allocations, it->second.allocations);
-          }
-      for (auto &[at, ends] : uses.packetEnds)
-        if (std::optional<int> col = cast<TileLike>(at.first).tryGetCol())
-          packetDemand[{*col, at.second}] += ends.size();
-      for (auto &[at, flows] : uses.packetFlows)
-        if (std::optional<int> col = cast<TileLike>(at.first).tryGetCol())
-          packetDemand[{*col, at.second}] += flows;
+          addOverlayChannelUses(uses, tile,
+                                channelsAt(device.getTargetModel(), *col));
     }
-    for (std::pair<int, int> at : held)
-      packetSwitchable.erase(at);
   }
 
   static llvm::SmallSet<AIE::TileID, 4>
@@ -635,9 +582,8 @@ ShimMM2SUses AIE::shimMM2SUses(DeviceOp device, bool packetSwitched) {
         hold(mux.getTile().getDefiningOp(), connect.sourceIndex());
   uses.packetSwitchable.remove_if([&](const auto &entry) {
     const auto &[at, switchable] = entry;
-    return pinned.contains(at) || uses.packetEnds.contains(at) ||
-           uses.packetFlows.contains(at) || switchable.allocations.empty() ||
-           !switchable.flows;
+    return pinned.contains(at) || uses.packetFlows.contains(at) ||
+           switchable.allocations.empty() || !switchable.flows;
   });
   if (uses.packetSwitchable.empty())
     return uses;
@@ -717,6 +663,106 @@ ShimMM2SUses AIE::shimMM2SUses(DeviceOp device, bool packetSwitched) {
         at != channelOf.end() && !takesAllocationHeader(use.getUser()))
       uses.packetSwitchable.erase(at->second);
   return uses;
+}
+
+SmallVector<Operation *> ShimMM2SUses::tileOps() const {
+  llvm::SetVector<Operation *> tiles;
+  for (auto &[tile, _] : circuits)
+    tiles.insert(tile);
+  for (auto &[key, _] : packetEnds)
+    tiles.insert(key.first);
+  for (auto &[key, _] : packetFlows)
+    tiles.insert(key.first);
+  return tiles.takeVector();
+}
+
+void AIE::addOverlayChannelUses(const ShimMM2SUses &uses, Operation *tile,
+                                MutableArrayRef<OverlayChannelUse> channels) {
+  auto at = [&](int channel) -> OverlayChannelUse * {
+    return channel < static_cast<int>(channels.size()) ? &channels[channel]
+                                                       : nullptr;
+  };
+  if (auto it = uses.circuits.find(tile); it != uses.circuits.end())
+    for (int channel : it->second)
+      if (OverlayChannelUse *use = at(channel)) {
+        use->circuit = true;
+        auto shared = uses.packetSwitchable.find({tile, channel});
+        if (shared == uses.packetSwitchable.end()) {
+          use->pinned = true;
+          continue;
+        }
+        use->switchable.flows += shared->second.flows;
+        llvm::append_range(use->switchable.allocations,
+                           shared->second.allocations);
+      }
+  for (auto &[key, ends] : uses.packetEnds)
+    if (OverlayChannelUse *use = key.first == tile ? at(key.second) : nullptr)
+      addPacketEnds(*use, tile->getParentOfType<DeviceOp>(), ends.size());
+  for (auto &[key, flows] : uses.packetFlows)
+    if (OverlayChannelUse *use = key.first == tile ? at(key.second) : nullptr)
+      use->packetDemand += flows;
+}
+
+void AIE::addPacketEnds(OverlayChannelUse &use, DeviceOp device,
+                        unsigned count) {
+  use.packetDemand += count;
+  if (llvm::any_of(use.switchable.allocations, [&](ShimDMAAllocationOp alloc) {
+        return alloc->getParentOfType<DeviceOp>() == device;
+      }))
+    use.pinned = true;
+}
+
+std::optional<OverlayChannelChoice> AIE::chooseOverlayChannel(
+    ArrayRef<OverlayChannelUse> channels, bool adaptive,
+    function_ref<bool(ArrayRef<ShimDMAAllocationOp>)> apart) {
+  std::optional<OverlayChannelChoice> chosen;
+  unsigned fewest = std::numeric_limits<unsigned>::max();
+  for (auto [channel, use] : llvm::enumerate(channels))
+    if (!use.circuit && use.packetDemand < fewest) {
+      chosen = {static_cast<int>(channel), /*switched=*/false};
+      fewest = use.packetDemand;
+    }
+  if (chosen || !adaptive)
+    return chosen;
+  for (auto [channel, use] : llvm::enumerate(channels))
+    if (!use.pinned && !use.switchable.allocations.empty() &&
+        use.switchable.flows && use.switchable.flows < fewest &&
+        apart(use.switchable.allocations)) {
+      chosen = {static_cast<int>(channel), /*switched=*/true};
+      fewest = use.switchable.flows;
+    }
+  return chosen;
+}
+
+void PlannedOverlaySpans::add(const ShimMM2SUses &uses) {
+  llvm::DenseSet<StringAttr> shareable;
+  DeviceOp device;
+  auto share = [&](ArrayRef<ShimDMAAllocationOp> allocations) {
+    for (ShimDMAAllocationOp alloc : allocations) {
+      shareable.insert(alloc.getSymNameAttr());
+      device = cast<DeviceOp>(alloc->getParentOp());
+    }
+  };
+  for (auto &[_, switchable] : uses.packetSwitchable)
+    share(switchable.allocations);
+  if (!device)
+    return;
+  auto endOf = [&](StringAttr symbol) -> std::optional<ShimTransferSpans::End> {
+    if (!shareable.contains(symbol))
+      return std::nullopt;
+    return ShimTransferSpans::End{symbol, /*sends=*/true};
+  };
+  spans.try_emplace(device, device, endOf, std::nullopt,
+                    /*plannedOverlay=*/true);
+}
+
+bool PlannedOverlaySpans::apart(ArrayRef<ShimDMAAllocationOp> allocations,
+                                int col) const {
+  return llvm::all_of(allocations, [&](ShimDMAAllocationOp alloc) {
+    const ShimTransferSpans &deviceSpans = spans.at(alloc->getParentOp());
+    return deviceSpans.apart(deviceSpans.overlayEnd(col),
+                             alloc.getSymNameAttr());
+  });
 }
 
 bool AIE::getsColumnControlOverlay(DeviceOp device, bool configuration) {

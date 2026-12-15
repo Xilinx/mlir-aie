@@ -2638,7 +2638,7 @@ LogicalResult SAPlacer::collectAndBuildModel(DeviceOp device) {
   buildRouteModel(device, collected.flows, collected.pktFlows, collected.routes,
                   claims);
   buildShimModel(device, objectFifos, claims, collected.rank);
-  overlayTiles = overlayTileOps();
+  overlayTiles = overlayUses.tileOps();
   takenBDs = DMAChannelAnalysis::TakenBDs(device);
   logicalMemTiles.clear();
   for (auto tile : device.getOps<LogicalTileOp>())

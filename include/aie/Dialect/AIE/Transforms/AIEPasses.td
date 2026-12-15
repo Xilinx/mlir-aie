@@ -145,7 +145,8 @@ def AIEPlaceTiles : Pass<"aie-place-tiles", "mlir::ModuleOp"> {
               /*default=*/"true",
               "With ctrl-pkt-overlay, where the overlay's MM2S channel goes, "
               "as aie-generate-column-control-overlay's adaptive option "
-              "says: on, any channel no circuit holds; off, channel 0">,
+              "says: on, a channel no reservation holds, else a channel only "
+              "unpacketed allocations drive; off, channel 0">,
        Option<"clPacketSwObjectFifos", "packet-sw-objFifos", "bool",
               /*default=*/"false",
               "Count every route that asks for no packet header as packet "
