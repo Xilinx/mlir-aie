@@ -9,7 +9,7 @@
 // instruction expected. The core calls every intrinsic, because Peano only
 // checks a declaration against its own when it is called.
 
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf aie4_core_intrinsics_peano && mkdir -p aie4_core_intrinsics_peano
 // RUN: aie-opt --aie-localize-locks --aie-normalize-address-spaces \
 // RUN:   --aie-standard-lowering --aiex-standard-lowering --canonicalize \
