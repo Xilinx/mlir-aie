@@ -17,8 +17,11 @@
 # Optional:
 #   MLIR_AIE_WHEEL_VERSION: override wheel version (bypass clone-llvm.sh parsing)
 #   MLIR_AIE_SOURCE_DIR:    explicit repo root (for clone-llvm.sh lookup)
+#   MLIR_FIND_LINKS:        find-links for the MLIR wheel only, in place of
+#                           PIP_FIND_LINKS (mlir-native-tools still uses that)
 ##===------------------------------------------------------------------------------===##
 
+import hashlib
 import os
 import re
 import shutil
@@ -29,14 +32,14 @@ from importlib import metadata
 from pathlib import Path
 
 
-def _run(cmd):
+def _run(cmd, env=None):
     cmd = [str(c) for c in cmd]
     print("[run]", " ".join(cmd))
-    subprocess.check_call(cmd)
+    subprocess.check_call(cmd, env=env)
 
 
-def _pip(args):
-    _run([sys.executable, "-m", "pip", *args])
+def _pip(args, env=None):
+    _run([sys.executable, "-m", "pip", *args], env=env)
 
 
 def _remove_tree(path):
@@ -148,9 +151,27 @@ def _matching_wheels(directory, distribution, version):
     return wheels
 
 
+def _wheel_dir(directory):
+    """Where the MLIR wheel is kept. The wheels in the different releases share
+    file names, so one fetched through MLIR_FIND_LINKS gets a directory of its
+    own, keyed by those links, and is never mistaken for another.
+    """
+    find_links = (os.environ.get("MLIR_FIND_LINKS") or "").strip()
+    if not find_links:
+        return directory
+    key = hashlib.sha256(find_links.encode()).hexdigest()[:12]
+    wheel_dir = directory / f"mlir-wheel-{key}"
+    wheel_dir.mkdir(exist_ok=True)
+    return wheel_dir
+
+
 def _download_wheel(directory, distribution, version, platform_args):
     wheels = _matching_wheels(directory, distribution, version)
     if not wheels:
+        env = None
+        find_links = (os.environ.get("MLIR_FIND_LINKS") or "").strip()
+        if find_links:
+            env = dict(os.environ, PIP_FIND_LINKS=find_links)
         _pip(
             [
                 "-q",
@@ -160,7 +181,8 @@ def _download_wheel(directory, distribution, version, platform_args):
                 str(directory),
                 *platform_args,
                 f"{distribution}=={version}",
-            ]
+            ],
+            env=env,
         )
         wheels = _matching_wheels(directory, distribution, version)
 
@@ -325,7 +347,9 @@ def main():
     print(f"Using MLIR version: {version}")
     _install_native_tools(version)
 
-    wheel = _download_wheel(directory, distribution, version, _target_platform_args())
+    wheel = _download_wheel(
+        _wheel_dir(directory), distribution, version, _target_platform_args()
+    )
     mlir_prefix = _ensure_extracted(wheel, directory, distribution, version)
     _fixup_llvm_diaguids(mlir_prefix)
 
