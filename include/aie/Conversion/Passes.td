@@ -28,10 +28,9 @@ def ConvertAIEVecToLLVM : Pass<"convert-aievec-to-llvm", "mlir::ModuleOp"> {
   let description = [{
     This pass converts AIEVec dialect ops to LLVM dialect calls to builtins.
 
-    On AIE4, some `arith.truncf`, `arith.addf` and `arith.subf` operations
-    use the current hardware rounding mode even when they specify a mode.
-    The pass warns when the modes are known to differ. See
-    `aievec.aie4.set_ctrl_reg` for the affected types and overrides.
+    On AIE4, the pass saves and restores the rounding register when
+    lowering an explicitly rounded operation to a native intrinsic.
+    See `aievec.aie4.set_ctrl_reg` for supported operations.
   }];
   let constructor = "xilinx::aievec::createConvertAIEVecToLLVMPass()";
   let dependentDialects = ["LLVM::LLVMDialect", "mlir::arith::ArithDialect",
@@ -48,12 +47,11 @@ def ConvertAIEVecToLLVM : Pass<"convert-aievec-to-llvm", "mlir::ModuleOp"> {
               "the pass rejects any other AIEVec op.">,
        Option<"aie4FlushSubnormals", "aie4-flush-subnormals", "bool",
               /*default=*/"false",
-              "AIE4 only: accept that INV and INVSQRT treat subnormal inputs "
-              "as zero and return zero for subnormal results. Without it an "
-              "arcp+afn vector division keeps a real division, and an afn "
-              "rsqrt stays generic. A <32xf32> -> <32xbf16> arith.truncf "
-              "flushes either way: AIE4 has no f32 -> bf16 conversion that "
-              "keeps subnormals.">,
+              "AIE4 only: allow flushing subnormal inputs and results for "
+              "INV, INVSQRT and explicitly rounded f32 add/sub. Otherwise "
+              "these add/sub operations stay generic, which Peano may not "
+              "support. The native <32xf32> to <32xbf16> truncf always "
+              "flushes subnormals.">,
        Option<"aie2Fp32Emulation", "aie2-fp32-emulation-strategy",
               "xilinx::aievec::Aie2Fp32Emulation",
               /*default=*/"xilinx::aievec::Aie2Fp32Emulation::AccuracySafe",

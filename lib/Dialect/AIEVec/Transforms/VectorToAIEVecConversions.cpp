@@ -6017,19 +6017,11 @@ static bool isVecBf16x32(Type ty) {
 /// The native f32 multiply, MAC and MSC treat subnormal inputs as zero and
 /// return zero for subnormal results, keeping the sign. arith promises IEEE
 /// behavior, and `contract` permits only fusion, so the caller must accept the
-/// flushing separately (`aie4-flush-subnormals`). The native ops round as
-/// crVecRnd selects, and this lowering assumes round-to-nearest-even, so an
-/// op that names any other rounding mode stays generic. Ops that stay generic
-/// reach Peano as generic <32 x float> arithmetic, which it cannot yet select
-/// for fmul.
+/// flushing separately (`aie4-flush-subnormals`). These patterns read the
+/// ambient crVecRnd, which can differ even from explicit nearest-even.
 static bool allowsNativeFloat(Operation *op, bool flushSubnormals) {
-  if (!flushSubnormals)
-    return false;
   auto rmOp = dyn_cast<arith::ArithRoundingModeInterface>(op);
-  if (!rmOp)
-    return false;
-  arith::RoundingModeAttr rm = rmOp.getRoundingModeAttr();
-  return !rm || rm.getValue() == arith::RoundingMode::to_nearest_even;
+  return flushSubnormals && rmOp && !rmOp.getRoundingModeAttr();
 }
 
 static bool hasContract(arith::FastMathFlagsAttr fmf) {
@@ -7261,12 +7253,10 @@ struct ConvertBF16ArithToAIE4F32Pattern : OpConversionPattern<SrcOpTy> {
   using OpConversionPattern<SrcOpTy>::OpConversionPattern;
   using OpAdaptor = typename SrcOpTy::Adaptor;
 
-  // See allowsNativeFloat for the rounding-mode rule; the narrowing follows
-  // it too.
+  // Widening and narrowing must not discard an explicit rounding mode.
   static bool matches(SrcOpTy op) {
-    arith::RoundingModeAttr rm = op.getRoundingmodeAttr();
     return isAIE4BF16x32(dyn_cast<VectorType>(op.getType())) &&
-           (!rm || rm.getValue() == arith::RoundingMode::to_nearest_even);
+           !op.getRoundingmodeAttr();
   }
 
   LogicalResult

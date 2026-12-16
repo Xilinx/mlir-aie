@@ -12,6 +12,7 @@
 // even (see aie.core).
 
 // CHECK-LABEL: @trunc_default
+// CHECK-NOT: ctrl.reg
 // CHECK: "xllvm.intr.aie4.v32accfloat.to.v32bfloat16"(%{{.*}}) : (vector<32xf32>) -> vector<32xbf16>
 // CHECK-NOT: arith.truncf
 // AIE2P-LABEL: @trunc_default
@@ -23,9 +24,10 @@ func.func @trunc_default(%a: vector<32xf32>) -> vector<32xbf16> {
 
 // -----
 
-// A truncf that names a rounding mode reads crRnd too (see
-// named-rounding-aie4.mlir); other targets keep the mode.
+// An explicitly rounded truncf temporarily sets crRnd on AIE4.
 // CHECK-LABEL: @trunc_downward
+// CHECK: "xllvm.intr.aie4.get.ctrl.reg"
+// CHECK: "xllvm.intr.aie4.set.ctrl.reg"
 // CHECK: "xllvm.intr.aie4.v32accfloat.to.v32bfloat16"(%{{.*}}) : (vector<32xf32>) -> vector<32xbf16>
 // CHECK-NOT: arith.truncf
 // AIE2P-LABEL: @trunc_downward

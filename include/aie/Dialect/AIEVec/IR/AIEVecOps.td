@@ -55,8 +55,7 @@ def AIEVec_AddElemOp
 // same sign, so subnormal * inf is NaN. A result that is still subnormal
 // after rounding becomes zero of the same sign. `contract` does not authorize
 // either, so the vector-to-aievec lowering creates these ops only with
-// `aie4-flush-subnormals`, and only from ops that name no rounding mode or
-// to_nearest_even.
+// `aie4-flush-subnormals` and only from ops without an explicit rounding mode.
 
 // Shared with XLLVM through AIE4CtrlRegResources.h.
 def AIEVec_AIE4CRVecRndRes : Resource<"::xilinx::xllvm::AIE4CRVecRndResource">;
@@ -508,13 +507,15 @@ def AIEVec_AIE4SetCtrlRegOp
     Use them when an operation must stay inside an override. MLIR can
     move or fold pure `arith` operations before `convert-aievec-to-llvm`.
 
-    When an `arith` operation specifies a rounding mode, the following
-    forms still use the current register value after lowering.
+    For the following operations with an explicit rounding mode,
+    `convert-aievec-to-llvm` saves the register, sets the requested mode
+    for the intrinsic and restores the previous value.
 
     * `crRnd` controls `arith.truncf` from `f32` to `bf16` or `f16` and
       from `vector<32xf32>` to `vector<32xbf16>`.
     * `crVecRnd` controls `arith.addf` and `arith.subf` on `f32` or
-      `vector<32xf32>`.
+      `vector<32xf32>` when `aie4-flush-subnormals` is enabled. Otherwise
+      these operations retain their explicit mode in `arith`.
 
     Both registers encode `downward` as 0, `upward` as 1, `toward_zero`
     as 2, `to_nearest_away` as 11 and `to_nearest_even` as 12.

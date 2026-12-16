@@ -26,8 +26,8 @@ namespace aievec {
 
 enum class Aie2Fp32Emulation : uint32_t;
 
-/// `aie4FlushSubnormals` lets AIE4 use INV and INVSQRT, which flush
-/// subnormals.
+/// `aie4FlushSubnormals` permits native INV, INVSQRT and explicitly rounded
+/// f32 add/sub instructions that flush subnormals.
 void populateAIEVecToLLVMConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns,
     Aie2Fp32Emulation aie2Fp32EmulationOption, AIEVecTargetInfo aieTarget,
@@ -47,11 +47,8 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(
     bool flushSubnormals);
 
 /// Make illegal the arith ops that the AIE4 patterns claim.
-void configureAIEVecToLLVMAIE4Legalizations(mlir::ConversionTarget &target);
-
-/// Warn when a known AIE4 register value conflicts with the rounding mode
-/// specified by an arith operation that will read that register.
-void warnAIE4NamedRoundingModes(mlir::ModuleOp module);
+void configureAIEVecToLLVMAIE4Legalizations(mlir::ConversionTarget &target,
+                                            bool flushSubnormals);
 
 /// Lower the AIE4 matrix staging, commit and row MMAC ops to XLLVM. Run
 /// expandAIE4MatMulOps and expandAIE4MatrixRegionOps first.
