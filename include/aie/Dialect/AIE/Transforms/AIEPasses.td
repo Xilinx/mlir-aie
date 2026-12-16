@@ -313,22 +313,11 @@ def AIECoreToStandard : Pass<"aie-standard-lowering", "mlir::ModuleOp"> {
     inside the cores are generally lowered to appropriate function intrinsics.
     Other AIE operations (e.g. CoreOp, TileOp, LockOp) outside the core are removed.
 
-    Optionally, tileCol and tileRow can specify a single core to export
+    Use `tilecol` and `tilerow` to export a single core.
 
-    On AIE4, each core function first writes the rounding, saturation and
-    float mode registers, which ops read: crVecSat = 0, crVecRnd = 12,
-    crFPConvSat = 0, crSat = 0, crRnd = 12 and crFPOrder = 0 (12 rounds to
-    nearest even, crSat = 0 truncates). A discardable `aie4.modes`
-    dictionary on the `aie.core` replaces some of these values: crRnd and
-    crVecRnd take an `#aievec.aie4_rnd`, crSat and crVecSat an
-    `#aievec.aie4_sat`, crFPConvSat an i32 from 0 to 3 and crFPOrder an i32,
-    0 or 1. For example, `aie.core(%t) { ... } {aie4.modes = {crRnd =
-    #aievec.aie4_rnd<pos_inf>}}`.
-    Nothing else is written, around ops or after calls: a program overrides
-    modes itself (see `aievec.aie4.set_ctrl_reg`), and a called function that
-    changes them without restoring them changes them for the rest of the
-    core.
-
+    On AIE4, the pass initializes rounding, saturation and floating-point
+    mode registers at core entry. See `aie.core` for the defaults and how
+    to override them with `aie4.modes`.
   }];
   let options =
       [Option<"deviceName", "device", "std::string", /*default=*/"\"\"",

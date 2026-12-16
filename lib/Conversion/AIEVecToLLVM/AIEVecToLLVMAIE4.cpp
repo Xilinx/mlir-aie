@@ -964,7 +964,11 @@ void configureAIEVecToLLVMAIE4Legalizations(ConversionTarget &target) {
 
 namespace {
 
-// Where known, the value of each mode register at a program point.
+// Track mode values for diagnostics within a function. At entry all modes
+// are unknown. A constant that fits the register establishes its value via
+// AIEVec, XLLVM or llvm.aie4.set.ctrl.reg (including core-entry writes).
+// A dynamic value invalidates that register. An unknown register, inline
+// assembly or a non-intrinsic call invalidates all modes.
 class AIE4KnownModes {
 public:
   std::optional<int32_t> get(AIE4ModeRegister reg) const {

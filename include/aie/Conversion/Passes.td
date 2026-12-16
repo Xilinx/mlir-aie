@@ -28,20 +28,10 @@ def ConvertAIEVecToLLVM : Pass<"convert-aievec-to-llvm", "mlir::ModuleOp"> {
   let description = [{
     This pass converts AIEVec dialect ops to LLVM dialect calls to builtins.
 
-    On AIE4, an `arith.truncf` from f32 to bf16 or f16, or from vector<32xf32>
-    to vector<32xbf16>, and an f32 or vector<32xf32> `arith.addf` or `subf`,
-    that names a rounding mode lowers to an AIE4 intrinsic that rounds by crRnd
-    or crVecRnd: it rounds by the register's current value, like the op without
-    a mode (see `aievec.aie4.set_ctrl_reg` for overrides). Other ops that name a
-    mode keep it. The pass warns where the register is known to hold a value
-    other than the named mode (downward 0, upward 1, toward_zero 2,
-    to_nearest_away 11, to_nearest_even 12). A value is known after a write of a
-    constant that fits the register (`aievec.aie4.set_ctrl_reg`, its XLLVM form,
-    or a call of `llvm.aie4.set.ctrl.reg` with constant arguments, such as the
-    core-entry writes). It is unknown at function entry, after inline assembly,
-    a call other than of an LLVM intrinsic or any other write, in and after an
-    op whose regions (such as a loop body) may write it, and where control flow
-    merges different values.
+    On AIE4, some `arith.truncf`, `arith.addf` and `arith.subf` operations
+    use the current hardware rounding mode even when they specify a mode.
+    The pass warns when the modes are known to differ. See
+    `aievec.aie4.set_ctrl_reg` for the affected types and overrides.
   }];
   let constructor = "xilinx::aievec::createConvertAIEVecToLLVMPass()";
   let dependentDialects = ["LLVM::LLVMDialect", "mlir::arith::ArithDialect",

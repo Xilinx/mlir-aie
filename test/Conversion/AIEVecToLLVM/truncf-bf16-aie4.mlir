@@ -8,8 +8,8 @@
 // RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie4" | FileCheck %s
 // RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie2p" | FileCheck %s --check-prefix=AIE2P
 
-// The native conversion rounds by the current crRnd; the core-entry value
-// (see aie-standard-lowering) rounds to nearest even, as arith.truncf does.
+// The native conversion reads crRnd. Its default at core entry is nearest
+// even (see aie.core).
 
 // CHECK-LABEL: @trunc_default
 // CHECK: "xllvm.intr.aie4.v32accfloat.to.v32bfloat16"(%{{.*}}) : (vector<32xf32>) -> vector<32xbf16>

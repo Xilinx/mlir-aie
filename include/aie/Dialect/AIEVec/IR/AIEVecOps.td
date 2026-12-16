@@ -486,13 +486,13 @@ def AIEVec_AIE4SetCtrlRegOp
       Arguments<(ins AIEVec_AIE4ModeRegisterAttr:$reg, I32:$value)> {
   let summary = "AIE4 write a rounding, saturation or float mode register";
   let description = [{
-    Writes `value` to the mode register `reg`; it writes only that register.
+    Writes `value` only to the selected mode register `reg`.
     Lowers to `llvm.aie4.set.ctrl.reg`.
 
-    Ops read the current modes, which are the core-entry values (see
-    `aie-standard-lowering`) unless the program wrote others. To give some
-    ops other modes, override them: save the current value, set the new
-    one, run the ops, and set the saved value back.
+    Each core initializes its modes once at entry (see `aie.core`). A
+    callee that changes a mode leaves it changed on return unless it
+    restores the previous value. To override a mode temporarily, save
+    its value and restore it after the last operation that needs it.
 
     ```mlir
     %old = aievec.aie4.get_ctrl_reg crRnd : i32
@@ -503,16 +503,21 @@ def AIEVec_AIE4SetCtrlRegOp
     aievec.aie4.set_ctrl_reg crRnd, %old : i32
     ```
 
-    An override reliably reaches the AIEVec ops inside it, which declare
-    the mode registers they read, and the AIE4 intrinsics they lower to,
-    which, unlike generic LLVM float arithmetic, Peano keeps in order with
-    mode writes. arith float ops, named or not, are pure until
-    `convert-aievec-to-llvm`: MLIR may move them out of an override (by
-    loop-invariant code motion, for example) and folds them, unnamed ones
-    rounding to nearest even and named ones in their named mode. Where an
-    override must stick, use AIEVec ops, such as `aievec.aie4.add_f32`,
-    `aievec.aie4.sub_f32` and, for narrowing, `aievec.aie4.conv_f32_bf16`
-    (or C++ intrinsics). Calls are opaque: a callee may change modes.
+    AIEVec operations such as `aievec.aie4.add_f32`, `aievec.aie4.sub_f32`
+    and `aievec.aie4.conv_f32_bf16` declare which registers they read.
+    Use them when an operation must stay inside an override. MLIR can
+    move or fold pure `arith` operations before `convert-aievec-to-llvm`.
+
+    When an `arith` operation specifies a rounding mode, the following
+    forms still use the current register value after lowering.
+
+    * `crRnd` controls `arith.truncf` from `f32` to `bf16` or `f16` and
+      from `vector<32xf32>` to `vector<32xbf16>`.
+    * `crVecRnd` controls `arith.addf` and `arith.subf` on `f32` or
+      `vector<32xf32>`.
+
+    Both registers encode `downward` as 0, `upward` as 1, `toward_zero`
+    as 2, `to_nearest_away` as 11 and `to_nearest_even` as 12.
   }];
   let assemblyFormat = "$reg `,` $value attr-dict `:` type($value)";
   let hasVerifier = 0;

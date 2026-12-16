@@ -7255,8 +7255,7 @@ static bool isAIE4BF16x32(VectorType vecTy) {
 
 // No bf16 vector add/sub: widen (exact), operate in f32, narrow. f32 has more
 // than twice bf16's precision, so with round-to-nearest-even f32 ops (the
-// core-entry crVecRnd, see aie-standard-lowering) the result is correctly
-// rounded.
+// default crVecRnd, see aie.core) the result is correctly rounded.
 template <typename SrcOpTy>
 struct ConvertBF16ArithToAIE4F32Pattern : OpConversionPattern<SrcOpTy> {
   using OpConversionPattern<SrcOpTy>::OpConversionPattern;
@@ -7461,7 +7460,7 @@ struct ConvertBF16FMAToAIE4F32Pattern : AIE4FloatPattern<vector::FMAOp> {
 // VEXP2 and VTANH are approximations, so only afn ops use them. VTANH has up
 // to ~8% relative error; exp/exp2 ~2^-10 relative with an f32 result, about
 // one ULP with bf16. The biases assume the log2(e) multiply and bias add
-// round to nearest even (the core-entry crVecRnd, see aie-standard-lowering).
+// round to nearest even (the default crVecRnd, see aie.core).
 
 static constexpr int64_t kAIE4NlfLanes = 32;
 // VEXP2 subtracts 895 and floors to a 2^-11 grid. For an f32 result, the

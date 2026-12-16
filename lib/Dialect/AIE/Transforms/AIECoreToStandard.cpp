@@ -748,9 +748,8 @@ struct AIEBufferToStandard : OpConversionPattern<BufferOp> {
   }
 };
 
-// The AIE4 mode registers a core writes at entry, in order, and their values
-// (see aie-standard-lowering). Sign registers, and those Peano sets before
-// each use, are left alone.
+// AIE4 core-entry writes in register order (see aie.core for defaults).
+// Leave sign registers and those Peano sets before each use alone.
 using AIE4EntryModes =
     SmallVector<std::pair<aievec::AIE4ModeRegister, int32_t>, 6>;
 
