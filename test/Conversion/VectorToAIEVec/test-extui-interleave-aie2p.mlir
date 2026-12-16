@@ -193,3 +193,14 @@ func.func @not_matched(%a: vector<16xi8>, %b: vector<32xi8>, %c: vector<32xi16>)
   %2 = arith.ori %1, %c : vector<32xi16>
   return %0, %2 : vector<16xi16>, vector<32xi16>
 }
+
+// -----
+
+// Scalable vectors are left alone.
+// CHECK-LABEL: func @scalable
+// CHECK: arith.extui %{{.*}} : vector<[32]xi8> to vector<[32]xi16>
+// CHECK-NOT: aievec.shuffle
+func.func @scalable(%a: vector<[32]xi8>) -> vector<[32]xi16> {
+  %0 = arith.extui %a : vector<[32]xi8> to vector<[32]xi16>
+  return %0 : vector<[32]xi16>
+}
