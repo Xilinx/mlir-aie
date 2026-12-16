@@ -4223,8 +4223,9 @@ struct LowerExtUIOfBitcastI4ToUnpackPattern
 };
 
 // The bytes a zero extension from i8 to i16 widens on AIE2P: 32 or 64 i8
-// lanes, or 64 i4 lanes of a vector.bitcast from i8, which aievec.unpack
-// widens to i8 first. Null for any other source.
+// lanes, or 32 or 64 i4 lanes of a vector.bitcast, which aievec.unpack widens
+// to i8 first; 32 nibbles fill the low half of its 256-bit operand. Null for
+// any other source.
 static Value getAIE2PExtUIBytes(arith::ExtUIOp op, Value in,
                                 ConversionPatternRewriter *rewriter) {
   auto srcTy = dyn_cast<VectorType>(op.getIn().getType());
@@ -4235,7 +4236,7 @@ static Value getAIE2PExtUIBytes(arith::ExtUIOp op, Value in,
   int64_t lanes = srcTy.getNumElements();
   if (srcTy.getElementType().isInteger(8))
     return lanes == 32 || lanes == 64 ? (in ? in : op.getIn()) : nullptr;
-  if (!srcTy.getElementType().isInteger(4) || lanes != 64)
+  if (!srcTy.getElementType().isInteger(4) || (lanes != 32 && lanes != 64))
     return nullptr;
   auto bitcast = op.getIn().getDefiningOp<vector::BitCastOp>();
   if (!bitcast || bitcast.getSource().getType().getRank() != 1)
@@ -4244,12 +4245,45 @@ static Value getAIE2PExtUIBytes(arith::ExtUIOp op, Value in,
     return op.getIn();
   // The packed bytes, whatever type they were loaded as.
   Location loc = op.getLoc();
+  auto i8 = rewriter->getI8Type();
   Value packed = rewriter->getRemappedValue(bitcast.getSource());
-  auto v32i8 = VectorType::get({32}, rewriter->getI8Type());
-  if (packed.getType() != v32i8)
-    packed = vector::BitCastOp::create(*rewriter, loc, v32i8, packed);
-  auto v64i8 = VectorType::get({64}, rewriter->getI8Type());
-  return aievec::UnpackOp::create(*rewriter, loc, v64i8, packed);
+  auto bytesTy = VectorType::get({lanes / 2}, i8);
+  if (lanes == 64 && packed.getType() != bytesTy)
+    packed = vector::BitCastOp::create(*rewriter, loc, bytesTy, packed);
+  int64_t half = -1;
+  if (lanes == 32) {
+    // Half of a 256-bit run: unpack the whole run, whose low or high 32 bytes
+    // the interleave then takes as they are.
+    if (auto shuf = bitcast.getSource().getDefiningOp<vector::ShuffleOp>()) {
+      auto srcTy = cast<VectorType>(shuf.getV1().getType());
+      ArrayRef<int64_t> mask = shuf.getMask();
+      int64_t n = mask.size();
+      if (srcTy.getNumElements() == 2 * n &&
+          srcTy.getElementTypeBitWidth() * 2 * n == 256 &&
+          (mask[0] == 0 || mask[0] == n) &&
+          llvm::all_of(llvm::seq<int64_t>(0, n),
+                       [&](int64_t i) { return mask[i] == mask[0] + i; })) {
+        half = mask[0] ? 1 : 0;
+        packed = vector::BitCastOp::create(
+            *rewriter, loc, VectorType::get({32}, i8),
+            rewriter->getRemappedValue(shuf.getV1()));
+      }
+    }
+    if (half < 0) {
+      packed = vector::BitCastOp::create(*rewriter, loc,
+                                         VectorType::get({16}, i8), packed);
+      SmallVector<int64_t> pad = llvm::to_vector(llvm::seq<int64_t>(0, 16));
+      pad.append(16, vector::ShuffleOp::kPoisonIndex);
+      packed = vector::ShuffleOp::create(*rewriter, loc, packed, packed, pad);
+    }
+  }
+  Value unpacked = aievec::UnpackOp::create(
+      *rewriter, loc, VectorType::get({64}, i8), packed);
+  if (lanes == 64)
+    return unpacked;
+  SmallVector<int64_t> keep =
+      llvm::to_vector(llvm::seq<int64_t>(half > 0 ? 32 : 0, half > 0 ? 64 : 32));
+  return vector::ShuffleOp::create(*rewriter, loc, unpacked, unpacked, keep);
 }
 
 // `bytes` (32 or 64 x i8) widened to i16 with `high` as every lane's upper
@@ -4261,10 +4295,25 @@ static Value interleaveBytesAIE2P(OpBuilder &b, Location loc, Value bytes,
   auto v64i8 = VectorType::get({64}, i8);
   auto v32i16 = VectorType::get({32}, b.getI16Type());
   int64_t lanes = cast<VectorType>(bytes.getType()).getNumElements();
+  // 32 bytes that are the low or high half of 64 take that half's mode on
+  // the 64 directly.
+  auto mode32 = aievec::ShuffleMode::T8_2X64_LO;
   if (lanes == 32) {
-    SmallVector<int64_t> pad = llvm::to_vector(llvm::seq<int64_t>(0, 32));
-    pad.append(32, vector::ShuffleOp::kPoisonIndex);
-    bytes = vector::ShuffleOp::create(b, loc, bytes, bytes, pad);
+    auto shuf = bytes.getDefiningOp<vector::ShuffleOp>();
+    ArrayRef<int64_t> mask = shuf ? shuf.getMask() : ArrayRef<int64_t>();
+    if (shuf &&
+        cast<VectorType>(shuf.getV1().getType()).getNumElements() == 64 &&
+        (mask[0] == 0 || mask[0] == 32) &&
+        llvm::all_of(llvm::seq<int64_t>(0, 32),
+                     [&](int64_t i) { return mask[i] == mask[0] + i; })) {
+      if (mask[0])
+        mode32 = aievec::ShuffleMode::T8_2X64_HI;
+      bytes = shuf.getV1();
+    } else {
+      SmallVector<int64_t> pad = llvm::to_vector(llvm::seq<int64_t>(0, 32));
+      pad.append(32, vector::ShuffleOp::kPoisonIndex);
+      bytes = vector::ShuffleOp::create(b, loc, bytes, bytes, pad);
+    }
   }
   Value upper = arith::ConstantOp::create(
       b, loc, DenseElementsAttr::get(v64i8, APInt(8, high)));
@@ -4272,9 +4321,9 @@ static Value interleaveBytesAIE2P(OpBuilder &b, Location loc, Value bytes,
     Value zipped = aievec::ShuffleOp::create(b, loc, v64i8, bytes, upper, mode);
     return vector::BitCastOp::create(b, loc, v32i16, zipped);
   };
-  Value lo = half(aievec::ShuffleMode::T8_2X64_LO);
   if (lanes == 32)
-    return lo;
+    return half(mode32);
+  Value lo = half(aievec::ShuffleMode::T8_2X64_LO);
   Value hi = half(aievec::ShuffleMode::T8_2X64_HI);
   return vector::ShuffleOp::create(b, loc, lo, hi,
                                    llvm::to_vector(llvm::seq<int64_t>(0, 64)));

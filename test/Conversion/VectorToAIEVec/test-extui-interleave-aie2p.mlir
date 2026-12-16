@@ -105,3 +105,47 @@ func.func @unpack_of_bf16(%a: vector<16xbf16>) -> vector<64xi8> {
   %0 = arith.extui %n : vector<64xi4> to vector<64xi8>
   return %0 : vector<64xi8>
 }
+
+// -----
+
+// 32 nibbles of 16 bytes fill the low half of the unpack's 256-bit operand.
+// CHECK-LABEL: func @nibbles32
+// CHECK-SAME: %[[A:.*]]: vector<8xbf16>
+// CHECK: %[[U:.*]] = arith.constant dense<67> : vector<64xi8>
+// CHECK: %[[B:.*]] = vector.bitcast %[[A]] : vector<8xbf16> to vector<16xi8>
+// CHECK: %[[P:.*]] = vector.shuffle %[[B]], %{{.*}} [0, 1, {{.*}}, 15, -1, {{.*}}, -1] : vector<16xi8>, vector<16xi8>
+// CHECK: %[[N:.*]] = aievec.unpack %[[P]] : vector<32xi8>, vector<64xi8>
+// CHECK: aievec.shuffle %[[N]], %[[U]] [t8_2x64_lo] : vector<64xi8>
+// CHECK-NOT: t8_2x64_hi
+func.func @nibbles32(%a: vector<8xbf16>) -> vector<32xi16> {
+  %c = arith.constant dense<17152> : vector<32xi16>
+  %n = vector.bitcast %a : vector<8xbf16> to vector<32xi4>
+  %0 = arith.extui %n : vector<32xi4> to vector<32xi16>
+  %1 = arith.ori %0, %c : vector<32xi16>
+  return %1 : vector<32xi16>
+}
+
+// -----
+
+// Halves of one 256-bit run unpack it once; the low half takes the low
+// interleave and the high half the high one.
+// CHECK-LABEL: func @nibble_halves
+// CHECK-SAME: %[[A:.*]]: vector<16xbf16>
+// CHECK: %[[U:.*]] = arith.constant dense<67> : vector<64xi8>
+// CHECK: %[[B:.*]] = vector.bitcast %[[A]] : vector<16xbf16> to vector<32xi8>
+// CHECK: %[[N:.*]] = aievec.unpack %[[B]] : vector<32xi8>, vector<64xi8>
+// CHECK: aievec.shuffle %[[N]], %[[U]] [t8_2x64_lo] : vector<64xi8>
+// CHECK: aievec.shuffle %[[N]], %[[U]] [t8_2x64_hi] : vector<64xi8>
+// CHECK-NOT: aievec.unpack
+func.func @nibble_halves(%a: vector<16xbf16>) -> (vector<32xi16>, vector<32xi16>) {
+  %c = arith.constant dense<17152> : vector<32xi16>
+  %lo = vector.shuffle %a, %a [0, 1, 2, 3, 4, 5, 6, 7] : vector<16xbf16>, vector<16xbf16>
+  %hi = vector.shuffle %a, %a [8, 9, 10, 11, 12, 13, 14, 15] : vector<16xbf16>, vector<16xbf16>
+  %nl = vector.bitcast %lo : vector<8xbf16> to vector<32xi4>
+  %nh = vector.bitcast %hi : vector<8xbf16> to vector<32xi4>
+  %el = arith.extui %nl : vector<32xi4> to vector<32xi16>
+  %eh = arith.extui %nh : vector<32xi4> to vector<32xi16>
+  %ol = arith.ori %el, %c : vector<32xi16>
+  %oh = arith.ori %eh, %c : vector<32xi16>
+  return %ol, %oh : vector<32xi16>, vector<32xi16>
+}
