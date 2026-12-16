@@ -4040,6 +4040,11 @@ struct LowerExtOpPattern : OpConversionPattern<SrcOpTy> {
 using LowerExtFOpPattern = LowerExtOpPattern<arith::ExtFOp>;
 using LowerExtSIOpPattern = LowerExtOpPattern<arith::ExtSIOp>;
 
+static Value getAIE2PZextBytes(Location loc, Value src, Value in,
+                               ConversionPatternRewriter *rewriter);
+static Value interleaveBytesAIE2P(OpBuilder &b, Location loc, Value bytes,
+                                  uint8_t high);
+
 // Vector arith.sitofp i16 -> bf16 on AIE2P via the classic "magic number"
 // trick that aie_api uses in detail/aie2p/elementary.hpp:
 //
@@ -4060,7 +4065,8 @@ using LowerExtSIOpPattern = LowerExtOpPattern<arith::ExtSIOp>;
 //
 // arith.uitofp takes u ^ 0x8000, which as a signed value is u - 32768,
 // through the same sequence, and subtracts a magic constant 32768 smaller,
-// 2^23 + 32768, as an f32 vector (bf16 has no such value).
+// 2^23 + 32768, as an f32 vector (bf16 has no such value). Its i8 and i4
+// lanes are zero-extended to i16 first, below 2^15, and take the signed form.
 template <typename SrcOpTy>
 struct LowerVectorIntToFPI16BF16AIE2pPattern : OpConversionPattern<SrcOpTy> {
   using OpAdaptor = typename SrcOpTy::Adaptor;
@@ -4077,7 +4083,7 @@ struct LowerVectorIntToFPI16BF16AIE2pPattern : OpConversionPattern<SrcOpTy> {
   bool accumulatorAdd;
 
   Value emitMagicSiToFp(ConversionPatternRewriter &rewriter, Location loc,
-                        Value srcI16, unsigned lanes) const {
+                        Value srcI16, unsigned lanes, bool fromSigned) const {
     Type i16Ty = rewriter.getI16Type();
     Type i32Ty = rewriter.getI32Type();
     Type bf16Ty = rewriter.getBF16Type();
@@ -4097,7 +4103,7 @@ struct LowerVectorIntToFPI16BF16AIE2pPattern : OpConversionPattern<SrcOpTy> {
         aievec::UPSOp::create(rewriter, loc, vecF32, magicBF16Vec);
     Value magicAccI = aievec::CastOp::create(rewriter, loc, vecI32, magicAccF,
                                              /*isResAcc=*/true);
-    if (!isSigned) {
+    if (!fromSigned) {
       Value flip = arith::ConstantOp::create(
           rewriter, loc, vecI16,
           DenseElementsAttr::get(vecI16, rewriter.getI16IntegerAttr(
@@ -4114,7 +4120,7 @@ struct LowerVectorIntToFPI16BF16AIE2pPattern : OpConversionPattern<SrcOpTy> {
     Value vSumAccF = aievec::CastOp::create(rewriter, loc, vecF32, vSumI,
                                             /*isResAcc=*/true);
     Value subtrahend = magicAccF;
-    if (!isSigned)
+    if (!fromSigned)
       subtrahend = arith::ConstantOp::create(
           rewriter, loc, vecF32,
           DenseElementsAttr::get(vecF32, rewriter.getF32FloatAttr(8421376.0f)));
@@ -4133,17 +4139,26 @@ struct LowerVectorIntToFPI16BF16AIE2pPattern : OpConversionPattern<SrcOpTy> {
     auto dstTy = dyn_cast<VectorType>(op.getType());
     if (!srcTy || !dstTy || srcTy.getRank() != 1 || dstTy.getRank() != 1)
       return failure();
-    if (!srcTy.getElementType().isInteger(16))
-      return failure();
     if (!dstTy.getElementType().isBF16())
       return failure();
     unsigned lanes = srcTy.getNumElements();
+    Location loc = op.getLoc();
+    Value in = adaptor.getIn();
+    bool fromSigned = isSigned;
+    if (!srcTy.getElementType().isInteger(16)) {
+      Value bytes = isSigned
+                        ? nullptr
+                        : getAIE2PZextBytes(loc, op.getIn(), in, &rewriter);
+      if (!bytes)
+        return failure();
+      in = interleaveBytesAIE2P(rewriter, loc, bytes, /*high=*/0);
+      fromSigned = true;
+    }
     if (lanes != 16 && lanes != 32 && lanes != 64)
       return failure();
 
-    Location loc = op.getLoc();
     if (lanes == 16 || lanes == 32) {
-      Value out = emitMagicSiToFp(rewriter, loc, adaptor.getIn(), lanes);
+      Value out = emitMagicSiToFp(rewriter, loc, in, lanes, fromSigned);
       rewriter.replaceOp(op, out);
       return success();
     }
@@ -4157,14 +4172,12 @@ struct LowerVectorIntToFPI16BF16AIE2pPattern : OpConversionPattern<SrcOpTy> {
       hiMask.push_back(i);
     for (int64_t i = 0; i < 64; ++i)
       catMask.push_back(i);
-    Value lo = vector::ShuffleOp::create(rewriter, loc, adaptor.getIn(),
-                                         adaptor.getIn(), loMask)
-                   .getResult();
-    Value hi = vector::ShuffleOp::create(rewriter, loc, adaptor.getIn(),
-                                         adaptor.getIn(), hiMask)
-                   .getResult();
-    Value loBF16 = emitMagicSiToFp(rewriter, loc, lo, 32);
-    Value hiBF16 = emitMagicSiToFp(rewriter, loc, hi, 32);
+    Value lo =
+        vector::ShuffleOp::create(rewriter, loc, in, in, loMask).getResult();
+    Value hi =
+        vector::ShuffleOp::create(rewriter, loc, in, in, hiMask).getResult();
+    Value loBF16 = emitMagicSiToFp(rewriter, loc, lo, 32, fromSigned);
+    Value hiBF16 = emitMagicSiToFp(rewriter, loc, hi, 32, fromSigned);
     Value cat =
         vector::ShuffleOp::create(rewriter, loc, loBF16, hiBF16, catMask)
             .getResult();
@@ -4224,24 +4237,31 @@ struct LowerExtUIOfBitcastI4ToUnpackPattern
 // fill half of the 256-bit operand). Without a rewriter it only matches.
 static Value getAIE2PExtUIBytes(arith::ExtUIOp op, Value in,
                                 ConversionPatternRewriter *rewriter) {
-  auto srcTy = dyn_cast<VectorType>(op.getIn().getType());
   auto dstTy = dyn_cast<VectorType>(op.getType());
-  if (!srcTy || !dstTy || srcTy.isScalable() || dstTy.isScalable() ||
-      srcTy.getRank() != 1 || dstTy.getRank() != 1 ||
+  if (!dstTy || dstTy.isScalable() || dstTy.getRank() != 1 ||
       !dstTy.getElementType().isInteger(16))
+    return nullptr;
+  return getAIE2PZextBytes(op.getLoc(), op.getIn(), in, rewriter);
+}
+
+// getAIE2PExtUIBytes for any zero-extended value: `src` as it was before the
+// conversion, `in` as remapped.
+static Value getAIE2PZextBytes(Location loc, Value src, Value in,
+                               ConversionPatternRewriter *rewriter) {
+  auto srcTy = dyn_cast<VectorType>(src.getType());
+  if (!srcTy || srcTy.isScalable() || srcTy.getRank() != 1)
     return nullptr;
   int64_t lanes = srcTy.getNumElements();
   if (srcTy.getElementType().isInteger(8))
-    return lanes == 32 || lanes == 64 ? (in ? in : op.getIn()) : nullptr;
+    return lanes == 32 || lanes == 64 ? (in ? in : src) : nullptr;
   if (!srcTy.getElementType().isInteger(4) || (lanes != 32 && lanes != 64))
     return nullptr;
-  auto bitcast = op.getIn().getDefiningOp<vector::BitCastOp>();
+  auto bitcast = src.getDefiningOp<vector::BitCastOp>();
   if (!bitcast || bitcast.getSource().getType().getRank() != 1)
     return nullptr;
   if (!rewriter)
-    return op.getIn();
+    return src;
   // The packed bytes, whatever type they were loaded as.
-  Location loc = op.getLoc();
   auto i8 = rewriter->getI8Type();
   Value packed = rewriter->getRemappedValue(bitcast.getSource());
   auto bytesTy = VectorType::get({lanes / 2}, i8);

@@ -5575,6 +5575,27 @@ static bool isOneLaneInsertOfScalar(vector::InsertOp op) {
          !op.hasDynamicPosition();
 }
 
+// One lane of a vector broadcast to every lane, as a splat shufflevector: the
+// lane is taken from the register, not reloaded.
+class BroadcastOpAIE2pConversion
+    : public mlir::ConvertOpToLLVMPattern<aievec::BroadcastOp> {
+public:
+  using ConvertOpToLLVMPattern<aievec::BroadcastOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::BroadcastOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    VectorType srcTy = op.getSource().getType();
+    if (srcTy != op.getType() || srcTy.getRank() != 1 || op.getIdx() < 0 ||
+        op.getIdx() >= srcTy.getNumElements())
+      return failure();
+    SmallVector<int32_t> mask(srcTy.getNumElements(), op.getIdx());
+    rewriter.replaceOpWithNewOp<LLVM::ShuffleVectorOp>(
+        op, adaptor.getSource(), adaptor.getSource(), mask);
+    return success();
+  }
+};
+
 class OneLaneBroadcastOpConversion
     : public mlir::ConvertOpToLLVMPattern<vector::BroadcastOp> {
 public:
@@ -5948,8 +5969,9 @@ class LinearApproxOpAIE2pConversion
 
 void populateAIEVecToLLVMAIE2pConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns) {
-  // Takes precedence over the common pattern, which emits the AIE2 intrinsic.
-  patterns.add<ShuffleOpAIE2pConversion>(converter, /*benefit=*/2);
+  // Take precedence over the common patterns.
+  patterns.add<ShuffleOpAIE2pConversion, BroadcastOpAIE2pConversion>(
+      converter, /*benefit=*/2);
   // Patterns specific to AIE2p backend
   patterns.add<AddElemOpI32AIE2pConversion,
                NarrowIntAddSubAIE2pConversion<aievec::AddElemOp, LLVM::AddOp>,
