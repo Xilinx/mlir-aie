@@ -1949,14 +1949,31 @@ cloneWithOnlyDevice(mlir::ModuleOp src, llvm::StringRef devName) {
     });
   }
 
+  // Two passes, as in `Region::cloneInto`: an op may use a value defined below
+  // it, and its clone must not use `src`'s, which other threads are cloning.
   mlir::OwningOpRef<mlir::ModuleOp> clone(
       mlir::cast<mlir::ModuleOp>(src->cloneWithoutRegions()));
   clone->getBodyRegion().emplaceBlock();
-  mlir::OpBuilder builder = mlir::OpBuilder::atBlockEnd(clone->getBody());
   mlir::IRMapping mapping;
+  mlir::Operation::CloneOptions shallow = mlir::Operation::CloneOptions::all();
+  shallow.cloneRegions(false).cloneOperands(false);
+  llvm::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>> cloned;
   for (mlir::Operation &op : *src.getBody()) {
     if (keep.contains(&op)) {
-      builder.clone(op, mapping);
+      mlir::Operation *copy = op.clone(mapping, shallow);
+      clone->getBody()->push_back(copy);
+      cloned.emplace_back(&op, copy);
+    }
+  }
+  llvm::SmallVector<mlir::Value> operands;
+  for (auto [op, copy] : cloned) {
+    operands.clear();
+    for (mlir::Value operand : op->getOperands()) {
+      operands.push_back(mapping.lookup(operand));
+    }
+    copy->setOperands(operands);
+    for (auto [from, to] : llvm::zip(op->getRegions(), copy->getRegions())) {
+      from.cloneInto(&to, mapping);
     }
   }
   return clone;
