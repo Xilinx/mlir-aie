@@ -4177,15 +4177,24 @@ using LowerVectorSIToFPI16BF16AIE2pPattern =
 using LowerVectorUIToFPI16BF16AIE2pPattern =
     LowerVectorIntToFPI16BF16AIE2pPattern<arith::UIToFPOp>;
 
-// Match `arith.extui (vector.bitcast %x : vector<Mxi8> to vector<2Mxi4>)
-// to vector<2Mxi8>` and replace with `aievec.unpack %x` directly on the
-// byte-packed source. The vector<...xi4> intermediate never reaches Peano
-// llc, which cannot legalize llvm.bitcast on i4 vectors.
-//
-// This recognises the canonical standard-MLIR encoding of an AWQ int4
-// unpack: byte load of packed nibbles -> bitcast to i4 vector -> extui to
-// i8 vector. The aievec.unpack op then lowers to the AIE2P intrinsic
-// llvm.aie2p.unpack.I512.I8.I4 (or the I1024 variant) directly.
+// An i4 -> i8 zero extension of 64 or 128 lanes whose nibbles are a rank-1
+// vector.bitcast: aievec.unpack can widen the bitcast's source directly.
+static bool isUnpackableI4ExtUI(arith::ExtUIOp op) {
+  auto srcTy = dyn_cast<VectorType>(op.getIn().getType());
+  auto dstTy = dyn_cast<VectorType>(op.getType());
+  if (!srcTy || !dstTy || srcTy.getRank() != 1 || dstTy.getRank() != 1 ||
+      !srcTy.getElementType().isInteger(4) ||
+      !dstTy.getElementType().isInteger(8))
+    return false;
+  int64_t lanes = srcTy.getNumElements();
+  auto bitcast = op.getIn().getDefiningOp<vector::BitCastOp>();
+  return (lanes == 64 || lanes == 128) && bitcast &&
+         bitcast.getSource().getType().getRank() == 1;
+}
+
+// `arith.extui (vector.bitcast %x to vector<Nxi4>) to vector<Nxi8>` becomes
+// `aievec.unpack` of %x viewed as N/2 bytes, so no i4 vector reaches llc,
+// which cannot legalize a bitcast to one.
 struct LowerExtUIOfBitcastI4ToUnpackPattern
     : OpConversionPattern<arith::ExtUIOp> {
   using OpConversionPattern<arith::ExtUIOp>::OpConversionPattern;
@@ -4193,25 +4202,13 @@ struct LowerExtUIOfBitcastI4ToUnpackPattern
   LogicalResult
   matchAndRewrite(arith::ExtUIOp extOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto srcTy = dyn_cast<VectorType>(adaptor.getIn().getType());
-    auto dstTy = dyn_cast<VectorType>(extOp.getType());
-    if (!srcTy || !dstTy)
+    if (!isUnpackableI4ExtUI(extOp))
       return failure();
-    if (srcTy.getRank() != 1 || dstTy.getRank() != 1)
-      return failure();
-    if (!srcTy.getElementType().isInteger(4) ||
-        !dstTy.getElementType().isInteger(8))
-      return failure();
-    unsigned lanes = srcTy.getNumElements();
-    if (lanes != dstTy.getNumElements())
-      return failure();
-    if (lanes != 64 && lanes != 128)
-      return failure();
-
+    auto dstTy = cast<VectorType>(extOp.getType());
+    int64_t lanes = dstTy.getNumElements();
     auto bitcastOp = adaptor.getIn().getDefiningOp<vector::BitCastOp>();
-    if (!bitcastOp || bitcastOp.getSource().getType().getRank() != 1)
+    if (!bitcastOp)
       return failure();
-    // The packed bytes, whatever type they were loaded as.
     auto bytesTy = VectorType::get({lanes / 2}, rewriter.getI8Type());
     Value bytes = bitcastOp.getSource();
     if (bytes.getType() != bytesTy)
@@ -4222,10 +4219,10 @@ struct LowerExtUIOfBitcastI4ToUnpackPattern
   }
 };
 
-// The bytes a zero extension from i8 to i16 widens on AIE2P: 32 or 64 i8
-// lanes, or 32 or 64 i4 lanes of a vector.bitcast, which aievec.unpack widens
-// to i8 first; 32 nibbles fill the low half of its 256-bit operand. Null for
-// any other source.
+// The i8 lanes an extui to i16 widens on AIE2P, or null if it has none.
+// Sources are 32 or 64 i8 lanes, or 32 or 64 i4 lanes of a rank-1
+// vector.bitcast, which aievec.unpack widens to i8 first; 32 nibbles fill
+// the low half of its 256-bit operand. Without a rewriter it only matches.
 static Value getAIE2PExtUIBytes(arith::ExtUIOp op, Value in,
                                 ConversionPatternRewriter *rewriter) {
   auto srcTy = dyn_cast<VectorType>(op.getIn().getType());
@@ -4255,11 +4252,11 @@ static Value getAIE2PExtUIBytes(arith::ExtUIOp op, Value in,
     // Half of a 256-bit run: unpack the whole run, whose low or high 32 bytes
     // the interleave then takes as they are.
     if (auto shuf = bitcast.getSource().getDefiningOp<vector::ShuffleOp>()) {
-      auto srcTy = cast<VectorType>(shuf.getV1().getType());
+      auto runTy = cast<VectorType>(shuf.getV1().getType());
       ArrayRef<int64_t> mask = shuf.getMask();
       int64_t n = mask.size();
-      if (srcTy.getNumElements() == 2 * n &&
-          srcTy.getElementTypeBitWidth() * 2 * n == 256 &&
+      if (runTy.getNumElements() == 2 * n &&
+          runTy.getElementTypeBitWidth() * 2 * n == 256 &&
           (mask[0] == 0 || mask[0] == n) &&
           llvm::all_of(llvm::seq<int64_t>(0, n),
                        [&](int64_t i) { return mask[i] == mask[0] + i; })) {
@@ -4286,17 +4283,16 @@ static Value getAIE2PExtUIBytes(arith::ExtUIOp op, Value in,
   return vector::ShuffleOp::create(*rewriter, loc, unpacked, unpacked, keep);
 }
 
-// `bytes` (32 or 64 x i8) widened to i16 with `high` as every lane's upper
-// byte: the t8_2x64 interleave with a splat of `high`, one shuffle per 32
-// lanes.
+// `bytes` (32 or 64 x i8) widened to i16 with `high` as each lane's upper
+// byte: a t8_2x64 interleave with a splat of `high` per 32 lanes.
 static Value interleaveBytesAIE2P(OpBuilder &b, Location loc, Value bytes,
                                   uint8_t high) {
   auto i8 = b.getI8Type();
   auto v64i8 = VectorType::get({64}, i8);
   auto v32i16 = VectorType::get({32}, b.getI16Type());
   int64_t lanes = cast<VectorType>(bytes.getType()).getNumElements();
-  // 32 bytes that are the low or high half of 64 take that half's mode on
-  // the 64 directly.
+  // 32 bytes that are the low or high half of 64 interleave from the 64
+  // with the matching mode.
   auto mode32 = aievec::ShuffleMode::T8_2X64_LO;
   if (lanes == 32) {
     auto shuf = bytes.getDefiningOp<vector::ShuffleOp>();
@@ -4329,8 +4325,8 @@ static Value interleaveBytesAIE2P(OpBuilder &b, Location loc, Value bytes,
                                    llvm::to_vector(llvm::seq<int64_t>(0, 64)));
 }
 
-// Zero extension of i8 (or unpacked i4) lanes to i16 on AIE2P, as an
-// interleave with zero bytes; the backend has no vector zero extension.
+// Zero extension of i8 (or unpacked i4) lanes to i16 on AIE2P: an
+// interleave with zero bytes.
 struct LowerExtUIToI16AIE2PPattern : OpConversionPattern<arith::ExtUIOp> {
   using OpConversionPattern<arith::ExtUIOp>::OpConversionPattern;
 
@@ -4346,10 +4342,9 @@ struct LowerExtUIToI16AIE2PPattern : OpConversionPattern<arith::ExtUIOp> {
   }
 };
 
-// The ori of a zero extension to i16 with a splat whose low byte is zero
-// sets the upper bytes the extension would zero: it is the same interleave,
-// with the splat's upper byte. This is how a nibble becomes the bf16 bit
-// pattern 0x43qq, 128 + q.
+// An ori of a zero extension to i16 with a splat whose low byte is zero
+// only sets the upper bytes, so it is the same interleave with the splat's
+// upper byte in place of zero (e.g. 0x4300 | q, the bf16 bits of 128 + q).
 static std::optional<std::pair<arith::ExtUIOp, uint8_t>>
 matchOrOfExtUIAIE2P(arith::OrIOp op) {
   for (auto [ext, other] : {std::pair{op.getLhs(), op.getRhs()},
@@ -8280,29 +8275,11 @@ static void configureAIEVecCommonLegalizations(ConversionTarget &target) {
            (dstLaneSize != srcLaneSize);
   });
 
-  // Mark `arith.extui vector<Nxi4> to vector<Nxi8>` illegal precisely when
-  // the producer is a `vector.bitcast vector<N/2xi8> to vector<Nxi4>` of a
-  // supported lane count (64 or 128 nibbles). That is the only shape
-  // LowerExtUIOfBitcastI4ToUnpackPattern can rewrite; stray ExtUI ops
-  // (including i4 ones not fed by a bitcast) stay legal and pass through
-  // to the standard arith-to-llvm path.
-  target.addDynamicallyLegalOp<arith::ExtUIOp>([](arith::ExtUIOp extuiOp) {
-    auto srcType = dyn_cast<VectorType>(extuiOp.getIn().getType());
-    auto dstType = dyn_cast<VectorType>(extuiOp.getOut().getType());
-    if (!srcType || !dstType)
-      return true;
-    if (srcType.getRank() != 1 || dstType.getRank() != 1)
-      return true;
-    Type srcScalarType = srcType.getElementType();
-    Type dstScalarType = dstType.getElementType();
-    if (!srcScalarType.isInteger(4) || !dstScalarType.isInteger(8))
-      return true;
-    unsigned lanes = srcType.getNumElements();
-    if (lanes != 64 && lanes != 128)
-      return true;
-    auto bitcastOp = extuiOp.getIn().getDefiningOp<vector::BitCastOp>();
-    return !bitcastOp || bitcastOp.getSource().getType().getRank() != 1;
-  });
+  // An i4 -> i8 extui is illegal only where
+  // LowerExtUIOfBitcastI4ToUnpackPattern applies; any other stays for the
+  // arith-to-llvm path.
+  target.addDynamicallyLegalOp<arith::ExtUIOp>(
+      [](arith::ExtUIOp op) { return !isUnpackableI4ExtUI(op); });
 
   target.addDynamicallyLegalOp<arith::TruncFOp>([](arith::TruncFOp truncfOp) {
     auto srcType = dyn_cast<VectorType>(truncfOp.getIn().getType());
@@ -8683,21 +8660,11 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
     return (srcLaneSize % 16 != 0) || (dstLaneSize % 16 != 0);
   });
 
-  // Zero extensions to i16 and the ori that sets their upper bytes are
-  // interleaves; the i4 -> i8 unpack keeps the common predicate.
+  // Zero extensions to i16, and the ori that sets their upper bytes, are
+  // interleaves.
   target.addDynamicallyLegalOp<arith::ExtUIOp>([](arith::ExtUIOp op) {
-    if (getAIE2PExtUIBytes(op, nullptr, nullptr))
-      return false;
-    auto srcType = dyn_cast<VectorType>(op.getIn().getType());
-    auto dstType = dyn_cast<VectorType>(op.getOut().getType());
-    if (!srcType || !dstType || srcType.getRank() != 1 ||
-        !srcType.getElementType().isInteger(4) ||
-        !dstType.getElementType().isInteger(8))
-      return true;
-    unsigned lanes = srcType.getNumElements();
-    auto bitcast = op.getIn().getDefiningOp<vector::BitCastOp>();
-    return (lanes != 64 && lanes != 128) || !bitcast ||
-           bitcast.getSource().getType().getRank() != 1;
+    return !getAIE2PExtUIBytes(op, nullptr, nullptr) &&
+           !isUnpackableI4ExtUI(op);
   });
   target.addDynamicallyLegalOp<arith::OrIOp>(
       [](arith::OrIOp op) { return !matchOrOfExtUIAIE2P(op); });
