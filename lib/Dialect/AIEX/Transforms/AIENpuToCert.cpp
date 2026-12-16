@@ -392,7 +392,8 @@ struct RuntimeSequenceToCertJob : OpConversionPattern<AIE::RuntimeSequenceOp> {
 
     // Replace the runtime sequence with a job directly inside aie.device.
     // CertJobOp lists DeviceOp as an allowed parent in its ParentOneOf trait.
-    // cert-legalize-pages later groups contiguous jobs into implicit pages.
+    // formSequencePages puts each load_pdi on a page of its own, and
+    // cert-legalize-pages groups contiguous bare jobs into implicit pages.
     rewriter.setInsertionPoint(op);
     auto jobOp = AIEX::CertJobOp::create(rewriter, op.getLoc(), newJobId);
 
@@ -893,20 +894,34 @@ struct ConfigureOpToCertSection : OpRewritePattern<AIEX::ConfigureOp> {
 };
 
 // The blockwrite that loads the BD an address_patch patches: the nearest
-// preceding blockwrite, when it targets the patched BD.
+// preceding blockwrite, when it targets the patched BD. A load in between
+// reconfigures the device; it is returned in `load` instead.
 static AIEX::NpuBlockWriteOp
-findPatchedBlockWrite(AIEX::NpuAddressPatchOp patch) {
+findPatchedBlockWrite(AIEX::NpuAddressPatchOp patch,
+                      Operation **load = nullptr) {
   const auto &tm = AIE::getTargetModel(patch);
   uint32_t addr = patch.getAddr();
   auto [col, row] = tm.getTileFromAddress(addr);
   if (!tm.isValidTile({col, row}))
     return {};
+  Operation *nearestLoad = nullptr;
   for (Block::iterator it(patch); it != patch->getBlock()->begin();) {
-    auto blockWrite = dyn_cast<AIEX::NpuBlockWriteOp>(*--it);
+    Operation &op = *--it;
+    if (isa<AIEX::NpuLoadPdiOp, AIEX::ConfigureOp, AIEX::CertLoadPdiOp>(op)) {
+      if (!nearestLoad)
+        nearestLoad = &op;
+      continue;
+    }
+    auto blockWrite = dyn_cast<AIEX::NpuBlockWriteOp>(op);
     if (!blockWrite)
       continue;
     if (blockWrite.getAddress() + tm.getDmaBdAddressOffset(col, row) != addr)
       return {};
+    if (nearestLoad) {
+      if (load)
+        *load = nearestLoad;
+      return {};
+    }
     return blockWrite;
   }
   return {};
@@ -946,7 +961,16 @@ static LogicalResult prepareAddressPatchTemplates(AIE::DeviceOp device) {
       result = failure();
       continue;
     }
-    AIEX::NpuBlockWriteOp blockWrite = findPatchedBlockWrite(patch);
+    Operation *load = nullptr;
+    AIEX::NpuBlockWriteOp blockWrite = findPatchedBlockWrite(patch, &load);
+    if (load) {
+      patch.emitError("address_patch refers to a blockwrite before a "
+                      "load_pdi, which reconfigures the device")
+              .attachNote(load->getLoc())
+          << "the load_pdi";
+      result = failure();
+      continue;
+    }
     if (!blockWrite)
       continue;
     auto getGlobal = dyn_cast_or_null<memref::GetGlobalOp>(
@@ -1508,15 +1532,14 @@ struct AIENpuToCertPass
       return;
     }
 
-    // If lowering owns the whole uC stream, it can form ordered configuration
-    // pages before user jobs are grouped for cooperative execution.
+    // If lowering owns the whole uC stream, each load_pdi in its sequences is
+    // a scheduling barrier, placed before legalization groups bare jobs.
     bool loweringOwnsStream =
         mainDevice.getOps<AIEX::CertJobOp>().empty() &&
         mainDevice.getOps<AIEX::CertPageOp>().empty() &&
         mainDevice.getOps<AIEX::CertAttachToGroupOp>().empty();
 
-    bool elidedEntryLoad = false;
-    if (failed(loadEntryConfiguration(mainDevice, elidedEntryLoad)))
+    if (failed(loadEntryConfiguration(mainDevice)))
       return signalPassFailure();
 
     migrateGlobalsIntoMainDevice(mainDevice, devices);
@@ -1543,48 +1566,115 @@ struct AIENpuToCertPass
     }
     // Form dispatch pages only after absorbing device configurations.
     if (loweringOwnsStream)
-      formConfigurationSequencePages(mainDevice, elidedEntryLoad);
+      formSequencePages(mainDevice);
   }
 
-  static void formConfigurationSequencePages(AIE::DeviceOp entry,
-                                             bool elidedEntryLoad) {
-    // A sequence that starts by loading a configuration must run its writes
-    // before the next sequence loads again. If the entire single-uC program
-    // consists of such sequences, establish their page order at lowering.
-    // A mixed program may contain cooperating jobs; leave its scheduling to
-    // its explicit page boundaries.
+  // A load_pdi in a lowered runtime sequence is a scheduling barrier: whatever
+  // precedes it finishes before whatever follows it starts. Lowering has no
+  // other evidence of the intended schedule (a sequence may wait for a
+  // transfer that a later one starts), so the jobs between loads stay bare and
+  // cert-legalize-pages groups them into one cooperative page.
+  static void formSequencePages(AIE::DeviceOp entry) {
     SmallVector<AIEX::CertJobOp> jobs;
-    for (auto job : entry.getOps<AIEX::CertJobOp>())
-      if (!job->hasAttr("cert.configure"))
+    AIEX::CertJobOp configure;
+    for (auto job : entry.getOps<AIEX::CertJobOp>()) {
+      if (job->hasAttr("cert.configure"))
+        configure = job;
+      else
         jobs.push_back(job);
-    auto isConfigSequence = [&](AIEX::CertJobOp job) {
-      Block &body = job.getBody().front();
-      // The generated configuration may already perform the first self-load.
-      if (!(elidedEntryLoad && job == jobs.front()) &&
-          !isa<AIEX::CertLoadPdiOp>(body.front()))
-        return false;
-      return llvm::all_of(body.without_terminator(), [](Operation &op) {
-        return isa<AIEX::CertLoadPdiOp, AIEX::CertWrite32Op,
-                   AIEX::CertMaskWrite32Op, AIEX::CertUcDmaWriteDesSyncOp>(op);
-      });
-    };
-    if (jobs.size() < 2 || !llvm::all_of(jobs, isConfigSequence))
-      return;
-    for (auto job : jobs) {
-      OpBuilder builder(job);
-      auto page = AIEX::CertPageOp::create(builder, job.getLoc());
-      page.getBody().push_back(new Block());
-      AIEX::CertPageOp::ensureTerminator(page.getBody(), builder, job.getLoc());
-      job->moveBefore(page.getBody().front().getTerminator());
     }
+    // Leave a job without its aie.end to the verifier.
+    if (jobs.empty() || llvm::any_of(jobs, [](AIEX::CertJobOp job) {
+          Block &body = job.getBody().front();
+          return body.empty() || !isa<AIE::EndOp>(body.back());
+        }))
+      return;
+    // The configuration runs first wherever its sequence was declared; it must
+    // not close the page of the jobs around it.
+    if (configure && jobs.front()->isBeforeInBlock(configure) &&
+        configure->isBeforeInBlock(jobs.back()))
+      configure->moveBefore(jobs.front());
+
+    // A sequence can be left with nothing to do, e.g. after eliding the
+    // entry's self-load. If all are empty, keep them so the program still has
+    // a page.
+    auto isEmpty = [](AIEX::CertJobOp job) {
+      return job.getBody().front().without_terminator().empty();
+    };
+    if (!llvm::all_of(jobs, isEmpty)) {
+      for (auto job : jobs)
+        if (isEmpty(job))
+          job.erase();
+      jobs.clear();
+      for (auto job : entry.getOps<AIEX::CertJobOp>())
+        if (!job->hasAttr("cert.configure"))
+          jobs.push_back(job);
+    }
+
+    // Legalization isolates the loads of a sole job the same way.
+    if (jobs.size() < 2)
+      return;
+
+    SmallVector<AIEX::CertLoadPdiOp> loads;
+    for (auto job : jobs)
+      llvm::append_range(loads, job.getBody().getOps<AIEX::CertLoadPdiOp>());
+
+    // Move each load into a job on a page of its own; the operations after it
+    // continue in a new job. Both take the sequence's arguments.
+    uint32_t maxJobId = 0;
+    entry.walk([&](AIEX::CertJobOp job) {
+      maxJobId = std::max(maxJobId, job.getJobId());
+    });
+    OpBuilder builder(entry.getContext());
+    auto newJob = [&](AIEX::CertJobOp from, Location loc) {
+      auto job = AIEX::CertJobOp::create(builder, loc, ++maxJobId);
+      Block *body = new Block();
+      job.getBody().push_back(body);
+      for (BlockArgument arg : from.getBody().getArguments())
+        body->addArgument(arg.getType(), arg.getLoc());
+      AIEX::CertJobOp::ensureTerminator(job.getBody(), builder, loc);
+      return job;
+    };
+    auto moveInto = [](ArrayRef<Operation *> ops, AIEX::CertJobOp from,
+                       AIEX::CertJobOp to) {
+      Block &body = to.getBody().front();
+      for (Operation *op : ops)
+        op->moveBefore(body.getTerminator());
+      for (auto [oldArg, newArg] :
+           llvm::zip(from.getBody().getArguments(), body.getArguments()))
+        oldArg.replaceUsesWithIf(newArg, [&](OpOperand &use) {
+          return to->isProperAncestor(use.getOwner());
+        });
+    };
+    for (auto load : loads) {
+      auto job = cast<AIEX::CertJobOp>(load->getParentOp());
+      SmallVector<Operation *> rest;
+      for (Operation *op = load->getNextNode(); !isa<AIE::EndOp>(op);
+           op = op->getNextNode())
+        rest.push_back(op);
+
+      builder.setInsertionPointAfter(job);
+      auto page = AIEX::CertPageOp::create(builder, load.getLoc());
+      page.getBody().push_back(new Block());
+      AIEX::CertPageOp::ensureTerminator(page.getBody(), builder,
+                                         load.getLoc());
+      builder.setInsertionPoint(page.getBody().front().getTerminator());
+      moveInto(load.getOperation(), job, newJob(job, load.getLoc()));
+      if (!rest.empty()) {
+        builder.setInsertionPointAfter(page);
+        moveInto(rest, job, newJob(job, job.getLoc()));
+      }
+      if (isEmpty(job))
+        job.erase();
+    }
+    return;
   }
 
   // On AIE4, moves the entry's generated configuration into a cert.section and
   // leaves job 1 as just its LOAD_PDI, which the uC skips while the entry is
   // still loaded. Multi-uC programs keep the configuration as job 1: a LOAD_PDI
   // on uC 0 alone would leave the others out of step at the post-load barrier.
-  LogicalResult loadEntryConfiguration(AIE::DeviceOp entry,
-                                       bool &elidedEntryLoad) {
+  LogicalResult loadEntryConfiguration(AIE::DeviceOp entry) {
     if (!isa<AIE::AIE4TargetModel>(entry.getTargetModel()))
       return success();
     AIE::RuntimeSequenceOp configure = findGeneratedConfigure(entry);
@@ -1628,10 +1718,8 @@ struct AIENpuToCertPass
       Block &body = seq.getBody().front();
       if (!body.empty())
         if (auto load = dyn_cast<AIEX::NpuLoadPdiOp>(body.front()))
-          if (load.getDeviceRef() == self) {
-            elidedEntryLoad = true;
+          if (load.getDeviceRef() == self)
             load.erase();
-          }
       break;
     }
 

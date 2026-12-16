@@ -222,6 +222,14 @@ def AIENpuToCert : Pass<"aie-npu-to-cert", "mlir::ModuleOp"> {
     Referenced devices are absorbed into cert.section operations and removed
     from the output, keeping only the main device.
 
+    When the main device has no hand-written jobs, pages or groups, each
+    `aiex.npu.load_pdi` in its runtime sequences is a scheduling barrier: it
+    gets a page of its own, so everything before it finishes before anything
+    after it starts. The sequences between loads share a page and run
+    cooperatively, even with the generated configuration sequence declared
+    among them. After `aie-expand-load-pdi` (aiecc `--expand-load-pdis`) no
+    load remains to act as a barrier.
+
     On AIE4, where loading a PDI does not reset the array, generated
     configuration (the tagged `configure` sequence) starts with a partition
     reset (`aiex.npu.write_reset`). The main device's configuration becomes a

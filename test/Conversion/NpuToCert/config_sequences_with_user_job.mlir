@@ -28,14 +28,16 @@ aie.device(xcve3858) @main {
 
 // -----
 
-// With no user jobs, mark the configuration sequence boundaries before
-// legalization groups bare jobs for cooperative execution.
+// With no user jobs, each load gets a page of its own before legalization
+// groups the bare jobs between loads for cooperative execution.
 // CHECK-LABEL: aie.device(xcve3858)
 // CHECK: aiex.cert.page {
 // CHECK-NEXT: aiex.cert.job
 // CHECK-NEXT: aiex.cert.load_pdi({{[0-9]+}}, @cfg)
-// CHECK-NEXT: aiex.cert.write32(4096, 1)
 // CHECK-NEXT: }
+// CHECK-NEXT: }
+// CHECK-NEXT: aiex.cert.job
+// CHECK-NEXT: aiex.cert.write32(4096, 1)
 // CHECK-NEXT: }
 // CHECK-NEXT: aiex.cert.page {
 // CHECK-NEXT: aiex.cert.job

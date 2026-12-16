@@ -123,10 +123,11 @@ module {
 // must still precede the next sequence's load.
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.load_pdi({{[0-9]+}}, @main)
-// CHECK: aiex.cert.page {
+// CHECK-NEXT: } {cert.configure}
 // CHECK-NEXT: aiex.cert.job
 // CHECK-NEXT: aiex.cert.write32(8192, 2)
-// CHECK: aiex.cert.page {
+// CHECK-NEXT: }
+// CHECK-NEXT: aiex.cert.page {
 // CHECK-NEXT: aiex.cert.job
 // CHECK-NEXT: aiex.cert.load_pdi({{[0-9]+}}, @main)
 module {
