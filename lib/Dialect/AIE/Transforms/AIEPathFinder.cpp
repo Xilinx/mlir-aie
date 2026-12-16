@@ -205,6 +205,27 @@ void RoutingFailure::log(llvm::raw_ostream &os) const {
     os << ": " << reason;
 }
 
+LogicalResult DynamicTileAnalysis::checkCoordinates(DeviceOp device) {
+  auto unique = [](auto ops, StringRef kind) -> LogicalResult {
+    DenseMap<TileID, Operation *> seen;
+    for (auto op : ops) {
+      TileID id{op.colIndex(), op.rowIndex()};
+      auto [it, fresh] = seen.try_emplace(id, op);
+      if (fresh)
+        continue;
+      InFlightDiagnostic diag = op.emitOpError()
+                                << "is a second " << kind << " at (" << id.col
+                                << ", " << id.row << ")";
+      diag.attachNote(it->second->getLoc()) << "the first is here";
+      return diag;
+    }
+    return success();
+  };
+  return success(succeeded(unique(device.getOps<TileOp>(), "tile")) &&
+                 succeeded(unique(device.getOps<SwitchboxOp>(), "switchbox")) &&
+                 succeeded(unique(device.getOps<ShimMuxOp>(), "shim mux")));
+}
+
 llvm::Error DynamicTileAnalysis::runAnalysis(DeviceOp &device) {
   LLVM_DEBUG(llvm::dbgs() << "\t---Begin DynamicTileAnalysis Constructor---\n");
   // find the maxCol and maxRow
@@ -302,25 +323,26 @@ llvm::Error DynamicTileAnalysis::runAnalysis(DeviceOp &device) {
   coordToSwitchbox.clear();
   coordToShimMux.clear();
   for (auto tileOp : device.getOps<TileOp>()) {
-    [[maybe_unused]] bool fresh =
-        coordToTile.try_emplace(tileOp.getTileID(), tileOp).second;
-    assert(fresh);
+    bool fresh = coordToTile.try_emplace(tileOp.getTileID(), tileOp).second;
+    if (!fresh)
+      llvm::reportFatalInternalError("two tiles share coordinates");
   }
   for (auto switchboxOp : device.getOps<SwitchboxOp>()) {
-    [[maybe_unused]] bool fresh =
+    bool fresh =
         coordToSwitchbox
             .try_emplace({switchboxOp.colIndex(), switchboxOp.rowIndex()},
                          switchboxOp)
             .second;
-    assert(fresh);
+    if (!fresh)
+      llvm::reportFatalInternalError("two switchboxes share coordinates");
   }
   for (auto shimmuxOp : device.getOps<ShimMuxOp>()) {
-    [[maybe_unused]] bool fresh =
-        coordToShimMux
-            .try_emplace({shimmuxOp.colIndex(), shimmuxOp.rowIndex()},
-                         shimmuxOp)
-            .second;
-    assert(fresh);
+    bool fresh = coordToShimMux
+                     .try_emplace({shimmuxOp.colIndex(), shimmuxOp.rowIndex()},
+                                  shimmuxOp)
+                     .second;
+    if (!fresh)
+      llvm::reportFatalInternalError("two shim muxes share coordinates");
   }
 
   LLVM_DEBUG(llvm::dbgs() << "\t---End DynamicTileAnalysis Constructor---\n");
@@ -343,8 +365,10 @@ TileOp DynamicTileAnalysis::getTile(OpBuilder &builder, const TileID &tileId) {
 
 SwitchboxOp DynamicTileAnalysis::getSwitchbox(OpBuilder &builder, int col,
                                               int row) {
-  assert(col >= 0);
-  assert(row >= 0);
+  if (col < 0)
+    llvm::reportFatalInternalError("negative switchbox column");
+  if (row < 0)
+    llvm::reportFatalInternalError("negative switchbox row");
   if (SwitchboxOp switchboxOp = lookupSwitchbox({col, row}))
     return switchboxOp;
   auto tileOp = getTile(builder, col, row);
@@ -356,11 +380,14 @@ SwitchboxOp DynamicTileAnalysis::getSwitchbox(OpBuilder &builder, int col,
 }
 
 ShimMuxOp DynamicTileAnalysis::getShimMux(OpBuilder &builder, int col) {
-  assert(col >= 0);
+  if (col < 0)
+    llvm::reportFatalInternalError("negative shim mux column");
   if (ShimMuxOp shimMuxOp = lookupShimMux(col))
     return shimMuxOp;
   auto tileOp = getTile(builder, col, 0);
-  assert(getTargetModel(tileOp).hasShimMux(col, 0));
+  if (!getTargetModel(tileOp).hasShimMux(col, 0))
+    llvm::reportFatalInternalError(
+        "routing needs a shim mux on a tile without one");
   auto shimMuxOp = ShimMuxOp::create(builder, tileOp.getLoc(), tileOp);
   ShimMuxOp::ensureTerminator(shimMuxOp.getConnections(), builder,
                               tileOp.getLoc());
@@ -1014,7 +1041,9 @@ void Pathfinder::buildRoutingGraph() {
       auto &sb = *link;
       int i = sb.srcIndex(src.port);
       int j = sb.dstIndex(dest.port);
-      assert(i >= 0 && j >= 0);
+      if (i < 0 || j < 0)
+        llvm::reportFatalInternalError(
+            "routing edge names a port its switchbox lacks");
       int destId = getOrAddNodeId(dest);
       edges.push_back(Edge{destId, &sb, i, j});
     }
@@ -2397,8 +2426,10 @@ void Pathfinder::TreeBuilder::reroute() {
         tree.erase(tree.begin() + k);
         treeHops.erase(treeHops.begin() + k);
       }
-    [[maybe_unused]] bool traced = trace(dst);
-    assert(traced && "a rerouted branch reaches its destination");
+    bool traced = trace(dst);
+    if (!traced)
+      llvm::reportFatalInternalError(
+          "a rerouted branch does not reach its destination");
   }
 }
 

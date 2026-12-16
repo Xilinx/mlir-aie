@@ -996,7 +996,7 @@ LogicalResult SequentialPlacer::validateAndUpdateChannelUsage(
           return std::make_pair(a.sends, a.channel) <
                  std::make_pair(b.sends, b.channel);
         });
-    [[maybe_unused]] bool reported = false;
+    bool reported = false;
     for (PinnedChannels::End end : pins) {
       if (std::optional<PinnedChannels::End> other =
               pinsAt.clashWith(tile, end)) {
@@ -1017,8 +1017,9 @@ LogicalResult SequentialPlacer::validateAndUpdateChannelUsage(
         reported = true;
       }
     }
-    assert(reported &&
-           "heldAt reports only a clash clashWith or claimWith finds");
+    if (!reported)
+      llvm::reportFatalInternalError(
+          "heldAt found a clash that clashWith and claimWith do not report");
     return failure();
   }
   inChannels -= held->first;
@@ -1966,7 +1967,8 @@ void Placer::PinnedChannelUse::claim(
       llvm::find_if(claims, [&](const DMAChannelAnalysis::ChannelClaim &c) {
         return c.owner == claim.owner;
       });
-  assert(found != claims.end() && "removing a claim never placed");
+  if (found == claims.end())
+    llvm::reportFatalInternalError("removing a claim never placed");
   claims.erase(found);
   if (claims.empty())
     claimed.erase(key);
@@ -1995,11 +1997,13 @@ int Placer::PinnedChannelUse::place(TileID at, const PinnedChannels::End &end,
     return ends.size() == 1 ? 1 : 0;
   }
   auto it = placed.find(key);
-  assert(it != placed.end() && "removing an end never placed");
+  if (it == placed.end())
+    llvm::reportFatalInternalError("removing an end never placed");
   auto *found = llvm::find_if(it->second, [&](const PinnedChannels::End &e) {
     return e.fifo == end.fifo && e.consumer == end.consumer;
   });
-  assert(found != it->second.end() && "removing an end never placed");
+  if (found == it->second.end())
+    llvm::reportFatalInternalError("removing an end never placed");
   it->second.erase(found);
   if (!it->second.empty())
     return 0;

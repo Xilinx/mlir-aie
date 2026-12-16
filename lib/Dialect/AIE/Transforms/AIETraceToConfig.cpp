@@ -366,9 +366,11 @@ struct AIETraceToConfigPass
         // here.
         if (auto packetOp = dyn_cast<TracePacketOp>(op)) {
           auto packetId = packetOp.getId();
-          assert(packetId.has_value() &&
-                 "TracePacketOp id should be assigned by "
-                 "-aie-insert-trace-flows");
+          if (!packetId.has_value()) {
+            packetOp.emitOpError("has no id; run -aie-insert-trace-flows "
+                                 "first or give it one");
+            return signalPassFailure();
+          }
           TraceRegOp::create(
               configBuilder, trace.getLoc(),
               builder.getStringAttr(tracePrefix + "Control1"),

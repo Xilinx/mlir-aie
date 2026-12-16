@@ -653,8 +653,7 @@ static AIEX::NpuBlockWriteOp
 findPatchedBlockWrite(AIEX::NpuAddressPatchOp patch) {
   const auto &tm = AIE::getTargetModel(patch);
   uint32_t addr = patch.getAddr();
-  int col = tm.getColumnFromAddress(addr);
-  int row = tm.getRowFromAddress(addr);
+  auto [col, row] = tm.getTileFromAddress(addr);
   if (!tm.isValidTile({col, row}))
     return {};
   for (Block::iterator it(patch); it != patch->getBlock()->begin();) {
@@ -2351,7 +2350,7 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
     // Preserve source order across both pages so cross-page dependencies stay
     // backward. A job-boundary cut moves split_job whole onto the later page.
     bool jobBoundaryCut = split_iter == split_job.getBody().front().begin();
-    [[maybe_unused]] auto earlierJobHasRealOp = [&]() {
+    auto earlierJobHasRealOp = [&]() {
       for (auto job : op.getBody().front().getOps<AIEX::CertJobOp>()) {
         if (job == split_job)
           break;
@@ -2361,9 +2360,10 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
       }
       return false;
     };
-    assert((!jobBoundaryCut || earlierJobHasRealOp()) &&
-           "a job-boundary cut needs a preceding job with content, else the "
-           "earlier page is empty and the split makes no progress");
+    if (jobBoundaryCut && !earlierJobHasRealOp())
+      llvm::reportFatalInternalError(
+          "a job-boundary cut needs a preceding job with content, else the "
+          "earlier page is empty and the split makes no progress");
 
     // The second half of a split job takes the next ID, which may collide
     // with another job on its page; allocateJobIds resolves that after all

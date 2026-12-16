@@ -454,8 +454,8 @@ configureLocksInBdBlock(const AIE::AIETargetModel &targetModel,
     relLockId = acqLockId;
     relValue = 0;
   }
-  assert(acqLockId && acqValue && relLockId && relValue &&
-         "lock values must be resolved before init");
+  if (!acqLockId || !acqValue || !relLockId || !relValue)
+    llvm::reportFatalInternalError("lock values must be resolved before init");
   XAie_Lock acqLock = XAie_LockInit(acqLockId.value(), acqValue.value());
   XAie_Lock relLock = XAie_LockInit(relLockId.value(), relValue.value());
   TRY_XAIE_API_EMIT_ERROR((*block.getOps<AIE::UseLockOp>().begin()),
@@ -497,8 +497,10 @@ configureBdInBlock(const AIE::AIETargetModel &targetModel,
   // Below should go
   auto maybePacketOps = block.getOps<AIE::DMABDPACKETOp>();
   if (!maybePacketOps.empty()) {
-    assert(llvm::range_size(maybePacketOps) == 1 &&
-           "expected only one dma_bd_packet");
+    if (llvm::range_size(maybePacketOps) != 1)
+      return (*std::next(maybePacketOps.begin()))
+          .emitOpError("is a second aie.dma_bd_packet in this buffer "
+                       "descriptor block");
     auto packetOp = *maybePacketOps.begin();
     packetType = packetOp.getPacketType();
     packetID = packetOp.getPacketID();
@@ -786,9 +788,8 @@ xilinx::AIE::AIERTControl::configureLocksAndBd(Block &block, int col, int row,
                                                bool outOfOrder, bool writeBd) {
   DMABDOp bd = *block.getOps<DMABDOp>().begin();
   auto bdId = bd.getBdId();
-  assert(bdId.has_value() &&
-         "DMABDOp must have assigned bd_id; did you forget to run "
-         "aie-assign-bd-ids?");
+  if (!bdId.has_value())
+    return bd.emitOpError("has no bd_id; run --aie-assign-bd-ids first");
   TxnLocBracket bracket(*this, bd.getLoc());
   XAie_DmaDesc dmaTileBd;
   auto tileLoc = XAie_TileLoc(col, row);
@@ -890,9 +891,10 @@ xilinx::AIE::AIERTControl::configureSwitches(DeviceOp &targetOp,
     int32_t col = switchboxOp.colIndex();
     int32_t row = switchboxOp.rowIndex();
     XAie_LocType tileLoc = XAie_TileLoc(col, row);
-    assert((targetModel.hasProperty(AIETargetModel::IsNPU) ||
-            targetModel.getTargetArch() == AIEArch::AIE2) &&
-           "Only NPU and AIE-ML (AIE2) devices currently supported");
+    if (!targetModel.hasProperty(AIETargetModel::IsNPU) &&
+        targetModel.getTargetArch() != AIEArch::AIE2)
+      llvm::reportFatalInternalError(
+          "Only NPU and AIE-ML (AIE2) devices currently supported");
 
     Block &b = switchboxOp.getConnections().front();
     for (auto connectOp : b.getOps<ConnectOp>()) {
@@ -1365,10 +1367,42 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
         "Core_Control Reset or Enable field does not fit in 32 bits");
   // Reset asserted, enable clear; the readback checks both.
   auto coreAssert = targetModel.encodeFieldValue(*coreReset, 1);
-  if (!coreAssert)
+  auto coreRelease = targetModel.encodeFieldValue(*coreReset, 0);
+  auto coreDisabled = targetModel.encodeFieldValue(*coreEnable, 0);
+  if (!coreAssert || !coreRelease || !coreDisabled)
     return targetOp.emitOpError(
-        "Core_Control Reset value does not fit in the register field");
+        "Core_Control Reset or Enable value does not fit in the register "
+        "field");
   uint32_t corePollMask = *coreResetMask | *coreEnableMask;
+  // Core_Control is written whole, so Reset and Enable must be its only fields.
+  uint32_t coreFieldMasks = 0;
+  for (const BitFieldInfo &field : coreCtl->bit_fields) {
+    std::optional<uint32_t> mask = targetModel.getFieldMask(field);
+    if (!mask)
+      return targetOp.emitOpError() << "Core_Control field " << field.name
+                                    << " does not fit in 32 bits";
+    coreFieldMasks |= *mask;
+  }
+  if (coreFieldMasks != corePollMask)
+    return targetOp.emitOpError(
+        "Core_Control has fields besides Reset and Enable in the register "
+        "database");
+  uint32_t coreHeld = *coreAssert | *coreDisabled;
+  uint32_t coreReleased = *coreRelease | *coreDisabled;
+  // Enable_Events selects an event that sets Core_Control's Enable and one
+  // that clears it. Nothing else in the reset returns it to its reset value
+  // (0: no event), so a selector left by an earlier design would survive: if
+  // its event fired while a core is held, the core would be enabled in reset
+  // and its readback would never pass. It is written 0 ahead of each hold.
+  const RegisterInfo *coreEnableEvents =
+      targetModel.lookupRegister("Enable_Events", *coreTile, /*isMem=*/false);
+  uint64_t enableEventsReset;
+  if (!coreEnableEvents || coreEnableEvents->width != 32 ||
+      StringRef(coreEnableEvents->reset).getAsInteger(0, enableEventsReset) ||
+      enableEventsReset != 0)
+    return targetOp.emitOpError(
+        "register database has no 32-bit Enable_Events that resets to 0 for "
+        "core tiles");
 
   // Data channels counted from DMA_{S2MM,MM2S}_<n>_Ctrl. aie-codegen numbers
   // the shim's control-packet and trace channels after them.
@@ -1388,6 +1422,34 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
         return targetOp.emitOpError() << "register database has no " << prefix
                                       << "0_Ctrl for " << kind << " tiles";
     }
+    return success();
+  };
+  // Each data channel's Ctrl register with only Reset set.
+  struct ChannelReset {
+    uint32_t offset;
+    uint32_t value;
+  };
+  auto collectChannelResets =
+      [&](TileID tile, StringRef kind, const DmaChannels &channels,
+          SmallVectorImpl<ChannelReset> &resets) -> LogicalResult {
+    for (auto [prefix, count] :
+         {std::pair<StringRef, int>{"DMA_S2MM_", channels.s2mm},
+          std::pair<StringRef, int>{"DMA_MM2S_", channels.mm2s}})
+      for (int ch = 0; ch < count; ch++) {
+        const RegisterInfo *ctrl = targetModel.lookupRegister(
+            (Twine(prefix) + Twine(ch) + "_Ctrl").str(), tile, /*isMem=*/true);
+        const BitFieldInfo *reset = ctrl ? ctrl->getField("Reset") : nullptr;
+        if (!reset)
+          return targetOp.emitOpError()
+                 << "register database has no Reset field in " << prefix << ch
+                 << "_Ctrl for " << kind << " tiles";
+        std::optional<uint32_t> value = targetModel.encodeFieldValue(*reset, 1);
+        if (!value)
+          return targetOp.emitOpError()
+                 << prefix << ch << "_Ctrl Reset value does not fit in the "
+                 << "register field";
+        resets.push_back({ctrl->offset, *value});
+      }
     return success();
   };
   // Memtile MM2S constant pad values: a BD queue start only writes a non-zero
@@ -1473,20 +1535,30 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
       failed(countDmaChannels(*memTile, "memory", memChannels)) ||
       failed(countDmaChannels(*shimTile, "shim", shimChannels)))
     return failure();
+  SmallVector<ChannelReset> coreResets, memResets;
+  if (failed(
+          collectChannelResets(*coreTile, "core", coreChannels, coreResets)) ||
+      failed(collectChannelResets(*memTile, "memory", memChannels, memResets)))
+    return failure();
 
   SmallVector<XAie_LocType> coreTiles, memTiles, shimTiles;
-  SmallVector<std::pair<XAie_LocType, DmaChannels>> dmaTiles;
+  struct DmaTile {
+    XAie_LocType tile;
+    DmaChannels channels;
+    ArrayRef<ChannelReset> resets;
+  };
+  SmallVector<DmaTile> dmaTiles;
   SmallVector<std::pair<XAie_LocType, ArrayRef<SwitchRun>>> switchTiles;
   for (int col = 0; col < numCols; col++) {
     for (int row = 0; row < numRows; row++) {
       XAie_LocType tile = XAie_TileLoc(col, row);
       if (targetModel.isCoreTile(col, row)) {
         coreTiles.push_back(tile);
-        dmaTiles.push_back({tile, coreChannels});
+        dmaTiles.push_back({tile, coreChannels, coreResets});
         switchTiles.push_back({tile, coreSwitch[clearsSlots(col, row)]});
       } else if (targetModel.isMemTile(col, row)) {
         memTiles.push_back(tile);
-        dmaTiles.push_back({tile, memChannels});
+        dmaTiles.push_back({tile, memChannels, memResets});
         switchTiles.push_back({tile, memSwitch[clearsSlots(col, row)]});
       } else if (targetModel.isShimNOCTile(col, row)) {
         // PL shim layouts may differ; undefined offsets are slave errors.
@@ -1514,17 +1586,23 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
     return success();
   };
 
-  // Hold every core in reset, disabled.
+  auto tileAddress = [&](XAie_LocType tile) {
+    return targetModel.getTileAddress(tile.Col, tile.Row);
+  };
+  // Hold every core in reset, disabled (Core_Control written whole), after
+  // clearing its enable events so that no event enables it before the
+  // readback.
   for (XAie_LocType tile : coreTiles) {
-    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_CoreReset, &aiert->devInst, tile);
-    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_CoreDisable, &aiert->devInst, tile);
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_Write32, &aiert->devInst,
+                            tileAddress(tile) + coreEnableEvents->offset, 0);
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_Write32, &aiert->devInst,
+                            tileAddress(tile) + coreCtl->offset, coreHeld);
   }
   // Read back Core_Control so core resets land before channel resets.
   for (XAie_LocType tile : coreTiles)
     TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_MaskPoll, &aiert->devInst,
-                            targetModel.getTileAddress(tile.Col, tile.Row) +
-                                coreCtl->offset,
-                            corePollMask, *coreAssert, kResetPollTimeoutUs);
+                            tileAddress(tile) + coreCtl->offset, corePollMask,
+                            coreHeld, kResetPollTimeoutUs);
   // Clear every stream switch. Data left in switch FIFOs is not removed:
   // the outgoing design must have drained its streams.
   for (auto [tile, runs] : switchTiles)
@@ -1533,26 +1611,20 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
                               targetModel.getTileAddress(tile.Col, tile.Row) +
                                   run.offset,
                               0, run.words);
-  // Reset every core-tile and memtile data channel, then release it.
-  for (auto [entryTile, channels] : dmaTiles) {
-    auto tile = entryTile;
+  // Reset every core-tile and memtile data channel (its Ctrl written with only
+  // Reset set), then release it with its default descriptor, which rewrites
+  // the whole register.
+  for (const DmaTile &dma : dmaTiles)
+    for (const ChannelReset &reset : dma.resets)
+      TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_Write32, &aiert->devInst,
+                              tileAddress(dma.tile) + reset.offset,
+                              reset.value);
+  for (const DmaTile &dma : dmaTiles)
     if (failed(forEachChannel(
-            channels, [&](u8 ch, XAie_DmaDirection dir) -> LogicalResult {
-              TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_DmaChannelReset,
-                                      &aiert->devInst, tile, ch, dir,
-                                      DMA_CHANNEL_RESET);
-              return success();
+            dma.channels, [&](u8 ch, XAie_DmaDirection dir) -> LogicalResult {
+              return writeDefaultChannel(dma.tile, ch, dir);
             })))
       return failure();
-  }
-  for (auto [entryTile, channels] : dmaTiles) {
-    auto tile = entryTile;
-    if (failed(forEachChannel(
-            channels, [&](u8 ch, XAie_DmaDirection dir) -> LogicalResult {
-              return writeDefaultChannel(tile, ch, dir);
-            })))
-      return failure();
-  }
   // Clear memtile MM2S constant pad values.
   for (XAie_LocType tile : memTiles)
     for (uint32_t offset : memPadValue)
@@ -1566,9 +1638,11 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
               return writeDefaultChannel(tile, ch, dir);
             })))
       return failure();
-  // Release core resets; the configuration enables the cores it loads.
+  // Release core resets, still disabled; the configuration enables the cores
+  // it loads.
   for (XAie_LocType tile : coreTiles)
-    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_CoreUnreset, &aiert->devInst, tile);
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_Write32, &aiert->devInst,
+                            tileAddress(tile) + coreCtl->offset, coreReleased);
   return success();
 }
 

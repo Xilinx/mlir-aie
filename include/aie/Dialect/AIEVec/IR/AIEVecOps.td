@@ -816,7 +816,8 @@ def AIEVec_SRSOp
           DefaultValuedAttr<
                      ConfinedAttr<AIEI32Attr, [IntMinValue<0>, IntMaxValue<1>]>,
                      "1">:$sign,
-          OptionalAttr<Arith_RoundingModeAttr>:$roundingmode)>,
+          OptionalAttr<Arith_RoundingModeAttr>:$roundingmode,
+          UnitAttr:$saturate)>,
       Results<(outs AnyVectorOfNonZeroRank:$result)> {
   let summary = "AIE srs";
   let description = [{
@@ -829,13 +830,18 @@ def AIEVec_SRSOp
     The optional `roundingmode` is the rounding the op it was lowered from
     asks for (the `roundingmode` of an arith op). The core's rounding mode is
     set from it; without it, the compiler chooses.
+
+    Whether values out of the result's range saturate or wrap around depends
+    on the core's saturation mode. `saturate` marks an op whose result is only
+    correct with saturation on, such as one that absorbed a clamp to the
+    result's range; the core then turns saturation on.
   }];
   let builders = [OpBuilder<(ins "::mlir::Type":$result,
                                 "::mlir::Value":$source, "::mlir::Value":$shift,
                                 CArg<"uint32_t", "1">:$sign),
                             [{
       build($_builder, $_state, result, source, shift, sign,
-            ::mlir::arith::RoundingModeAttr{});
+            ::mlir::arith::RoundingModeAttr{}, /*saturate=*/false);
     }]>];
   let hasFolder = 1;
 }
@@ -1119,6 +1125,34 @@ def AIEVec_Exp2Op : AIEVec_Op<"exp2", [Pure]>,
     again.
   }];
   let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
+}
+
+def AIEVec_LinearApproxOp
+    : AIEVec_Op<"linear_approx">,
+      Arguments<(ins VectorOfLengthAndType<[16], [BF16]>:$source,
+          Arg<MemRefRankOf<[F32], [1]>, "", [MemRead]>:$lut_ab,
+          Arg<MemRefRankOf<[F32], [1]>, "", [MemRead]>:$lut_cd,
+          I32Attr:$step_bits, I32Attr:$bias)>,
+      Results<(outs VectorOfLengthAndType<[16], [F32]>:$result)> {
+  let summary = "AIE2P piecewise-linear approximation from a lookup table";
+  let description = [{
+    AMD AIEv2P-specific piecewise-linear approximation, the computation of
+    `aie::linear_approx<bfloat16, aie::lut<4, float, bfloat16>>`. The input
+    range is cut into segments of `2^step_bits`; segment `s` holds an f32
+    offset and a bf16 slope, and each lane yields `offset + slope * x` for
+    the segment its `x` falls in. Segment indices are biased by `bias` (the
+    segment of `x = 0`) and clamped to the table.
+
+    The table is `lut_ab` and `lut_cd`, the two copies `aie::lut` takes, each
+    four f32 words per segment in `aie::lut<4>`'s parallel-lookup layout,
+    so a table of `n` words has `n / 4` segments. The lookup reads both at
+    once: they must be aligned to a vector register and in different memory
+    banks (aiecc --check-lut-banks verifies the latter).
+  }];
+  let assemblyFormat = [{$source `,` $lut_ab `,` $lut_cd attr-dict `:`
+                         type($source) `,` type($lut_ab) `,` type($lut_cd)
+                         `->` type($result)}];
   let hasVerifier = 1;
 }
 

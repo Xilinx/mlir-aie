@@ -1327,7 +1327,8 @@ SmallVector<std::string> StreamDeadlockAnalysis::assumptions(size_t f,
                       ", and the order it sends in is not modeled.");
   const std::optional<SmallVector<unsigned>> &chain = blockingChain(f, g);
   std::optional<unsigned> receiver = graph.agentAt(fs.dst, false);
-  assert(receiver && "a stream that can block has a receiver");
+  if (!receiver)
+    llvm::reportFatalInternalError("a stream that can block has no receiver");
   if (!chain) {
     assumed.push_back("The search for a chain of waits between them stopped "
                       "after " +
@@ -1861,7 +1862,9 @@ StreamConflicts::holdCycle(ArrayRef<SmallVector<StreamHop, 8>> routes,
       int search = 0;
       for (; !pending.empty(); search++) {
         if (search == maxWalkSearches) {
-          assert(first && "only a walk found adds pending constraints");
+          if (!first)
+            llvm::reportFatalInternalError(
+                "the hold-cycle search gave up before finding any walk");
           LLVM_DEBUG(llvm::dbgs() << "Hold cycle search gave up after "
                                   << search << " walks\n");
           return toCycle(*first);

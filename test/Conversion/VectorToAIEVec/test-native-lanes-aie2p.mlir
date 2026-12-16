@@ -697,6 +697,24 @@ func.func @minmax_v64i16(%a: vector<64xi16>, %b: vector<64xi16>) -> (vector<64xi
 
 // -----
 
+// A float multiply below 16 lanes is done in 16.
+// CHECK-LABEL: func.func @mulf_v8f32
+// CHECK-SAME: (%[[A:.*]]: vector<8xf32>, %[[B:.*]]: vector<8xf32>)
+// CHECK-DAG: %[[WA:.*]] = aievec.concat %[[A]], %[[A]] : vector<8xf32>, vector<16xf32>
+// CHECK-DAG: %[[WB:.*]] = aievec.concat %[[B]], %[[B]] : vector<8xf32>, vector<16xf32>
+// CHECK: %[[M:.*]] = aievec.mul_elem %[[WA]], %[[WB]] : vector<16xf32>, vector<16xf32>, vector<16xf32>
+// CHECK: %[[R:.*]] = aievec.cast %[[M]] {isResAcc = false} : vector<16xf32>, vector<16xf32>
+// CHECK: %[[E:.*]] = aievec.ext %[[R]] {index = 0 : i8} : vector<16xf32>, vector<8xf32>
+// CHECK: return %[[E]] : vector<8xf32>
+// AIE2-LABEL: func.func @mulf_v8f32
+// AIE2-NOT: aievec
+func.func @mulf_v8f32(%a: vector<8xf32>, %b: vector<8xf32>) -> vector<8xf32> {
+  %0 = arith.mulf %a, %b : vector<8xf32>
+  return %0 : vector<8xf32>
+}
+
+// -----
+
 // A 64-lane i16 multiply: one 64-lane mul_elem into acc32, then srs back to
 // i16; lowered whatever its users (AIE2P has no 64-lane i16 MAC to fuse into).
 // CHECK-LABEL: func.func @muli_v64i16
@@ -717,6 +735,21 @@ func.func @muli_v64i16(%a: vector<64xi16>, %b: vector<64xi16>, %c: vector<64xi16
 
 // -----
 
+// bf16 <-> f32 conversions below 16 lanes are done in 16.
+// CHECK-LABEL: func.func @extf_v8bf16
+// CHECK-SAME: (%[[A:.*]]: vector<8xbf16>)
+// CHECK: %[[W:.*]] = aievec.concat %[[A]], %[[A]] : vector<8xbf16>, vector<16xbf16>
+// CHECK: %[[U:.*]] = aievec.ups %[[W]] {shift = 0 : i8} : vector<16xbf16>, vector<16xf32>
+// CHECK: %[[R:.*]] = aievec.cast %[[U]] {isResAcc = false} : vector<16xf32>, vector<16xf32>
+// CHECK: %[[E:.*]] = aievec.ext %[[R]] {index = 0 : i8} : vector<16xf32>, vector<8xf32>
+// CHECK: return %[[E]] : vector<8xf32>
+func.func @extf_v8bf16(%a: vector<8xbf16>) -> vector<8xf32> {
+  %0 = arith.extf %a : vector<8xbf16> to vector<8xf32>
+  return %0 : vector<8xf32>
+}
+
+// -----
+
 // A clamp into a trunci that is not an SRS chain (bounds not constant, no
 // shift) is split like any other i16 min and max.
 // CHECK-LABEL: func.func @clamp_v64i16_not_srs
@@ -733,6 +766,20 @@ func.func @clamp_v64i16_not_srs(%a: vector<64xi16>, %lo: vector<64xi16>, %hi: ve
 
 // -----
 
+// CHECK-LABEL: func.func @truncf_v8f32
+// CHECK-SAME: (%[[A:.*]]: vector<8xf32>)
+// CHECK: %[[W:.*]] = aievec.concat %[[A]], %[[A]] : vector<8xf32>, vector<16xf32>
+// CHECK: %[[C:.*]] = aievec.cast %[[W]] {isResAcc = true} : vector<16xf32>, vector<16xf32>
+// CHECK: %[[S:.*]] = aievec.srs %[[C]], %{{.*}} : vector<16xf32>, i32, vector<16xbf16>
+// CHECK: %[[E:.*]] = aievec.ext %[[S]] {index = 0 : i8} : vector<16xbf16>, vector<8xbf16>
+// CHECK: return %[[E]] : vector<8xbf16>
+func.func @truncf_v8f32(%a: vector<8xf32>) -> vector<8xbf16> {
+  %0 = arith.truncf %a : vector<8xf32> to vector<8xbf16>
+  return %0 : vector<8xbf16>
+}
+
+// -----
+
 // The operands of a 64-lane i16 multiply stay i16 when they are widened from
 // i8: there is no 64-lane i8 multiply.
 // CHECK-LABEL: func.func @muli_v64i16_widened
@@ -743,4 +790,145 @@ func.func @muli_v64i16_widened(%a: vector<64xi8>, %b: vector<64xi8>) -> vector<6
   %1 = arith.extsi %b : vector<64xi8> to vector<64xi16>
   %2 = arith.muli %0, %1 : vector<64xi16>
   return %2 : vector<64xi16>
+}
+
+// -----
+
+// A select below its native width is repeated, with its compare, to that
+// width.
+// CHECK-LABEL: func.func @cmpf_select_v8bf16
+// CHECK-SAME: (%[[A:.*]]: vector<8xbf16>, %[[B:.*]]: vector<8xbf16>)
+// CHECK-DAG: aievec.concat %[[A]], %[[A]] : vector<8xbf16>, vector<16xbf16>
+// CHECK-DAG: aievec.concat %[[B]], %[[B]] : vector<8xbf16>, vector<16xbf16>
+// CHECK: %[[M:.*]] = aievec.cmp %{{.*}}, %{{.*}} {pred = "slt"} : vector<32xbf16>, vector<32xbf16>, ui32
+// CHECK: %[[S:.*]] = aievec.sel %{{.*}}, %{{.*}}, %[[M]] : vector<32xbf16>, vector<32xbf16>, ui32, vector<32xbf16>
+// CHECK: %[[H:.*]] = aievec.ext %[[S]] {index = 0 : i8} : vector<32xbf16>, vector<16xbf16>
+// CHECK: %[[E:.*]] = aievec.ext %[[H]] {index = 0 : i8} : vector<16xbf16>, vector<8xbf16>
+// CHECK: return %[[E]] : vector<8xbf16>
+func.func @cmpf_select_v8bf16(%a: vector<8xbf16>, %b: vector<8xbf16>) -> vector<8xbf16> {
+  %c = arith.cmpf olt, %a, %b : vector<8xbf16>
+  %0 = arith.select %c, %a, %b : vector<8xi1>, vector<8xbf16>
+  return %0 : vector<8xbf16>
+}
+
+// -----
+
+// A float reduction below 16 lanes is padded to one register (16 f32 or 32
+// bf16 lanes); an add with -0.
+// CHECK-LABEL: func.func @reduce_add_v8f32
+// CHECK-SAME: (%[[A:.*]]: vector<8xf32>, %[[ACC:.*]]: f32)
+// CHECK: %[[I:.*]] = arith.constant dense<-0.000000e+00> : vector<8xf32>
+// CHECK: %[[P:.*]] = aievec.concat %[[A]], %[[I]] : vector<8xf32>, vector<16xf32>
+// CHECK: aievec.shift %[[P]], %[[P]]
+// CHECK: %[[X:.*]] = aievec.ext_elem %{{.*}}, %{{.*}} : vector<16xf32>, i32, f32
+// CHECK: arith.addf %[[X]], %[[ACC]] : f32
+func.func @reduce_add_v8f32(%a: vector<8xf32>, %acc: f32) -> f32 {
+  %0 = vector.reduction <add>, %a, %acc : vector<8xf32> into f32
+  return %0 : f32
+}
+
+// -----
+
+// A max or min is padded with copies of its own lanes.
+// CHECK-LABEL: func.func @reduce_max_v8bf16
+// CHECK-SAME: (%[[A:.*]]: vector<8xbf16>)
+// CHECK: %[[P:.*]] = aievec.concat %[[A]], %[[A]], %[[A]], %[[A]] : vector<8xbf16>, vector<32xbf16>
+// CHECK: aievec.max %[[P]], %{{.*}} : vector<32xbf16>
+// CHECK: aievec.ext_elem %{{.*}}, %{{.*}} : vector<32xbf16>, i32, bf16
+func.func @reduce_max_v8bf16(%a: vector<8xbf16>) -> bf16 {
+  %0 = vector.reduction <maximumf>, %a : vector<8xbf16> into bf16
+  return %0 : bf16
+}
+
+// -----
+
+// CHECK-LABEL: func.func @mulf_v8bf16
+// CHECK-SAME: (%[[A:.*]]: vector<8xbf16>, %[[B:.*]]: vector<8xbf16>)
+// CHECK-DAG: %[[WA:.*]] = aievec.concat %[[A]], %[[A]] : vector<8xbf16>, vector<16xbf16>
+// CHECK-DAG: %[[WB:.*]] = aievec.concat %[[B]], %[[B]] : vector<8xbf16>, vector<16xbf16>
+// CHECK: %[[M:.*]] = aievec.mul_elem %[[WA]], %[[WB]] : vector<16xbf16>, vector<16xbf16>, vector<16xf32>
+// CHECK: %[[S:.*]] = aievec.srs %[[M]], %{{.*}} : vector<16xf32>, i32, vector<16xbf16>
+// CHECK: %[[E:.*]] = aievec.ext %[[S]] {index = 0 : i8} : vector<16xbf16>, vector<8xbf16>
+// CHECK: return %[[E]] : vector<8xbf16>
+func.func @mulf_v8bf16(%a: vector<8xbf16>, %b: vector<8xbf16>) -> vector<8xbf16> {
+  %0 = arith.mulf %a, %b : vector<8xbf16>
+  return %0 : vector<8xbf16>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @mulf_v4f32
+// CHECK-SAME: (%[[A:.*]]: vector<4xf32>, %[[B:.*]]: vector<4xf32>)
+// CHECK-DAG: %[[WA:.*]] = aievec.concat %[[A]], %[[A]], %[[A]], %[[A]] : vector<4xf32>, vector<16xf32>
+// CHECK-DAG: %[[WB:.*]] = aievec.concat %[[B]], %[[B]], %[[B]], %[[B]] : vector<4xf32>, vector<16xf32>
+// CHECK: %[[M:.*]] = aievec.mul_elem %[[WA]], %[[WB]] : vector<16xf32>, vector<16xf32>, vector<16xf32>
+// CHECK: %[[R:.*]] = aievec.cast %[[M]] {isResAcc = false} : vector<16xf32>, vector<16xf32>
+// CHECK: %[[E:.*]] = aievec.ext %[[R]] {index = 0 : i8} : vector<16xf32>, vector<4xf32>
+// CHECK: return %[[E]] : vector<4xf32>
+func.func @mulf_v4f32(%a: vector<4xf32>, %b: vector<4xf32>) -> vector<4xf32> {
+  %0 = arith.mulf %a, %b : vector<4xf32>
+  return %0 : vector<4xf32>
+}
+
+// -----
+
+// Padding with an infinity would make an all-NaN maxnumf return -inf; copies
+// of the lanes keep it NaN.
+// CHECK-LABEL: func.func @reduce_maxnumf_v8bf16
+// CHECK-SAME: (%[[A:.*]]: vector<8xbf16>)
+// CHECK-NOT: arith.constant dense
+// CHECK: %[[P:.*]] = aievec.concat %[[A]], %[[A]], %[[A]], %[[A]] : vector<8xbf16>, vector<32xbf16>
+// CHECK: aievec.max %[[P]], %{{.*}} : vector<32xbf16>
+func.func @reduce_maxnumf_v8bf16(%a: vector<8xbf16>) -> bf16 {
+  %0 = vector.reduction <maxnumf>, %a : vector<8xbf16> into bf16
+  return %0 : bf16
+}
+
+// -----
+
+// CHECK-LABEL: func.func @reduce_add_v8bf16
+// CHECK-SAME: (%[[A:.*]]: vector<8xbf16>, %[[ACC:.*]]: bf16)
+// CHECK: %[[I:.*]] = arith.constant dense<-0.000000e+00> : vector<8xbf16>
+// CHECK: aievec.concat %[[A]], %[[I]], %[[I]], %[[I]] : vector<8xbf16>, vector<32xbf16>
+func.func @reduce_add_v8bf16(%a: vector<8xbf16>, %acc: bf16) -> bf16 {
+  %0 = vector.reduction <add>, %a, %acc : vector<8xbf16> into bf16
+  return %0 : bf16
+}
+
+// -----
+
+// Not padded: f32 max and min, which AIE2P does not lower at a full register
+// either, and element types other than bf16 and f32.
+// CHECK-LABEL: func.func @reduce_minimumf_v8f32
+// CHECK: vector.reduction <minimumf>, %{{.*}}, %{{.*}} : vector<8xf32> into f32
+// CHECK-NOT: aievec.concat
+// CHECK-LABEL: func.func @reduce_add_v4f64
+// CHECK: vector.reduction <add>, %{{.*}}, %{{.*}} : vector<4xf64> into f64
+// CHECK-NOT: aievec.concat
+func.func @reduce_minimumf_v8f32(%a: vector<8xf32>, %acc: f32) -> f32 {
+  %0 = vector.reduction <minimumf>, %a, %acc : vector<8xf32> into f32
+  return %0 : f32
+}
+func.func @reduce_add_v4f64(%a: vector<4xf64>, %acc: f64) -> f64 {
+  %0 = vector.reduction <add>, %a, %acc : vector<4xf64> into f64
+  return %0 : f64
+}
+
+// -----
+
+// Not padded: a kind AIE2P does not lower, and lanes that do not divide a
+// register.
+// CHECK-LABEL: func.func @reduce_mul_v8f32
+// CHECK: vector.reduction <mul>, %{{.*}}, %{{.*}} : vector<8xf32> into f32
+// CHECK-NOT: aievec.concat
+// CHECK-LABEL: func.func @reduce_add_v12f32
+// CHECK: vector.reduction <add>, %{{.*}}, %{{.*}} : vector<12xf32> into f32
+// CHECK-NOT: aievec.concat
+func.func @reduce_mul_v8f32(%a: vector<8xf32>, %acc: f32) -> f32 {
+  %0 = vector.reduction <mul>, %a, %acc : vector<8xf32> into f32
+  return %0 : f32
+}
+func.func @reduce_add_v12f32(%a: vector<12xf32>, %acc: f32) -> f32 {
+  %0 = vector.reduction <add>, %a, %acc : vector<12xf32> into f32
+  return %0 : f32
 }

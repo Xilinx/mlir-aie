@@ -122,3 +122,19 @@ module {
     }
   }
 }
+
+// -----
+
+// The runtime bounds guard counts whole bytes, so a sub-byte element with a
+// runtime size is rejected even at a zero offset.
+module {
+  aie.device(npu1) {
+    %t = aie.tile(0, 0)
+    aie.shim_dma_allocation @a(%t, MM2S, 0)
+    aie.runtime_sequence @s(%arg0: memref<256xi4>, %n: i64) {
+      // expected-error@+2 {{a transfer with runtime offsets, sizes or strides needs a whole-byte element type}}
+      // expected-error@+1 {{failed to legalize operation 'aiex.npu.dma_memcpy_nd'}}
+      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, %n][0, 0, 0, 1]) {id = 0 : i64, metadata = @a} : memref<256xi4>
+    }
+  }
+}

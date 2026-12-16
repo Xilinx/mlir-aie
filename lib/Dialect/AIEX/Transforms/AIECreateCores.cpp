@@ -125,7 +125,12 @@ struct AIECreateCoresPass
             t = MemRefType::get(shape, operand.getType());
           }
 
-          assert(t && "Unsupported type!");
+          if (!t) {
+            callOp.emitOpError("operand ")
+                << i << " has type " << operand.getType()
+                << "; a core call takes only memrefs and scalars";
+            return signalPassFailure();
+          }
           coreBufTypes.push_back({t, i});
           BufferOp buf = BufferOp::create(
               builder, callOp.getLoc(), t, tile, /*sym_name*/ nullptr,
@@ -180,10 +185,12 @@ struct AIECreateCoresPass
             Value arg = func.getArgument(operandID);
             Value buf = buffers[callOperands[operandID]];
             if (arg.getType().isIntOrFloat()) {
-              assert(pair.first.getShape().size() == 1 &&
-                     "Expected MemRefType of shape 1");
-              assert(pair.first.getShape()[0] == 1 &&
-                     "Expected MemRefType of single element");
+              if (pair.first.getShape().size() != 1)
+                llvm::reportFatalInternalError(
+                    "Expected MemRefType of shape 1");
+              if (pair.first.getShape()[0] != 1)
+                llvm::reportFatalInternalError(
+                    "Expected MemRefType of single element");
 
               Value zero =
                   arith::ConstantIndexOp::create(builder, callOp.getLoc(), 0);

@@ -211,7 +211,8 @@ Value buildArgPlusValue(OpBuilder &builder, Location loc,
     for (auto [o, s] : llvm::zip(elementOffsets, strides)) {
       auto oc = getConstantIntValue(o);
       auto sc = getConstantIntValue(s);
-      assert(oc && sc && "allConst already verified these are constant");
+      if (!oc || !sc)
+        llvm::reportFatalInternalError("an offset or stride is not constant");
       bytes += (*oc) * (*sc) * elemWidthBytes;
     }
     if (bytes > std::numeric_limits<uint32_t>::max() || bytes < 0)
@@ -259,6 +260,9 @@ LogicalResult guardWithinHostBuffer(
     int64_t baseByteOffset, int64_t elemWidthBytes,
     ArrayRef<OpFoldResult> offsets, ArrayRef<OpFoldResult> offsetStrides,
     ArrayRef<OpFoldResult> sizes, ArrayRef<OpFoldResult> strides) {
+  if (elemWidthBytes <= 0)
+    return emitError(loc) << "a transfer with runtime offsets, sizes or "
+                             "strides needs a whole-byte element type";
   // Elements addressable past the base offset. Capped at 2^32 so every term
   // below is a product of two values under 2^32 and no sum can wrap 64 bits.
   constexpr uint64_t kMaxElems = 1ULL << 32;

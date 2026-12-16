@@ -667,8 +667,9 @@ struct AIEDMATasksToNPUPass
       bdIdOfr = runtimeBdId;
     } else {
       std::optional<uint32_t> staticBdId = bd_op.getBdId();
-      assert(staticBdId && "static bd_id must be assigned (checked by "
-                           "verifyBdInBlock before lowering)");
+      if (!staticBdId)
+        llvm::reportFatalInternalError("static bd_id must be assigned (checked "
+                                       "by verifyBdInBlock before lowering)");
       bdIdOfr = builder.getI32IntegerAttr(*staticBdId);
     }
 
@@ -891,8 +892,9 @@ struct AIEDMATasksToNPUPass
     // path implying hasRuntimeBdId == false) has already required the
     // attribute.
     std::optional<uint32_t> bdIdAttr = bd_op.getBdId();
-    assert(bdIdAttr && "static bd_id must be assigned (checked by "
-                       "verifyBdInBlock before lowering)");
+    if (!bdIdAttr)
+      llvm::reportFatalInternalError("static bd_id must be assigned (checked "
+                                     "by verifyBdInBlock before lowering)");
     uint32_t bd_id = *bdIdAttr;
     int64_t offset = bd_op.getOffsetInBytes();
     uint64_t len = bd_op.getLenInBytes();

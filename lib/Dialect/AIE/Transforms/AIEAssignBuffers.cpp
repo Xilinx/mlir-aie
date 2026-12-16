@@ -47,8 +47,10 @@ static std::optional<int64_t> getMeasuredStackSize(TileOp tile) {
 // Every buffer must already have an address.
 static void sortBuffersByAddress(SmallVectorImpl<BufferOp> &buffers) {
   llvm::sort(buffers, [](BufferOp a, BufferOp b) {
-    assert(a.getAddress().has_value() && "buffer must have address assigned");
-    assert(b.getAddress().has_value() && "buffer must have address assigned");
+    if (!a.getAddress().has_value())
+      llvm::reportFatalInternalError("buffer must have address assigned");
+    if (!b.getAddress().has_value())
+      llvm::reportFatalInternalError("buffer must have address assigned");
     return a.getAddress().value() < b.getAddress().value();
   });
 }
@@ -186,7 +188,8 @@ static bool checkAndPrintBufferOverlap(ArrayRef<BufferOp> sortedBuffers,
   BufferOp prev = nullptr;
   for (auto cur : sortedBuffers) {
     auto curAddrOpt = cur.getAddress();
-    assert(curAddrOpt.has_value() && "buffer must have address assigned");
+    if (!curAddrOpt.has_value())
+      llvm::reportFatalInternalError("buffer must have address assigned");
     int64_t curAddr = *curAddrOpt;
 
     // A pinned buffer must satisfy the bus width. The stricter vector
@@ -214,7 +217,8 @@ static bool checkAndPrintBufferOverlap(ArrayRef<BufferOp> sortedBuffers,
 
     if (prev) {
       auto prevAddrOpt = prev.getAddress();
-      assert(prevAddrOpt.has_value() && "buffer must have address assigned");
+      if (!prevAddrOpt.has_value())
+        llvm::reportFatalInternalError("buffer must have address assigned");
       int64_t prevAddr = *prevAddrOpt;
       int64_t prevEnd = prevAddr + prev.getAllocationSize();
       if (curAddr < prevEnd) {
@@ -239,7 +243,8 @@ static bool checkAndPrintOverlapStackframe(MemoryRun stackRun,
       continue;
     }
     auto bufAddrOpt = buf.getAddress();
-    assert(bufAddrOpt.has_value() && "buffer must have address assigned");
+    if (!bufAddrOpt.has_value())
+      llvm::reportFatalInternalError("buffer must have address assigned");
     int64_t bufAddr = *bufAddrOpt;
     int64_t bufEnd = bufAddr + buf.getAllocationSize();
     if (bufAddr < stackRun.end() && stackRun.start < bufEnd) {
@@ -296,8 +301,8 @@ public:
   }
 
   void markOccupied(int64_t start, int64_t end) {
-    assert(start >= 0 && end <= size() && start <= end &&
-           "range must lie inside the tile");
+    if (start < 0 || end > size() || start > end)
+      llvm::reportFatalInternalError("range must lie inside the tile");
     if (start < end) {
       occupied.set(start, end);
     }
@@ -307,8 +312,8 @@ public:
   // once every buffer is placed. No buffer lies inside the placeholder's range,
   // so clearing exactly that range is exact.
   void markFree(int64_t start, int64_t end) {
-    assert(start >= 0 && end <= size() && start <= end &&
-           "range must lie inside the tile");
+    if (start < 0 || end > size() || start > end)
+      llvm::reportFatalInternalError("range must lie inside the tile");
     if (start < end) {
       occupied.reset(start, end);
     }
@@ -324,7 +329,8 @@ public:
   std::optional<int64_t> findLeastFragmentingGap(int64_t lo, int64_t hi,
                                                  int64_t size,
                                                  int64_t alignBytes) const {
-    assert(alignBytes > 0 && "alignment must be positive");
+    if (alignBytes <= 0)
+      llvm::reportFatalInternalError("alignment must be positive");
     std::optional<int64_t> best;
     int64_t bestRun = -1;
     auto consider = [&](int64_t start) {
@@ -355,7 +361,8 @@ public:
   // first free byte does not reject a gap.
   std::optional<int64_t> findGap(int64_t lo, int64_t hi, int64_t size,
                                  int64_t alignBytes) const {
-    assert(alignBytes > 0 && "alignment must be positive");
+    if (alignBytes <= 0)
+      llvm::reportFatalInternalError("alignment must be positive");
     std::optional<int64_t> best;
     int64_t bestSlack = 0;
     forEachGap(lo, hi, [&](int64_t gapStart, int64_t gapEnd) {
@@ -712,8 +719,8 @@ static SmallVector<Placement>
 rankedPlacements(size_t buffer, const BankAwareContext &ctx, int startBankIndex,
                  const RequiredBanks &requiredBanks,
                  const MemoryOccupancy &tileOccupancy, int64_t contiguityCap) {
-  assert(startBankIndex < ctx.numBanks &&
-         "Unexpected input value for startBankIndex");
+  if (startBankIndex >= ctx.numBanks)
+    llvm::reportFatalInternalError("startBankIndex out of range");
   // An initialized buffer sees the guarded bytes as taken, so none of its
   // candidates cover them. Every other buffer may still be placed there.
   std::optional<MemoryOccupancy> guarded;
@@ -980,7 +987,9 @@ private:
     deepestLayout.clear();
     for (size_t done : placed) {
       const auto &at = layout.at[done];
-      assert(at && "placed buffer must have an address and bank");
+      if (!at)
+        llvm::reportFatalInternalError(
+            "placed buffer must have an address and bank");
       auto [address, bank] = *at;
       deepestLayout.push_back({done, Placement{address, bank, 0, 0, 0, 0}});
     }
@@ -1371,7 +1380,9 @@ TileLayout xilinx::AIE::layoutTile(const TileLayoutProblem &problem,
       placeFreeBuffers(order, ctx, requiredBanks, occupancy, layout.allocated,
                        problem.budget, layout.exhausted, stats, layout);
   if (!failedBuffer) {
-    assert(layout.allocated.size() == buffersToAlloc.size());
+    if (layout.allocated.size() != buffersToAlloc.size())
+      llvm::reportFatalInternalError(
+          "a successful layout left a buffer unplaced");
     return layout;
   }
   layout.status = TileLayout::Status::NoRoom;

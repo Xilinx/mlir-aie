@@ -439,6 +439,23 @@ NB_MODULE(_aie, m) {
           },
           "address"_a, "Row of the tile whose window contains the address.")
       .def(
+          "get_tile_from_address",
+          [](PyAieTargetModel &self, uint32_t address) {
+            int col, row;
+            aieTargetModelGetTileFromAddress(self.get(), address, &col, &row);
+            return nb::make_tuple(col, row);
+          },
+          "address"_a,
+          "(col, row) of the tile whose window contains the address.")
+      .def(
+          "get_local_address",
+          [](PyAieTargetModel &self, uint32_t address) {
+            return aieTargetModelGetLocalAddress(self.get(), address);
+          },
+          "address"_a,
+          "Byte offset of the address within its tile's window; address bits "
+          "above the column field are dropped.")
+      .def(
           "get_data_memory_offset",
           [](PyAieTargetModel &self, int col, int row) {
             return aieTargetModelGetDataMemoryOffset(self.get(), col, row);

@@ -1614,12 +1614,12 @@ int SAPlacer::computeLockPenalty(bool *stopped,
     }
 #ifdef EXPENSIVE_CHECKS
     for (unsigned tile : ranked)
-      assert(llvm::is_contained(eligible, tile) ==
-                 llvm::all_of(records,
-                              [&](const LockPlan::User &user) {
-                                return plan.reaches(user, tile);
-                              }) &&
-             "a lock group's tiles differ from those every user reaches");
+      if (llvm::is_contained(eligible, tile) !=
+          llvm::all_of(records, [&](const LockPlan::User &user) {
+            return plan.reaches(user, tile);
+          }))
+        llvm::reportFatalInternalError(
+            "a lock group's tiles differ from those every user reaches");
 #endif
     planned.push_back({locks, std::move(eligible), std::move(records)});
   }
@@ -1639,9 +1639,10 @@ int SAPlacer::computeLockPenalty(bool *stopped,
         charged->push_back(at);
   }
 #ifdef EXPENSIVE_CHECKS
-  assert((known == lockVerdicts.end() ||
-          known->second == std::pair(penalty, assignment.stopped)) &&
-         "a recorded lock verdict differs from a fresh one");
+  if (known != lockVerdicts.end() &&
+      known->second != std::pair(penalty, assignment.stopped))
+    llvm::reportFatalInternalError(
+        "a recorded lock verdict differs from a fresh one");
 #endif
   if (recording && known == lockVerdicts.end()) {
     if (++lockVerdictMissRun == kLockVerdictMissRun) {

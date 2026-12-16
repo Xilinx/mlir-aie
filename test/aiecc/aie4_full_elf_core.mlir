@@ -15,16 +15,15 @@
 // RUN: FileCheck %s --input-file=aie4_full_elf_core/main/main__site0.asm
 // RUN: test -s aie4_full_elf_core/main/aie.elf
 
-// The reset holds every core in reset first and releases it last, ...
+// The reset first holds every core in reset (written through uC DMA) and
+// reads each Core_Control back ...
 // CHECK: START_JOB 1
-// CHECK-NEXT: MASK_WRITE_32 {{ *}}0x006a3000, 0x00000002, 0x00000002
-// CHECK: MASK_WRITE_32 {{ *}}0x006a3000, 0x00000002, 0x00000000
+// CHECK-NEXT: uC_DMA_WRITE_DES_SYNC
+// CHECK-NEXT: MASK_POLL_32 {{ *}}0x006a3000, 0x00000003, 0x00000002
 // ... then the core's program is loaded, and the core enabled last.
-// CHECK: uC_DMA_WRITE_DES_SYNC {{ *}}@[[PM:chain_[0-9]+]]
 // CHECK: MASK_WRITE_32 {{ *}}0x006a3000, 0x00000001, 0x00000001
 // CHECK-NEXT: END_JOB
-// CHECK: [[PM]]:
-// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x00680000,
+// CHECK: UC_DMA_BD {{ *}}0, 0x00680000,
 
 // --device-name names the entry, and the cores of the devices it loads are
 // compiled too: @cfg's, and not @unused's. The loaded device's section is the

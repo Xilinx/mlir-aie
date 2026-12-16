@@ -1650,9 +1650,10 @@ DMAChannelDir RouteEndpointOp::getRouteDirection() {
     }
     named |= flow.namesAsDestination(name);
   }
-  assert(named && "endpoint is named by no flow, so it has no direction to "
-                  "read; --aie-objectfifo-verify rejects this");
-  (void)named;
+  if (!named)
+    llvm::reportFatalInternalError(
+        "endpoint is named by no flow, so it has no direction to read; "
+        "--aie-objectfifo-verify rejects this");
   return DMAChannelDir::S2MM;
 }
 
@@ -3298,7 +3299,9 @@ std::vector<int> ObjectFifoLinkOp::getJoinTransferLengths() {
     // getConstantIntValue always yields a value; assert to keep this fail-fast.
     auto srcOffset = [&](size_t idx) -> int {
       std::optional<int64_t> v = getConstantIntValue(getSrcOffsets()[idx]);
-      assert(v && "src_offsets element must be a constant integer");
+      if (!v)
+        llvm::reportFatalInternalError(
+            "src_offsets element must be a constant integer");
       return static_cast<int>(*v);
     };
     for (size_t i = 0; i < getFifoIns().size(); i++) {
@@ -3324,7 +3327,9 @@ std::vector<int> ObjectFifoLinkOp::getDistributeTransferLengths() {
     // getConstantIntValue always yields a value; assert to keep this fail-fast.
     auto dstOffset = [&](size_t idx) -> int {
       std::optional<int64_t> v = getConstantIntValue(getDstOffsets()[idx]);
-      assert(v && "dst_offsets element must be a constant integer");
+      if (!v)
+        llvm::reportFatalInternalError(
+            "dst_offsets element must be a constant integer");
       return static_cast<int>(*v);
     };
     for (size_t i = 0; i < getFifoOuts().size(); i++) {
@@ -5281,7 +5286,8 @@ SmallVector<int, 2> xilinx::AIE::banksFromMemorySpace(Type type) {
 int32_t xilinx::AIE::getBufferBaseAddress(Operation *bufOp) {
   if (auto buf = dyn_cast<BufferOp>(bufOp)) {
     std::optional<int32_t> address = buf.getAddress();
-    assert(address.has_value() && "buffer must have address assigned");
+    if (!address.has_value())
+      llvm::reportFatalInternalError("buffer must have address assigned");
     return *address;
   }
   if (isa_and_nonnull<ExternalBufferOp>(bufOp))
@@ -5365,9 +5371,6 @@ TileOp MemOp::getTileOp() {
 //===----------------------------------------------------------------------===//
 
 LogicalResult MemTileDMAOp::verify() {
-  assert(getOperation()->getNumRegions() == 1 &&
-         "MemTileDMAOp has zero region!");
-
   if (HasSomeTerminator<DMAStartOp, NextBDOp, EndOp>::verifyTrait(*this)
           .failed())
     return failure();

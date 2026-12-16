@@ -7,6 +7,7 @@
 
 // RUN: aie-translate -aie-cert-to-asm %s | FileCheck %s
 
+// CHECK: .partition 8column
 // CHECK: START_JOB 42
 // CHECK:   WRITE_32               0x00001000, 0x0000002a
 // CHECK:   MASK_POLL_32           0x8001d220, 0xffffffff, 0x80000000

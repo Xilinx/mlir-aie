@@ -9,7 +9,9 @@
 // dialect to AIEVec, compatible with the AIE vector architecture.
 //===----------------------------------------------------------------------===//
 
+#include "aie/Dialect/AIEVec/IR/AIEVecDialect.h"
 #include "aie/Dialect/AIEVec/Pipelines/Passes.h"
+#include "aie/Dialect/AIEVec/Transforms/Passes.h"
 #include "aie/Dialect/AIEVec/Utils/TargetInfo.h"
 
 #include "mlir/Dialect/Vector/Transforms/VectorTransforms.h"
@@ -88,8 +90,10 @@ struct RedundantLoadStoreOptimizationPass
         patterns.getContext());
 
     (void)applyPatternsGreedily(op, std::move(patterns));
+    // (a core's lock ops taken as the accesses of the buffers its DMAs read
+    // and write at them)
     IRRewriter rewriter(&getContext());
-    vector::transferOpflowOpt(rewriter, op);
+    transferFlowOptAcrossLocks(rewriter, op);
   }
 };
 

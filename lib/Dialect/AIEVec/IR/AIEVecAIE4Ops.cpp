@@ -203,7 +203,9 @@ AIE4MatrixRegionOp aievec::buildAIE4MatMulRegion(OpBuilder &b, Location loc,
   auto accType = cast<VectorType>(acc.getType());
   std::optional<AIE4MatrixFormat> format =
       getFormatForElementType(lhsType.getElementType());
-  assert(format && "lhs element type is not an AIE4 MMAC format");
+  if (!format)
+    llvm::reportFatalInternalError(
+        "lhs element type is not an AIE4 MMAC format");
   int64_t m = lhsType.getDimSize(0);
 
   auto region = AIE4MatrixRegionOp::create(b, loc, TypeRange{accType}, rhs,

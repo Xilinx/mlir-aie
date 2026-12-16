@@ -28,7 +28,8 @@ namespace xilinx::aievec {
 // For input val, return its value in hex. Since we currently support each
 // offset value to be only 4 bits, the val must be < 16
 inline char getHexValue(int val) {
-  assert(val >= 0 && val < 16);
+  if (val < 0 || val >= 16)
+    llvm::reportFatalInternalError("hex digit out of range");
   if (val <= 9)
     return '0' + val;
   return 'A' + (val - 10);
@@ -52,10 +53,11 @@ inline int32_t getElementSizeInBits(mlir::VectorType type) {
 // Return the number of lanes along the vectorized dimension for the vector
 // type. For a multidimensional vector, return the innermost dimension size
 inline unsigned getVectorLaneSize(mlir::VectorType type) {
-  assert(type.getRank() > 0 && "Cannot handle rank-0 vectors");
+  if (type.getRank() <= 0)
+    llvm::reportFatalInternalError("Cannot handle rank-0 vectors");
   auto vShape = type.getShape();
-  assert(llvm::all_of(vShape, [](int64_t dim) { return dim > 0; }) &&
-         "Vector dimensions cannot be dynamic");
+  if (!llvm::all_of(vShape, [](int64_t dim) { return dim > 0; }))
+    llvm::reportFatalInternalError("Vector dimensions cannot be dynamic");
   return std::accumulate(vShape.begin(), vShape.end(), 1,
                          std::multiplies<int64_t>());
 }
@@ -64,7 +66,9 @@ inline unsigned getVectorLaneSize(mlir::VectorType type) {
 // of the innerost dimension in bits.
 inline int32_t getVectorSizeInBits(mlir::VectorType type) {
   int32_t veclen = getVectorLaneSize(type) * getElementSizeInBits(type);
-  assert(veclen >= 128 && "AIE vector size should be greater than 128 bits");
+  if (veclen < 128)
+    llvm::reportFatalInternalError(
+        "AIE vector size should be greater than 128 bits");
   return veclen;
 }
 
@@ -81,7 +85,8 @@ inline mlir::VectorType getVectorOpDestType(mlir::VectorType type, bool AIE2) {
 
   if (auto itype = llvm::dyn_cast<mlir::IntegerType>(stype)) {
     // Integer vector types are sized for the appropriate accumulators
-    assert(itype.getWidth() <= 64);
+    if (itype.getWidth() > 64)
+      llvm::reportFatalInternalError("integer element wider than 64 bits");
     unsigned width;
     if (AIE2)
       width = itype.getWidth() <= 16 ? 32 : 64;
