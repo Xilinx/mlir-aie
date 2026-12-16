@@ -1916,6 +1916,40 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "llama-chain-hw",
+   "id": "49736628187",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49736628187",
+   "date": "2026-12-16T06:38:32+00:00",
+   "commit": {
+    "id": "b39ba2f17e075c5b9ee83d11b8eec3c2f9022f95",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/b39ba2f17e075c5b9ee83d11b8eec3c2f9022f95",
+    "message": "[AIE] Print a device in its own scope for the shim gate proof (#4214)",
+    "timestamp": "2026-12-16T02:13:37Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "b39ba2f17e",
+    "peano": "22.0.0+ec00ccf6",
+    "kernels": "b52df5cd3a13",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 71,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
