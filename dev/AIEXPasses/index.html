@@ -5563,16 +5563,17 @@ dynamic EmitC lowering path.</p>
 <p><em>Lower AIEX operations</em></p>
 <p>AIEX Npu Ops are removed.</p>
 <h3 id="-cert-legalize-pages"><code>-cert-legalize-pages</code><a class="headerlink" href="#-cert-legalize-pages" title="Permanent link">&para;</a></h3>
-<p><em>Split cert jobs to fit into 8k pages</em></p>
-<p>This pass splits cert jobs into smaller jobs that fit into 8k pages.
-It is used to ensure that the generated code does not exceed the page size
-limit of the aiebu tools and cert firmware. After splitting, it moves job
-IDs that collide modulo 64 on a page to unused slots. A page with more
-than 64 jobs is an error.</p>
-<p>By default a page over the limit is cut about in half. With <code>fill-pages</code>
-the earlier page is filled as far as fits, minimising the page count.</p>
+<p><em>Legalize CERT pages</em></p>
+<p>This pass lays out CERT jobs in pages and enforces the 8 KiB page size
+limit of the aiebu tools and CERT firmware. It can split an oversized
+single-job page at a safe boundary. Jobs sharing a page cooperate, so
+the pass requires explicit boundaries when a multi-job page exceeds
+the limit, contains load_pdi or preempt, or would place two jobs waiting
+on the same TCT actor together in an implicit page.</p>
+<p>After layout, the pass moves job IDs that collide modulo 64 on a page
+to unused slots. A page with more than 64 jobs is an error.</p>
 <h4 id="options_11">Options<a class="headerlink" href="#options_11" title="Permanent link">&para;</a></h4>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>-fill-pages : Cut an oversized page where the earlier page is as full as fits, instead of about in half
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>-fill-pages : Has no effect: a split always fills the earlier page as far as fits
 </code></pre></div>
 
 
