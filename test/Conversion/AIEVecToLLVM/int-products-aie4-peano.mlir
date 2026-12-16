@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 // Every surviving widened product reaches native instructions.
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf int_products_aie4_peano && mkdir -p int_products_aie4_peano
 // RUN: aie-opt %S/../VectorToAIEVec/aie4-int-products.mlir --convert-vector-to-aievec="aie-target=aie4b" \
 // RUN:   --convert-aievec-to-llvm="aie-target=aie4b" --convert-func-to-llvm \

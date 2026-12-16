@@ -266,8 +266,8 @@ class LitConfigHelper:
         aie_src_root: str,
         llvm_config,
         vitis_components: Optional[List[str]] = None,
-        can_use_peano_feature_gate: bool = False,
-        can_use_peano_aie4: bool = False,
+        peano_found: bool = False,
+        chess_found: bool = False,
     ) -> HardwareConfig:
         """
         Detect XRT installation and Ryzen AI NPU hardware.
@@ -278,10 +278,8 @@ class LitConfigHelper:
             xrt_bin_dir: Path to XRT binary directory
             aie_src_root: Path to AIE source root (for the run_on_npu wrapper)
             vitis_components: List of available Vitis components for feature filtering
-            can_use_peano_feature_gate: Whether Peano may be used for Ryzen AI
-                feature gating when Vitis AIETOOLS support is absent
-            can_use_peano_aie4: Whether the configured Peano targets AIE4 (the
-                ``peano_aie4`` feature); gates ``ryzen_ai_npu3``
+            peano_found: Whether Peano is available for core compilation.
+            chess_found: Whether Chess is the default for NPU1 and NPU2.
 
         Returns:
             HardwareConfig with XRT detection results
@@ -301,6 +299,9 @@ class LitConfigHelper:
         if vitis_components is None:
             vitis_components = []
 
+        # NPU1 and NPU2 use Peano only as a fallback. NPU3 can use Peano
+        # even when a Chess installation lacks the AIE4 component.
+        peano_fallback = peano_found and not chess_found
         expected_npu = os.environ.get("AIE_EXPECTED_NPU")
         if expected_npu and expected_npu not in LitConfigHelper.NPU_MODELS:
             llvm_config.lit_config.fatal(
@@ -443,7 +444,7 @@ class LitConfigHelper:
                 # Map model to NPU generation and filter by available components
                 # Use substring matching so e.g. "Krackan" matches "Krackan 1"
                 if any(known in model for known in LitConfigHelper.NPU_MODELS["npu1"]):
-                    if "AIE2" in vitis_components or can_use_peano_feature_gate:
+                    if "AIE2" in vitis_components or peano_fallback:
                         run_on_npu1 = LitConfigHelper._run_on_npu_wrap(
                             aie_src_root, "npu1"
                         )
@@ -458,7 +459,7 @@ class LitConfigHelper:
                 elif any(
                     known in model for known in LitConfigHelper.NPU_MODELS["npu2"]
                 ):
-                    if "AIE2P" in vitis_components or can_use_peano_feature_gate:
+                    if "AIE2P" in vitis_components or peano_fallback:
                         run_on_npu2 = LitConfigHelper._run_on_npu_wrap(
                             aie_src_root, "npu2"
                         )
@@ -476,7 +477,7 @@ class LitConfigHelper:
                 elif any(
                     known in model for known in LitConfigHelper.NPU_MODELS["npu3"]
                 ):
-                    if "AIE4" in vitis_components or can_use_peano_aie4:
+                    if "AIE4" in vitis_components or peano_found:
                         run_on_npu3 = LitConfigHelper._run_on_npu_wrap(
                             aie_src_root, "npu3"
                         )
@@ -574,55 +575,6 @@ class LitConfigHelper:
         return config
 
     @staticmethod
-    def peano_supports_aie4(peano_tools_dir: str) -> bool:
-        """
-        Probe whether the configured Peano can target AIE4.
-
-        Compiles a trivial module with llc and a trivial C file with clang for
-        the AIE4 triple. C, not C++: in C++ mode clang implicitly includes the
-        AIE4 intrinsics header, which takes tens of seconds to parse. A Peano
-        without the AIE4 target rejects the triple, so the result does not
-        depend on the Peano version string.
-        """
-        exe = ".exe" if os.name == "nt" else ""
-        llc = os.path.join(peano_tools_dir, f"llc{exe}")
-        clang = os.path.join(peano_tools_dir, f"clang{exe}")
-        probes = [
-            (
-                [llc, "-mtriple=aie4", "-O0", "-filetype=null", "-"],
-                "define void @peano_aie4_probe() { ret void }\n",
-            ),
-            (
-                [
-                    clang,
-                    "--target=aie4-none-unknown-elf",
-                    "-O0",
-                    "-x",
-                    "c",
-                    "-c",
-                    "-",
-                    "-o",
-                    os.devnull,
-                ],
-                "void peano_aie4_probe(void) {}\n",
-            ),
-        ]
-        for cmd, source in probes:
-            try:
-                result = subprocess.run(
-                    cmd,
-                    input=source.encode(),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=30,
-                )
-            except (OSError, subprocess.SubprocessError):
-                return False
-            if result.returncode != 0:
-                return False
-        return True
-
-    @staticmethod
     def detect_peano(
         peano_tools_dir: str, peano_install_dir: str, llvm_config
     ) -> HardwareConfig:
@@ -654,8 +606,6 @@ class LitConfigHelper:
             ):
                 config.found = True
                 config.features.append("peano")
-                if LitConfigHelper.peano_supports_aie4(peano_tools_dir):
-                    config.features.append("peano_aie4")
 
                 peano_executable_suffix = ".exe" if os.name == "nt" else ""
                 for tool_name in ["clang++", "clang"]:

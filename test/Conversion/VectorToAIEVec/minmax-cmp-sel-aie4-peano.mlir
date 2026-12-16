@@ -3,7 +3,7 @@
 //
 // The AIE4 min/max/compare/select ops, explicit and matched from arith,
 // compile with Peano to the native vadd-family instructions.
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf minmax_cmp_sel_aie4_peano && mkdir -p minmax_cmp_sel_aie4_peano
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4" \
 // RUN:   --convert-aievec-to-llvm="aie-target=aie4" --convert-to-llvm \

@@ -9,7 +9,7 @@
 // starts with the partition reset, then loads core (0, 2)'s program into its
 // program memory (0x680000) and enables the core last.
 
-// REQUIRES: aiebu_aie4, peano_aie4
+// REQUIRES: aiebu_aie4, peano
 // RUN: rm -rf aie4_full_elf_core && mkdir -p aie4_full_elf_core
 // RUN: aiecc --get-full-elf --dump-intermediates --tmpdir=aie4_full_elf_core/main --output-dir=aie4_full_elf_core/main %s
 // RUN: FileCheck %s --input-file=aie4_full_elf_core/main/main__site0.asm
