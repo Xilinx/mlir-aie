@@ -1,22 +1,22 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "49455030005",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49455030005",
- "date": "2026-12-15T03:26:41+00:00",
+ "id": "49708950488",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49708950488",
+ "date": "2026-12-16T03:18:58+00:00",
  "commit": {
-  "id": "230d7173ecdd4315559c974afbbca90481265b94",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/230d7173ecdd4315559c974afbbca90481265b94",
-  "message": "[aie4] Add AIE4 compute examples  (#4205)",
-  "timestamp": "2026-12-14T23:56:57Z"
+  "id": "bc1a49e5f769a1af3ba6c082b91266e3ce7ba4bb",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/bc1a49e5f769a1af3ba6c082b91266e3ce7ba4bb",
+  "message": "[AIE4] Clear Enable_Events in the partition reset (#4217)",
+  "timestamp": "2026-12-15T19:08:13Z"
  },
  "event": "schedule",
  "pmode": null,
- "device": "AMD EPYC 9V45 96-Core Processor",
+ "device": "AMD EPYC 7763 64-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "230d7173ec",
-  "cpu": "AMD EPYC 9V45 96-Core Processor"
+  "commit": "bc1a49e5f7",
+  "cpu": "AMD EPYC 7763 64-Core Processor"
  },
  "sane": true,
  "published": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 231.7,
+    "value": 175.2,
     "unit": "s"
    }
   }
@@ -102,7 +102,7 @@
   {
    "name": "stress",
    "ok": true,
-   "detail": "300/300 placed in 0.1s (max 30s)"
+   "detail": "300/300 placed in 0.0s (max 30s)"
   }
  ]
 }

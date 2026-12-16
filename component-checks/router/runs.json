@@ -1673,6 +1673,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "49708950488",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49708950488",
+   "date": "2026-12-16T03:18:58+00:00",
+   "commit": {
+    "id": "bc1a49e5f769a1af3ba6c082b91266e3ce7ba4bb",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/bc1a49e5f769a1af3ba6c082b91266e3ce7ba4bb",
+    "message": "[AIE4] Clear Enable_Events in the partition reset (#4217)",
+    "timestamp": "2026-12-15T19:08:13Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 7763 64-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "bc1a49e5f7",
+    "cpu": "AMD EPYC 7763 64-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
