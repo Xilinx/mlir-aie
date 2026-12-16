@@ -896,6 +896,20 @@ static Value padV16ToV32WithZeros(ConversionPatternRewriter &rewriter,
                                   ValueRange{inputVec, zeroVec.getResult()});
 }
 
+// Includes `header` once in the nearest symbol table above `op`. For a core
+// that is its device, which aiecc converts in parallel with the other devices.
+static void getOrInsertInclude(ConversionPatternRewriter &rewriter,
+                               Operation *op, StringRef header) {
+  Operation *symbolTableOp = op->getParentWithTrait<OpTrait::SymbolTable>();
+  Block &body = symbolTableOp->getRegion(0).front();
+  for (auto include : body.getOps<emitc::IncludeOp>())
+    if (include.getInclude() == header)
+      return;
+  OpBuilder::InsertionGuard guard(rewriter);
+  rewriter.setInsertionPointToStart(&body);
+  emitc::IncludeOp::create(rewriter, symbolTableOp->getLoc(), header, false);
+}
+
 static func::FuncOp getOrInsertFuncDecl(ConversionPatternRewriter &rewriter,
                                         Operation *parentSymbolTableOp,
                                         StringRef funcName, TypeRange inTypes,
@@ -3576,13 +3590,7 @@ struct ComputeExpOpByLUTPattern : OpConversionPattern<math::ExpOp> {
     if (!matchExpOpForAIE2LUT(adaptor))
       return failure();
     auto srcType = dyn_cast<VectorType>(adaptor.getOperand().getType());
-    StringRef includeName = "lut_based_ops.h";
-    auto moduleOp = expOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(expOp);
+    getOrInsertInclude(rewriter, expOp, "lut_based_ops.h");
 
     auto v16bf16OpaqueTy =
         emitc::OpaqueType::get(rewriter.getContext(), "v16bfloat16");
@@ -3700,13 +3708,7 @@ struct ComputeTanhOpByLUTPattern : OpConversionPattern<math::TanhOp> {
     if (elWidth != 16 || laneSize != 16)
       return failure();
 
-    StringRef includeName = "lut_based_ops.h";
-    auto moduleOp = tanhOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(tanhOp);
+    getOrInsertInclude(rewriter, tanhOp, "lut_based_ops.h");
     Type v16bf16OpaqueTy =
         emitc::OpaqueType::get(rewriter.getContext(), "v16bfloat16");
     auto opaquedOperand =
@@ -3745,13 +3747,7 @@ struct ComputeSqrtOpAIE2Pattern : OpConversionPattern<math::SqrtOp> {
     if (elWidth != 16 || (laneSize != 16 && laneSize != 32))
       return failure();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = sqrtOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(sqrtOp);
+    getOrInsertInclude(rewriter, sqrtOp, "vec_math.h");
     Type vLNbf16OpaqueTy;
     if (laneSize == 16)
       vLNbf16OpaqueTy =
@@ -3837,13 +3833,7 @@ struct ComputeRsqrtOpPattern : OpConversionPattern<math::RsqrtOp> {
     if (elWidth != 16 || (laneSize != 16 && laneSize != 32))
       return failure();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = rsqrtOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(rsqrtOp);
+    getOrInsertInclude(rewriter, rsqrtOp, "vec_math.h");
     Type vLNbf16OpaqueTy;
     if (laneSize == 16)
       vLNbf16OpaqueTy =
@@ -3887,13 +3877,7 @@ struct ComputeErfOpPattern : OpConversionPattern<math::ErfOp> {
     if (elWidth != 16 || (laneSize != 16 && laneSize != 32))
       return failure();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = erfOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(erfOp);
+    getOrInsertInclude(rewriter, erfOp, "vec_math.h");
     Type vLNbf16OpaqueTy;
     if (laneSize == 16)
       vLNbf16OpaqueTy =
@@ -3935,13 +3919,7 @@ struct ComputeAbsOpPattern : OpConversionPattern<SrcOpTy> {
     unsigned laneSize = getVectorLaneSize(vecTy);
     unsigned elWidth = elemTy.getIntOrFloatBitWidth();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = absOp->template getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(absOp);
+    getOrInsertInclude(rewriter, absOp, "vec_math.h");
     std::ostringstream typeName;
     typeName << "v" << laneSize;
     if (isa<FloatType>(elemTy)) {
@@ -4495,13 +4473,7 @@ struct ComputeSigmoidOpPattern : OpConversionPattern<arith::DivFOp> {
     if (!hasSigmoidComputationChain(adaptor, negOp))
       return failure();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = divfOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(divfOp);
+    getOrInsertInclude(rewriter, divfOp, "vec_math.h");
     Type vecOpaqueTy;
     if (laneSize == 16)
       vecOpaqueTy =
@@ -4544,13 +4516,7 @@ struct ComputeCeilOpPattern : OpConversionPattern<math::CeilOp> {
     if (elWidth != 16 || (laneSize != 16 && laneSize != 32))
       return failure();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = ceilOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(ceilOp);
+    getOrInsertInclude(rewriter, ceilOp, "vec_math.h");
     Type vecOpaqueTy;
     if (laneSize == 16)
       vecOpaqueTy =
@@ -4593,13 +4559,7 @@ struct ComputeFloorOpPattern : OpConversionPattern<math::FloorOp> {
     if (elWidth != 16 || (laneSize != 16 && laneSize != 32))
       return failure();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = floorOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(floorOp);
+    getOrInsertInclude(rewriter, floorOp, "vec_math.h");
     Type vecOpaqueTy;
     if (laneSize == 16)
       vecOpaqueTy =
