@@ -2050,8 +2050,8 @@ inline mlir::LogicalResult appendLoweredCores(
   });
 
   // Each core's module is the lowered module without the other cores'
-  // functions. Cloning just what it keeps, not the whole module, keeps the
-  // carve linear in the device's cores.
+  // functions. It clones only the top-level ops it keeps, so no core's module
+  // copies the other cores' bodies.
   mlir::ModuleOp loweredMod = lowered.get().get();
   for (const auto &core : cores) {
     llvm::StringRef keep = core.first;
@@ -2068,10 +2068,19 @@ inline mlir::LogicalResult appendLoweredCores(
       }
     }
 
-    clone->walk([&](mlir::LLVM::GlobalOp g) {
-      auto it = owner.find(g.getSymName());
-      if (it != owner.end() && it->second != keepCoords) {
-        g.removeValueAttr();
+    // The filter above reads only the top level, so the other cores'
+    // functions in nested modules are erased here, in the walk that strips
+    // the other cores' globals.
+    clone->walk([&](mlir::Operation *op) {
+      if (auto f = mlir::dyn_cast<mlir::LLVM::LLVMFuncOp>(op)) {
+        if (coreCoords(f.getSymName()) && f.getSymName() != keep) {
+          f.erase();
+        }
+      } else if (auto g = mlir::dyn_cast<mlir::LLVM::GlobalOp>(op)) {
+        auto it = owner.find(g.getSymName());
+        if (it != owner.end() && it->second != keepCoords) {
+          g.removeValueAttr();
+        }
       }
     });
 
