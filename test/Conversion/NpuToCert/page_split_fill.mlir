@@ -5,119 +5,27 @@
 //
 //===----------------------------------------------------------------------===//
 
-// cert-legalize-pages cuts an oversized page about in half by default, or with
-// fill-pages as full as fits; the policy is target independent.
+// An oversized single-job page is cut where the earlier page is as full as
+// fits, whether or not fill-pages is given, and a page that fits is not split.
+// A page of several jobs is never cut (see page_split_diagnostics.mlir).
 
-// RUN: aie-opt -cert-legalize-pages --split-input-file %s | FileCheck %s --check-prefix=HALF
-// RUN: aie-opt -cert-legalize-pages="fill-pages=true" --split-input-file %s | FileCheck %s --check-prefix=FILL
+// RUN: aie-opt -cert-legalize-pages --split-input-file %s | FileCheck %s
+// RUN: aie-opt -cert-legalize-pages="fill-pages=true" --split-input-file %s | FileCheck %s
 
-// Six one-op jobs of about 2.4 KB each. Halving makes three pages of two jobs;
-// filling makes two pages of three.
+// One job of six pushes of about 2.4 KB each is cut inside the job, continuing
+// as the next job id on the next page: two pages of three. Consecutive pushes
+// on a page merge into one chain named after the last.
 
-// HALF-LABEL: aie.device(npu3)
-// HALF: aiex.cert.page
-// HALF-NEXT: aiex.cert.job(1)
-// HALF: aiex.cert.job(2)
-// HALF-NOT: aiex.cert.job
-// HALF: aiex.cert.page
-// HALF-NEXT: aiex.cert.job(3)
-// HALF: aiex.cert.job(4)
-// HALF-NOT: aiex.cert.job
-// HALF: aiex.cert.page
-// HALF-NEXT: aiex.cert.job(5)
-// HALF: aiex.cert.job(6)
-// HALF-NOT: aiex.cert.page
-
-// FILL-LABEL: aie.device(npu3)
-// FILL: aiex.cert.page
-// FILL-NEXT: aiex.cert.job(1)
-// FILL: aiex.cert.job(2)
-// FILL: aiex.cert.job(3)
-// FILL-NOT: aiex.cert.job
-// FILL: aiex.cert.page
-// FILL-NEXT: aiex.cert.job(4)
-// FILL: aiex.cert.job(5)
-// FILL: aiex.cert.job(6)
-// FILL-NOT: aiex.cert.page
-aie.device(npu3) {
-  memref.global "private" constant @d1 : memref<600xi32> = dense<1>
-  memref.global "private" constant @d2 : memref<600xi32> = dense<2>
-  memref.global "private" constant @d3 : memref<600xi32> = dense<3>
-  memref.global "private" constant @d4 : memref<600xi32> = dense<4>
-  memref.global "private" constant @d5 : memref<600xi32> = dense<5>
-  memref.global "private" constant @d6 : memref<600xi32> = dense<6>
-  aiex.cert.uc_dma_chain @c1 {
-    aiex.cert.uc_dma_bd @d1, 0, 600, false
-  }
-  aiex.cert.uc_dma_chain @c2 {
-    aiex.cert.uc_dma_bd @d2, 0, 600, false
-  }
-  aiex.cert.uc_dma_chain @c3 {
-    aiex.cert.uc_dma_bd @d3, 0, 600, false
-  }
-  aiex.cert.uc_dma_chain @c4 {
-    aiex.cert.uc_dma_bd @d4, 0, 600, false
-  }
-  aiex.cert.uc_dma_chain @c5 {
-    aiex.cert.uc_dma_bd @d5, 0, 600, false
-  }
-  aiex.cert.uc_dma_chain @c6 {
-    aiex.cert.uc_dma_bd @d6, 0, 600, false
-  }
-  aiex.cert.page {
-    aiex.cert.job(1) {
-      aiex.cert.uc_dma_write_des_sync(@c1)
-    }
-    aiex.cert.job(2) {
-      aiex.cert.uc_dma_write_des_sync(@c2)
-    }
-    aiex.cert.job(3) {
-      aiex.cert.uc_dma_write_des_sync(@c3)
-    }
-    aiex.cert.job(4) {
-      aiex.cert.uc_dma_write_des_sync(@c4)
-    }
-    aiex.cert.job(5) {
-      aiex.cert.uc_dma_write_des_sync(@c5)
-    }
-    aiex.cert.job(6) {
-      aiex.cert.uc_dma_write_des_sync(@c6)
-    }
-  }
-}
-
-// -----
-
-// One job of six such ops is cut inside the job, continuing as the next job id
-// on the next page: three pieces of two when halving, two of three when
-// filling. Consecutive pushes on a page merge into one chain named after the
-// last.
-
-// HALF-LABEL: aie.device(xcve3858)
-// HALF: aiex.cert.page
-// HALF-NEXT: aiex.cert.job(1)
-// HALF-NEXT: aiex.cert.uc_dma_write_des_sync(@x2)
-// HALF-NEXT: }
-// HALF: aiex.cert.page
-// HALF-NEXT: aiex.cert.job(2)
-// HALF-NEXT: aiex.cert.uc_dma_write_des_sync(@x4)
-// HALF-NEXT: }
-// HALF: aiex.cert.page
-// HALF-NEXT: aiex.cert.job(3)
-// HALF-NEXT: aiex.cert.uc_dma_write_des_sync(@x6)
-// HALF-NEXT: }
-// HALF-NOT: aiex.cert.page
-
-// FILL-LABEL: aie.device(xcve3858)
-// FILL: aiex.cert.page
-// FILL-NEXT: aiex.cert.job(1)
-// FILL-NEXT: aiex.cert.uc_dma_write_des_sync(@x3)
-// FILL-NEXT: }
-// FILL: aiex.cert.page
-// FILL-NEXT: aiex.cert.job(2)
-// FILL-NEXT: aiex.cert.uc_dma_write_des_sync(@x6)
-// FILL-NEXT: }
-// FILL-NOT: aiex.cert.page
+// CHECK-LABEL: aie.device(xcve3858)
+// CHECK: aiex.cert.page
+// CHECK-NEXT: aiex.cert.job(1)
+// CHECK-NEXT: aiex.cert.uc_dma_write_des_sync(@x3)
+// CHECK-NEXT: }
+// CHECK: aiex.cert.page
+// CHECK-NEXT: aiex.cert.job(2)
+// CHECK-NEXT: aiex.cert.uc_dma_write_des_sync(@x6)
+// CHECK-NEXT: }
+// CHECK-NOT: aiex.cert.page
 aie.device(xcve3858) {
   memref.global "private" constant @e1 : memref<600xi32> = dense<1>
   memref.global "private" constant @e2 : memref<600xi32> = dense<2>
@@ -157,32 +65,14 @@ aie.device(xcve3858) {
 
 // -----
 
-// Halving, @f1 goes alone and @f2, @f3 share the next page (merged chain @f3).
-// Filling prices the enqueues of an AIE4 page as the merge will leave them:
-// @f1 and @f2 merge into one chain (@f2) that fits a page, and @f3 starts the
-// next.
-
-// HALF-LABEL: aie.device(npu3)
-// HALF: aiex.cert.page
-// HALF-NEXT: aiex.cert.job(1)
-// HALF-NEXT: aiex.cert.uc_dma_write_des_sync(@f1)
-// HALF-NEXT: }
-// HALF: aiex.cert.page
-// HALF-NEXT: aiex.cert.job(2)
-// HALF-NEXT: aiex.cert.uc_dma_write_des_sync(@f3)
-// HALF-NEXT: }
-// HALF-NOT: aiex.cert.page
-
-// FILL-LABEL: aie.device(npu3)
-// FILL: aiex.cert.page
-// FILL-NEXT: aiex.cert.job(1)
-// FILL-NEXT: aiex.cert.uc_dma_write_des_sync(@f2)
-// FILL-NEXT: }
-// FILL: aiex.cert.page
-// FILL-NEXT: aiex.cert.job(2)
-// FILL-NEXT: aiex.cert.uc_dma_write_des_sync(@f3)
-// FILL-NEXT: }
-// FILL-NOT: aiex.cert.page
+// On AIE4 all three pushes merge on one page even though the descriptors
+// and payloads alone exceed the old 8000-byte merge limit.
+// CHECK-LABEL: aie.device(npu3)
+// CHECK: aiex.cert.page
+// CHECK-NEXT: aiex.cert.job(1)
+// CHECK-NEXT: aiex.cert.uc_dma_write_des_sync(@f3)
+// CHECK-NEXT: }
+// CHECK-NOT: aiex.cert.page
 aie.device(npu3) {
   memref.global "private" constant @g1 : memref<1000xi32> = dense<1>
   memref.global "private" constant @g2 : memref<979xi32> = dense<2>

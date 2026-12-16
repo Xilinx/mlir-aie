@@ -255,23 +255,22 @@ def AIENpuToCert : Pass<"aie-npu-to-cert", "mlir::ModuleOp"> {
 }
 
 def AIECertPages : Pass<"cert-legalize-pages", "AIE::DeviceOp"> {
-  let summary = "Split cert jobs to fit into 8k pages";
+  let summary = "Legalize CERT pages";
   let description = [{
-    This pass splits cert jobs into smaller jobs that fit into 8k pages.
-    It is used to ensure that the generated code does not exceed the page size
-    limit of the aiebu tools and cert firmware. After splitting, it moves job
-    IDs that collide modulo 64 on a page to unused slots. A page with more
-    than 64 jobs is an error.
+    This pass lays out CERT jobs in pages and enforces the 8 KiB page size
+    limit of the aiebu tools and CERT firmware. It can split an oversized
+    single-job page at a safe boundary. Jobs sharing a page cooperate, so
+    the pass requires explicit boundaries when a multi-job page exceeds
+    the limit, contains load_pdi or preempt, or would place two jobs waiting
+    on the same TCT actor together in an implicit page.
 
-    By default a page over the limit is cut about in half. With `fill-pages`
-    the earlier page is filled as far as fits, minimising the page count.
+    After layout, the pass moves job IDs that collide modulo 64 on a page
+    to unused slots. A page with more than 64 jobs is an error.
   }];
 
-  let options =
-      [Option<
-           "fillPages", "fill-pages", "bool", /*default=*/"false",
-           "Cut an oversized page where the earlier page is as full as fits, "
-           "instead of about in half">,
+  let options = [Option<"fillPages", "fill-pages", "bool", /*default=*/"false",
+                        "Has no effect: a split always fills the earlier page "
+                        "as far as fits">,
   ];
 
   let constructor = "xilinx::AIEX::createAIECertPagesPass()";

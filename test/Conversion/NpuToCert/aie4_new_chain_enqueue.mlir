@@ -54,24 +54,26 @@ module {
 }
 
 // The same two chains as in aie4_page_cost_merged_enqueues.mlir cost
-// 7996 bytes merged. The `new_chain` enqueue adds 4 bytes, reaching the
-// 8000-byte split threshold.
+// 8192 bytes merged. The extra enqueue forces another 16 bytes of aligned
+// code, so the second chain must move to its own page.
 // COST:      aiex.cert.page {
-// COST:        aiex.cert.uc_dma_write_des_sync(@c0)
+// COST:        aiex.cert.write32(1048580, 1)
+// COST-NEXT:   aiex.cert.uc_dma_write_des_sync(@c0)
 // COST:      aiex.cert.page {
 // COST:        aiex.cert.uc_dma_write_des_sync(@c1) {new_chain}
 // COST-NOT:  aiex.cert.page {
 //--- cost.mlir
 aie.device(npu3) {
-  memref.global "private" constant @shared : memref<1979xi32> = dense<0>
+  memref.global "private" constant @shared : memref<2028xi32> = dense<0>
   aiex.cert.uc_dma_chain @c0 {
-    aiex.cert.uc_dma_bd @shared, 0, 1979, false
+    aiex.cert.uc_dma_bd @shared, 0, 2028, false
   }
   aiex.cert.uc_dma_chain @c1 {
-    aiex.cert.uc_dma_bd @shared, 16, 1979, false
+    aiex.cert.uc_dma_bd @shared, 16, 2028, false
   }
   aiex.cert.page {
     aiex.cert.job(1) {
+      aiex.cert.write32(1048580, 1)
       aiex.cert.uc_dma_write_des_sync(@c0)
       aiex.cert.uc_dma_write_des_sync(@c1) {new_chain}
     }

@@ -2247,12 +2247,12 @@ Placer::PinnedChannelUse::heldAt(TileID at,
 DenseMap<StringAttr, SmallVector<ShimTransferSpans::Gate>>
 Placer::provenShimGates(DeviceOp device) {
   // A context of its own: the passes below cannot run nested in this one's.
-  // Printing just this device, not its whole module, keeps the roundtrip's
-  // cost to this device's size on a module with several; the parse skips
-  // reverifying IR this context already verified once.
+  // Printing just this device in its own scope, not its whole module, keeps
+  // the roundtrip's cost to this device's size on a module with several; the
+  // parse skips reverifying IR this context already verified once.
   std::string text;
   llvm::raw_string_ostream os(text);
-  device->print(os, OpPrintingFlags().printGenericOpForm());
+  device->print(os, OpPrintingFlags().printGenericOpForm().useLocalScope());
   MLIRContext context(device.getContext()->getDialectRegistry(),
                       MLIRContext::Threading::DISABLED);
   ScopedDiagnosticHandler quiet(&context,
