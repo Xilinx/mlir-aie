@@ -244,11 +244,85 @@ static auto getAIE4Intrinsics(OpBuilder &builder) {
       {"llvm.aie4.scd.read.vec",
        {int32Type},
        {accType}}, // (%enable) -> (%value)
-      {"llvm.aie4.set.ctrl.reg",
-       {int32Type, int32Type},
-       {}}, // (%register, %value) -> ()
   };
   return functions;
+}
+
+static constexpr StringLiteral kSetCtrlReg = "llvm.aie4.set.ctrl.reg";
+
+static bool isPlainDeclaration(func::FuncOp f) {
+  return f.isExternal() && f->getDiscardableAttrDictionary().empty() &&
+         !f.getArgAttrs() && !f.getResAttrs() && !f.getNoInline() &&
+         !f.getDltiAttr();
+}
+
+// Core-entry calls must use the dialect of an existing declaration. If the
+// module and device use different dialects, keep the LLVM declaration and
+// convert direct func.call users of the plain func.func declaration.
+static LogicalResult prepareAIE4SetCtrlReg(ModuleOp module, DeviceOp device) {
+  OpBuilder builder = OpBuilder::atBlockBegin(module.getBody());
+  Type i32 = builder.getI32Type();
+  auto type = builder.getFunctionType({i32, i32}, {});
+  Operation *outer = module.lookupSymbol(kSetCtrlReg);
+  Operation *inner = SymbolTable::lookupSymbolIn(device, kSetCtrlReg);
+  for (Operation *op : {outer, inner}) {
+    if (!op)
+      continue;
+    if (auto f = dyn_cast<func::FuncOp>(op)) {
+      if (f.isExternal() && f.getFunctionType() == type)
+        continue;
+    } else if (auto f = dyn_cast<LLVM::LLVMFuncOp>(op)) {
+      auto llvmType = LLVM::LLVMFunctionType::get(
+          LLVM::LLVMVoidType::get(builder.getContext()), {i32, i32});
+      if (f.isExternal() && f.getFunctionType() == llvmType &&
+          f.getCConv() == LLVM::cconv::CConv::C)
+        continue;
+    }
+    return op->emitOpError("expected a declaration of @llvm.aie4.set.ctrl.reg "
+                           "with signature (i32, i32) -> ()");
+  }
+  if (!outer && !inner) {
+    func::FuncOp::create(builder, builder.getUnknownLoc(), kSetCtrlReg, type)
+        .setPrivate();
+    return success();
+  }
+  if (!outer) {
+    inner->moveBefore(device);
+    return success();
+  }
+  if (!inner)
+    return success();
+  if (outer->getName() == inner->getName()) {
+    if (outer->getAttrDictionary() != inner->getAttrDictionary())
+      return inner->emitOpError(
+          "conflicting declarations of @llvm.aie4.set.ctrl.reg");
+    inner->erase();
+    return success();
+  }
+
+  auto f = cast<func::FuncOp>(isa<func::FuncOp>(outer) ? outer : inner);
+  auto decl = cast<LLVM::LLVMFuncOp>(f == outer ? inner : outer);
+  auto uses = SymbolTable::getSymbolUses(f, f->getParentOp());
+  if (!uses || !isPlainDeclaration(f))
+    return f.emitOpError("cannot merge with the LLVM declaration");
+  SmallVector<func::CallOp> calls;
+  for (const auto &use : *uses) {
+    auto call = dyn_cast<func::CallOp>(use.getUser());
+    if (!call || call.getCallee() != kSetCtrlReg ||
+        call->getAttrs().size() != 1)
+      return use.getUser()->emitOpError(
+          "expected a plain direct call to @llvm.aie4.set.ctrl.reg");
+    calls.push_back(call);
+  }
+  for (auto call : calls) {
+    builder.setInsertionPoint(call);
+    LLVM::CallOp::create(builder, call.getLoc(), decl, call.getOperands());
+    call.erase();
+  }
+  f.erase();
+  if (decl->getParentOp() == device)
+    decl->moveBefore(device);
+  return success();
 }
 
 // On AIE4, a declaration the module already holds with the same type is
@@ -300,10 +374,8 @@ static void outlineOps(DeviceOp device) {
 }
 
 // Move all the func.func ops inside device to just before the device. With
-// `mergeDecls` (AIE4, whose cores call llvm.aie4.set.ctrl.reg), a plain
-// declaration the module already holds with the same type, such as an
-// intrinsic this pass declares, is dropped rather than duplicated: calls refer
-// to it by name. A declaration with attributes is kept and still collides.
+// `mergeDecls` (AIE4), drop plain declarations that already exist in the
+// module with the same type. Calls refer to them by name.
 static void outlineFuncs(DeviceOp device, ModuleOp module, bool mergeDecls) {
   SmallVector<func::FuncOp, 16> funcs;
   for (func::FuncOp f : device.getOps<func::FuncOp>())
@@ -311,10 +383,9 @@ static void outlineFuncs(DeviceOp device, ModuleOp module, bool mergeDecls) {
 
   for (func::FuncOp f : funcs) {
     auto existing = module.lookupSymbol<func::FuncOp>(f.getSymNameAttr());
-    if (mergeDecls && existing && existing.isExternal() && f.isExternal() &&
+    if (mergeDecls && existing && existing.isExternal() &&
         existing.getFunctionType() == f.getFunctionType() &&
-        f->getDiscardableAttrDictionary().empty() && !f.getArgAttrs() &&
-        !f.getResAttrs())
+        isPlainDeclaration(f))
       f.erase();
     else
       f->moveBefore(device);
@@ -833,7 +904,7 @@ static LogicalResult getAIE4EntryModes(CoreOp core, AIE4EntryModes &modes) {
 static void emitAIE4CoreEntryModes(func::FuncOp coreFunc,
                                    const AIE4EntryModes &modes, ModuleOp module,
                                    ConversionPatternRewriter &rewriter) {
-  auto setCtrlReg = module.lookupSymbol<func::FuncOp>("llvm.aie4.set.ctrl.reg");
+  Operation *setCtrlReg = module.lookupSymbol(kSetCtrlReg);
   assert(setCtrlReg && "AIE4 intrinsics are declared before outlining");
   OpBuilder::InsertionGuard guard(rewriter);
   rewriter.setInsertionPointToStart(&coreFunc.getBody().front());
@@ -843,7 +914,11 @@ static void emitAIE4CoreEntryModes(func::FuncOp coreFunc,
         rewriter, loc, rewriter.getI32IntegerAttr(static_cast<int32_t>(reg)));
     Value v = arith::ConstantOp::create(rewriter, loc,
                                         rewriter.getI32IntegerAttr(value));
-    func::CallOp::create(rewriter, loc, setCtrlReg, ValueRange{r, v});
+    if (auto f = dyn_cast<LLVM::LLVMFuncOp>(setCtrlReg))
+      LLVM::CallOp::create(rewriter, loc, f, ValueRange{r, v});
+    else
+      func::CallOp::create(rewriter, loc, cast<func::FuncOp>(setCtrlReg),
+                           ValueRange{r, v});
   }
 }
 
@@ -1132,6 +1207,9 @@ struct AIECoreToStandardPass
     // at the tests: peano/llvm-project/llvm/test/CodeGen/AIE
     builder.setInsertionPointToStart(m.getBody());
     declareAIEIntrinsics(targetModel.getTargetArch(), builder);
+    if (targetModel.getTargetArch() == AIEArch::AIE4 &&
+        failed(prepareAIE4SetCtrlReg(m, deviceOp)))
+      return signalPassFailure();
 
     IRMapping mapper;
     ConversionTarget target(getContext());
