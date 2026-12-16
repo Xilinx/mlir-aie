@@ -140,7 +140,7 @@ struct AIEGenerateColumnControlOverlayPass
     const auto &model = overlay.getTargetModel();
     // An AIE4 column is configured through the shim's ControlMM2S DMA, whose
     // channels carry no data, so no circuit holds them. Its task-complete
-    // tokens return over the Control32 ports, outside this overlay.
+    // tokens return over the Control32 ports, not TileControl.
     bool aie4 = isa<AIE4TargetModel>(model);
     auto ids = model.getTileToControllerIdMap(true);
     auto flow = [&](TileOp source, Port src, TileOp dest, Port dst,
@@ -220,79 +220,14 @@ struct AIEGenerateColumnControlOverlayPass
     if (configuration && multicastSpan &&
         failed(addMulticasts(builder, overlay, users, controlPort)))
       return failure();
-    // A control-packet reload waits for the completion tokens of its control
-    // DMA before the application is configured. On AIE4 the overlay routes
-    // them as --aie-assign-task-complete-token-routes does: each shim's
-    // Control32 channels to Controller32:0 of the shim in column 0, the
-    // microcontroller that runs the runtime sequence, under the shim's
-    // controller ID.
-    if (configuration && isa<AIE4TargetModel>(model)) {
-      constexpr int controllerCol = 0;
-      builder.setInsertionPointToStart(overlay.getBody());
-      TileOp controller =
-          TileOp::getOrCreate(builder, overlay, controllerCol, 0);
-      for (int col : columns) {
-        builder.setInsertionPointToStart(overlay.getBody());
-        TileOp shim = TileOp::getOrCreate(builder, overlay, col, 0);
-        int id = ids[shim.getTileID()];
-        if (auto attr = shim->getAttrOfType<PacketInfoAttr>("controller_id"))
-          id = attr.assignedId();
-        for (int channel : {0, 1}) {
-          builder.setInsertionPoint(overlay.getBody()->getTerminator());
-          auto packet = PacketFlowOp::create(
-              builder, shim.getLoc(), id, nullptr, builder.getBoolAttr(true));
-          OpBuilder::InsertionGuard guard(builder);
-          builder.createBlock(&packet.getPorts());
-          PacketSourceOp::create(builder, packet.getLoc(), shim,
-                                 WireBundle::Control32, channel);
-          PacketDestOp::create(builder, packet.getLoc(), controller,
-                               WireBundle::Controller32, 0);
-          EndOp::create(builder, packet.getLoc());
-        }
-      }
-      // The overlay now carries the shims' completion tokens, so an
-      // application keeps no copy of these routes; a different route from the
-      // same ports to Controller32 would contend with them. Routes from other
-      // tiles' ports do not, and stay with the application.
-      auto tileOf = [](Value v) {
-        return cast<TileOp>(v.getDefiningOp()).getTileID();
-      };
-      auto carriedPort = [&](PacketSourceOp source) {
-        TileID tile = tileOf(source.getTile());
-        return source.getBundle() == WireBundle::Control32 && tile.row == 0 &&
-               columns.count(tile.col) && source.getChannel() < 2;
-      };
-      for (DeviceOp device : users)
-        for (PacketFlowOp flow :
-             llvm::make_early_inc_range(device.getOps<PacketFlowOp>())) {
-          auto dests = llvm::to_vector(flow.getOps<PacketDestOp>());
-          auto sources = llvm::to_vector(flow.getOps<PacketSourceOp>());
-          if (llvm::none_of(dests,
-                            [](PacketDestOp dest) {
-                              return dest.getBundle() ==
-                                     WireBundle::Controller32;
-                            }) ||
-              llvm::none_of(sources, carriedPort))
-            continue;
-          bool carried =
-              sources.size() == 1 && dests.size() == 1 &&
-              tileOf(dests[0].getTile()) == TileID{controllerCol, 0} &&
-              dests[0].channelIndex() == 0;
-          if (carried) {
-            TileOp shim = TileOp::getOrCreate(
-                builder, overlay, tileOf(sources[0].getTile()).col, 0);
-            int id = ids[shim.getTileID()];
-            if (auto attr =
-                    shim->getAttrOfType<PacketInfoAttr>("controller_id"))
-              id = attr.assignedId();
-            carried = flow.IDInt() == id;
-          }
-          if (!carried)
-            return flow.emitOpError(
-                "routes completion tokens other than as the control overlay "
-                "does");
-          flow.erase();
-        }
+    // A control-packet reload waits for its control DMA's tokens before the
+    // application, which would route them, is configured.
+    if (configuration && aie4) {
+      if (failed(addTokenRoutes(builder, overlay, users, columns, tokenTiles,
+                                ids)))
+        return failure();
+      if (failed(verifyUnicastIds(overlay, users, ids)))
+        return failure();
     }
     for (DeviceOp device : users) {
       device.setOverlayAttr(FlatSymbolRefAttr::get(overlay.getSymNameAttr()));
@@ -471,6 +406,143 @@ struct AIEGenerateColumnControlOverlayPass
         if (std::optional<int> col = cast<TileLike>(at.first).tryGetCol())
           packetDemand[{*col, at.second}] += flows;
     }
+  }
+
+  // The controller ID of `tile`: its controller_id, or the target's.
+  static int controllerId(TileOp tile, const DenseMap<TileID, int> &ids) {
+    if (auto attr = tile->getAttrOfType<PacketInfoAttr>("controller_id"))
+      return attr.assignedId();
+    return ids.lookup(tile.getTileID());
+  }
+
+  // The overlay owns Controller32:0 of column 0's shim, the uC that runs the
+  // runtime sequence, so it routes every token there itself: from the covered
+  // shims, column 0's shim and every token-issuing tile. Applications keep no
+  // copy, and any other route from those ports would contend with it.
+  LogicalResult addTokenRoutes(OpBuilder &builder, DeviceOp overlay,
+                               ArrayRef<DeviceOp> users,
+                               const std::set<int> &columns,
+                               const llvm::SmallSet<TileID, 4> &tokenTiles,
+                               const DenseMap<TileID, int> &ids) {
+    const auto &model = overlay.getTargetModel();
+    std::set<TileID> sources{{0, 0}};
+    for (int col : columns)
+      sources.insert({col, 0});
+    sources.insert(tokenTiles.begin(), tokenTiles.end());
+    // Not yet materialized BD chains, and tiles the application already
+    // routes to a controller, issue tokens too.
+    for (DeviceOp device : users) {
+      device.walk([&](AIEX::DMAStartBdChainOp start) {
+        if (start.getIssueToken())
+          if (auto tile =
+                  dyn_cast_or_null<TileOp>(start.getTile().getDefiningOp()))
+            sources.insert(tile.getTileID());
+      });
+      for (PacketFlowOp flow : device.getOps<PacketFlowOp>())
+        if (llvm::any_of(flow.getOps<PacketDestOp>(), [](PacketDestOp dest) {
+              return dest.getBundle() == WireBundle::Controller32;
+            }))
+          for (PacketSourceOp source : flow.getOps<PacketSourceOp>())
+            if (source.getBundle() == WireBundle::Control32)
+              sources.insert(
+                  cast<TileOp>(source.getTile().getDefiningOp()).getTileID());
+    }
+
+    builder.setInsertionPointToStart(overlay.getBody());
+    TileOp controller = TileOp::getOrCreate(builder, overlay, 0, 0);
+    for (TileID source : sources) {
+      builder.setInsertionPointToStart(overlay.getBody());
+      TileOp tile =
+          TileOp::getOrCreate(builder, overlay, source.col, source.row);
+      int id = controllerId(tile, ids);
+      int channels = model.getNumSourceSwitchboxConnections(
+          source.col, source.row, WireBundle::Control32);
+      for (int channel = 0; channel < channels; ++channel) {
+        builder.setInsertionPoint(overlay.getBody()->getTerminator());
+        auto packet = PacketFlowOp::create(builder, tile.getLoc(), id, nullptr,
+                                           builder.getBoolAttr(true));
+        OpBuilder::InsertionGuard guard(builder);
+        builder.createBlock(&packet.getPorts());
+        PacketSourceOp::create(builder, packet.getLoc(), tile,
+                               WireBundle::Control32, channel);
+        PacketDestOp::create(builder, packet.getLoc(), controller,
+                             WireBundle::Controller32, 0);
+        EndOp::create(builder, packet.getLoc());
+      }
+    }
+
+    auto tileOf = [](Value v) {
+      return cast<TileOp>(v.getDefiningOp()).getTileID();
+    };
+    auto contends = [&](Operation *route) {
+      return route->emitOpError(
+          "routes completion tokens from a Control32 port the control overlay "
+          "routes, other than as the overlay does");
+    };
+    for (DeviceOp device : users) {
+      for (FlowOp flow : device.getOps<FlowOp>())
+        if (flow.getSourceBundle() == WireBundle::Control32 &&
+            sources.count(tileOf(flow.getSource())))
+          return contends(flow);
+      for (PacketFlowOp flow :
+           llvm::make_early_inc_range(device.getOps<PacketFlowOp>())) {
+        auto sourceOps = llvm::to_vector(flow.getOps<PacketSourceOp>());
+        if (llvm::none_of(sourceOps, [&](PacketSourceOp source) {
+              return source.getBundle() == WireBundle::Control32 &&
+                     sources.count(tileOf(source.getTile()));
+            }))
+          continue;
+        auto dests = llvm::to_vector(flow.getOps<PacketDestOp>());
+        bool carried = sourceOps.size() == 1 && dests.size() == 1 &&
+                       sourceOps[0].getBundle() == WireBundle::Control32 &&
+                       dests[0].getBundle() == WireBundle::Controller32 &&
+                       tileOf(dests[0].getTile()) == TileID{0, 0} &&
+                       dests[0].channelIndex() == 0 &&
+                       flow.IDInt() ==
+                           controllerId(TileOp::getOrCreate(
+                                            builder, overlay,
+                                            tileOf(sourceOps[0].getTile()).col,
+                                            tileOf(sourceOps[0].getTile()).row),
+                                        ids);
+        if (!carried)
+          return contends(flow);
+        flow.erase();
+      }
+    }
+    return success();
+  }
+
+  // The overlay routes each tile's control packets by its controller ID, so
+  // two destinations in a column with one ID would both apply one packet.
+  static LogicalResult verifyUnicastIds(DeviceOp overlay,
+                                        ArrayRef<DeviceOp> users,
+                                        const DenseMap<TileID, int> &ids) {
+    std::set<TileID> dests;
+    for (auto flow : overlay.getOps<PacketFlowOp>())
+      for (auto dest : flow.getOps<PacketDestOp>())
+        if (dest.getBundle() == WireBundle::TileControl)
+          dests.insert(
+              cast<TileOp>(dest.getTile().getDefiningOp()).getTileID());
+    // Reported on an application's tile where there is one.
+    DenseMap<TileID, TileOp> tiles;
+    for (TileOp tile : overlay.getOps<TileOp>())
+      tiles[tile.getTileID()] = tile;
+    for (DeviceOp device : llvm::reverse(users))
+      for (TileOp tile : device.getOps<TileOp>())
+        tiles[tile.getTileID()] = tile;
+    std::map<std::pair<int, int>, TileID> owners;
+    for (TileID dest : dests) {
+      TileOp tile = tiles.lookup(dest);
+      int id = controllerId(tile, ids);
+      auto [it, inserted] = owners.try_emplace({dest.col, id}, dest);
+      if (!inserted)
+        return tile.emitOpError("has controller ID ")
+               << id << ", as tile (" << it->second.col << ", "
+               << it->second.row
+               << ") in its column does: the control overlay would deliver "
+                  "each one's control packets to both";
+    }
+    return success();
   }
 
   static llvm::SmallSet<AIE::TileID, 4>

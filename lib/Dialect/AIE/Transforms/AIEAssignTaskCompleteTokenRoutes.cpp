@@ -74,21 +74,23 @@ struct ExistingRoutes {
           tile && flow.getDestBundle() == WireBundle::Controller32 &&
           flow.getSourceBundle() == WireBundle::Control32)
         sources.insert({tile->col, tile->row, flow.getSourceChannel()});
-    // A Control32 port already routed, as an imported control overlay routes
-    // the shims' ports, carries only tokens.
+    // An imported control overlay routes Control32 ports to the controller.
+    AIEDialect::IsCtrlPktOverlayAttrHelper overlay(device.getContext());
     for (auto sb : device.getOps<SwitchboxOp>()) {
       TileID tile{sb.colIndex(), sb.rowIndex()};
       for (auto rules : sb.getOps<PacketRulesOp>()) {
         if (rules.sourcePort().bundle != WireBundle::Control32)
           continue;
-        sources.insert({tile.col, tile.row, rules.sourcePort().channel});
-        auto &routes = tileRoutes[tile];
         for (auto rule : rules.getOps<PacketRuleOp>()) {
+          if (!overlay.isAttrPresent(rule))
+            continue;
+          sources.insert({tile.col, tile.row, rules.sourcePort().channel});
           std::set<int> matched;
           for (int id = 0; id <= maxId; ++id)
             if ((id & rule.maskInt()) == rule.valueInt())
               matched.insert(id);
           ids.insert(matched.begin(), matched.end());
+          auto &routes = tileRoutes[tile];
           if (llvm::none_of(routes, [&](const auto &route) {
                 return route.first == rule.valueInt() &&
                        route.second == matched;

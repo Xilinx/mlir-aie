@@ -1409,7 +1409,8 @@ struct AIENpuToCertPass
         entry.emitError("configuration written in line is not supported in a "
                         "program on more than one microcontroller: uC 0 "
                         "would reset and configure columns the other uCs may "
-                        "be using");
+                        "be using (a control-packet reload writes its reset "
+                        "and overlay in line too)");
         return signalPassFailure();
       }
       if ((writesInLine || loadsOtherDevice(entry)) &&

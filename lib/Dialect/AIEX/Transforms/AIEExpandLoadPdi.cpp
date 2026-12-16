@@ -292,13 +292,11 @@ transformLoadPdi(NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned index,
       return referencedDevice.emitOpError(
           "requires an overlay symbol reference for control-packet "
           "configuration");
-    if (failed(verifyReloadKeepsControlDma(referencedDevice, overlay)))
-      return failure();
   }
 
   // Consecutive preloads alternate between two PDIs with the same contents,
-  // since the firmware skips a load of the PDI it loaded last. On AIE4 the
-  // overlay is written after a reset instead, as neither is ever skipped.
+  // since the firmware skips a load of the PDI it loaded last. AIE4 writes
+  // the overlay instead (see the file comment).
   bool aie4 = isa<AIE::AIE4TargetModel>(referencedDevice.getTargetModel());
   if (keepPreload) {
     if (ctrlPkt && aie4) {
@@ -381,6 +379,14 @@ verifyExpansion(ModuleOp module, ArrayRef<NpuLoadPdiOp> loadPdiOps,
         return existing->emitOpError()
                << "is named '" << initEntrySequenceName
                << "', which aie-expand-load-pdi reserves under init-entry";
+  for (NpuLoadPdiOp loadPdiOp : loadPdiOps) {
+    if (expandMode(loadPdiOp) != AIEX::ExpandMode::ctrlpkt)
+      continue;
+    auto dev = module.lookupSymbol<AIE::DeviceOp>(loadPdiOp.getDeviceRefAttr());
+    if (AIE::DeviceOp overlay = dev ? controlOverlayOf(dev) : AIE::DeviceOp{})
+      if (failed(verifyReloadKeepsControlDma(dev, overlay)))
+        return failure();
+  }
   for (NpuLoadPdiOp loadPdiOp : loadPdiOps) {
     if (expandMode(loadPdiOp) == AIEX::ExpandMode::none)
       continue;
@@ -655,8 +661,7 @@ struct AIEExpandLoadPdiPass
     // Append one more preload, of the parity opposite the last one, so the
     // sequence ends somewhere its own start will not repeat. The empty PDI is a
     // few hundred bytes, so the cost is negligible next to the configuration it
-    // guards. An AIE4 reset, and an AIE4 overlay, is written, not loaded, so
-    // it is never skipped and needs no append.
+    // guards. AIE4 writes its resets and overlays, so needs no append.
     if (!clTeardown) {
       for (auto &[seq, loads] : sequences) {
         for (auto [ctrlPkt, info] : llvm::enumerate(loads.preloads)) {
