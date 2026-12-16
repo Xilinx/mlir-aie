@@ -1007,9 +1007,12 @@ def AIEExpandLoadPdi : Pass<"aie-expand-load-pdi", "mlir::ModuleOp"> {
 
     On AIE4, loading a PDI does not reset the array, so the reset is an
     `aiex.npu.write_reset` and no empty device or trailing reset is emitted.
-    Expansion to control packets (which cannot carry the reset) is refused, as
-    is expansion in a device holding a `cert.preempt`, since restoring a
-    preempted command replays the last loaded section, not inline writes.
+    A control-packet reload writes its overlay instead of loading it, as an
+    `aiex.npu.write_config @ctrl_pkt_overlay` after the reset: PDI ids follow
+    content, so the overlay and a copy of it would share one, and the firmware
+    would skip the second load. Expansion in a device holding a `cert.preempt`
+    is refused, since restoring a preempted command replays the last loaded
+    section, not inline writes.
   }];
 
   let constructor = "xilinx::AIEX::createAIEExpandLoadPdiPass()";

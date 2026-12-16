@@ -21,6 +21,10 @@
 //       further configuration as control packets, and
 //    b. a sequence of `aiex.npu.control_packet` ops carrying the device's
 //       configuration.
+//    On AIE4 the firmware skips the load of the PDI it loaded last, and PDI
+//    ids follow content, so the overlay and its copy share one: an
+//    `aiex.npu.write_reset` and an `aiex.npu.write_config @ctrl_pkt_overlay`,
+//    which are never skipped, take the overlay load's place.
 //
 //===----------------------------------------------------------------------===//
 
@@ -182,11 +186,11 @@ static AIE::DeviceOp getOrCreateEmptyDevice(ModuleOp moduleOp,
 }
 
 // A control-packet reload: the load_pdi it replaces, the device it streams,
-// and the overlay load ahead of it.
+// and the overlay load (or on AIE4, overlay write) ahead of it.
 struct CtrlPktReload {
   NpuLoadPdiOp load;
   AIE::DeviceOp device;
-  NpuLoadPdiOp preload;
+  Operation *preload;
   AIE::DeviceOp overlay;
 };
 
@@ -293,9 +297,17 @@ transformLoadPdi(NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned index,
   }
 
   // Consecutive preloads alternate between two PDIs with the same contents,
-  // since the firmware skips a load of the PDI it loaded last.
+  // since the firmware skips a load of the PDI it loaded last. On AIE4 the
+  // overlay is written after a reset instead, as neither is ever skipped.
+  bool aie4 = isa<AIE::AIE4TargetModel>(referencedDevice.getTargetModel());
   if (keepPreload) {
-    if (ctrlPkt) {
+    if (ctrlPkt && aie4) {
+      placeReset(builder, loadPdiOp.getLoc(), referencedDevice.getDevice(),
+                 index % 2, resets);
+      NpuWriteConfigOp::create(
+          builder, loadPdiOp.getLoc(),
+          FlatSymbolRefAttr::get(overlay.getSymNameAttr()));
+    } else if (ctrlPkt) {
       auto preloadRef = FlatSymbolRefAttr::get(
           overlayPreload(overlay, index % 2, copies).getSymNameAttr());
       NpuLoadPdiOp::create(builder, loadPdiOp.getLoc(), preloadRef,
@@ -321,8 +333,8 @@ transformLoadPdi(NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned index,
     return success();
   }
   if (!teardown) {
-    ctrlPktReloads.push_back({loadPdiOp, referencedDevice,
-                              cast<NpuLoadPdiOp>(beforeConfig), overlay});
+    ctrlPktReloads.push_back(
+        {loadPdiOp, referencedDevice, beforeConfig, overlay});
     return success();
   }
 
@@ -351,25 +363,6 @@ transformLoadPdi(NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned index,
     return failure();
   }
   ControlPacketBarrierOp::create(builder, loc);
-  return success();
-}
-
-// The control-packet expansion relies on the overlay's PDI load to reset the
-// array; on AIE4 it does not, and control packets cannot carry write_reset.
-static LogicalResult
-verifyPdiLoadResets(ModuleOp module, ArrayRef<NpuLoadPdiOp> loadPdiOps,
-                    function_ref<AIEX::ExpandMode(NpuLoadPdiOp)> expandMode) {
-  for (NpuLoadPdiOp loadPdiOp : loadPdiOps) {
-    if (expandMode(loadPdiOp) != AIEX::ExpandMode::ctrlpkt)
-      continue;
-    auto dev = module.lookupSymbol<AIE::DeviceOp>(loadPdiOp.getDeviceRefAttr());
-    if (dev && isa<AIE::AIE4TargetModel>(dev.getTargetModel()))
-      return loadPdiOp.emitOpError()
-             << "cannot be expanded to control packets on "
-             << AIE::stringifyAIEArch(dev.getTargetModel().getTargetArch())
-             << ": a PDI load does not reset the array, and control packets "
-                "cannot carry the reset";
-  }
   return success();
 }
 
@@ -474,9 +467,6 @@ struct AIEExpandLoadPdiPass
                  ? loadPdiOp.getExpandMode().value_or(defaultMode)
                  : AIEX::ExpandMode::none;
     };
-    if (failed(verifyPdiLoadResets(module, loadPdiOps, expandMode)))
-      return signalPassFailure();
-
     // Per enclosing runtime sequence, the parity of the FIRST and LAST of its
     // empty-device resets and of its overlay loads, plus the device type, and
     // the kind of its last load, which leaves the array as the next dispatch
@@ -634,7 +624,11 @@ struct AIEExpandLoadPdiPass
           builder.getStringAttr(initEntrySequenceName), BoolAttr{},
           AIE::TraceBufferAttr{}, ArrayAttr{}, ArrayAttr{});
       builder.setInsertionPointToStart(&init.getBody().emplaceBlock());
-      if (kind.first == AIEX::ExpandMode::ctrlpkt)
+      bool aie4 = isa<AIE::AIE4TargetModel>(device.getTargetModel());
+      if (kind.first == AIEX::ExpandMode::ctrlpkt && aie4) {
+        placeReset(builder, device.getLoc(), device.getDevice(), 0, resets);
+        NpuWriteConfigOp::create(builder, device.getLoc(), kind.second);
+      } else if (kind.first == AIEX::ExpandMode::ctrlpkt)
         NpuLoadPdiOp::create(builder, device.getLoc(), kind.second,
                              /*id=*/nullptr, /*size=*/nullptr,
                              /*address=*/nullptr,
@@ -661,16 +655,15 @@ struct AIEExpandLoadPdiPass
     // Append one more preload, of the parity opposite the last one, so the
     // sequence ends somewhere its own start will not repeat. The empty PDI is a
     // few hundred bytes, so the cost is negligible next to the configuration it
-    // guards. An AIE4 reset is written, not loaded, so it is never skipped and
-    // needs no append.
+    // guards. An AIE4 reset, and an AIE4 overlay, is written, not loaded, so
+    // it is never skipped and needs no append.
     if (!clTeardown) {
       for (auto &[seq, loads] : sequences) {
         for (auto [ctrlPkt, info] : llvm::enumerate(loads.preloads)) {
           if (!info.seen || info.firstParity != info.lastParity ||
               info.firstOverlay != info.lastOverlay)
             continue;
-          if (!ctrlPkt &&
-              isa<AIE::AIE4TargetModel>(AIE::getTargetModel(info.device)))
+          if (isa<AIE::AIE4TargetModel>(AIE::getTargetModel(info.device)))
             continue;
           unsigned parity = 1 - info.lastParity;
           OpBuilder builder(seq.getContext());
