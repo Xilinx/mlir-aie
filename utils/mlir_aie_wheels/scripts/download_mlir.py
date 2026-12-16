@@ -21,6 +21,7 @@
 #                           PIP_FIND_LINKS (mlir-native-tools still uses that)
 ##===------------------------------------------------------------------------------===##
 
+import hashlib
 import os
 import re
 import shutil
@@ -148,6 +149,20 @@ def _matching_wheels(directory, distribution, version):
     if marker := _wheel_arch_marker():
         wheels = [wheel for wheel in wheels if marker in wheel.name.lower()]
     return wheels
+
+
+def _wheel_dir(directory):
+    """Where the MLIR wheel is kept. The wheels in the different releases share
+    file names, so one fetched through MLIR_FIND_LINKS gets a directory of its
+    own, keyed by those links, and is never mistaken for another.
+    """
+    find_links = (os.environ.get("MLIR_FIND_LINKS") or "").strip()
+    if not find_links:
+        return directory
+    key = hashlib.sha256(find_links.encode()).hexdigest()[:12]
+    wheel_dir = directory / f"mlir-wheel-{key}"
+    wheel_dir.mkdir(exist_ok=True)
+    return wheel_dir
 
 
 def _download_wheel(directory, distribution, version, platform_args):
@@ -332,7 +347,9 @@ def main():
     print(f"Using MLIR version: {version}")
     _install_native_tools(version)
 
-    wheel = _download_wheel(directory, distribution, version, _target_platform_args())
+    wheel = _download_wheel(
+        _wheel_dir(directory), distribution, version, _target_platform_args()
+    )
     mlir_prefix = _ensure_extracted(wheel, directory, distribution, version)
     _fixup_llvm_diaguids(mlir_prefix)
 
