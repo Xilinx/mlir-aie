@@ -255,8 +255,8 @@ static NpuDmaMemcpyNdOp createDecomposedOp(RewriterBase &rewriter,
                                            NpuDmaMemcpyNdOp op,
                                            const NdDmaPattern &pattern,
                                            int64_t id, bool issueToken) {
-  assert(pattern.baseOffset == 0 &&
-         "a memcpy pattern has no peeled dimensions");
+  if (pattern.baseOffset != 0)
+    llvm::reportFatalInternalError("a memcpy pattern has a peeled base offset");
   auto newOp = NpuDmaMemcpyNdOp::create(
       rewriter, op.getLoc(), op, toOuter(pattern.offsets),
       toOuter(pattern.sizes), toOuter(pattern.strides));

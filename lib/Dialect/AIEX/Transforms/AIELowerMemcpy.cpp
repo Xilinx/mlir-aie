@@ -122,11 +122,14 @@ struct AIELowerMemcpyPass
       builder.setInsertionPoint(op);
       TileOp srcTile = cast<TileOp>(op.getSrcTile().getDefiningOp());
       TileOp dstTile = cast<TileOp>(op.getDstTile().getDefiningOp());
-      // TODO: perhaps a better approach is to not assert here, but rather have
+      // TODO: perhaps a better approach is to not fail here, but rather have
       // a subsequent pass that legally relocates the ports
-      assert(destChannel[op.getDstTile()] <= 2 &&
-             "Could not allocate more than two dest. channel when creating "
-             "FlowOp");
+      if (destChannel[op.getDstTile()] > 2) {
+        op.emitOpError("targets tile (")
+            << dstTile.getCol() << ", " << dstTile.getRow()
+            << "), which has no DMA channel left for another memcpy";
+        return signalPassFailure();
+      }
       FlowOp::create(builder, op.getLoc(), srcTile, WireBundle::DMA, 0, dstTile,
                      WireBundle::DMA, destChannel[op.getDstTile()]);
       destChannel[op.getDstTile()]++;

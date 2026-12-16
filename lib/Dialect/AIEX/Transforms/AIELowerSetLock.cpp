@@ -54,7 +54,8 @@ public:
     // The validity of this optional is already checked in the verifier.
     auto localLockAddressOpt =
         tm.getLocalLockAddress(lockID, lockOp.getTileID());
-    assert(localLockAddressOpt && "verifier guarantees a valid lock address");
+    if (!localLockAddressOpt)
+      llvm::reportFatalInternalError("lock has no local address");
     auto localLockAddress = *localLockAddressOpt;
 
     Location loc = op.getLoc();

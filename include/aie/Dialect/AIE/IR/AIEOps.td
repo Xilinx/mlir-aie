@@ -1631,8 +1631,10 @@ def AIE_DMAStartOp
     /// until `--aie-objectfifo-allocate` resolves it.
     int getChannelIndex() {
       auto index = llvm::dyn_cast<mlir::IntegerAttr>(getChannel());
-      assert(index && "dma_start still names a route endpoint; run "
-                      "--aie-objectfifo-allocate");
+      if (!index)
+        llvm::reportFatalInternalError(
+            "dma_start still names a route endpoint; run "
+            "--aie-objectfifo-allocate");
       return index.getInt();
     }
     /// The route endpoint naming the channel in place of an index, if any.
@@ -1839,7 +1841,8 @@ def AIE_LockOp
     }
 
     int getLockIDValue() {
-      assert(getLockID().has_value() && "Lock has no ID value");
+      if (!getLockID().has_value())
+        llvm::reportFatalInternalError("Lock has no ID value");
       return getLockID().value();
     }
 

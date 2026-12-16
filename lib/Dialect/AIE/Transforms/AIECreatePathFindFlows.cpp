@@ -217,7 +217,9 @@ struct ConvertFlowsToInterconnect : OpConversionPattern<FlowOp> {
         addConnection(rewriter, cast<Interconnect>(shimMuxOp.getOperation()),
                       flowOp, srcBundle, srcChannel, WireBundle::North, shimCh);
       }
-      assert(setting.srcs.size() == setting.dsts.size());
+      if (setting.srcs.size() != setting.dsts.size())
+        llvm::reportFatalInternalError(
+            "switch setting has unequal source and destination counts");
       for (size_t i = 0; i < setting.srcs.size(); i++) {
         Port src = setting.srcs[i];
         Port dest = setting.dsts[i];
@@ -1552,7 +1554,9 @@ void PacketFlowRouting::collectFlows() {
         bool srcRouted = false;
         // add connections for all the Switchboxes in SwitchSettings
         for (const auto &[curr, setting] : settings) {
-          assert(setting.srcs.size() == setting.dsts.size());
+          if (setting.srcs.size() != setting.dsts.size())
+            llvm::reportFatalInternalError(
+                "switch setting has unequal source and destination counts");
           TileID currTile = {curr.col, curr.row};
           for (size_t i = 0; i < setting.srcs.size(); i++) {
             Port src = setting.srcs[i];
@@ -2522,8 +2526,9 @@ void PacketFlowRouting::planTiles() {
       continue;
     std::optional<std::pair<size_t, size_t>> pair = conflictingStreams(
         tileId, flows[blocking.front().first], flows[blocking.front().second]);
-    assert(pair && apart.empty() && offArbiter.empty() &&
-           "before the hold-cycle search, only stream conflicts block a plan");
+    if (!pair || !apart.empty() || !offArbiter.empty())
+      llvm::reportFatalInternalError("before the hold-cycle search, a plan is "
+                                     "blocked by more than a stream conflict");
     auto [s, t] = *pair;
     os << describeStream(conflicts.getStreams()[s]) << " and "
        << describeStream(conflicts.getStreams()[t])
@@ -2768,7 +2773,7 @@ LogicalResult PacketPlan::emit(DeviceOp device, OpBuilder &builder,
   }
 
   // Everything a group claims, for the other groups on its port to avoid.
-  [[maybe_unused]] auto claimsOf = [&](size_t gi) {
+  auto claimsOf = [&](size_t gi) {
     SmallVector<std::pair<int, int>, 8> claims(statedRules[gi].begin(),
                                                statedRules[gi].end());
     for (int id : derivedIds[gi])
@@ -2895,17 +2900,17 @@ LogicalResult PacketPlan::emit(DeviceOp device, OpBuilder &builder,
 
       // Groups on one slave port carry different destination sets, so
       // checkRules let no two of them claim the same id.
-      assert(llvm::all_of(
-                 llvm::seq<size_t>(0, slaveGroups.size()),
-                 [&](size_t oi) {
-                   return oi == gi || slaveGroups[oi].front().first != port ||
-                          llvm::none_of(claimsOf(gi), [&](auto own) {
-                            return llvm::any_of(claimsOf(oi), [&](auto other) {
-                              return cubesIntersect(own, other);
-                            });
-                          });
-                 }) &&
-             "groups on one slave port claim the same id");
+      if (!llvm::all_of(
+              llvm::seq<size_t>(0, slaveGroups.size()), [&](size_t oi) {
+                return oi == gi || slaveGroups[oi].front().first != port ||
+                       llvm::none_of(claimsOf(gi), [&](auto own) {
+                         return llvm::any_of(claimsOf(oi), [&](auto other) {
+                           return cubesIntersect(own, other);
+                         });
+                       });
+              }))
+        llvm::reportFatalInternalError(
+            "groups on one slave port claim the same id");
 
       // The rules of the slave port, planned at its first group, go out in
       // order: each group adds those up to its last.
@@ -2935,25 +2940,23 @@ LogicalResult PacketPlan::emit(DeviceOp device, OpBuilder &builder,
         });
       }
 
-      assert(
-          llvm::all_of(
-              llvm::seq(0, idMask + 1),
-              [&](int id) {
-                bool own = llvm::is_contained(derivedIds[gi], id) ||
-                           llvm::any_of(statedRules[gi], [&](auto c) {
-                             return (id & c.first) == (c.second & c.first);
-                           });
-                const auto *first =
-                    llvm::find_if(plan.rules, [&](const PortRule &r) {
-                      return (id & r.mask) == r.value;
-                    });
-                return !own ||
-                       (first != plan.rules.end() &&
-                        slaveAMSels.at(
-                            slaveGroups[plan.groups[first->group]].front()) ==
-                            slaveAMSels.at(slaveGroups[gi].front()));
-              }) &&
-          "packet rules send a claimed id elsewhere");
+      if (!llvm::all_of(llvm::seq(0, idMask + 1), [&](int id) {
+            bool own = llvm::is_contained(derivedIds[gi], id) ||
+                       llvm::any_of(statedRules[gi], [&](auto c) {
+                         return (id & c.first) == (c.second & c.first);
+                       });
+            const auto *first =
+                llvm::find_if(plan.rules, [&](const PortRule &r) {
+                  return (id & r.mask) == r.value;
+                });
+            return !own ||
+                   (first != plan.rules.end() &&
+                    slaveAMSels.at(
+                        slaveGroups[plan.groups[first->group]].front()) ==
+                        slaveAMSels.at(slaveGroups[gi].front()));
+          }))
+        llvm::reportFatalInternalError(
+            "packet rules send a claimed id elsewhere");
 
       size_t last = plan.emitted;
       for (size_t r = plan.emitted; r < plan.rules.size(); ++r)
@@ -2977,10 +2980,11 @@ LogicalResult PacketPlan::emit(DeviceOp device, OpBuilder &builder,
 
       Block &rules = packetrules.getRules().front();
 
-      assert(llvm::range_size(rules.getOps<PacketRuleOp>()) +
-                     (last - plan.emitted) <=
-                 targetModel.getNumSlaveSlots() &&
-             "checkRules lets a slave port take more rules than it holds");
+      if (llvm::range_size(rules.getOps<PacketRuleOp>()) +
+              (last - plan.emitted) >
+          targetModel.getNumSlaveSlots())
+        llvm::reportFatalInternalError(
+            "a slave port gets more packet rules than it has slots");
 
       builder.setInsertionPoint(rules.getTerminator());
       for (; plan.emitted < last; ++plan.emitted) {
@@ -3296,6 +3300,8 @@ void AIEPathfinderPass::runOnOperation() {
   if (clRoutePacket)
     unmuxShimDMAPacketPorts(d);
   if (failed(checkFixedFlowEndpoints(d)))
+    return signalPassFailure();
+  if (failed(DynamicTileAnalysis::checkCoordinates(d)))
     return signalPassFailure();
 
   StreamConflicts conflicts(d);

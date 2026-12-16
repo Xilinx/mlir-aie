@@ -85,7 +85,9 @@ static Value forceCastValueToType(OpBuilder &builder, Location loc, Value val,
   auto dstVecTy = dyn_cast<VectorType>(type);
 
   if (srcVecTy) {
-    assert(dstVecTy && "vector values cannot be forced into a non-vector type");
+    if (!dstVecTy)
+      llvm::reportFatalInternalError(
+          "vector values cannot be forced into a non-vector type");
 
     // Flatten source vector if it's not rank-1
     auto flatSrcVecTy = getFlattenedVectorType(srcVecTy);
@@ -100,11 +102,12 @@ static Value forceCastValueToType(OpBuilder &builder, Location loc, Value val,
     int64_t srcVecLength =
         flatSrcVecTy.getElementTypeBitWidth() * flatSrcVecTy.getShape()[0];
     if (srcVecLength != dstVecLength) {
-      assert(srcVecLength < dstVecLength &&
-             "only widening forced casts are supported");
-      assert(dstVecLength == 512 &&
-             (srcVecLength == 128 || srcVecLength == 256) &&
-             "only 128b to 512b and 256b to 512b forced casts are supported");
+      if (srcVecLength >= dstVecLength)
+        llvm::reportFatalInternalError(
+            "only widening forced casts are supported");
+      if (dstVecLength != 512 || (srcVecLength != 128 && srcVecLength != 256))
+        llvm::reportFatalInternalError(
+            "only 128b to 512b and 256b to 512b forced casts are supported");
       if (srcVecLength == 128)
         val = widen128bVectorValueTo512b(builder, loc, val);
       else
@@ -122,7 +125,8 @@ static Value forceCastValueToType(OpBuilder &builder, Location loc, Value val,
   }
 
   // Non-vector types can be bitcast directly
-  assert(!dstVecTy && "cannot force cast scalar to vector type");
+  if (dstVecTy)
+    llvm::reportFatalInternalError("cannot force cast scalar to vector type");
   return bitcastValueToType(builder, loc, val, type);
 }
 
@@ -567,6 +571,30 @@ public:
 using SubElemOpAIE2pConversion =
     AccFloatAddSubAIE2pConversion<aievec::SubElemOp,
                                   xllvm::SubACC2048AccFloatAIE2pIntrOp>;
+
+// AIE2p version of AddElemOp and SubElemOp conversion for 512-bit vectors of
+// i8 and i16. These have no accumulator form; the vector unit adds them in
+// vector registers, which Peano selects for a plain LLVM add or sub.
+template <typename SrcOpTy, typename LLVMOpTy>
+class NarrowIntAddSubAIE2pConversion
+    : public mlir::ConvertOpToLLVMPattern<SrcOpTy> {
+public:
+  using mlir::ConvertOpToLLVMPattern<SrcOpTy>::ConvertOpToLLVMPattern;
+  using OpAdaptor = typename SrcOpTy::Adaptor;
+
+  LogicalResult
+  matchAndRewrite(SrcOpTy op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto type = cast<VectorType>(adaptor.getLhs().getType());
+    Type elTy = type.getElementType();
+    if (type.getRank() != 1 || !(elTy.isInteger(8) || elTy.isInteger(16)) ||
+        type.getNumElements() * elTy.getIntOrFloatBitWidth() != 512)
+      return failure();
+    rewriter.replaceOpWithNewOp<LLVMOpTy>(op, adaptor.getLhs(),
+                                          adaptor.getRhs());
+    return success();
+  }
+};
 
 // AIE2 version of NegOp conversion.
 //
@@ -1717,8 +1745,31 @@ public:
                                    rewriter.getI32IntegerAttr(op.getShift()));
 
       SmallVector<Value> operands({opSrcVal, shiftCst, signCst});
+      unsigned srcBitWidth =
+          fltSrcVecTy.getElementType().getIntOrFloatBitWidth();
       if (resultVectorSize == 512) {
-        if (resultBitWidth == 32) {
+        if (resultBitWidth == 32 && srcBitWidth == 8) {
+          // v16int8 -> v16acc32: the i8 ups takes 32 lanes, so pad the source
+          // and keep the low half of the result.
+          SmallVector<int64_t> padMask(32, -1);
+          SmallVector<int64_t> lowMask(16);
+          std::iota(padMask.begin(), padMask.begin() + 16, 0);
+          std::iota(lowMask.begin(), lowMask.end(), 0);
+          Value padded = vector::ShuffleOp::create(rewriter, loc, opSrcVal,
+                                                   opSrcVal, padMask);
+          Value wide = xllvm::Acc32V32I256UpsAIE2IntrOp::create(
+              rewriter, loc, VectorType::get({16}, rewriter.getI64Type()),
+              forceCastOperandsToSignature(
+                  rewriter, loc, {padded, shiftCst, signCst},
+                  {VectorType::get({32}, rewriter.getI8Type()),
+                   rewriter.getI32Type(), rewriter.getI32Type()}));
+          // AIE2 packs the 32 accumulator lanes into 16 x i64.
+          wide = LLVM::BitcastOp::create(
+              rewriter, loc, VectorType::get({32}, rewriter.getI32Type()),
+              wide);
+          upsIntrOp =
+              vector::ShuffleOp::create(rewriter, loc, wide, wide, lowMask);
+        } else if (resultBitWidth == 32 && srcBitWidth == 16) {
           // v16int16 -> v16acc32
           upsIntrOp = xllvm::Acc32V16I256UpsAIE2IntrOp::create(
               rewriter, loc, VectorType::get({8}, rewriter.getI64Type()),
@@ -1726,7 +1777,7 @@ public:
                   rewriter, loc, operands,
                   {VectorType::get({16}, rewriter.getI16Type()),
                    rewriter.getI32Type(), rewriter.getI32Type()}));
-        } else if (resultBitWidth == 64) {
+        } else if (resultBitWidth == 64 && srcBitWidth == 32) {
           // v8int32 -> v8acc64
           upsIntrOp = xllvm::Acc64V8I256UpsAIE2IntrOp::create(
               rewriter, loc, VectorType::get({8}, rewriter.getI64Type()),
@@ -1883,8 +1934,27 @@ public:
                                    rewriter.getI32IntegerAttr(op.getShift()));
 
       SmallVector<Value> operands({opSrcVal, shiftCst, signCst});
+      unsigned srcBitWidth =
+          fltSrcVecTy.getElementType().getIntOrFloatBitWidth();
       if (resultVectorSize == 512) {
-        if (resultBitWidth == 32) {
+        if (resultBitWidth == 32 && srcBitWidth == 8) {
+          // v16int8 -> v16acc32: the i8 ups takes 32 lanes, so pad the source
+          // and keep the low half of the result.
+          SmallVector<int64_t> padMask(32, -1);
+          SmallVector<int64_t> lowMask(16);
+          std::iota(padMask.begin(), padMask.begin() + 16, 0);
+          std::iota(lowMask.begin(), lowMask.end(), 0);
+          Value padded = vector::ShuffleOp::create(rewriter, loc, opSrcVal,
+                                                   opSrcVal, padMask);
+          Value wide = xllvm::Acc32V32I256UpsAIE2pIntrOp::create(
+              rewriter, loc, VectorType::get({32}, rewriter.getI32Type()),
+              forceCastOperandsToSignature(
+                  rewriter, loc, {padded, shiftCst, signCst},
+                  {VectorType::get({32}, rewriter.getI8Type()),
+                   rewriter.getI32Type(), rewriter.getI32Type()}));
+          upsIntrOp =
+              vector::ShuffleOp::create(rewriter, loc, wide, wide, lowMask);
+        } else if (resultBitWidth == 32 && srcBitWidth == 16) {
           // v16int16 -> v16acc32
           upsIntrOp = xllvm::Acc32V16I256UpsAIE2pIntrOp::create(
               rewriter, loc, VectorType::get({16}, rewriter.getI32Type()),
@@ -1892,7 +1962,7 @@ public:
                   rewriter, loc, operands,
                   {VectorType::get({16}, rewriter.getI16Type()),
                    rewriter.getI32Type(), rewriter.getI32Type()}));
-        } else if (resultBitWidth == 64) {
+        } else if (resultBitWidth == 64 && srcBitWidth == 32) {
           // v8int32 -> v8acc64
           upsIntrOp = xllvm::Acc64V8I256UpsAIE2pIntrOp::create(
               rewriter, loc, VectorType::get({8}, rewriter.getI64Type()),
@@ -2378,6 +2448,31 @@ public:
                   rewriter, loc, operands,
                   {VectorType::get({8}, rewriter.getI64Type()),
                    rewriter.getI32Type(), rewriter.getI32Type()}));
+        }
+      } else if (resultVectorSize == 128) {
+        Value src = adaptor.getSource();
+        auto srcType = cast<VectorType>(src.getType());
+        unsigned srcBitWidth = srcType.getElementType().getIntOrFloatBitWidth();
+
+        if (resultBitWidth == 8 && srcBitWidth == 32 && resultLanes == 16) {
+          // v16acc32 -> v16int8: the narrowest i8 SRS takes 32 lanes, so pad
+          // the source and keep the low half of the result.
+          SmallVector<int64_t> padMask(32, -1);
+          SmallVector<int64_t> lowMask(16);
+          std::iota(padMask.begin(), padMask.begin() + 16, 0);
+          std::iota(lowMask.begin(), lowMask.end(), 0);
+          Value flatSrc = forceCastValueToType(
+              rewriter, loc, src, VectorType::get({16}, rewriter.getI32Type()));
+          Value padded = vector::ShuffleOp::create(rewriter, loc, flatSrc,
+                                                   flatSrc, padMask);
+          Value wide = xllvm::I256V32Acc32SrsAIE2pIntrOp::create(
+              rewriter, loc, VectorType::get({32}, rewriter.getI8Type()),
+              forceCastOperandsToSignature(
+                  rewriter, loc, {padded, adaptor.getShift(), signCst},
+                  {VectorType::get({32}, rewriter.getI32Type()),
+                   rewriter.getI32Type(), rewriter.getI32Type()}));
+          srsIntrOp =
+              vector::ShuffleOp::create(rewriter, loc, wide, wide, lowMask);
         }
       } else if (resultVectorSize == 1024) {
         Value src = adaptor.getSource();
@@ -3555,7 +3650,8 @@ static Value buildCmpBitmask(OpBuilder &builder, Location loc, StringRef rel,
     return compare(/*lessThan=*/true, rhs, lhs);
   if (rel == "le")
     return compare(/*lessThan=*/false, rhs, lhs);
-  assert((rel == "eq" || rel == "ne") && "unexpected compare predicate");
+  if (rel != "eq" && rel != "ne")
+    llvm::reportFatalInternalError("unexpected compare predicate");
   // Separate statements fix the order in which the two compares are emitted.
   bool isEq = rel == "eq";
   Value forward = compare(/*lessThan=*/!isEq, lhs, rhs);
@@ -3565,13 +3661,41 @@ static Value buildCmpBitmask(OpBuilder &builder, Location loc, StringRef rel,
   return LLVM::OrOp::create(builder, loc, forward, backward);
 }
 
+// `v` (v32bf16) with -0.0 replaced by +0.0. The bf16 vmax.lt / vmin.ge order
+// -0.0 below +0.0, while a float compare has them equal. As i16, -0.0 is the
+// smallest value, so the lanes that hold it are those where a signed i16
+// vmin.ge finds INT16_MIN >= v.
+template <typename MinGe16IntrOp, typename Sel16IntrOp>
+static Value replaceNegativeZeroBF16(OpBuilder &builder, Location loc,
+                                     Value v) {
+  auto v32i16Ty = VectorType::get({32}, builder.getI16Type());
+  auto i32Ty = builder.getI32Type();
+  Value bits = LLVM::BitcastOp::create(builder, loc, v32i16Ty, v);
+  Value negZero = LLVM::ConstantOp::create(
+      builder, loc, v32i16Ty,
+      DenseElementsAttr::get(v32i16Ty, builder.getI16IntegerAttr(-32768)));
+  Value posZero = LLVM::ConstantOp::create(
+      builder, loc, v32i16Ty,
+      DenseElementsAttr::get(v32i16Ty, builder.getI16IntegerAttr(0)));
+  Value isSigned = LLVM::ConstantOp::create(builder, loc, i32Ty,
+                                            builder.getI32IntegerAttr(1));
+  auto structTy =
+      LLVM::LLVMStructType::getLiteral(builder.getContext(), {v32i16Ty, i32Ty});
+  Value ge = MinGe16IntrOp::create(builder, loc, structTy,
+                                   ValueRange{negZero, bits, isSigned});
+  Value isNegZero = LLVM::ExtractValueOp::create(builder, loc, ge, 1);
+  Value sel = Sel16IntrOp::create(builder, loc, v32i16Ty,
+                                  ValueRange{bits, posZero, isNegZero});
+  return LLVM::BitcastOp::create(builder, loc, v.getType(), sel);
+}
+
 // ----- CmpOp conversion for AIE2 and AIE2P -----
 // Implements aievec.cmp using vmax.lt / vmin.ge intrinsics. The integer
 // intrinsics take a last operand that selects a signed (1) or unsigned (0)
 // compare, which follows the predicate.
 template <typename MaxLtBf16IntrOp, typename MinGeBf16IntrOp,
           typename MaxLt32IntrOp, typename MinGe32IntrOp,
-          typename MaxLt16IntrOp, typename MinGe16IntrOp>
+          typename MaxLt16IntrOp, typename MinGe16IntrOp, typename Sel16IntrOp>
 class CmpOpConversionBase : public mlir::ConvertOpToLLVMPattern<aievec::CmpOp> {
 public:
   using ConvertOpToLLVMPattern<aievec::CmpOp>::ConvertOpToLLVMPattern;
@@ -3604,6 +3728,9 @@ public:
       }
       SmallVector<Value> operands = forceCastOperandsToSignature(
           rewriter, loc, {lhs, rhs}, {v32bf16Ty, v32bf16Ty});
+      for (Value &operand : operands)
+        operand = replaceNegativeZeroBF16<MinGe16IntrOp, Sel16IntrOp>(
+            rewriter, loc, operand);
       bitmask = buildCmpBitmask<MaxLtBf16IntrOp, MinGeBf16IntrOp>(
           rewriter, loc, rel, operands[0], operands[1], {});
       // Mask off upper bits for 16-lane inputs
@@ -3644,12 +3771,14 @@ using CmpOpConversion =
     CmpOpConversionBase<xllvm::VectorMaxLtBf16IntrOp,
                         xllvm::VectorMinGeBf16IntrOp,
                         xllvm::VectorMaxLt32IntrOp, xllvm::VectorMinGe32IntrOp,
-                        xllvm::VectorMaxLt16IntrOp, xllvm::VectorMinGe16IntrOp>;
+                        xllvm::VectorMaxLt16IntrOp, xllvm::VectorMinGe16IntrOp,
+                        xllvm::VectorSel16IntrOp>;
 
 using CmpOpAIE2pConversion = CmpOpConversionBase<
     xllvm::VectorMaxLtBf16AIE2pIntrOp, xllvm::VectorMinGeBf16AIE2pIntrOp,
     xllvm::VectorMaxLt32AIE2pIntrOp, xllvm::VectorMinGe32AIE2pIntrOp,
-    xllvm::VectorMaxLt16AIE2pIntrOp, xllvm::VectorMinGe16AIE2pIntrOp>;
+    xllvm::VectorMaxLt16AIE2pIntrOp, xllvm::VectorMinGe16AIE2pIntrOp,
+    xllvm::VectorSel16AIE2pIntrOp>;
 
 // ----- SelOp conversion for AIE2/AIE2p -----
 // Implements aievec.sel using vsel16/vsel32 intrinsics.
@@ -4274,7 +4403,8 @@ static Value transposeTile(OpBuilder &b, Location loc, Value v, int64_t rows,
   auto vecTy = cast<VectorType>(v.getType());
   std::optional<SmallVector<aievec::ShuffleMode, 2>> modes =
       aievec::getTileTransposeModes(aie2p, vecTy.getElementType(), rows, cols);
-  assert(modes && "the matmul verifier admits only transposable tiles");
+  if (!modes)
+    llvm::reportFatalInternalError("a matmul tile is not transposable");
   if (modes->empty())
     return v;
   Type i32ty = b.getI32Type();
@@ -5821,7 +5951,10 @@ void populateAIEVecToLLVMAIE2pConversionPatterns(
   // Takes precedence over the common pattern, which emits the AIE2 intrinsic.
   patterns.add<ShuffleOpAIE2pConversion>(converter, /*benefit=*/2);
   // Patterns specific to AIE2p backend
-  patterns.add<AddElemOpI32AIE2pConversion>(converter, /*benefit=*/2);
+  patterns.add<AddElemOpI32AIE2pConversion,
+               NarrowIntAddSubAIE2pConversion<aievec::AddElemOp, LLVM::AddOp>,
+               NarrowIntAddSubAIE2pConversion<aievec::SubElemOp, LLVM::SubOp>>(
+      converter, /*benefit=*/2);
   patterns.add<AddElemOpAIE2pConversion, SubElemOpAIE2pConversion>(converter);
   patterns.add<NegOpAIE2pConversion>(converter);
   patterns.add<MulElemOpAIE2pConversion>(converter);
@@ -5864,8 +5997,8 @@ void populateAIEVecToLLVMConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns,
     Aie2Fp32Emulation aie2Fp32EmulationOption, AIEVecTargetInfo aieTarget,
     bool aie4FlushSubnormals) {
-  assert(aieTarget.hasAIEVecToLLVMLowering() &&
-         "no AIEVec lowering for target");
+  if (!aieTarget.hasAIEVecToLLVMLowering())
+    llvm::reportFatalInternalError("no AIEVec lowering for target");
   // AIE4 shares no intrinsics with AIE1/AIE2/AIE2P.
   if (aieTarget.isAIE4()) {
     populateAIEVecToLLVMAIE4ConversionPatterns(converter, patterns,

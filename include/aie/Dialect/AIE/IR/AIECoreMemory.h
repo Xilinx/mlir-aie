@@ -52,7 +52,8 @@ inline MemoryRun
 largestFreeRunIn(MemoryRun window,
                  llvm::SmallVector<std::pair<int64_t, int64_t>> occupied,
                  int64_t alignBytes = 1) {
-  assert(alignBytes > 0 && "alignBytes must be positive");
+  if (alignBytes <= 0)
+    llvm::reportFatalInternalError("alignBytes must be positive");
   llvm::sort(occupied);
   MemoryRun best;
   int64_t cursor = window.start;

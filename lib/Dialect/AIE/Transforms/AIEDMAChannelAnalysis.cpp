@@ -643,7 +643,9 @@ DMAChannelAnalysis::BDWalkSets DMAChannelAnalysis::walkSetsThatFit(
   // Walking a pool only lowers its ends' BD ids, so a set holding one that
   // fits fits too, without asking planBDChannels.
   unsigned n = ranked.size();
-  assert(n < 32 && "each walkable pool draws a channel the plan above fit");
+  if (n >= 32)
+    llvm::reportFatalInternalError(
+        "too many walkable pools for a 32-bit subset mask");
   SmallVector<int64_t> maskBytes(uint32_t(1) << n, 0);
   for (uint32_t mask = 1; mask < (uint32_t(1) << n); ++mask) {
     const BDWalkPool &pool = pools[ranked[llvm::countr_zero(mask)]];

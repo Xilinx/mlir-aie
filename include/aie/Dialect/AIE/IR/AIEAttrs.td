@@ -279,7 +279,8 @@ def PacketInfoAttr : AttrDef<AIE_Dialect, "PacketInfo", []> {
     /// verifies its header is assigned, so readers at that level use this
     /// rather than re-checking.
     uint16_t assignedId() const {
-      assert(isAssigned() && "packet header has no pkt_id");
+      if (!isAssigned())
+        llvm::reportFatalInternalError("packet header has no pkt_id");
       return *getPktId();
     }
   }];

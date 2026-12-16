@@ -90,6 +90,8 @@ writeLdScript(ModuleOp module, raw_ostream &output, int tileCol, int tileRow,
   if (!targetOp) {
     return failure();
   }
+  if (!probe && failed(checkBufferAddresses(targetOp)))
+    return failure();
 
   collectTiles(targetOp, tiles);
   collectBuffers(targetOp, buffers);
@@ -201,7 +203,8 @@ MEMORY
 {
 )THESCRIPT";
       output << "   program (RX) : ORIGIN = 0, LENGTH = 0x"
-             << llvm::utohexstr(targetModel.getProgramMemorySize()) << "\n";
+             << llvm::utohexstr(targetModel.getUsableProgramMemorySize())
+             << "\n";
       output << "   data (!RX) : ORIGIN = " << dataOrigin << ", LENGTH = ";
       if (reservedData) {
         output << "0x" << llvm::utohexstr(length);

@@ -8,7 +8,8 @@
 // A -> B -> A in an AIE4 full ELF: each load site gets its own section copy
 // (aiebu takes one load of a label per column); @a's copies are identical and
 // share one content-hashed id. Each configuration starts with the partition
-// reset, whose first phase holds core (0, 2) in reset.
+// reset, whose first phase holds the cores in reset (written through uC DMA)
+// and reads core (0, 2)'s Core_Control back.
 
 // REQUIRES: aiebu_aie4
 // RUN: rm -rf aie4_full_elf_load_sites && mkdir -p aie4_full_elf_load_sites
@@ -29,16 +30,17 @@
 // CHECK: LOAD_PDI [[A]], @a__site1
 
 // EXP-NOT: LOAD_PDI
-// EXP: MASK_WRITE_32 {{ *}}0x006a3000, 0x00000002, 0x00000002
+// EXP: MASK_POLL_32 {{ *}}0x006a3000, 0x00000003, 0x00000002
 // EXP: WRITE_32 {{ *}}0x006ae000, 0x00000001
-// EXP: MASK_WRITE_32 {{ *}}0x006a3000, 0x00000002, 0x00000002
+// EXP: MASK_POLL_32 {{ *}}0x006a3000, 0x00000003, 0x00000002
 // EXP: WRITE_32 {{ *}}0x006ae010, 0x00000002
-// EXP: MASK_WRITE_32 {{ *}}0x006a3000, 0x00000002, 0x00000002
+// EXP: MASK_POLL_32 {{ *}}0x006a3000, 0x00000003, 0x00000002
 // EXP: WRITE_32 {{ *}}0x006ae000, 0x00000001
 // EXP-NOT: LOAD_PDI
 
 // SEC: START_JOB 1
-// SEC-NEXT: MASK_WRITE_32 {{ *}}0x006a3000, 0x00000002, 0x00000002
+// SEC-NEXT: uC_DMA_WRITE_DES_SYNC
+// SEC-NEXT: MASK_POLL_32 {{ *}}0x006a3000, 0x00000003, 0x00000002
 // SEC: WRITE_32 {{ *}}0x006ae000, 0x00000001
 
 module {

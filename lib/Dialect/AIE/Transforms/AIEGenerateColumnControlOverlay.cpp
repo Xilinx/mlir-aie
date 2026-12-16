@@ -49,6 +49,13 @@ struct AIEAssignTileCtrlIDsPass
     if (!targetModel.hasProperty(AIETargetModel::SupportsControlPackets))
       return;
 
+    if (!clColumnWiseUniqueIDs && targetModel.rows() > 6) {
+      device.emitOpError("has ")
+          << targetModel.rows()
+          << " rows, more than the 6 that globally unique controller IDs "
+             "cover; use column-wise-unique-ids=true";
+      return signalPassFailure();
+    }
     auto tileIDMap =
         targetModel.getTileToControllerIdMap(clColumnWiseUniqueIDs);
     for (auto tile : device.getOps<TileOp>()) {
@@ -418,6 +425,8 @@ struct AIEGenerateColumnControlOverlayPass
         for (MasterSetOp master : box.getOps<MasterSetOp>())
           ports.insert({box.getTileOp().getTileID(), master.destPort()});
       }
+      if (failed(DynamicTileAnalysis::checkCoordinates(device)))
+        return failure();
       DynamicTileAnalysis analysis;
       llvm::Error error = analysis.runAnalysis(device);
       if (error) {

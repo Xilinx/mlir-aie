@@ -743,6 +743,8 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
     // test SSA naming.
     bool hasSRS = false;
     bool hasIntegerSRS = false;
+    // Whether an SRS is only correct with saturation on (its `saturate`).
+    bool needsSaturation = false;
     bool hasBF16Matmul = false;
     // The rounding an SRS asks for (its roundingmode, as arith encodes it),
     // and whether two of them disagree.
@@ -752,6 +754,8 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
       StringRef opName = childOp->getName().getStringRef();
       if (opName == "aievec.srs") {
         hasSRS = true;
+        if (childOp->hasAttr("saturate"))
+          needsSaturation = true;
         if (auto mode = childOp->getAttrOfType<arith::RoundingModeAttr>(
                 "roundingmode")) {
           if (askedRounding && *askedRounding != mode.getValue())
@@ -825,15 +829,13 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
             Block &entryBlock = coreFunc.getBody().front();
             rewriter.setInsertionPointToStart(&entryBlock);
             Location loc = op.getLoc();
-            // Rounding register index differs between AIE2 and AIE2P:
-            //   AIE2:  crRnd=6
-            //   AIE2P: crRnd=1
-            // Saturation register uses AIE2 index (9) for both architectures.
-            // On AIE2P, index 9 maps to crPackSize (no-op for saturation),
-            // preserving the pre-existing behavior. The AIE2P crSat fix
-            // (index 0) requires updating downstream tests and is tracked
-            // separately.
-            int satRegIdx = 9;
+            // Register indices differ between AIE2 and AIE2P:
+            //   AIE2:  crSat=9, crRnd=6
+            //   AIE2P: crSat=0, crRnd=1
+            // On AIE2P, saturation is turned on only for a core with an SRS
+            // that needs it. Other cores keep the AIE2 index (9), which on
+            // AIE2P is crPackSize, so their SRS ops wrap around as before.
+            int satRegIdx = (arch == AIEArch::AIE2p && needsSaturation) ? 0 : 9;
             int rndRegIdx = (arch == AIEArch::AIE2p) ? 1 : 6;
             // saturation_mode::saturate = 1
             auto cSatIdx = arith::ConstantOp::create(

@@ -200,8 +200,9 @@ LogicalResult expandAIE4MatMulOps(Operation *root) {
   IRRewriter rewriter(root->getContext());
   for (AIE4MatMulOp op : ops) {
     // The matrix_region verifier rejects a matmul in a region body.
-    assert(!op->getParentOfType<AIE4MatrixRegionOp>() &&
-           "aievec.aie4.matmul inside a matrix region");
+    if (op->getParentOfType<AIE4MatrixRegionOp>())
+      llvm::reportFatalInternalError(
+          "aievec.aie4.matmul inside a matrix region");
     int64_t m = cast<VectorType>(op.getLhs().getType()).getDimSize(0);
     if (m > kAIE4MatMulMaxRows)
       return op.emitOpError("has ")
@@ -253,8 +254,9 @@ static void emitRegionStaging(OpBuilder &b, Location loc,
                               AIE4MatrixFormat format, BoolAttr rhsSigned,
                               Value rhs) {
   MmacFormatInfo info = getInfo(b.getContext(), format);
-  assert(info.k * info.elementBits == kColumnBits &&
-         "a B column is one 512-bit half of a staging chunk");
+  if (info.k * info.elementBits != kColumnBits)
+    llvm::reportFatalInternalError(
+        "a B column must be one 512-bit half of a staging chunk");
 
   Value columns = vector::TransposeOp::create(b, loc, rhs, {1, 0});
 

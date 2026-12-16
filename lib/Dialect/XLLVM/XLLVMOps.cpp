@@ -106,8 +106,9 @@ createAIE4ConfIntrinsicCall(llvm::IRBuilderBase &builder,
                             LLVM::ModuleTranslation &moduleTranslation,
                             Operation *intrOp, llvm::StringRef intrinsicName,
                             ArrayRef<uint32_t> trailingArgs) {
-  assert(intrOp->getNumResults() <= 1 &&
-         "AIE4 conf intrinsics have at most one result");
+  if (intrOp->getNumResults() > 1)
+    llvm::reportFatalInternalError(
+        "AIE4 conf intrinsics have at most one result");
   llvm::Type *resTy =
       intrOp->getNumResults() == 0
           ? builder.getVoidTy()
@@ -203,10 +204,12 @@ llvm::Value *createAIE4FPOrderIntrinsicCall(
 llvm::CallInst *createAIE4SelIntrinsicCall(
     llvm::IRBuilderBase &builder, LLVM::ModuleTranslation &moduleTranslation,
     Operation *intrOp, llvm::StringRef intrinsicName, uint32_t sign) {
-  assert(intrOp->getNumOperands() == 3 &&
-         "AIE4 select intrinsic takes exactly (lhs, rhs, sel)");
-  assert(intrOp->getNumResults() == 1 &&
-         "AIE4 select intrinsic has exactly one result");
+  if (intrOp->getNumOperands() != 3)
+    llvm::reportFatalInternalError(
+        "AIE4 select intrinsic takes exactly (lhs, rhs, sel)");
+  if (intrOp->getNumResults() != 1)
+    llvm::reportFatalInternalError(
+        "AIE4 select intrinsic has exactly one result");
   llvm::Type *resTy =
       moduleTranslation.convertType(*(intrOp->getResultTypes().begin()));
 

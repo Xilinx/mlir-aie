@@ -216,6 +216,14 @@ denseAttrToBytes(mlir::DenseElementsAttr denseInit) {
   return bytes;
 }
 
+LogicalResult checkBufferAddresses(DeviceOp device) {
+  for (BufferOp buffer : device.getOps<BufferOp>())
+    if (!buffer.getAddress())
+      return buffer.emitOpError(
+          "has no address; run --aie-assign-buffer-addresses first");
+  return success();
+}
+
 MemoryRun coreDataRegion(TileOp tile, llvm::ArrayRef<BufferOp> buffers) {
   BufferOp coreData;
   for (auto buf : buffers) {

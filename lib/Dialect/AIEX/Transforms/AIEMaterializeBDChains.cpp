@@ -48,7 +48,6 @@ static void inlineBDChain(PatternRewriter &rewriter, Operation *start,
   for (unsigned i = 0, n = source_region.getNumArguments(); i < n; i++) {
     BlockArgument arg = source_region.getArgument(i);
     Value val = args[i];
-    assert(arg.getType() == val.getType());
     arg_map.map(arg, val);
   }
   source_region.cloneInto(&target_region, arg_map);
@@ -93,6 +92,16 @@ struct DMAStartBdChainForOpPattern : RewritePattern {
       return op.emitOpError("symbol does not reference valid BD chain");
     }
 
+    TypeRange actualArgTypes = op.getArgs().getTypes();
+    TypeRange expectedArgTypes = chain.getRegion().getArgumentTypes();
+    if (actualArgTypes.size() != expectedArgTypes.size())
+      return op.emitOpError("Number of arguments mismatches.");
+    for (unsigned i = 0, n = expectedArgTypes.size(); i < n; i++)
+      if (actualArgTypes[i] != expectedArgTypes[i])
+        return op.emitOpError("Argument ")
+               << (i + 1) << " types mismatch: expected " << expectedArgTypes[i]
+               << " but got " << actualArgTypes[i];
+
     inlineBDChain(rewriter, op, chain, op.getArgs(), tile.getResult(),
                   alloc_op.getChannelDir(), (int32_t)alloc_op.getChannelIndex(),
                   op.getIssueToken(), op.getRepeatCount(), op.getAllocAttr());
@@ -113,7 +122,6 @@ struct DMAInlineBDChainPattern : RewritePattern {
       return failure();
     }
     AIE::BDChainOp chain_def = start_op.getBDChainOp();
-    assert(chain_def);
     inlineBDChain(rewriter, start_op, chain_def, start_op.getArgs(),
                   start_op.getTile(), start_op.getDirection(),
                   start_op.getChannel(), start_op.getIssueToken(),

@@ -98,9 +98,9 @@ struct AttrBasedSymbolVisibility
       op->removeAttr(getVisibilityAttrName());
       return;
     }
-    assert((vis == mlir::SymbolTable::Visibility::Private ||
-            vis == mlir::SymbolTable::Visibility::Nested) &&
-           "unknown symbol visibility kind");
+    if (vis != mlir::SymbolTable::Visibility::Private &&
+        vis != mlir::SymbolTable::Visibility::Nested)
+      llvm::reportFatalInternalError("unknown symbol visibility kind");
     llvm::StringRef visName =
         vis == mlir::SymbolTable::Visibility::Private ? "private" : "nested";
     op->setAttr(getVisibilityAttrName(),

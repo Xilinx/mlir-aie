@@ -243,8 +243,9 @@ struct AIELowerDynamicBDPoolPass
       if (!taskValues.contains(init))
         continue;
       SmallVector<Value, 2> ids = pairedId.lookup(init);
-      assert(ids.size() == taskIdCount.lookup(init) &&
-             "for init carries a task but its ids are not all paired");
+      if (ids.size() != taskIdCount.lookup(init))
+        llvm::reportFatalInternalError(
+            "for init carries a task but its ids are not all paired");
       carried.push_back(k);
       idCount.push_back(ids.size());
       newInits.append(ids.begin(), ids.end());
@@ -265,8 +266,10 @@ struct AIELowerDynamicBDPoolPass
     FailureOr<LoopLikeOpInterface> newLoop = forOp.replaceWithAdditionalYields(
         rewriter, newInits,
         /*replaceInitOperandUsesInLoop=*/false, newYields);
-    assert(succeeded(newLoop) && "scf.for additional-yields rewrite failed");
-    // The assert above already guards this; the checker just doesn't
+    if (failed(newLoop))
+      llvm::reportFatalInternalError(
+          "scf.for additional-yields rewrite failed");
+    // The check above already guards this; the checker just doesn't
     // associate succeeded() with FailureOr's std::optional base.
     auto newFor = cast<scf::ForOp>(
         newLoop->getOperation()); // NOLINT(bugprone-unchecked-optional-access)
@@ -391,8 +394,9 @@ struct AIELowerDynamicBDPoolPass
         unsigned off = fx.nOrig;
         for (auto [i, k] : llvm::enumerate(fx.carried)) {
           SmallVector<Value, 2> ids = pairedId.lookup(yield.getOperand(k));
-          assert(ids.size() == fx.idCount[i] &&
-                 "carried task yields the wrong number of ids");
+          if (ids.size() != fx.idCount[i])
+            llvm::reportFatalInternalError(
+                "carried task yields the wrong number of ids");
           for (auto [j, id] : llvm::enumerate(ids))
             yield.setOperand(off + j, id);
           off += fx.idCount[i];

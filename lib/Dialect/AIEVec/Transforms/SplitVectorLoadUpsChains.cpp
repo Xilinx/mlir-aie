@@ -262,6 +262,10 @@ struct SplitVectorSrsStoreChainPattern
     auto srsHalf1 = SRSOp::create(rewriter, loc, halfResultVecTy,
                                   srcHalf1.getResult(), srsOp.getShift());
 
+    // The halves keep the sign, rounding and saturation of the original.
+    srsHalf0->setAttrs(srsOp->getAttrDictionary());
+    srsHalf1->setAttrs(srsOp->getAttrDictionary());
+
     // Calculate offset for second half store
     int64_t elementOffset = halfResultLanes;
 
