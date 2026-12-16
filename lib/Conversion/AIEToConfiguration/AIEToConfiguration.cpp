@@ -1183,8 +1183,7 @@ LogicalResult xilinx::AIE::generateAndInsertPartitionResetOps(
 
 LogicalResult
 xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
-                             AIE::AIEToConfigurationOutputType outputType,
-                             SmallVectorImpl<ClonedConfig> *inlined) {
+                             AIE::AIEToConfigurationOutputType outputType) {
   bool ctrlPkt = outputType == AIE::AIEToConfigurationOutputType::ControlPacket;
   // Indexed by what the site writes: a configuration, a teardown or a reset.
   enum Kind { Config, Teardown, Reset };
@@ -1198,7 +1197,6 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
     llvm::DenseMap<Attribute, Value> values;
   };
   llvm::DenseMap<Operation *, ConstantPool> pools;
-  llvm::DenseMap<Operation *, ClonedRange> cloned;
   for (auto [at, configured] : sites) {
     auto device = at->getParentOfType<DeviceOp>();
     if (!device)
@@ -1240,7 +1238,6 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
     ConstantPool *pool = seq ? &pools[seq] : nullptr;
     OpBuilder builder(at);
     IRMapping mapping;
-    ClonedRange &range = cloned[at];
     for (Operation &op : *config) {
       Attribute key;
       if (auto constant = dyn_cast<arith::ConstantOp>(op))
@@ -1248,10 +1245,7 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
       else if (auto global = dyn_cast<memref::GetGlobalOp>(op))
         key = global.getNameAttr();
       if (!pool || !key) {
-        Operation *clone = builder.clone(op, mapping);
-        if (!range.first)
-          range.first = clone;
-        range.last = clone;
+        builder.clone(op, mapping);
         continue;
       }
       Value &pooled = pool->values[key];
@@ -1267,23 +1261,12 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
       mapping.map(op.getResult(0), pooled);
     }
   }
-  if (inlined && outputType == AIEToConfigurationOutputType::Transaction)
-    for (auto [at, configured] : sites)
-      if (isa<AIEX::NpuWriteConfigOp>(at)) {
-        // The clone follows the reset site directly.
-        ClonedRange range = cloned[at];
-        Operation *before = (range.first ? range.first : at)->getPrevNode();
-        inlined->push_back({isa_and_nonnull<AIEX::NpuWriteResetOp>(before)
-                                ? cloned[before]
-                                : ClonedRange{},
-                            range});
-      }
   return success();
 }
 
 LogicalResult
 xilinx::AIE::inlineWriteConfigs(ModuleOp module,
-                                SmallVectorImpl<ClonedConfig> *inlined) {
+                                llvm::function_ref<void()> afterInsert) {
   SmallVector<std::pair<Operation *, DeviceOp>> sites;
   WalkResult walk = module.walk([&](Operation *write) {
     // A reset writes the partition of the device that holds the sequence.
@@ -1307,9 +1290,10 @@ xilinx::AIE::inlineWriteConfigs(ModuleOp module,
     return WalkResult::advance();
   });
   if (walk.wasInterrupted() ||
-      failed(insertConfigOps(sites, AIEToConfigurationOutputType::Transaction,
-                             inlined)))
+      failed(insertConfigOps(sites, AIEToConfigurationOutputType::Transaction)))
     return failure();
+  if (afterInsert)
+    afterInsert();
   for (auto [write, configured] : sites)
     write->erase();
   return success();

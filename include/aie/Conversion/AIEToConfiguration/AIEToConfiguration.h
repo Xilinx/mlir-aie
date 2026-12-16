@@ -10,6 +10,7 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include <memory>
 
 namespace xilinx::AIEX {
@@ -50,40 +51,25 @@ mlir::LogicalResult generateAndInsertConfigOps(
         AIEToConfigurationOutputType::Transaction,
     bool skipCtrlPktOverlay = false);
 
-// The ops a site's generated code cloned, `first` to `last` inclusive; both are
-// null if it cloned none.
-struct ClonedRange {
-  mlir::Operation *first = nullptr;
-  mlir::Operation *last = nullptr;
-};
-
-// What insertConfigOps cloned for an aiex.npu.write_config site, and for an
-// aiex.npu.write_reset directly before it, if any. Valid once the sites are
-// erased, when the two ranges are adjacent.
-struct ClonedConfig {
-  ClonedRange reset;
-  ClonedRange config;
-};
-
 // Inserts, before each site in a runtime sequence, the configuration ops of
 // its device. They are generated once per device and sequence-holding device,
 // and a sequence's constants and payload globals are made once, at its head:
 // a device reloaded hundreds of times would otherwise repeat each per reload.
 // Control-packet output skips what is marked is_ctrl_pkt_overlay. A site that
 // is an aiex.npu.write_teardown gets the device's teardown ops instead, and an
-// aiex.npu.write_reset the reset of the device's partition. With `inlined`, a
-// transaction-output write_config site adds what it cloned to it.
+// aiex.npu.write_reset the reset of the device's partition.
 mlir::LogicalResult insertConfigOps(
     llvm::ArrayRef<std::pair<mlir::Operation *, xilinx::AIE::DeviceOp>> sites,
-    AIEToConfigurationOutputType outputType,
-    llvm::SmallVectorImpl<ClonedConfig> *inlined = nullptr);
+    AIEToConfigurationOutputType outputType);
 
 // Inlines each aiex.npu.write_config, write_teardown and write_reset in
-// `module`, reporting the configurations as insertConfigOps does. The arith and
-// memref dialects must be loaded.
+// `module`. The arith and memref dialects must be loaded.
+// If provided, `afterInsert` runs synchronously after all insertions succeed
+// and before the original write sites are erased. It may rewrite the inserted
+// ops but must leave the sites in place.
 mlir::LogicalResult
 inlineWriteConfigs(mlir::ModuleOp module,
-                   llvm::SmallVectorImpl<ClonedConfig> *inlined = nullptr);
+                   llvm::function_ref<void()> afterInsert = nullptr);
 
 std::unique_ptr<mlir::OperationPass<mlir::ModuleOp>>
 createAIEAnnotateCoreLockAcquiresPass();

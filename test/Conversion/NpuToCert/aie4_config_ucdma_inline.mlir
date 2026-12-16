@@ -16,26 +16,42 @@
 // chain.
 
 // RUN: aie-opt --aie-npu-to-cert %s | FileCheck %s --check-prefix=IR
+// RUN: aie-opt --aie-npu-to-cert="config-uc-dma=false" %s | FileCheck %s --check-prefix=OFF --implicit-check-not=new_chain
 // RUN: rm -rf aie4_config_ucdma_inline_prj && mkdir -p aie4_config_ucdma_inline_prj
 // RUN: aie-opt --aie-npu-to-cert --cert-legalize-pages %s | aie-translate --aie-cert-to-asm -o aie4_config_ucdma_inline_prj/out.asm
 // RUN: FileCheck %s --input-file=aie4_config_ucdma_inline_prj/out.asm
 
-// IR-COUNT-1: aiex.cert.uc_dma_write_des_sync(@{{chain_[0-9]+}}) {new_chain}
+// Each configuration starts its own queue chain. With DMA conversion off,
+// both keep their masked reset pulses and individual lock writes.
+// OFF: aiex.cert.maskwrite32(6959104, 2, 2)
+// OFF-NEXT: aiex.cert.maskwrite32(6959104, 2, 0)
+// OFF: aiex.cert.write32(1114112, 1)
+// OFF: aiex.cert.maskwrite32(6959104, 2, 2)
+// OFF-NEXT: aiex.cert.maskwrite32(6959104, 2, 0)
+// OFF: aiex.cert.write32(1114112, 1)
+// IR-COUNT-2: aiex.cert.uc_dma_write_des_sync(@{{chain_[0-9]+}}) {new_chain}
 // IR-NOT: {new_chain}
 
-// No register write remains but the reset's polls: the configuration's masked
-// writes and the lock writes are in chains.
-// CHECK: START_JOB
-// CHECK-NOT: {{WRITE_32}}
-// CHECK: END_JOB
+// Only the first configuration immediately follows a reset. The second
+// keeps its masked writes even though it references the same device.
+// CHECK: MASK_POLL_32 {{ *}}0x009a3000, 0x00000003, 0x00000002
+// CHECK-NEXT: uC_DMA_WRITE_DES_SYNC
+// CHECK-NEXT: uC_DMA_WRITE_DES_SYNC
+// CHECK-NEXT: MASK_WRITE_32 {{ *}}0x006a3000, 0x00000002, 0x00000002
+// CHECK-NEXT: MASK_WRITE_32 {{ *}}0x006a3000, 0x00000002, 0x00000000
+// CHECK-NEXT: uC_DMA_WRITE_DES_SYNC
+// CHECK-NEXT: uC_DMA_WRITE_DES_SYNC
+// CHECK-NEXT: END_JOB
 
 // Q3 releases the last core, then the configuration sets and clears Reset of
 // core (0, 2).
 // CHECK: UC_DMA_BD {{ *}}0, 0x009a3000, @[[ZERO:reset_[0-9]+]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x006a3000, @[[HELD:reset_[0-9]+]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x006a3000, @[[ZERO]], 1, 0, 1
-// The memtile lock 0 initializer (1), and the queue push in a chain of its own.
-// CHECK: UC_DMA_BD {{ *}}0, 0x00110000, @config_{{[0-9]+}}, 1, 0, 1
+// Both configurations convert the lock initializer and the queue push.
+// CHECK: UC_DMA_BD {{ *}}0, 0x00110000, @[[LOCK:config_[0-9]+]], 1, 0, 1
+// CHECK: UC_DMA_BD {{ *}}0, 0x00109e04, @[[ZERO]], 1, 0, 0
+// CHECK: UC_DMA_BD {{ *}}0, 0x00110000, @[[LOCK]], 1, 0, 1
 // CHECK: UC_DMA_BD {{ *}}0, 0x00109e04, @[[ZERO]], 1, 0, 0
 
 
@@ -65,6 +81,7 @@ module {
     %t00 = aie.tile(0, 0)
     aie.runtime_sequence @seq() {
       aiex.npu.write_reset
+      aiex.npu.write_config @cfg
       aiex.npu.write_config @cfg
     }
   }

@@ -250,6 +250,9 @@ void ConfigUcDmaWriter::convert(Block::iterator windowBegin,
   for (auto it = windowBegin; it != end; ++it) {
     inRange |= it == begin;
     Operation &op = *it;
+    // The reset marker still follows its writes while inlining.
+    if (!inRange && isa<AIEX::NpuWriteResetOp>(op))
+      continue;
     if (isa<arith::ConstantOp, memref::GetGlobalOp>(op))
       continue;
     if (isa<AIEX::NpuMaskPollOp, AIEX::NpuSyncOp>(op)) {
@@ -1415,39 +1418,56 @@ struct AIENpuToCertPass
         return signalPassFailure();
       }
     }
-    auto convertsConfig = [&](AIE::DeviceOp dev) {
-      return configUcDma && isa<AIE::AIE4TargetModel>(dev.getTargetModel());
+    // Inlining inserts writes immediately before each site. Save the original
+    // predecessor of the configuration and of any immediately preceding reset
+    // so the markers delimit the inserted writes even for adjacent sites.
+    struct ConfigSite {
+      Operation *config;
+      Operation *beforeConfig;
+      Operation *beforeWindow;
     };
+    llvm::DenseMap<AIE::DeviceOp, SmallVector<ConfigSite>> sites;
     // Before inlineWriteConfigs, which hides whether a device is a pure
     // dispatcher, and before the name fallback tags hand-written configuration,
     // which stays as written.
     for (auto dev : moduleOp.getOps<AIE::DeviceOp>()) {
       if (failed(prependPartitionReset(dev)))
         return signalPassFailure();
+      if (!configUcDma || !isa<AIE::AIE4TargetModel>(dev.getTargetModel()))
+        continue;
       AIE::RuntimeSequenceOp configure = findGeneratedConfigure(dev);
-      if (convertsConfig(dev) && configure && !AIE::isPureDispatcher(dev)) {
+      if (configure && !AIE::isPureDispatcher(dev)) {
         Block &body = configure.getBody().front();
         ConfigUcDmaWriter(dev).convert(body.begin(), body.begin(), body.end());
       }
+      dev.walk([&](AIEX::NpuWriteConfigOp config) {
+        Operation *prev = config->getPrevNode();
+        Operation *beforeWindow = isa_and_nonnull<AIEX::NpuWriteResetOp>(prev)
+                                      ? prev->getPrevNode()
+                                      : prev;
+        sites[dev].push_back({config, prev, beforeWindow});
+      });
     }
-    SmallVector<AIE::ClonedConfig> inlined;
-    if (failed(AIE::inlineWriteConfigs(moduleOp, &inlined)))
+    auto convertInlined = [&] {
+      for (auto &[dev, configs] : sites) {
+        // All payload globals are now available to the writer.
+        ConfigUcDmaWriter writer(dev);
+        for (const ConfigSite &site : configs) {
+          // At block start the range may include pooled constants and global
+          // references, which the writer skips.
+          auto after = [&](Operation *prev) {
+            return prev ? std::next(prev->getIterator())
+                        : site.config->getBlock()->begin();
+          };
+          auto begin = after(site.beforeConfig);
+          auto end = site.config->getIterator();
+          if (begin != end)
+            writer.convert(after(site.beforeWindow), begin, end);
+        }
+      }
+    };
+    if (failed(AIE::inlineWriteConfigs(moduleOp, convertInlined)))
       return signalPassFailure();
-    llvm::DenseMap<AIE::DeviceOp, std::unique_ptr<ConfigUcDmaWriter>> writers;
-    for (const AIE::ClonedConfig &cloned : inlined) {
-      if (!cloned.config.first)
-        continue;
-      auto dev = cloned.config.first->getParentOfType<AIE::DeviceOp>();
-      if (!convertsConfig(dev))
-        continue;
-      std::unique_ptr<ConfigUcDmaWriter> &writer = writers[dev];
-      if (!writer)
-        writer = std::make_unique<ConfigUcDmaWriter>(dev);
-      Operation *window =
-          cloned.reset.first ? cloned.reset.first : cloned.config.first;
-      writer->convert(window->getIterator(), cloned.config.first->getIterator(),
-                      std::next(cloned.config.last->getIterator()));
-    }
 
     // Collect all devices
     llvm::SmallVector<AIE::DeviceOp, 4> devices;
