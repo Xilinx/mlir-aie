@@ -39,7 +39,7 @@
 // CHECK: aie.rule(31, 26, {{.*}}) {aie.is_ctrl_pkt_overlay}
 // CHECK: %[[OVSHIM:.*]] = aie.tile(0, 0)
 // CHECK: aie.switchbox(%[[OVSHIM]])
-// CHECK: aie.connect<DMAControl : 0, {{.*}}> {aie.is_ctrl_pkt_overlay}
+// CHECK: aie.packet_rules(DMAControl : 0) {
 // CHECK: aie.shim_dma_allocation @ctrlpkt_col0_mm2s_chan0(%[[OVSHIM]], ControlMM2S, 0)
 
 aie.device(npu3) {

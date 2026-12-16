@@ -221,22 +221,16 @@ struct AIEGenerateColumnControlOverlayPass
         failed(addMulticasts(builder, overlay, users, controlPort)))
       return failure();
     // A control-packet reload waits for the completion tokens of its control
-    // DMA before the application, whose tile placement routes them, is
-    // configured. On AIE4 the overlay routes them as placement does: each
-    // shim's Control32 channels to the first application shim's Controller32,
-    // under the shim's controller ID.
+    // DMA before the application is configured. On AIE4 the overlay routes
+    // them as --aie-assign-task-complete-token-routes does: each shim's
+    // Control32 channels to Controller32:0 of the shim in column 0, the
+    // microcontroller that runs the runtime sequence, under the shim's
+    // controller ID.
     if (configuration && isa<AIE4TargetModel>(model)) {
-      std::optional<int> controllerCol;
-      for (DeviceOp device : users)
-        for (TileOp tile : device.getOps<TileOp>())
-          if (tile.isShimNOCorPLTile() &&
-              (!controllerCol || tile.colIndex() < *controllerCol))
-            controllerCol = tile.colIndex();
-      if (!controllerCol)
-        controllerCol = *columns.begin();
+      constexpr int controllerCol = 0;
       builder.setInsertionPointToStart(overlay.getBody());
       TileOp controller =
-          TileOp::getOrCreate(builder, overlay, *controllerCol, 0);
+          TileOp::getOrCreate(builder, overlay, controllerCol, 0);
       for (int col : columns) {
         builder.setInsertionPointToStart(overlay.getBody());
         TileOp shim = TileOp::getOrCreate(builder, overlay, col, 0);
@@ -256,27 +250,33 @@ struct AIEGenerateColumnControlOverlayPass
           EndOp::create(builder, packet.getLoc());
         }
       }
-      // The overlay now carries the completion tokens, so an application
-      // keeps no copy of these routes; any other route to Controller32 would
-      // contend with them.
+      // The overlay now carries the shims' completion tokens, so an
+      // application keeps no copy of these routes; a different route from the
+      // same ports to Controller32 would contend with them. Routes from other
+      // tiles' ports do not, and stay with the application.
+      auto tileOf = [](Value v) {
+        return cast<TileOp>(v.getDefiningOp()).getTileID();
+      };
+      auto carriedPort = [&](PacketSourceOp source) {
+        TileID tile = tileOf(source.getTile());
+        return source.getBundle() == WireBundle::Control32 && tile.row == 0 &&
+               columns.count(tile.col) && source.getChannel() < 2;
+      };
       for (DeviceOp device : users)
         for (PacketFlowOp flow :
              llvm::make_early_inc_range(device.getOps<PacketFlowOp>())) {
           auto dests = llvm::to_vector(flow.getOps<PacketDestOp>());
-          if (llvm::none_of(dests, [](PacketDestOp dest) {
-                return dest.getBundle() == WireBundle::Controller32;
-              }))
-            continue;
           auto sources = llvm::to_vector(flow.getOps<PacketSourceOp>());
-          auto tileOf = [](Value v) {
-            return cast<TileOp>(v.getDefiningOp()).getTileID();
-          };
+          if (llvm::none_of(dests,
+                            [](PacketDestOp dest) {
+                              return dest.getBundle() ==
+                                     WireBundle::Controller32;
+                            }) ||
+              llvm::none_of(sources, carriedPort))
+            continue;
           bool carried =
               sources.size() == 1 && dests.size() == 1 &&
-              sources[0].getBundle() == WireBundle::Control32 &&
-              columns.count(tileOf(sources[0].getTile()).col) &&
-              tileOf(sources[0].getTile()).row == 0 &&
-              tileOf(dests[0].getTile()) == TileID{*controllerCol, 0} &&
+              tileOf(dests[0].getTile()) == TileID{controllerCol, 0} &&
               dests[0].channelIndex() == 0;
           if (carried) {
             TileOp shim = TileOp::getOrCreate(

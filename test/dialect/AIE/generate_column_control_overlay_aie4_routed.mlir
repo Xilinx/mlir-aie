@@ -13,7 +13,7 @@
 // AIE4 uses one ControlMM2S channel for the column; its task-complete tokens
 // return over the Control32 ports, outside the overlay.
 // CHECK-LABEL: module @generated {
-// CHECK-DAG: aie.connect<DMAControl : 0,
+// CHECK-DAG: aie.packet_rules(DMAControl : 0)
 // CHECK-DAG: aie.shim_dma_allocation @ctrlpkt_col0_mm2s_chan0({{.*}}, ControlMM2S, 0)
 module @generated {
   aie.device(npu3_1col) {
