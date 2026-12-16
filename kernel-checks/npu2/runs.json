@@ -4226,6 +4226,53 @@
     "offered": 150,
     "checked": 128
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu2",
+   "id": "49732504081",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49732504081",
+   "date": "2026-12-16T06:10:21+00:00",
+   "commit": {
+    "id": "08225042932e9d3ab2b75ce1b9cbaf5bf2f9cffd",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/08225042932e9d3ab2b75ce1b9cbaf5bf2f9cffd",
+    "message": "[AIE] Resolve each shim transfer's end once per symbol (#4212)",
+    "timestamp": "2026-12-16T02:08:23Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "0822504293",
+    "peano": "22.0.0+ec00ccf6",
+    "kernels": "b52df5cd3a13",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2734,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 1007,
+    "failed": 0,
+    "timed": 462,
+    "timing_failed": 0,
+    "untimed": 549,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 150,
+    "checked": 128
+   }
   }
  ]
 }
