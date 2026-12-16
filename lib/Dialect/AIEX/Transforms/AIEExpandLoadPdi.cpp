@@ -113,6 +113,49 @@ verifyOverlayReachesTiles(NpuLoadPdiOp loadPdiOp, AIE::DeviceOp overlay,
   return success();
 }
 
+// A resident DMA configuration must not rewrite the control channel whose
+// descriptors and queue are currently streaming this reload.
+static LogicalResult verifyReloadKeepsControlDma(AIE::DeviceOp device,
+                                                 AIE::DeviceOp overlay) {
+  if (!isa<AIE::AIE4TargetModel>(device.getTargetModel()))
+    return success();
+  std::set<std::pair<AIE::TileID, int>> channels;
+  overlay.walk([&](AIE::SwitchboxOp sb) {
+    auto add = [&](AIE::Port port) {
+      if (port.bundle == AIE::WireBundle::DMAControl)
+        channels.insert({{sb.colIndex(), sb.rowIndex()}, port.channel});
+    };
+    for (auto connect : sb.getOps<AIE::ConnectOp>())
+      add(connect.sourcePort());
+    for (auto rules : sb.getOps<AIE::PacketRulesOp>())
+      add(rules.sourcePort());
+  });
+  for (auto dma : device.getOps<AIE::ShimDMAOp>()) {
+    auto result = dma.walk([&](Operation *op) {
+      AIE::DMAChannelDir direction;
+      int channel;
+      if (auto start = dyn_cast<AIE::DMAStartOp>(op)) {
+        direction = start.getChannelDir();
+        channel = start.getChannelIndex();
+      } else if (auto task = dyn_cast<AIE::DMAOp>(op)) {
+        direction = task.getChannelDir();
+        channel = task.getChannelIndex();
+      } else {
+        return WalkResult::advance();
+      }
+      if (direction != AIE::DMAChannelDir::ControlMM2S ||
+          !channels.count({dma.getTileID(), channel}))
+        return WalkResult::advance();
+      op->emitError("a control-packet reload cannot configure the shim "
+                    "ControlMM2S channel carrying its configuration packets");
+      return WalkResult::interrupt();
+    });
+    if (result.wasInterrupted())
+      return failure();
+  }
+  return success();
+}
+
 // The empty device whose PDI load makes the firmware reset the array. `parity`
 // alternates so that two consecutive loads never name the same PDI (see
 // transformLoadPdi).
@@ -245,6 +288,8 @@ transformLoadPdi(NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned index,
       return referencedDevice.emitOpError(
           "requires an overlay symbol reference for control-packet "
           "configuration");
+    if (failed(verifyReloadKeepsControlDma(referencedDevice, overlay)))
+      return failure();
   }
 
   // Consecutive preloads alternate between two PDIs with the same contents,
