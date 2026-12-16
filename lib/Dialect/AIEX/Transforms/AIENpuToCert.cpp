@@ -105,7 +105,7 @@ static LogicalResult prependPartitionReset(AIE::DeviceOp device) {
       /*incoming=*/device);
 }
 
-// Marks an aiex.npu.blockwrite whose enqueue is a fence (see
+// Marks an aiex.npu.blockwrite whose enqueue is `new_chain` (see
 // cert.uc_dma_write_des_sync). Private to this file.
 static constexpr llvm::StringLiteral kChainStart =
     "aie_npu_to_cert.chain_start";
@@ -135,7 +135,7 @@ private:
   // Words written together by one block write.
   struct Run {
     SmallVector<Word> words;
-    bool fence = false;
+    bool newChain = false;
   };
   enum class Starter { None, Queue, Core };
 
@@ -235,7 +235,7 @@ void ConfigUcDmaWriter::convert(Block::iterator windowBegin,
       flush();
     current.words.push_back({op, address, value});
     if (starter) {
-      current.fence = true;
+      current.newChain = true;
       flush();
     }
   };
@@ -330,7 +330,7 @@ void ConfigUcDmaWriter::emit(const Run &run) {
   auto write = AIEX::NpuBlockWriteOp::create(
       builder, loc, builder.getUI32IntegerAttr(run.words.front().address),
       data.getResult(), nullptr, nullptr, nullptr);
-  if (run.fence)
+  if (run.newChain)
     write->setAttr(kChainStart, builder.getUnitAttr());
   for (const Word &word : run.words)
     word.op->erase();
@@ -1029,7 +1029,7 @@ struct NpuAddressPatchToCertApplyOffset57
 };
 
 // Returns the enqueue that MergeConsecutiveCertUcDmaWriteDesSyncOps would fold
-// into `op`, or null; null for a `fence` enqueue. The AIE4 page cost model
+// into `op`, or null; null for a `new_chain` enqueue. The AIE4 page cost model
 // calls this too, so pricing and merging agree.
 //
 // Merging moves the earlier enqueue to `op`'s position, so only cert.nop (no
@@ -1040,7 +1040,7 @@ static AIEX::CertUcDmaWriteDesSyncOp
 findMergeablePrevious(AIEX::CertUcDmaWriteDesSyncOp op,
                       const SymbolTable &symbolTable,
                       const llvm::DenseMap<StringAttr, unsigned> &useCounts) {
-  if (op.getFence())
+  if (op.getNewChain())
     return nullptr;
   Block::iterator it(op);
   AIEX::CertUcDmaWriteDesSyncOp prev = nullptr;
@@ -1108,8 +1108,8 @@ struct MergeConsecutiveCertUcDmaWriteDesSyncOps
     }
 
     // The merged enqueue starts where the earlier one did.
-    if (prevWriteDesSync.getFence())
-      rewriter.modifyOpInPlace(op, [&] { op.setFence(true); });
+    if (prevWriteDesSync.getNewChain())
+      rewriter.modifyOpInPlace(op, [&] { op.setNewChain(true); });
 
     IRMapping map;
     rewriter.setInsertionPointToStart(&chain.getBody().front());

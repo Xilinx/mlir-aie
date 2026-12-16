@@ -12,15 +12,16 @@
 // writes of Core_Control (the reset pulse of core (0, 2)) are plain writes of
 // the values they produce: Q3 leaves the register at 0, so setting Reset is
 // writing 2 and clearing it writing 0. The first queue push of the
-// configuration, the memtile's DMA_S2MM_0_Start_Queue (0x109e04), is a fence.
+// configuration, the memtile's DMA_S2MM_0_Start_Queue (0x109e04), starts a new
+// chain.
 
 // RUN: aie-opt --aie-npu-to-cert %s | FileCheck %s --check-prefix=IR
 // RUN: rm -rf aie4_config_ucdma_inline_prj && mkdir -p aie4_config_ucdma_inline_prj
 // RUN: aie-opt --aie-npu-to-cert --cert-legalize-pages %s | aie-translate --aie-cert-to-asm -o aie4_config_ucdma_inline_prj/out.asm
 // RUN: FileCheck %s --input-file=aie4_config_ucdma_inline_prj/out.asm
 
-// IR-COUNT-1: aiex.cert.uc_dma_write_des_sync(@{{chain_[0-9]+}}) {fence}
-// IR-NOT: {fence}
+// IR-COUNT-1: aiex.cert.uc_dma_write_des_sync(@{{chain_[0-9]+}}) {new_chain}
+// IR-NOT: {new_chain}
 
 // No register write remains but the reset's polls: the configuration's masked
 // writes and the lock writes are in chains.

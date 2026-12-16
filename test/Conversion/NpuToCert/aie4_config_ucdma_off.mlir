@@ -7,15 +7,15 @@
 
 // With config-uc-dma=false, the configuration of an AIE4 generated configure
 // sequence is written with one CERT register write per write, masked writes
-// included, and no enqueue is a fence. The partition reset still goes through
-// chains. The default is checked by the other aie4_config_ucdma tests.
+// included, and no enqueue is `new_chain`. The partition reset still goes
+// through chains. The default is checked by the other aie4_config_ucdma tests.
 
 // RUN: aie-opt --aie-npu-to-cert="config-uc-dma=false" %s | FileCheck %s --check-prefix=IR
 // RUN: rm -rf aie4_config_ucdma_off_prj && mkdir -p aie4_config_ucdma_off_prj/sec
 // RUN: aie-opt --aie-npu-to-cert="config-uc-dma=false" --cert-legalize-pages %s | aie-translate --aie-cert-to-asm --cert-section-dir=aie4_config_ucdma_off_prj/sec -o aie4_config_ucdma_off_prj/out.asm
 // RUN: FileCheck %s --input-file=aie4_config_ucdma_off_prj/sec/main.asm
 
-// IR-NOT: {fence}
+// IR-NOT: {new_chain}
 
 // CHECK: MASK_POLL_32 {{ *}}0x009a3000, 0x00000003, 0x00000002
 // CHECK-NEXT: uC_DMA_WRITE_DES_SYNC {{ *}}@chain_{{[0-9]+}}

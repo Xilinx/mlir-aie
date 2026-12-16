@@ -6,10 +6,10 @@
 //===----------------------------------------------------------------------===//
 
 // In an AIE4 generated configuration, the first queue push and the first core
-// enable each start a new chain: aie-npu-to-cert marks their enqueues `fence`,
-// and cert-legalize-pages merges nothing into the enqueue before one, so the
-// writes of the chains before it have landed when it starts. Later queue
-// pushes and core enables are plain words.
+// enable each start a new chain: aie-npu-to-cert marks their enqueues
+// `new_chain`, and cert-legalize-pages merges nothing into the enqueue before
+// one, so the writes of the chains before it have landed when it starts. Later
+// queue pushes and core enables are plain words.
 //
 // In npu3_1col, in order: lock 0 and BD 0 word 0 of core tile (0, 2), the
 // DMA_S2MM_0_Start_Queue push (0x6ace04, first queue push), the
@@ -23,9 +23,9 @@
 // RUN: aie-opt --aie-npu-to-cert --cert-legalize-pages %s | aie-translate --aie-cert-to-asm --cert-section-dir=aie4_config_ucdma_start_prj/sec -o aie4_config_ucdma_start_prj/out.asm
 // RUN: FileCheck %s --input-file=aie4_config_ucdma_start_prj/sec/main.asm
 
-// Exactly the two starters' enqueues are fences.
-// IR-COUNT-2: aiex.cert.uc_dma_write_des_sync(@{{chain_[0-9]+}}) {fence}
-// IR-NOT: {fence}
+// Exactly the two starters' enqueues are `new_chain`.
+// IR-COUNT-2: aiex.cert.uc_dma_write_des_sync(@{{chain_[0-9]+}}) {new_chain}
+// IR-NOT: {new_chain}
 
 // After the merge, three enqueues follow the reset's: the writes up to the
 // queue push, the push with what follows it up to the core enable, and the
