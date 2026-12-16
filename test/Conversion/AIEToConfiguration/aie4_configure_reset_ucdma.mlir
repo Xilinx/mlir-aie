@@ -7,9 +7,9 @@
 
 // The AIE4 partition reset writes plain values, not masked ones, and sends
 // them through uC-DMA chains instead of one CERT register write each: a core's
-// Core_Control is written whole (Reset=1, Enable=0, then Reset=0), and a DMA
-// channel's control register is written with only Reset set before Q2 writes
-// its default. Only the Core_Control readbacks stay register polls, so they
+// Enable_Events is written 0 and then its Core_Control whole (Reset=1,
+// Enable=0, then Reset=0), and a DMA channel's control register is written
+// with only Reset set before Q2 writes its default. Only the Core_Control readbacks stay register polls, so they
 // split the chains.
 
 // RUN: rm -rf aie4_configure_reset_ucdma_prj && split-file %s aie4_configure_reset_ucdma_prj
@@ -31,10 +31,15 @@
 // MLIR-LABEL: aie.runtime_sequence @seq
 // MLIR-DAG: %[[HELD:.+]] = memref.get_global @[[HELDSYM]] : memref<1xi32>
 // MLIR-DAG: %[[ZERO:.+]] = memref.get_global @[[ZEROSYM]] : memref<1xi32>
-// Q0: every core held in reset with its enable clear.
-// MLIR: aiex.npu.blockwrite(%[[HELD]]) {address = 6959104 : ui32} : memref<1xi32>
+// Q0: every core's Enable_Events cleared (0x6a3008 = 6959112, ...), then the
+// core held in reset with its enable clear.
+// MLIR: aiex.npu.blockwrite(%[[ZERO]]) {address = 6959112 : ui32} : memref<1xi32>
+// MLIR-NEXT: aiex.npu.blockwrite(%[[HELD]]) {address = 6959104 : ui32} : memref<1xi32>
+// MLIR-NEXT: aiex.npu.blockwrite(%[[ZERO]]) {address = 8007688 : ui32} : memref<1xi32>
 // MLIR-NEXT: aiex.npu.blockwrite(%[[HELD]]) {address = 8007680 : ui32} : memref<1xi32>
+// MLIR-NEXT: aiex.npu.blockwrite(%[[ZERO]]) {address = 9056264 : ui32} : memref<1xi32>
 // MLIR-NEXT: aiex.npu.blockwrite(%[[HELD]]) {address = 9056256 : ui32} : memref<1xi32>
+// MLIR-NEXT: aiex.npu.blockwrite(%[[ZERO]]) {address = 10104840 : ui32} : memref<1xi32>
 // MLIR-NEXT: aiex.npu.blockwrite(%[[HELD]]) {address = 10104832 : ui32} : memref<1xi32>
 // QB: the readbacks stay polls, in place.
 // MLIR-NEXT: aiex.npu.maskpoll(%c6959104_i32, %c2_i32, %c3_i32) : i32, i32, i32
@@ -62,7 +67,7 @@
 // MLIR-NEXT: aiex.npu.blockwrite(%[[ZERO]]) {address = 9056256 : ui32} : memref<1xi32>
 // MLIR-NEXT: aiex.npu.blockwrite(%[[ZERO]]) {address = 10104832 : ui32} : memref<1xi32>
 
-// In CERT (npu3_1col, one page): Q0 is one chain with a descriptor per core,
+// In CERT (npu3_1col, one page): Q0 is one chain with two descriptors per core,
 // the polls follow, and everything else up to the end of the job is a second
 // chain. Both chains' last descriptor ends the chain; the others continue it.
 // CHECK-LABEL: .partition 1column
@@ -78,11 +83,16 @@
 // CHECK-NOT: {{POLL_32|uC_DMA_WRITE_DES_SYNC}}
 // CHECK: END_JOB
 // CHECK: EOF
-// Q0's chain: the held value, 2, for each core.
+// Q0's chain: for each core, 0 to its Enable_Events, then the held value, 2,
+// to its Core_Control.
 // CHECK: [[C0]]:
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x006a3008, @[[ZERO:reset_[0-9]+]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x006a3000, @[[HELD:reset_[0-9]+]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x007a3008, @[[ZERO]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x007a3000, @[[HELD]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x008a3008, @[[ZERO]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x008a3000, @[[HELD]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x009a3008, @[[ZERO]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x009a3000, @[[HELD]], 1, 0, 0
 // The rest: S, then the DMA channels with Reset set (2, the same payload as
 // Q0's) and with defaults (0), the pad values, the shim channels, and the
@@ -92,7 +102,7 @@
 // CHECK: UC_DMA_BD {{ *}}0, 0x00109e00, @[[HELD]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x00109e08, @[[HELD]], 1, 0, 1
 // CHECK: UC_DMA_BD {{ *}}0, 0x009ace10, @[[HELD]], 1, 0, 1
-// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x00109e00, @[[ZERO:reset_[0-9]+]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x00109e00, @[[ZERO]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x00109e08, @[[ZERO]], 1, 0, 1
 // CHECK: UC_DMA_BD {{ *}}0, 0x009ace10, @[[ZERO]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x00109f70, @[[ZERO]], 1, 0, 1
@@ -104,10 +114,8 @@
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x009a3000, @[[ZERO]], 1, 0, 0
 // CHECK-NOT: UC_DMA_BD
 // The two payloads those descriptors share.
-// CHECK: [[HELD]]:
-// CHECK-NEXT: .long {{ *}}0x00000002
-// CHECK: [[ZERO]]:
-// CHECK-NEXT: .long {{ *}}0x00000000
+// CHECK-DAG: [[HELD]]:{{[[:space:]]+}}.long {{ *}}0x00000002
+// CHECK-DAG: [[ZERO]]:{{[[:space:]]+}}.long {{ *}}0x00000000
 
 // The whole npu3 partition, three columns: more descriptors than fit one cert
 // page. Q0 is still one chain, ahead of all twelve polls (column 0 first,
@@ -143,17 +151,29 @@
 // CHECK-NOT: .eop
 // CHECK: EOF
 // CHECK: [[Q0]]:
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x006a3008, @[[ZERO3:reset_[0-9]+]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x006a3000, @[[HELD3:reset_[0-9]+]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x007a3008, @[[ZERO3]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x007a3000, @[[HELD3]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x008a3008, @[[ZERO3]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x008a3000, @[[HELD3]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x009a3008, @[[ZERO3]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x009a3000, @[[HELD3]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x026a3008, @[[ZERO3]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x026a3000, @[[HELD3]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x027a3008, @[[ZERO3]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x027a3000, @[[HELD3]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x028a3008, @[[ZERO3]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x028a3000, @[[HELD3]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x029a3008, @[[ZERO3]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x029a3000, @[[HELD3]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x046a3008, @[[ZERO3]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x046a3000, @[[HELD3]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x047a3008, @[[ZERO3]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x047a3000, @[[HELD3]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x048a3008, @[[ZERO3]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x048a3000, @[[HELD3]], 1, 0, 1
+// CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x049a3008, @[[ZERO3]], 1, 0, 1
 // CHECK-NEXT: UC_DMA_BD {{ *}}0, 0x049a3000, @[[HELD3]], 1, 0, 0
 // The first chain after the polls starts with S; the last descriptor of all
 // ends the cores' release.

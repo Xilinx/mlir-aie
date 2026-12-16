@@ -1745,8 +1745,31 @@ public:
                                    rewriter.getI32IntegerAttr(op.getShift()));
 
       SmallVector<Value> operands({opSrcVal, shiftCst, signCst});
+      unsigned srcBitWidth =
+          fltSrcVecTy.getElementType().getIntOrFloatBitWidth();
       if (resultVectorSize == 512) {
-        if (resultBitWidth == 32) {
+        if (resultBitWidth == 32 && srcBitWidth == 8) {
+          // v16int8 -> v16acc32: the i8 ups takes 32 lanes, so pad the source
+          // and keep the low half of the result.
+          SmallVector<int64_t> padMask(32, -1);
+          SmallVector<int64_t> lowMask(16);
+          std::iota(padMask.begin(), padMask.begin() + 16, 0);
+          std::iota(lowMask.begin(), lowMask.end(), 0);
+          Value padded = vector::ShuffleOp::create(rewriter, loc, opSrcVal,
+                                                   opSrcVal, padMask);
+          Value wide = xllvm::Acc32V32I256UpsAIE2IntrOp::create(
+              rewriter, loc, VectorType::get({16}, rewriter.getI64Type()),
+              forceCastOperandsToSignature(
+                  rewriter, loc, {padded, shiftCst, signCst},
+                  {VectorType::get({32}, rewriter.getI8Type()),
+                   rewriter.getI32Type(), rewriter.getI32Type()}));
+          // AIE2 packs the 32 accumulator lanes into 16 x i64.
+          wide = LLVM::BitcastOp::create(
+              rewriter, loc, VectorType::get({32}, rewriter.getI32Type()),
+              wide);
+          upsIntrOp =
+              vector::ShuffleOp::create(rewriter, loc, wide, wide, lowMask);
+        } else if (resultBitWidth == 32 && srcBitWidth == 16) {
           // v16int16 -> v16acc32
           upsIntrOp = xllvm::Acc32V16I256UpsAIE2IntrOp::create(
               rewriter, loc, VectorType::get({8}, rewriter.getI64Type()),
@@ -1754,7 +1777,7 @@ public:
                   rewriter, loc, operands,
                   {VectorType::get({16}, rewriter.getI16Type()),
                    rewriter.getI32Type(), rewriter.getI32Type()}));
-        } else if (resultBitWidth == 64) {
+        } else if (resultBitWidth == 64 && srcBitWidth == 32) {
           // v8int32 -> v8acc64
           upsIntrOp = xllvm::Acc64V8I256UpsAIE2IntrOp::create(
               rewriter, loc, VectorType::get({8}, rewriter.getI64Type()),
@@ -1911,8 +1934,27 @@ public:
                                    rewriter.getI32IntegerAttr(op.getShift()));
 
       SmallVector<Value> operands({opSrcVal, shiftCst, signCst});
+      unsigned srcBitWidth =
+          fltSrcVecTy.getElementType().getIntOrFloatBitWidth();
       if (resultVectorSize == 512) {
-        if (resultBitWidth == 32) {
+        if (resultBitWidth == 32 && srcBitWidth == 8) {
+          // v16int8 -> v16acc32: the i8 ups takes 32 lanes, so pad the source
+          // and keep the low half of the result.
+          SmallVector<int64_t> padMask(32, -1);
+          SmallVector<int64_t> lowMask(16);
+          std::iota(padMask.begin(), padMask.begin() + 16, 0);
+          std::iota(lowMask.begin(), lowMask.end(), 0);
+          Value padded = vector::ShuffleOp::create(rewriter, loc, opSrcVal,
+                                                   opSrcVal, padMask);
+          Value wide = xllvm::Acc32V32I256UpsAIE2pIntrOp::create(
+              rewriter, loc, VectorType::get({32}, rewriter.getI32Type()),
+              forceCastOperandsToSignature(
+                  rewriter, loc, {padded, shiftCst, signCst},
+                  {VectorType::get({32}, rewriter.getI8Type()),
+                   rewriter.getI32Type(), rewriter.getI32Type()}));
+          upsIntrOp =
+              vector::ShuffleOp::create(rewriter, loc, wide, wide, lowMask);
+        } else if (resultBitWidth == 32 && srcBitWidth == 16) {
           // v16int16 -> v16acc32
           upsIntrOp = xllvm::Acc32V16I256UpsAIE2pIntrOp::create(
               rewriter, loc, VectorType::get({16}, rewriter.getI32Type()),
@@ -1920,7 +1962,7 @@ public:
                   rewriter, loc, operands,
                   {VectorType::get({16}, rewriter.getI16Type()),
                    rewriter.getI32Type(), rewriter.getI32Type()}));
-        } else if (resultBitWidth == 64) {
+        } else if (resultBitWidth == 64 && srcBitWidth == 32) {
           // v8int32 -> v8acc64
           upsIntrOp = xllvm::Acc64V8I256UpsAIE2pIntrOp::create(
               rewriter, loc, VectorType::get({8}, rewriter.getI64Type()),
