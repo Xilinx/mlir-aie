@@ -26,6 +26,27 @@ namespace xilinx::AIE {
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h.inc"
 } // namespace xilinx::AIE
 
+namespace {
+// Every transfer of a runtime sequence asks for its end, and the IR does not
+// change while the spans are measured, so each symbol is resolved once.
+struct EndCache {
+  function_ref<std::optional<ShimTransferSpans::End>(DeviceOp, StringAttr)>
+      endOf;
+  DenseMap<std::pair<Operation *, StringAttr>,
+           std::optional<ShimTransferSpans::End>>
+      ends;
+  std::optional<ShimTransferSpans::End> operator()(DeviceOp device,
+                                                   StringAttr symbol) {
+    auto found = ends.find({device, symbol});
+    if (found != ends.end())
+      return found->second;
+    std::optional<ShimTransferSpans::End> end = endOf(device, symbol);
+    ends[{device, symbol}] = end;
+    return end;
+  }
+};
+} // namespace
+
 ShimTransferSpans::ShimTransferSpans(
     DeviceOp device, function_ref<std::optional<End>(StringAttr)> endOf,
     std::optional<Gates> gates, bool plannedOverlay)
@@ -34,11 +55,12 @@ ShimTransferSpans::ShimTransferSpans(
   auto inDevice = [&](DeviceOp owner, StringAttr symbol) {
     return owner == device ? endOf(symbol) : std::nullopt;
   };
+  EndCache cached{inDevice, {}};
   for (int column = 0; column < overlayColumns; ++column)
     used.insert(overlayEnd(column));
-  analyze(device, inDevice);
+  analyze(device, cached);
   if (this->gates)
-    analyzeGates(device, inDevice);
+    analyzeGates(device, cached);
 }
 
 ShimTransferSpans::ShimTransferSpans(
@@ -46,9 +68,10 @@ ShimTransferSpans::ShimTransferSpans(
     function_ref<std::optional<End>(DeviceOp, StringAttr)> endOf,
     std::optional<Gates> gates)
     : gates(std::move(gates)), context(module.getContext()) {
-  analyze(module, endOf);
+  EndCache cached{endOf, {}};
+  analyze(module, cached);
   if (this->gates)
-    analyzeGates(module, endOf);
+    analyzeGates(module, cached);
 }
 
 void ShimTransferSpans::analyze(
