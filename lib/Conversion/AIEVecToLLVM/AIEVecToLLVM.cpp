@@ -5586,7 +5586,7 @@ public:
   matchAndRewrite(aievec::BroadcastOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     VectorType srcTy = op.getSource().getType();
-    if (srcTy != op.getType() || op.getIdx() < 0 ||
+    if (srcTy != op.getType() || srcTy.getRank() != 1 || op.getIdx() < 0 ||
         op.getIdx() >= srcTy.getNumElements())
       return failure();
     SmallVector<int32_t> mask(srcTy.getNumElements(), op.getIdx());
