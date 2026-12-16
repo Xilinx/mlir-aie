@@ -648,11 +648,14 @@ PacketIdSpace::PacketIdSpace(DeviceOp device, bool reserveControllerIds)
   });
   // An id a rule already matches would reach that rule's master too, at any
   // slave port the rule's rules sit on; an imported overlay's rules match
-  // whole cubes of ids.
+  // whole cubes of ids. Those carry control traffic, which uses the
+  // controller-id scheme: they set ids aside as the reservation does.
+  AIEDialect::IsCtrlPktOverlayAttrHelper overlayMarker(device.getContext());
   device.walk([&](PacketRuleOp rule) {
+    auto &holder = overlayMarker.isAttrPresent(rule) ? reserved : taken;
     for (int id = 0; id <= max; ++id)
       if ((id & rule.maskInt()) == rule.valueInt())
-        taken.insert(id);
+        holder.insert(id);
   });
   device.walk([&](TracePacketOp packet) {
     if (std::optional<int32_t> id = packet.getId()) {

@@ -59,8 +59,9 @@ public:
     return taken.contains(id) || reserved.contains(id);
   }
   /// Whether something other than the controller-id reservation holds `id`.
-  /// The reservation sets each tile's controller id aside for that tile's own
-  /// control traffic, which may still use it.
+  /// The reservation, and the rules of an imported control overlay, set each
+  /// tile's controller id aside for that tile's own control traffic, which
+  /// may still use it.
   bool isHeld(int id) const { return taken.contains(id); }
   void take(int id) { taken.insert(id); }
 
