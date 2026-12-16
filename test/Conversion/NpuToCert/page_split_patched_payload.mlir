@@ -11,9 +11,7 @@
 
 // RUN: aie-opt -cert-legalize-pages --split-input-file %s | FileCheck %s
 
-// Interior cut: reject the cut before the second write32, inside the @pB
-// patch/push span, and split before the patch instead.
-//
+// Keep the patch and the writes following it with the push of @pB.
 // CHECK-LABEL: aie.device(xcve3858) @interior
 // CHECK: aiex.cert.page
 // CHECK: aiex.cert.apply_offset_57(@pA
@@ -26,12 +24,12 @@
 // CHECK: aiex.cert.uc_dma_write_des_sync(@chainB)
 aie.device(xcve3858) @interior {
   memref.global "private" constant @pA : memref<980xi32> = dense<0>
-  memref.global "private" constant @pB : memref<1000xi32> = dense<0>
+  memref.global "private" constant @pB : memref<1100xi32> = dense<0>
   aiex.cert.uc_dma_chain @chainA {
     aiex.cert.uc_dma_bd @pA, 0, 980, false
   }
   aiex.cert.uc_dma_chain @chainB {
-    aiex.cert.uc_dma_bd @pB, 0, 1000, false
+    aiex.cert.uc_dma_bd @pB, 0, 1100, false
   }
   aiex.cert.page {
     aiex.cert.job(1) {
@@ -48,27 +46,25 @@ aie.device(xcve3858) @interior {
 
 // -----
 
-// Job-boundary cut: reject the boundary before job 3, which separates @qB's
-// patch in job 2 from its push in job 3, and split before job 2 instead.
-//
+// The three jobs fit on one page even with @qB charged to both the patching
+// and the pushing job, as AIEBU does. Keep them together.
 // CHECK-LABEL: aie.device(xcve3858) @job_boundary
 // CHECK: aiex.cert.page
 // CHECK: aiex.cert.apply_offset_57(@qA
 // CHECK-NOT: aiex.cert.page
 // CHECK: aiex.cert.uc_dma_write_des_sync(@chainQA)
-// CHECK-NOT: aiex.cert.apply_offset_57(@qB
-// CHECK: aiex.cert.page
+// CHECK-NOT: aiex.cert.page
 // CHECK: aiex.cert.apply_offset_57(@qB
 // CHECK-NOT: aiex.cert.page
 // CHECK: aiex.cert.uc_dma_write_des_sync(@chainQB)
 aie.device(xcve3858) @job_boundary {
   memref.global "private" constant @qA : memref<975xi32> = dense<0>
-  memref.global "private" constant @qB : memref<1000xi32> = dense<0>
+  memref.global "private" constant @qB : memref<500xi32> = dense<0>
   aiex.cert.uc_dma_chain @chainQA {
     aiex.cert.uc_dma_bd @qA, 0, 975, false
   }
   aiex.cert.uc_dma_chain @chainQB {
-    aiex.cert.uc_dma_bd @qB, 0, 1000, false
+    aiex.cert.uc_dma_bd @qB, 0, 500, false
   }
   aiex.cert.page {
     aiex.cert.job(1) {
@@ -87,7 +83,7 @@ aie.device(xcve3858) @job_boundary {
 // -----
 
 // Control: the interior case without the @rB patch. An unpatched payload
-// imposes no constraint, so the cut before the second write32 is kept.
+// can move to the next page independently of the writes before it.
 //
 // CHECK-LABEL: aie.device(xcve3858) @unpatched
 // CHECK: aiex.cert.page
@@ -95,18 +91,18 @@ aie.device(xcve3858) @job_boundary {
 // CHECK-NOT: aiex.cert.page
 // CHECK: aiex.cert.uc_dma_write_des_sync(@chainRA)
 // CHECK: aiex.cert.write32(4096, 1)
+// CHECK-NEXT: aiex.cert.write32(4100, 2)
+// CHECK-NEXT: aiex.cert.write32(4104, 3)
 // CHECK: aiex.cert.page
-// CHECK: aiex.cert.write32(4100, 2)
-// CHECK: aiex.cert.write32(4104, 3)
 // CHECK: aiex.cert.uc_dma_write_des_sync(@chainRB)
 aie.device(xcve3858) @unpatched {
   memref.global "private" constant @rA : memref<980xi32> = dense<0>
-  memref.global "private" constant @rB : memref<1000xi32> = dense<0>
+  memref.global "private" constant @rB : memref<1100xi32> = dense<0>
   aiex.cert.uc_dma_chain @chainRA {
     aiex.cert.uc_dma_bd @rA, 0, 980, false
   }
   aiex.cert.uc_dma_chain @chainRB {
-    aiex.cert.uc_dma_bd @rB, 0, 1000, false
+    aiex.cert.uc_dma_bd @rB, 0, 1100, false
   }
   aiex.cert.page {
     aiex.cert.job(1) {
@@ -122,8 +118,7 @@ aie.device(xcve3858) @unpatched {
 
 // -----
 
-// Repeated pushes need the same patched copy. The greedy cut before the
-// second @sA push is rejected; split after it instead.
+// Both pushes of @sA use the patched copy. Split before the last payload.
 //
 // CHECK-LABEL: aie.device(xcve3858) @repeated_push
 // CHECK: aiex.cert.page
@@ -139,7 +134,7 @@ aie.device(xcve3858) @unpatched {
 aie.device(xcve3858) @repeated_push {
   memref.global "private" constant @sA : memref<700xi32> = dense<0>
   memref.global "private" constant @sW : memref<400xi32> = dense<0>
-  memref.global "private" constant @sV : memref<900xi32> = dense<0>
+  memref.global "private" constant @sV : memref<1000xi32> = dense<0>
   aiex.cert.uc_dma_chain @chainSA {
     aiex.cert.uc_dma_bd @sA, 0, 700, false
   }
@@ -147,7 +142,7 @@ aie.device(xcve3858) @repeated_push {
     aiex.cert.uc_dma_bd @sW, 0, 400, false
   }
   aiex.cert.uc_dma_chain @chainSV {
-    aiex.cert.uc_dma_bd @sV, 0, 900, false
+    aiex.cert.uc_dma_bd @sV, 0, 1000, false
   }
   aiex.cert.page {
     aiex.cert.job(1) {
@@ -162,10 +157,10 @@ aie.device(xcve3858) @repeated_push {
 
 // -----
 
-// Each page carries one copy of each chain and payload, however many pushes
-// name them. This page repeats @chainTA and shares @tA with @chainTA2; counted
-// once each, it fits the 8192-byte limit, so the indivisible span is kept
-// whole instead of being rejected.
+// Within one job, AIEBU charges each chain and payload once, however many
+// pushes name them. This page repeats @chainTA and shares @tA with
+// @chainTA2; counted once each, it fits the 8192-byte limit, so the
+// indivisible span is kept whole instead of being rejected.
 //
 // CHECK-LABEL: aie.device(xcve3858) @shared_payload_fits
 // CHECK: aiex.cert.page
