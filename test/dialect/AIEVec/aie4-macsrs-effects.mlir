@@ -24,7 +24,7 @@ func.func @srs_pair_not_merged(%acc : vector<32xi32>)
 
 // -----
 
-// UPS reads crUPSMode and the upsSign* state, so it has unknown effects.
+// UPS writes the UPS overflow status, so identical UPS ops are not merged.
 // CSE-LABEL: func.func @ups_pair_not_merged
 // CSE: %[[U0:.*]] = aievec.aie4.ups_i16_i32
 // CSE: %[[U1:.*]] = aievec.aie4.ups_i16_i32
@@ -54,7 +54,8 @@ func.func @ups_not_hoisted(%src : vector<32xi16>, %n : index,
 
 // -----
 
-// Exact bf16 -> f32 widening is pure; narrowing reads the conversion modes.
+// Exact bf16 -> f32 widening is pure; narrowing reads crRnd and writes the
+// conversion flags.
 
 // CSE-LABEL: func.func @conv_widen_pair_is_merged
 // CSE: %[[C:.*]] = aievec.aie4.conv_bf16_f32

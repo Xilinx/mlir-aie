@@ -40,6 +40,7 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/MemRef/Transforms/Passes.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Threading.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
@@ -1559,11 +1560,20 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
     if (optLevel >= 3) {
       pm->addPass(createAIEHoistVectorTransferPointersPass());
     }
+    // Nested under DeviceOp, where every core is, so that the devices convert
+    // in parallel. Code outside the devices, such as a module-level function
+    // that the cores' modules copy, needs the whole module.
+    bool codeOutsideDevices =
+        llvm::any_of(mod.getBody()->getOperations(), [](mlir::Operation &op) {
+          return !llvm::isa<DeviceOp>(op) &&
+                 llvm::any_of(op.getRegions(),
+                              [](mlir::Region &r) { return !r.empty(); });
+        });
     if (mlir::failed(mlir::parsePassPipeline(
             llvm::formatv("convert-vector-to-aievec{{aie-target={0}{1}}",
                           target, bf16Emulation ? " bf16-emulation=true" : "")
                 .str(),
-            *pm))) {
+            codeOutsideDevices ? *pm : pm->nest<DeviceOp>()))) {
       return nullptr;
     }
   }
@@ -1948,14 +1958,31 @@ cloneWithOnlyDevice(mlir::ModuleOp src, llvm::StringRef devName) {
     });
   }
 
+  // Two passes, as in `Region::cloneInto`: an op may use a value defined below
+  // it, and its clone must not use `src`'s, which other threads are cloning.
   mlir::OwningOpRef<mlir::ModuleOp> clone(
       mlir::cast<mlir::ModuleOp>(src->cloneWithoutRegions()));
   clone->getBodyRegion().emplaceBlock();
-  mlir::OpBuilder builder = mlir::OpBuilder::atBlockEnd(clone->getBody());
   mlir::IRMapping mapping;
+  mlir::Operation::CloneOptions shallow = mlir::Operation::CloneOptions::all();
+  shallow.cloneRegions(false).cloneOperands(false);
+  llvm::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>> cloned;
   for (mlir::Operation &op : *src.getBody()) {
     if (keep.contains(&op)) {
-      builder.clone(op, mapping);
+      mlir::Operation *copy = op.clone(mapping, shallow);
+      clone->getBody()->push_back(copy);
+      cloned.emplace_back(&op, copy);
+    }
+  }
+  llvm::SmallVector<mlir::Value> operands;
+  for (auto [op, copy] : cloned) {
+    operands.clear();
+    for (mlir::Value operand : op->getOperands()) {
+      operands.push_back(mapping.lookup(operand));
+    }
+    copy->setOperands(operands);
+    for (auto [from, to] : llvm::zip(op->getRegions(), copy->getRegions())) {
+      from.cloneInto(&to, mapping);
     }
   }
   return clone;
@@ -2081,24 +2108,47 @@ inline mlir::LogicalResult appendLoweredCores(
   return mlir::success();
 }
 
-// `appendLoweredCores` over every device `lowerDevice` accepts.
+// `appendLoweredCores` over every device `lowerDevice` accepts. Each device
+// lowers on its own clone, so the devices lower in parallel.
 inline mlir::FailureOr<
     std::vector<std::pair<std::string, mlir::OwningOpRef<mlir::ModuleOp>>>>
 splitLoweredCores(mlir::ModuleOp mod,
                   llvm::function_ref<bool(xilinx::AIE::DeviceOp)> lowerDevice,
                   llvm::function_ref<bool(xilinx::AIE::CoreOp)> shouldCompile,
                   unsigned optLevel) {
+  using Lowered =
+      std::vector<std::pair<std::string, mlir::OwningOpRef<mlir::ModuleOp>>>;
   llvm::SmallVector<xilinx::AIE::DeviceOp> devices;
   mod.walk([&](xilinx::AIE::DeviceOp dev) {
     if (lowerDevice(dev)) {
       devices.push_back(dev);
     }
   });
-  std::vector<std::pair<std::string, mlir::OwningOpRef<mlir::ModuleOp>>> out;
-  for (xilinx::AIE::DeviceOp dev : devices) {
-    if (mlir::failed(
-            appendLoweredCores(mod, dev, shouldCompile, optLevel, out))) {
+  if (devices.empty()) {
+    return Lowered{};
+  }
+  // A pass manager loads the dialects its passes depend on when it starts,
+  // which the context cannot do while other threads are using it, so the
+  // devices lower in parallel once one has lowered alone.
+  std::vector<Lowered> perDevice(devices.size());
+  auto lower = [&](size_t i) {
+    return appendLoweredCores(mod, devices[i], shouldCompile, optLevel,
+                              perDevice[i]);
+  };
+  size_t next = 0;
+  do {
+    if (mlir::failed(lower(next))) {
       return mlir::failure();
+    }
+  } while (perDevice[next++].empty() && next < devices.size());
+  if (mlir::failed(mlir::failableParallelForEachN(mod.getContext(), next,
+                                                  devices.size(), lower))) {
+    return mlir::failure();
+  }
+  Lowered out;
+  for (Lowered &lowered : perDevice) {
+    for (auto &core : lowered) {
+      out.push_back(std::move(core));
     }
   }
   return out;
@@ -2295,6 +2345,7 @@ getAie4CertPipeline(mlir::MLIRContext *ctx, llvm::StringRef entryDevice) {
       ("aie.device(convert-aie-to-transaction), "
        "aie-npu-to-cert{device-name=" +
        entryDevice +
+       " config-uc-dma=" + (cli::noConfigUcDma ? "false" : "true") +
        "}, aie.device(cert-legalize-pages{fill-pages=true}, "
        "aie-cert-per-site-sections, aie-cert-assign-pdi-ids, "
        "aie-cert-verify)")

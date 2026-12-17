@@ -129,6 +129,19 @@ createAIE4ConfIntrinsicCall(llvm::IRBuilderBase &builder,
   return builder.CreateCall(llvmIntr, operands);
 }
 
+llvm::CallInst *
+createAIE4SetCtrlRegCall(llvm::IRBuilderBase &builder,
+                         LLVM::ModuleTranslation &moduleTranslation,
+                         Operation *intrOp, uint32_t reg) {
+  llvm::Type *i32Ty = builder.getInt32Ty();
+  llvm::Function *llvmIntr = getNamedIntrinsicDeclaration(
+      builder.GetInsertBlock()->getModule(), "llvm.aie4.set.ctrl.reg",
+      builder.getVoidTy(), {i32Ty, i32Ty});
+  return builder.CreateCall(
+      llvmIntr, {builder.getInt32(reg),
+                 moduleTranslation.lookupValue(intrOp->getOperand(0))});
+}
+
 llvm::Value *createAIE4FPOrderIntrinsicCall(
     llvm::IRBuilderBase &builder, LLVM::ModuleTranslation &moduleTranslation,
     Operation *intrOp, llvm::StringRef intrinsicName, uint32_t opsel) {

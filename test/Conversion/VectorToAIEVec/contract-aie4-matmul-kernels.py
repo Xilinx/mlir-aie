@@ -34,10 +34,10 @@
 # RUN:   | aie-translate --mlir-to-llvmir -o contract_aie4_matmul_kernels/in.ll
 # RUN: FileCheck %s --check-prefix=NOWARN --allow-empty < contract_aie4_matmul_kernels/llvm.diag
 
-# RUN: %if peano_aie4 %{ %PEANO_INSTALL_DIR/bin/opt -S -O2 -mtriple=aie4 contract_aie4_matmul_kernels/in.ll -o contract_aie4_matmul_kernels/opt.ll %}
-# RUN: %if peano_aie4 %{ FileCheck %s --check-prefix=IR < contract_aie4_matmul_kernels/opt.ll %}
-# RUN: %if peano_aie4 %{ %PEANO_INSTALL_DIR/bin/llc -O2 -mtriple=aie4 -mcpu=aie4b -filetype=obj contract_aie4_matmul_kernels/opt.ll -o contract_aie4_matmul_kernels/out.o %}
-# RUN: %if peano_aie4 %{ %PEANO_INSTALL_DIR/bin/llvm-objdump -d --no-show-raw-insn contract_aie4_matmul_kernels/out.o | FileCheck %s --check-prefix=ASM %}
+# RUN: %if peano %{ %PEANO_INSTALL_DIR/bin/opt -S -O2 -mtriple=aie4 contract_aie4_matmul_kernels/in.ll -o contract_aie4_matmul_kernels/opt.ll %}
+# RUN: %if peano %{ FileCheck %s --check-prefix=IR < contract_aie4_matmul_kernels/opt.ll %}
+# RUN: %if peano %{ %PEANO_INSTALL_DIR/bin/llc -O2 -mtriple=aie4 -mcpu=aie4b -filetype=obj contract_aie4_matmul_kernels/opt.ll -o contract_aie4_matmul_kernels/out.o %}
+# RUN: %if peano %{ %PEANO_INSTALL_DIR/bin/llvm-objdump -d --no-show-raw-insn contract_aie4_matmul_kernels/out.o | FileCheck %s --check-prefix=ASM %}
 
 # COLUMNS-NOT: vector.transpose
 # COLUMNS-NOT: vector.from_elements

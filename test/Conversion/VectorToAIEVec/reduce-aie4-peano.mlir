@@ -3,7 +3,7 @@
 //
 // AIE4 reductions, explicit and matched from vector.reduction, compile with
 // Peano to the native reduce instructions.
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf reduce_aie4_peano && mkdir -p reduce_aie4_peano
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4" \
 // RUN:   --convert-aievec-to-llvm="aie-target=aie4" --convert-to-llvm \

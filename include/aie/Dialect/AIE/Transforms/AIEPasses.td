@@ -313,8 +313,11 @@ def AIECoreToStandard : Pass<"aie-standard-lowering", "mlir::ModuleOp"> {
     inside the cores are generally lowered to appropriate function intrinsics.
     Other AIE operations (e.g. CoreOp, TileOp, LockOp) outside the core are removed.
 
-    Optionally, tileCol and tileRow can specify a single core to export
+    Use `tilecol` and `tilerow` to export a single core.
 
+    On AIE4, the pass initializes rounding, saturation and floating-point
+    mode registers at core entry. See `aie.core` for the defaults and how
+    to override them with `aie4.modes`.
   }];
   let options =
       [Option<"deviceName", "device", "std::string", /*default=*/"\"\"",

@@ -54,6 +54,8 @@ module @aie4_put_stream_vectors {
 
 // Both read widths, and the stream index extended or truncated to i32.
 // CHECK-LABEL: aie4_get_stream
+// Mode writes at core entry.
+// CHECK-COUNT-6: call @llvm.aie4.set.ctrl.reg
 // CHECK: %[[C0:.*]] = arith.constant 0 : i32
 // CHECK: call @llvm.aie4.get.ss(%[[C0]]) : (i32) -> vector<32xi32>
 // CHECK: %[[C1:.*]] = arith.constant 1 : i8

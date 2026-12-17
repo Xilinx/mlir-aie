@@ -10,7 +10,7 @@
 // an i32 one, and Peano makes it a zero-overhead loop whose start and end
 // registers hold the loop's own labels.
 
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf aie4_core_loop_narrowing && mkdir -p aie4_core_loop_narrowing
 // RUN: aiecc --get-core-elfs --tmpdir=aie4_core_loop_narrowing/prj --output-dir=aie4_core_loop_narrowing/out %s
 // RUN: FileCheck %s --check-prefix=LLVM --implicit-check-not="{{phi|icmp .*}} i64" --input-file=aie4_core_loop_narrowing/prj/peano-compat_main_core_0_2.ll

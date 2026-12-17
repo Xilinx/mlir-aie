@@ -24,24 +24,39 @@
 // RUN: FileCheck %s --check-prefix=EXP --input-file=aie4_full_elf_load_sites/exp/full_elf_cert.asm
 // RUN: test -s aie4_full_elf_load_sites/exp/aie.elf
 
+// Disabling configuration DMA keeps the reset on DMA and uses register
+// writes for the configuration itself.
+// RUN: aiecc --get-full-elf --no-config-uc-dma --dump-intermediates --tmpdir=aie4_full_elf_load_sites/off --output-dir=aie4_full_elf_load_sites/off %s
+// RUN: FileCheck %s --check-prefix=OFF --input-file=aie4_full_elf_load_sites/off/a__site0.asm
+// OFF: uC_DMA_WRITE_DES_SYNC
+// OFF: MASK_POLL_32 {{ *}}0x006a3000, 0x00000003, 0x00000002
+// OFF: WRITE_32 {{ *}}0x006ae000, 0x00000001
+
 // CHECK: LOAD_PDI [[A:[0-9]+]], @a__site0
 // CHECK-NOT: [[A]]
 // CHECK: LOAD_PDI {{[0-9]+}}, @b__site0
 // CHECK: LOAD_PDI [[A]], @a__site1
 
+// The lock writes go through uC-DMA chains, like the resets' writes.
 // EXP-NOT: LOAD_PDI
 // EXP: MASK_POLL_32 {{ *}}0x006a3000, 0x00000003, 0x00000002
-// EXP: WRITE_32 {{ *}}0x006ae000, 0x00000001
 // EXP: MASK_POLL_32 {{ *}}0x006a3000, 0x00000003, 0x00000002
-// EXP: WRITE_32 {{ *}}0x006ae010, 0x00000002
 // EXP: MASK_POLL_32 {{ *}}0x006a3000, 0x00000003, 0x00000002
-// EXP: WRITE_32 {{ *}}0x006ae000, 0x00000001
+// EXP-NOT: WRITE_32 {{ *}}0x006ae0
+// EXP: UC_DMA_BD {{ *}}0, 0x006ae000, @config_{{[0-9_]+}}, 1, 0, {{[01]}}
+// EXP: UC_DMA_BD {{ *}}0, 0x006ae010, @{{[a-z]+_[0-9_]+}}, 1, 0, {{[01]}}
+// EXP: UC_DMA_BD {{ *}}0, 0x006ae000, @config_{{[0-9_]+}}, 1, 0, {{[01]}}
 // EXP-NOT: LOAD_PDI
 
 // SEC: START_JOB 1
 // SEC-NEXT: uC_DMA_WRITE_DES_SYNC
 // SEC-NEXT: MASK_POLL_32 {{ *}}0x006a3000, 0x00000003, 0x00000002
-// SEC: WRITE_32 {{ *}}0x006ae000, 0x00000001
+// SEC-NOT: WRITE_32
+// SEC: END_JOB
+// The configuration's lock write follows the reset's, in a chain.
+// SEC: UC_DMA_BD {{ *}}0, 0x006ae000, @[[ONE:config_[0-9_]+]], 1, 0, {{[01]}}
+// SEC: [[ONE]]:
+// SEC-NEXT: .long {{ *}}0x00000001
 
 module {
   aie.device(npu3_1col) @main {

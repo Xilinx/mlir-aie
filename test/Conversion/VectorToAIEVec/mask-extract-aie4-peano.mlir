@@ -4,7 +4,7 @@
 // Mask lanes extracted at constant and dynamic positions, after logic on two
 // native compare masks, compile with Peano. A 64-lane mask is read through its
 // two i32 words, never as an <64 x i1> vector.
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf mask_extract_aie4_peano && mkdir -p mask_extract_aie4_peano
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4" \
 // RUN:   --convert-aievec-to-llvm="aie-target=aie4" --convert-to-llvm \

@@ -36,14 +36,20 @@
 // CHECK-NOT: aiex.cert.section
 module {
   aie.device(npu3) @main {
-    aiex.cert.job(3) {
-      aiex.cert.load_pdi(1, @cfg)
+    aiex.cert.page {
+      aiex.cert.job(3) {
+        aiex.cert.load_pdi(1, @cfg)
+      }
     }
-    aiex.cert.job(4) {
-      aiex.cert.load_pdi(2, @other)
+    aiex.cert.page {
+      aiex.cert.job(4) {
+        aiex.cert.load_pdi(2, @other)
+      }
     }
-    aiex.cert.job(5) {
-      aiex.cert.load_pdi(1, @cfg)
+    aiex.cert.page {
+      aiex.cert.job(5) {
+        aiex.cert.load_pdi(1, @cfg)
+      }
     }
     aiex.cert.section @cfg {
       aiex.cert.page {
@@ -73,8 +79,10 @@ module {
 // CHECK-NOT: aiex.cert.section
 module {
   aie.device(npu3) @main {
-    aiex.cert.job(3) {
-      aiex.cert.load_pdi(1, @CFG)
+    aiex.cert.page {
+      aiex.cert.job(3) {
+        aiex.cert.load_pdi(1, @CFG)
+      }
     }
     aiex.cert.section @CFG {
       aiex.cert.page {
@@ -99,11 +107,15 @@ module {
 // CHECK: aiex.cert.write32(4096, 1)
 module {
   aie.device(npu3) @main {
-    aiex.cert.job(3) {
-      aiex.cert.load_pdi(1, @cfg)
+    aiex.cert.page {
+      aiex.cert.job(3) {
+        aiex.cert.load_pdi(1, @cfg)
+      }
     }
-    aiex.cert.job(4) {
-      aiex.cert.load_pdi(2, @cfg__site0)
+    aiex.cert.page {
+      aiex.cert.job(4) {
+        aiex.cert.load_pdi(2, @cfg__site0)
+      }
     }
     aiex.cert.section @cfg__site0 {
       aiex.cert.page {
@@ -133,11 +145,15 @@ module {
 // CHECK: aiex.cert.section @cfg {
 module {
   aie.device(npu3) @main {
-    aiex.cert.job(2) {
-      aiex.cert.load_pdi(1, @cfg)
+    aiex.cert.page {
+      aiex.cert.job(2) {
+        aiex.cert.load_pdi(1, @cfg)
+      }
     }
-    aiex.cert.job(3) {
-      aiex.cert.preempt(0, @cfg, @cfg)
+    aiex.cert.page {
+      aiex.cert.job(3) {
+        aiex.cert.preempt(0, @cfg, @cfg)
+      }
     }
     aiex.cert.section @cfg {
       aiex.cert.page {
@@ -153,8 +169,10 @@ module {
 
 module {
   aie.device(npu3) @main {
-    aiex.cert.job(3) {
-      aiex.cert.load_pdi(1, @outer)
+    aiex.cert.page {
+      aiex.cert.job(3) {
+        aiex.cert.load_pdi(1, @outer)
+      }
     }
     aiex.cert.section @outer {
       aiex.cert.page {

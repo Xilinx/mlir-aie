@@ -30,10 +30,20 @@ VERSION=$($CLONE_LLVM --get-wheel-version)
 echo "Using MLIR version: $VERSION"
 
 pip install mlir-native-tools==$VERSION --force -U
+# MLIR_FIND_LINKS, if set, is where the MLIR wheel itself comes from.
+if [ -n "$MLIR_FIND_LINKS" ]; then
+  export PIP_FIND_LINKS="$MLIR_FIND_LINKS"
+fi
 
+PKG=mlir
 if [ x"$ENABLE_RTTI" == x"OFF" ]; then
   NO_RTTI="-no-rtti"
+  PKG=mlir_no_rtti
 fi
+
+# The releases share wheel file names, so download into an empty directory
+# rather than let pip or the unzip below pick up a wheel already here.
+WHEEL_DIR=$(mktemp -d)
 
 if [ x"$CIBW_ARCHS" == x"arm64" ] || [ x"$CIBW_ARCHS" == x"aarch64" ]; then
   if [ x"$MATRIX_OS" == x"macos-12" ] && [ x"$CIBW_ARCHS" == x"arm64" ]; then
@@ -43,13 +53,14 @@ if [ x"$CIBW_ARCHS" == x"arm64" ] || [ x"$CIBW_ARCHS" == x"aarch64" ]; then
   elif [ x"$MATRIX_OS" == x"ubuntu-20.04" ] && [ x"$CIBW_ARCHS" == x"aarch64" ]; then
     PLAT=linux_aarch64
   fi
-  pip -q download mlir$NO_RTTI==$VERSION --platform $PLAT --only-binary=:all:
+  pip -q download --no-deps -d "$WHEEL_DIR" mlir$NO_RTTI==$VERSION --platform $PLAT --only-binary=:all:
 else
-  pip -q download mlir$NO_RTTI==$VERSION
+  pip -q download --no-deps -d "$WHEEL_DIR" mlir$NO_RTTI==$VERSION
 fi
 
-# overwrite files WITHOUT prompting
-unzip -o -q mlir*whl
+rm -rf "$PKG" "$PKG"-*.dist-info
+unzip -q "$WHEEL_DIR"/"$PKG"-*.whl
+rm -rf "$WHEEL_DIR"
 
 echo $PWD
 ls -l mlir*
