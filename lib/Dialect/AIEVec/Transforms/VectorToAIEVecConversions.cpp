@@ -1450,11 +1450,50 @@ static bool isAIE2PF32MulF(arith::MulFOp op) {
          !(holdsBF16(op.getLhs()) && holdsBF16(op.getRhs()));
 }
 
+// exact * x as the emulated f32 multiply rounds it, for an `exact` holding
+// bf16 values (`exactBF16`): its lower bf16 parts are zero, so of the nine
+// part products only exact's three with x's parts remain, added in the same
+// order after one zero (exact's rest times x's first part) that keeps a zero
+// result's sign and an infinite exact's NaN. NaN payloads may differ.
+static Value mulExactBF16ByF32(ConversionPatternRewriter &rewriter,
+                               Location loc, Value exactBF16, Value exact,
+                               Value x) {
+  auto f32Ty = cast<VectorType>(x.getType());
+  auto bf16Ty = VectorType::get(f32Ty.getShape(), rewriter.getBF16Type());
+  auto shift =
+      arith::ConstantOp::create(rewriter, loc, rewriter.getI32IntegerAttr(0));
+  auto one = arith::ConstantOp::create(
+      rewriter, loc,
+      DenseElementsAttr::get(bf16Ty,
+                             rewriter.getOneAttr(rewriter.getBF16Type())));
+  auto toBF16 = [&](Value v) -> Value {
+    return aievec::SRSOp::create(rewriter, loc, bf16Ty, v, shift);
+  };
+  // v less its bf16 part p
+  auto rest = [&](Value p, Value v) -> Value {
+    return aievec::FMAElemOp::create(rewriter, loc, f32Ty, p, one, v,
+                                     /*fmsub=*/true);
+  };
+  auto mul = [&](Value l, Value r) -> Value {
+    return aievec::MulElemOp::create(rewriter, loc, f32Ty, l, r);
+  };
+  Value hi = toBF16(x);
+  Value xRest = rest(hi, x);
+  Value mid = toBF16(xRest);
+  Value lo = toBF16(rest(mid, xRest));
+  Value acc = mul(toBF16(rest(exactBF16, exact)), hi);
+  for (Value part : {lo, mid, hi})
+    acc = aievec::AddElemOp::create(rewriter, loc, f32Ty, acc,
+                                    mul(exactBF16, part));
+  return acc;
+}
+
 // The multiply-only form of the pattern above, as one mul_elem: an f32
 // product of 32 or 64 bf16 lanes, or of 32 f32 lanes; or a product of 32
 // bf16 lanes, into an f32 accumulator and an srs to bf16. The product of two
 // bf16 values is exact in f32 unless it underflows; the srs rounds it in the
-// core's rounding mode.
+// core's rounding mode. An f32 product of 16 or 32 lanes of which one
+// operand holds bf16 values is mulExactBF16ByF32.
 struct ConvertMulFToAIEVecMulElemOpAIE2PPattern
     : OpConversionPattern<arith::MulFOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -1482,6 +1521,15 @@ struct ConvertMulFToAIEVecMulElemOpAIE2PPattern
     }
     if (!elemTy.isF32())
       return failure();
+    if ((lanes == 16 || lanes == 32) && holdsBF16(lhs) != holdsBF16(rhs)) {
+      Value exact = holdsBF16(lhs) ? lhs : rhs;
+      Value x = holdsBF16(lhs) ? rhs : lhs;
+      Value product = mulExactBF16ByF32(
+          rewriter, loc, getBF16Source(rewriter, loc, exact), exact, x);
+      rewriter.replaceOpWithNewOp<aievec::CastOp>(mulOp, resVecTy, product,
+                                                  /*isResAcc=*/false);
+      return success();
+    }
     if (holdsBF16(lhs) && holdsBF16(rhs) && (lanes == 32 || lanes == 64)) {
       lhs = getBF16Source(rewriter, loc, lhs);
       rhs = getBF16Source(rewriter, loc, rhs);
