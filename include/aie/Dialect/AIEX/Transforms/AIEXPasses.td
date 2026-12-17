@@ -262,7 +262,8 @@ def AIECertPages : Pass<"cert-legalize-pages", "AIE::DeviceOp"> {
     single-job page at a safe boundary. Jobs sharing a page cooperate, so
     the pass requires explicit boundaries when a multi-job page exceeds
     the limit, contains load_pdi or preempt, or would place two jobs waiting
-    on the same TCT actor together in an implicit page.
+    on the same TCT actor together in an implicit page. It rejects a
+    `cert.apply_offset_57` with more than one entry.
 
     After layout, the pass moves job IDs that collide modulo 64 on a page
     to unused slots. A page with more than 64 jobs is an error.

@@ -2830,9 +2830,32 @@ static LogicalResult allocateJobIds(AIE::DeviceOp device) {
   return failure(result.wasInterrupted());
 }
 
+// AIEBU takes the entries after the first of an APPLY_OFFSET_57 to be the
+// labels that follow the patched one, and puts them on the patching job's page.
+// That order comes from the translation and the assembler and changes when
+// chains merge, so page sizing and splitting cannot track those entries.
+static LogicalResult rejectMultiEntryPatches(AIE::DeviceOp dev) {
+  bool rejected = false;
+  dev.walk([&](AIEX::CertApplyOffset57Op patch) {
+    if (patch.getNumEntries() <= 1)
+      return;
+    patch.emitOpError()
+        << "with num_entries > 1 is not supported by cert-legalize-pages: "
+           "AIEBU takes the later entries to be the labels that follow @"
+        << patch.getSymbol()
+        << ", which page sizing and splitting do not track; give each "
+           "payload its own num_entries = 1 patch on the page that pushes it";
+    rejected = true;
+  });
+  return failure(rejected);
+}
+
 struct AIECertPagesPass
     : xilinx::AIEX::impl::AIECertPagesBase<AIECertPagesPass> {
   void runOnOperation() override {
+    if (failed(rejectMultiEntryPatches(getOperation())))
+      return signalPassFailure();
+
     inlineDefaultGroup(getOperation());
 
     if (failed(formImplicitPages(getOperation())))

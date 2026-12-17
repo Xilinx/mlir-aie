@@ -271,6 +271,7 @@ def AIE_CertApplyOffset57Op
     - `symbol`: a symbol pointing to the data to be patched.
     - `num_entries`: the number of Shim DMA BD entries to patch, at least 1.
       When there is more than one entry the sets of BDs must be contiguous.
+      `cert-legalize-pages` rejects more than one entry.
     - `offset`: index into the argument list of the offset. 65535 instead
       patches relative to the base of the control code.
 
