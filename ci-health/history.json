@@ -3226,43 +3226,43 @@
    "date": "2026-12-17",
    "merge": {
     "merged": 92,
-    "hours_median": 24.1,
+    "hours_median": 23.2,
     "hours_p90": 188.8,
     "open": 41
    },
    "critical": {
     "buildAndTestRyzenAI.yml": {
      "main": 0.786,
-     "pull_requests": 0.901,
-     "flaky": 0.111,
+     "pull_requests": 0.897,
+     "flaky": 0.11,
      "minutes_median": 57.0,
      "queued_median": 13.1
     },
     "buildAndTestRyzenAIWindows.yml": {
      "main": 1.0,
-     "pull_requests": 0.877,
-     "flaky": 0.1,
+     "pull_requests": 0.875,
+     "flaky": 0.096,
      "minutes_median": 57.5,
      "queued_median": 0.3
     },
     "buildAndTestMulti.yml": {
      "main": 0.786,
      "pull_requests": 0.888,
-     "flaky": 0.111,
+     "flaky": 0.11,
      "minutes_median": 33.9,
      "queued_median": 0.2
     },
     "buildAndTestPythons.yml": {
      "main": 1.0,
-     "pull_requests": 0.949,
-     "flaky": 0.105,
+     "pull_requests": 0.946,
+     "flaky": 0.104,
      "minutes_median": 32.6,
      "queued_median": 0.2
     },
     "lintAndFormat.yml": {
      "main": 1.0,
-     "pull_requests": 0.835,
-     "flaky": 0.108,
+     "pull_requests": 0.83,
+     "flaky": 0.107,
      "minutes_median": 2.5,
      "queued_median": 0.2
     }
