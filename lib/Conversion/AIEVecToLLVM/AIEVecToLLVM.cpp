@@ -6042,7 +6042,8 @@ void populateAIEVecToLLVMConversionPatterns(
 
 // Configure legalization rules shared by AIE2, AIE2p and AIE4
 static void configureAIEVecToLLVMLegalizations(LLVMConversionTarget &target,
-                                               AIEVecTargetInfo aieTarget) {
+                                               AIEVecTargetInfo aieTarget,
+                                               bool flushSubnormals) {
   // Vector f32 divf is illegal (needs unrolling to scalar divf)
   // Scalar f32 divf is legal (handled by downstream passes)
   // On AIE4 only isUnrolledAIE4DivF divisions are unrolled; others stay
@@ -6062,8 +6063,10 @@ static void configureAIEVecToLLVMLegalizations(LLVMConversionTarget &target,
 
   // AIE4 has no one-lane vector patterns yet, so those ops stay legal for the
   // generic lowering.
-  if (aieTarget.isAIE4())
+  if (aieTarget.isAIE4()) {
+    configureAIEVecToLLVMAIE4Legalizations(target, flushSubnormals);
     return;
+  }
 
   // One-element vectors built from a scalar are illegal (lowered to bitcast)
   target.addDynamicallyLegalOp<vector::BroadcastOp>(
@@ -6079,6 +6082,7 @@ struct ConvertAIEVecToLLVMPass
       const xilinx::ConvertAIEVecToLLVMOptions &options) {
     aieTarget = options.aieTarget;
     aie2Fp32Emulation = options.aie2Fp32Emulation;
+    aie4FlushSubnormals = options.aie4FlushSubnormals;
   }
 
   void runOnOperation() override {
@@ -6155,7 +6159,8 @@ struct ConvertAIEVecToLLVMPass
                            ub::UBDialect>();
 
     // Configure legalizations for AIE2/AIE2p
-    configureAIEVecToLLVMLegalizations(target, *targetInfo);
+    configureAIEVecToLLVMLegalizations(target, *targetInfo,
+                                       aie4FlushSubnormals);
 
     if (failed(applyPartialConversion(getOperation(), target,
                                       std::move(patterns))))

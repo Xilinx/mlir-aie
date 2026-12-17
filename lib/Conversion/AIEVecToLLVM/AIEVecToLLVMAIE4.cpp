@@ -12,9 +12,14 @@
 #include "aie/Dialect/XLLVM/XLLVMDialect.h"
 
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
+
+#include "llvm/ADT/Sequence.h"
+
+#include <optional>
 
 using namespace mlir;
 
@@ -166,6 +171,51 @@ struct AIE4SRSI32I16OpConversion
   }
 };
 
+struct AIE4SRSOpConversion : ConvertOpToLLVMPattern<aievec::AIE4SRSOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4SRSOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto sign = op.getIsSigned() ? xllvm::AIE4SRSSign::Signed
+                                 : xllvm::AIE4SRSSign::Unsigned;
+    Type resTy = op.getResult().getType();
+    if (cast<VectorType>(resTy).getNumElements() == 64)
+      rewriter.replaceOpWithNewOp<xllvm::I512V64Acc32SrsAIE4IntrOp>(
+          op, resTy, adaptor.getSource(), op.getShift(), sign);
+    else
+      rewriter.replaceOpWithNewOp<xllvm::I512V32Acc32SrsAIE4IntrOp>(
+          op, resTy, adaptor.getSource(), op.getShift(), sign);
+    return success();
+  }
+};
+
+struct AIE4GetCtrlRegOpConversion
+    : ConvertOpToLLVMPattern<aievec::AIE4GetCtrlRegOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4GetCtrlRegOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<xllvm::GetCtrlRegAIE4IntrOp>(
+        op, rewriter.getI32Type(), static_cast<int32_t>(op.getReg()));
+    return success();
+  }
+};
+
+struct AIE4SetCtrlRegOpConversion
+    : ConvertOpToLLVMPattern<aievec::AIE4SetCtrlRegOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::AIE4SetCtrlRegOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<xllvm::SetCtrlRegAIE4IntrOp>(
+        op, adaptor.getValue(), static_cast<int32_t>(op.getReg()));
+    return success();
+  }
+};
+
 struct AIE4UPSI16I32OpConversion
     : ConvertOpToLLVMPattern<aievec::AIE4UPSI16I32Op> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -222,9 +272,6 @@ struct AIE4ConvF32BF16OpConversion
   }
 };
 
-// aievec.aie4.conv_f32_i32 -> llvm.aie4.v32float.to.v32int32, with no scaling.
-// The rounding mode is not set here: Peano fuses a conversion that feeds a
-// store into vst.conv and drops adjacent control-register writes.
 struct AIE4ConvF32I32OpConversion
     : ConvertOpToLLVMPattern<aievec::AIE4ConvF32I32Op> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -236,6 +283,181 @@ struct AIE4ConvF32I32OpConversion
         op, op.getResult().getType(), adaptor.getSource(), /*scale=*/0,
         op.getIsSigned() ? xllvm::AIE4SRSSign::Signed
                          : xllvm::AIE4SRSSign::Unsigned);
+    return success();
+  }
+};
+
+AIE4RoundingMode getAIE4Rounding(arith::RoundingMode mode) {
+  switch (mode) {
+  case arith::RoundingMode::downward:
+    return AIE4RoundingMode::Floor;
+  case arith::RoundingMode::upward:
+    return AIE4RoundingMode::Ceil;
+  case arith::RoundingMode::toward_zero:
+    return AIE4RoundingMode::SymFloor;
+  case arith::RoundingMode::to_nearest_away:
+    return AIE4RoundingMode::SymInf;
+  case arith::RoundingMode::to_nearest_even:
+    return AIE4RoundingMode::ConvEven;
+  }
+  llvm_unreachable("unknown arith::RoundingMode");
+}
+
+// Keep the override adjacent to its reader. Before conversion, pure arith
+// operations can move across register writes. The XLLVM intrinsics have
+// side effects and remain ordered with the save, override and restore.
+Value withRoundingMode(ConversionPatternRewriter &rewriter, Location loc,
+                       AIE4ModeRegister reg, arith::RoundingModeAttr mode,
+                       function_ref<Value()> emit) {
+  if (!mode)
+    return emit();
+  auto id = static_cast<int32_t>(reg);
+  Value saved = xllvm::GetCtrlRegAIE4IntrOp::create(rewriter, loc,
+                                                    rewriter.getI32Type(), id);
+  Value value = arith::ConstantIntOp::create(
+      rewriter, loc, static_cast<int32_t>(getAIE4Rounding(mode.getValue())),
+      32);
+  xllvm::SetCtrlRegAIE4IntrOp::create(rewriter, loc, value, id);
+  Value result = emit();
+  xllvm::SetCtrlRegAIE4IntrOp::create(rewriter, loc, saved, id);
+  return result;
+}
+
+// Peano cannot select the generic <32 x bfloat> fptrunc. The intrinsic
+// always flushes subnormals (see aie4-flush-subnormals).
+struct AIE4TruncFBF16Conversion : ConvertOpToLLVMPattern<arith::TruncFOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  static bool matches(arith::TruncFOp op) {
+    auto srcTy = dyn_cast<VectorType>(op.getIn().getType());
+    auto dstTy = dyn_cast<VectorType>(op.getType());
+    return srcTy && dstTy && !srcTy.isScalable() && srcTy.getRank() == 1 &&
+           srcTy.getShape()[0] == 32 && srcTy.getElementType().isF32() &&
+           dstTy.getElementType().isBF16();
+  }
+
+  LogicalResult
+  matchAndRewrite(arith::TruncFOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(op))
+      return failure();
+    Value result = withRoundingMode(
+        rewriter, op.getLoc(), AIE4ModeRegister::crRnd,
+        op.getRoundingmodeAttr(), [&]() -> Value {
+          return xllvm::V32AccFloatToV32Bfloat16AIE4IntrOp::create(
+              rewriter, op.getLoc(), op.getType(), adaptor.getIn());
+        });
+    rewriter.replaceOp(op, result);
+    return success();
+  }
+};
+
+// f32 and vector<32xf32>, the shapes of the f32 add and subtract intrinsics.
+bool isAIE4AddSubFloatType(Type type) {
+  if (type.isF32())
+    return true;
+  auto vecTy = dyn_cast<VectorType>(type);
+  return vecTy && !vecTy.isScalable() && vecTy.getRank() == 1 &&
+         vecTy.getNumElements() == 32 && vecTy.getElementType().isF32();
+}
+
+// Explicit AIEVec operations read crVecRnd directly. Only lower arith
+// operations here when flushing subnormal operands and results is allowed.
+template <typename OpTy, typename VectorIntrOpTy, typename ScalarIntrOpTy>
+struct AIE4AddSubF32Conversion : ConvertOpToLLVMPattern<OpTy> {
+  using ConvertOpToLLVMPattern<OpTy>::ConvertOpToLLVMPattern;
+  using OpAdaptor = typename OpTy::Adaptor;
+
+  static bool matches(OpTy op) {
+    if constexpr (std::is_same_v<OpTy, arith::AddFOp> ||
+                  std::is_same_v<OpTy, arith::SubFOp>)
+      return op.getRoundingmodeAttr() && isAIE4AddSubFloatType(op.getType());
+    return true;
+  }
+
+  LogicalResult
+  matchAndRewrite(OpTy op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(op))
+      return failure();
+    arith::RoundingModeAttr mode;
+    if constexpr (std::is_same_v<OpTy, arith::AddFOp> ||
+                  std::is_same_v<OpTy, arith::SubFOp>)
+      mode = op.getRoundingmodeAttr();
+    Value result = withRoundingMode(
+        rewriter, op.getLoc(), AIE4ModeRegister::crVecRnd, mode,
+        [&]() -> Value {
+          if (isa<VectorType>(op.getType()))
+            return VectorIntrOpTy::create(rewriter, op.getLoc(), op.getType(),
+                                          adaptor.getLhs(), adaptor.getRhs());
+          return ScalarIntrOpTy::create(rewriter, op.getLoc(), op.getType(),
+                                        adaptor.getLhs(), adaptor.getRhs());
+        });
+    rewriter.replaceOp(op, result);
+    return success();
+  }
+};
+
+using AIE4NamedAddFConversion =
+    AIE4AddSubF32Conversion<arith::AddFOp, xllvm::VAdd32fAIE4IntrOp,
+                            xllvm::AddFp32AIE4IntrOp>;
+using AIE4NamedSubFConversion =
+    AIE4AddSubF32Conversion<arith::SubFOp, xllvm::VSub32fAIE4IntrOp,
+                            xllvm::SubFp32AIE4IntrOp>;
+using AIE4AddF32OpConversion =
+    AIE4AddSubF32Conversion<aievec::AIE4AddF32Op, xllvm::VAdd32fAIE4IntrOp,
+                            xllvm::AddFp32AIE4IntrOp>;
+using AIE4SubF32OpConversion =
+    AIE4AddSubF32Conversion<aievec::AIE4SubF32Op, xllvm::VSub32fAIE4IntrOp,
+                            xllvm::SubFp32AIE4IntrOp>;
+
+// A scalar f32 -> bf16/f16 truncf that names a rounding mode, whose
+// constrained fptrunc Peano cannot select: lane 0 of the 64-lane narrowing,
+// which rounds by the current crRnd. The pad is 1.0, which raises no flag,
+// and grows 16 -> 32 -> 64 lanes: Peano moves a direct pad to 64 lane by
+// lane, and llc crashes on the 16- and 32-lane narrowing of two results
+// stored side by side.
+struct AIE4NamedScalarTruncFConversion
+    : ConvertOpToLLVMPattern<arith::TruncFOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  static bool matches(arith::TruncFOp op) {
+    Type resultTy = op.getType();
+    return op.getRoundingmodeAttr() && op.getIn().getType().isF32() &&
+           (resultTy.isBF16() || resultTy.isF16());
+  }
+
+  LogicalResult
+  matchAndRewrite(arith::TruncFOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(op))
+      return failure();
+    Location loc = op.getLoc();
+    Type f32Ty = rewriter.getF32Type();
+    auto ones = [&](int64_t lanes) -> Value {
+      return arith::ConstantOp::create(
+          rewriter, loc,
+          DenseElementsAttr::get(VectorType::get({lanes}, f32Ty),
+                                 rewriter.getF32FloatAttr(1.0f)));
+    };
+    Value lanes = vector::InsertOp::create(rewriter, loc, adaptor.getIn(),
+                                           ones(16), ArrayRef<int64_t>{0});
+    for (int64_t n = 16; n < 64; n *= 2)
+      lanes = vector::ShuffleOp::create(
+          rewriter, loc, lanes, ones(n),
+          llvm::to_vector(llvm::seq<int64_t>(0, 2 * n)));
+    auto narrowTy = VectorType::get({64}, op.getType());
+    Value narrowed = withRoundingMode(
+        rewriter, loc, AIE4ModeRegister::crRnd, op.getRoundingmodeAttr(),
+        [&]() -> Value {
+          if (op.getType().isBF16())
+            return xllvm::V64AccFloatToV64Bfloat16AIE4IntrOp::create(
+                rewriter, loc, narrowTy, lanes);
+          return xllvm::V64AccFloatToV64Float16AIE4IntrOp::create(
+              rewriter, loc, narrowTy, lanes);
+        });
+    rewriter.replaceOpWithNewOp<vector::ExtractOp>(op, narrowed,
+                                                   ArrayRef<int64_t>{0});
     return success();
   }
 };
@@ -766,6 +988,26 @@ void populateAIEVecToLLVMAIE4ConversionPatterns(LLVMTypeConverter &converter,
                AIE4InvOpConversion>(converter);
   patterns.add<AIE4RsqrtOpConversion>(converter, flushSubnormals);
   patterns.add<AIE4UnpackI8I16OpConversion>(converter);
+  patterns.add<AIE4SRSOpConversion, AIE4TruncFBF16Conversion,
+               AIE4NamedScalarTruncFConversion, AIE4AddF32OpConversion,
+               AIE4SubF32OpConversion, AIE4GetCtrlRegOpConversion,
+               AIE4SetCtrlRegOpConversion>(converter);
+  if (flushSubnormals)
+    patterns.add<AIE4NamedAddFConversion, AIE4NamedSubFConversion>(converter);
+}
+
+void configureAIEVecToLLVMAIE4Legalizations(ConversionTarget &target,
+                                            bool flushSubnormals) {
+  target.addDynamicallyLegalOp<arith::TruncFOp>([](arith::TruncFOp op) {
+    return !AIE4TruncFBF16Conversion::matches(op) &&
+           !AIE4NamedScalarTruncFConversion::matches(op);
+  });
+  if (!flushSubnormals)
+    return;
+  target.addDynamicallyLegalOp<arith::AddFOp>(
+      [](arith::AddFOp op) { return !AIE4NamedAddFConversion::matches(op); });
+  target.addDynamicallyLegalOp<arith::SubFOp>(
+      [](arith::SubFOp op) { return !AIE4NamedSubFConversion::matches(op); });
 }
 
 } // namespace xilinx::aievec

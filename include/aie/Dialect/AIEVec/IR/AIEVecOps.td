@@ -50,18 +50,24 @@ def AIEVec_AddElemOp
 // AIE4 elementwise multiply and multiply-accumulate
 //===----------------------------------------------------------------------===//
 //
-// The float ops read crFPVMask and crVecRnd, update srFPVFlags, and are not
-// `Pure`; they do not establish crVecRnd. VMAC treats subnormal f32 and bf16
-// inputs, including the accumulator, as zero of the same sign, so
-// subnormal * inf is NaN. A result that is still subnormal after rounding
-// becomes zero of the same sign. `contract` does not authorize either, so
-// the vector-to-aievec lowering creates these ops only with
-// `aie4-flush-subnormals`, and only for the default rounding mode.
+// The float ops round by crVecRnd and update srFPVFlags. VMAC treats
+// subnormal f32 and bf16 inputs, including the accumulator, as zero of the
+// same sign, so subnormal * inf is NaN. A result that is still subnormal
+// after rounding becomes zero of the same sign. `contract` does not authorize
+// either, so the vector-to-aievec lowering creates these ops only with
+// `aie4-flush-subnormals` and only from ops without an explicit rounding mode.
+
+// Shared with XLLVM through AIE4CtrlRegResources.h.
+def AIEVec_AIE4CRVecRndRes : Resource<"::xilinx::xllvm::AIE4CRVecRndResource">;
+def AIEVec_AIE4FPVFlagsRes : Resource<"::xilinx::xllvm::AIE4FPVFlagsResource">;
+defvar AIEVec_AIE4FloatMacEffects =
+    MemoryEffects<[MemRead<AIEVec_AIE4CRVecRndRes>,
+                   MemWrite<AIEVec_AIE4FPVFlagsRes>]>;
 
 // Separate from `aievec.mul_elem`, whose types are AIE2 accumulator shapes.
 def AIEVec_AIE4MulEwiseF32Op
-    : AIEVec_Op<
-          "aie4.mul_ewise_f32", [AllTypesMatch<["lhs", "rhs", "result"]>]>,
+    : AIEVec_Op<"aie4.mul_ewise_f32", [AllTypesMatch<["lhs", "rhs", "result"]>,
+                                       AIEVec_AIE4FloatMacEffects]>,
       Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$lhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$rhs)>,
       Results<(
@@ -106,8 +112,9 @@ def AIEVec_AIE4MacEwiseI16I32Op
 }
 
 def AIEVec_AIE4MacEwiseF32Op
-    : AIEVec_Op<"aie4.mac_ewise_f32", [AllTypesMatch<["lhs", "rhs", "acc",
-                                                      "result"]>]>,
+    : AIEVec_Op<
+          "aie4.mac_ewise_f32", [AllTypesMatch<["lhs", "rhs", "acc", "result"]>,
+                                 AIEVec_AIE4FloatMacEffects]>,
       Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$lhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$rhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$acc)>,
@@ -127,8 +134,9 @@ def AIEVec_AIE4MacEwiseF32Op
 }
 
 def AIEVec_AIE4MscEwiseF32Op
-    : AIEVec_Op<"aie4.msc_ewise_f32", [AllTypesMatch<["lhs", "rhs", "acc",
-                                                      "result"]>]>,
+    : AIEVec_Op<
+          "aie4.msc_ewise_f32", [AllTypesMatch<["lhs", "rhs", "acc", "result"]>,
+                                 AIEVec_AIE4FloatMacEffects]>,
       Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$lhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$rhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$acc)>,
@@ -149,7 +157,8 @@ def AIEVec_AIE4MscEwiseF32Op
 }
 
 def AIEVec_AIE4MulEwiseBf16F32Op
-    : AIEVec_Op<"aie4.mul_ewise_bf16_f32", [AllTypesMatch<["lhs", "rhs"]>]>,
+    : AIEVec_Op<"aie4.mul_ewise_bf16_f32", [AllTypesMatch<["lhs", "rhs"]>,
+                                            AIEVec_AIE4FloatMacEffects]>,
       Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$lhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$rhs)>,
       Results<(
@@ -170,7 +179,8 @@ def AIEVec_AIE4MulEwiseBf16F32Op
 
 def AIEVec_AIE4MacEwiseBf16F32Op
     : AIEVec_Op<"aie4.mac_ewise_bf16_f32", [AllTypesMatch<["lhs", "rhs"]>,
-                                            AllTypesMatch<["acc", "result"]>]>,
+                                            AllTypesMatch<["acc", "result"]>,
+                                            AIEVec_AIE4FloatMacEffects]>,
       Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$lhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$rhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$acc)>,
@@ -193,7 +203,8 @@ def AIEVec_AIE4MacEwiseBf16F32Op
 
 def AIEVec_AIE4MscEwiseBf16F32Op
     : AIEVec_Op<"aie4.msc_ewise_bf16_f32", [AllTypesMatch<["lhs", "rhs"]>,
-                                            AllTypesMatch<["acc", "result"]>]>,
+                                            AllTypesMatch<["acc", "result"]>,
+                                            AIEVec_AIE4FloatMacEffects]>,
       Arguments<(ins FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$lhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$rhs,
           FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$acc)>,
@@ -215,6 +226,41 @@ def AIEVec_AIE4MscEwiseBf16F32Op
 }
 
 //===----------------------------------------------------------------------===//
+// AIE4 f32 add and subtract
+//===----------------------------------------------------------------------===//
+
+defvar AIEVec_AIE4F32OrV32F32 =
+    AnyTypeOf<[F32, FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>]>;
+
+class AIEVec_AIE4AddSubF32Op<string mnemonic, string operation, string symbol,
+                             string arithOp, string scalarInstr,
+                             string vectorInstr>
+    : AIEVec_Op<mnemonic, [AllTypesMatch<["lhs", "rhs", "result"]>,
+                           AIEVec_AIE4FloatMacEffects]>,
+      Arguments<(ins AIEVec_AIE4F32OrV32F32:$lhs, AIEVec_AIE4F32OrV32F32:$rhs)>,
+      Results<(outs AIEVec_AIE4F32OrV32F32:$result)> {
+  let summary = "AIE4 f32 "#operation#", rounded by crVecRnd";
+  let description = [{
+    Computes `$lhs }]#symbol#[{ $rhs` on `f32` or `vector<32xf32>`, rounding by
+    the current `crVecRnd`, and updates `srFPVFlags`. Like the native float
+    multiply and MAC, it reads subnormal inputs as zero of the same sign, and
+    a result that is still subnormal after rounding becomes zero of the same
+    sign. Unlike `}]#arithOp#[{`, it declares the `crVecRnd` read, so an
+    override around it sticks (see `aievec.aie4.set_ctrl_reg`). Lowers to
+    `}]#scalarInstr#[{` or `}]#vectorInstr#[{`.
+  }];
+  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4AddF32Op
+    : AIEVec_AIE4AddSubF32Op<"aie4.add_f32", "add", "+", "arith.addf", "add.f",
+                             "vadd.f">;
+def AIEVec_AIE4SubF32Op
+    : AIEVec_AIE4AddSubF32Op<"aie4.sub_f32", "subtract", "-", "arith.subf",
+                             "sub.f", "vsub.f">;
+
+//===----------------------------------------------------------------------===//
 // AIE4 SRS, UPS and conversions
 //===----------------------------------------------------------------------===//
 
@@ -222,12 +268,20 @@ def AIEVec_AIE4CRRndRes : Resource<"::xilinx::xllvm::AIE4CRRndResource">;
 def AIEVec_AIE4CRSatRes : Resource<"::xilinx::xllvm::AIE4CRSatResource">;
 def AIEVec_AIE4SRSStatusRes
     : Resource<"::xilinx::xllvm::AIE4SRSStatusResource">;
+def AIEVec_AIE4UPSStatusRes
+    : Resource<"::xilinx::xllvm::AIE4UPSStatusResource">;
+def AIEVec_AIE4F2FFlagsRes : Resource<"::xilinx::xllvm::AIE4F2FFlagsResource">;
+def AIEVec_AIE4F2IFlagsRes : Resource<"::xilinx::xllvm::AIE4F2IFlagsResource">;
+def AIEVec_AIE4StochasticStateRes
+    : Resource<"::xilinx::xllvm::AIE4StochasticStateResource">;
 
 def AIEVec_AIE4SRSI32I16Op
     : AIEVec_Op<"aie4.srs_i32_i16",
                 [MemoryEffects<[MemRead<AIEVec_AIE4CRRndRes>,
                                 MemRead<AIEVec_AIE4CRSatRes>,
-                                MemWrite<AIEVec_AIE4SRSStatusRes>]>]>,
+                                MemWrite<AIEVec_AIE4SRSStatusRes>,
+                                MemRead<AIEVec_AIE4StochasticStateRes>,
+                                MemWrite<AIEVec_AIE4StochasticStateRes>]>]>,
       Arguments<(
           ins FixedVectorOfRankAndLengthAndType<[1], [32], [I32]>:$source,
           ConfinedAttr<I32Attr, [IntMinValue<0>, IntMaxValue<31>]>:$shift,
@@ -241,10 +295,9 @@ def AIEVec_AIE4SRSI32I16Op
     by `crRnd`, then saturated or truncated by `crSat` into the signed
     (`$isSigned`, the default) or unsigned output range.
 
-    The op reads the rounding and saturation modes and writes the SRS
-    overflow status; it does not establish or restore the modes. Callers must
-    arrange the modes their computation needs. For that reason no pattern
-    fuses `arith.shrsi` and `arith.trunci` into this op.
+    The op writes the SRS overflow status and reads the current modes (see
+    `aievec.aie4.set_ctrl_reg`), so no pattern fuses `arith.shrsi` and
+    `arith.trunci` into it.
 
     Lowers to `llvm.aie4.I512.v32.acc32.srs`.
   }];
@@ -252,8 +305,49 @@ def AIEVec_AIE4SRSI32I16Op
   let hasVerifier = 0;
 }
 
+def AIEVec_AIE4SRSOp
+    : AIEVec_Op<"aie4.srs",
+                [MemoryEffects<[MemRead<AIEVec_AIE4CRRndRes>,
+                                MemRead<AIEVec_AIE4CRSatRes>,
+                                MemWrite<AIEVec_AIE4SRSStatusRes>,
+                                MemRead<AIEVec_AIE4StochasticStateRes>,
+                                MemWrite<AIEVec_AIE4StochasticStateRes>]>]>,
+      Arguments<(
+          ins AnyTypeOf<
+              [FixedVectorOfRankAndLengthAndType<[1], [64], [I32]>,
+               FixedVectorOfRankAndLengthAndType<[1], [32], [I32]>]>:$source,
+          ConfinedAttr<I32Attr, [IntMinValue<0>, IntMaxValue<59>]>:$shift,
+          BoolAttr:$isSigned)>,
+      Results<(outs AnyTypeOf<
+          [FixedVectorOfRankAndLengthAndType<[1], [64], [I8]>,
+           FixedVectorOfRankAndLengthAndType<[1], [32], [I16]>]>:$result)> {
+  let summary = "AIE4 shift-round-saturate: i32 accumulator -> i8 or i16";
+  let description = [{
+    Narrows an i32 accumulator, `vector<64xi32>` to `vector<64xi8>` or
+    `vector<32xi32>` to `vector<32xi16>`. Each lane is shifted right by
+    `shift` (0..59), rounded by the current `crRnd`, then saturated or
+    truncated by the current `crSat` into the signed (`isSigned`) or
+    unsigned output range. The accumulator lanes are read as signed. To use
+    other modes, override them around the op (see
+    `aievec.aie4.set_ctrl_reg`).
+
+    Lowers to `llvm.aie4.I512.v64.acc32.srs` or
+    `llvm.aie4.I512.v32.acc32.srs`.
+
+    Example:
+    ```mlir
+    %y = aievec.aie4.srs %acc {shift = 12 : i32, isSigned = true}
+         : vector<64xi32> -> vector<64xi8>
+    ```
+  }];
+  let assemblyFormat = "$source attr-dict `:` type($source) `->` type($result)";
+  let hasVerifier = 1;
+}
+
 def AIEVec_AIE4UPSI16I32Op
-    : AIEVec_Op<"aie4.ups_i16_i32", []>,
+    : AIEVec_Op<"aie4.ups_i16_i32",
+                [MemoryEffects<[MemRead<AIEVec_AIE4CRSatRes>,
+                                MemWrite<AIEVec_AIE4UPSStatusRes>]>]>,
       Arguments<(
           ins FixedVectorOfRankAndLengthAndType<[1], [32], [I16]>:$source,
           ConfinedAttr<I32Attr, [IntMinValue<0>, IntMaxValue<31>]>:$shift,
@@ -263,9 +357,10 @@ def AIEVec_AIE4UPSI16I32Op
   let summary = "AIE4 up-shift: i16 vector -> i32 accumulator";
   let description = [{
     Sign- or zero-extends `vector<32xi16>` to `vector<32xi32>`, then shifts
-    left by `$shift`. Reads `crSat`, `crUPSMode`, and the selected
-    `upsSign0`/`upsSign1` field, and updates `srUPS_of`. It declares no
-    memory effects, so MLIR treats it conservatively.
+    left by `$shift`. Reads `crSat` and updates `srUPS_of`. It also reads
+    `crUPSMode`, which the backend sets itself, and the selected
+    `upsSign0`/`upsSign1` field, which the compiler assumes holds its ABI
+    value.
 
     Widening with a zero shift is exact under the ABI signedness modes, and
     is used for `arith.extsi`/`arith.extui`. A nonzero shift can overflow;
@@ -313,19 +408,23 @@ def AIEVec_AIE4ConvBF16F32Op
   let hasVerifier = 0;
 }
 
+// The stochastic-state effect is conservative: stochastic rounding is not
+// documented for f32 -> bf16.
 def AIEVec_AIE4ConvF32BF16Op
-    : AIEVec_Op<"aie4.conv_f32_bf16", []>,
+    : AIEVec_Op<"aie4.conv_f32_bf16",
+                [MemoryEffects<[MemRead<AIEVec_AIE4CRRndRes>,
+                                MemWrite<AIEVec_AIE4F2FFlagsRes>,
+                                MemRead<AIEVec_AIE4StochasticStateRes>,
+                                MemWrite<AIEVec_AIE4StochasticStateRes>]>]>,
       Arguments<(
           ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$source)>,
       Results<(
           outs FixedVectorOfRankAndLengthAndType<[1], [32], [BF16]>:$result)> {
   let summary = "AIE4 narrow f32 accumulator -> bf16 vector, ambient rounding";
   let description = [{
-    Narrows `vector<32xf32>` to `vector<32xbf16>` with the ambient rounding
-    and saturation modes. Reads `crRnd`, `crFPConvSat`, and `crF2FMask`, and
-    updates `srF2FFlags`. With `crRnd == 0`, rounding is toward negative
-    infinity. The op does not establish or restore these modes, and does not
-    implement the rounding contract of `arith.truncf`.
+    Narrows `vector<32xf32>` to `vector<32xbf16>`, rounding by the current
+    `crRnd`, and updates `srF2FFlags`. With `crRnd == 0`, rounding is toward
+    negative infinity.
 
     Lowers to `vconv.bf16.fp32` or the store-fused `vst.conv.bf16.fp32`.
   }];
@@ -334,7 +433,12 @@ def AIEVec_AIE4ConvF32BF16Op
 }
 
 def AIEVec_AIE4ConvF32I32Op
-    : AIEVec_Op<"aie4.conv_f32_i32", []>,
+    : AIEVec_Op<"aie4.conv_f32_i32",
+                [MemoryEffects<[MemRead<AIEVec_AIE4CRRndRes>,
+                                MemRead<AIEVec_AIE4CRSatRes>,
+                                MemWrite<AIEVec_AIE4F2IFlagsRes>,
+                                MemRead<AIEVec_AIE4StochasticStateRes>,
+                                MemWrite<AIEVec_AIE4StochasticStateRes>]>]>,
       Arguments<(
           ins FixedVectorOfRankAndLengthAndType<[1], [32], [F32]>:$source,
           DefaultValuedAttr<BoolAttr, "true">:$isSigned)>,
@@ -345,15 +449,78 @@ def AIEVec_AIE4ConvF32I32Op
     Converts `vector<32xf32>` to `vector<32xi32>`. `$isSigned` selects the
     signed or unsigned form of the instruction.
 
-    The discarded fraction is rounded by the ambient `crRnd`, as for
-    `aie4.conv_f32_bf16`; the op does not establish that mode. It matches
-    `arith.fptosi` and `arith.fptoui` only when `crRnd` rounds toward zero.
-    The instruction always saturates, and reads `crSat` bit 1 to choose the
+    The discarded fraction is rounded by the current `crRnd`, so only an
+    integral input converts the same in every mode. The instruction always
+    saturates, and the signed form reads `crSat` bit 1 to choose the
     symmetric bound, which clips the in-range -2^31.
 
     Lowers to `llvm.aie4.v32float.to.v32int32`, one instruction for 32 lanes.
   }];
   let assemblyFormat = "$source attr-dict `:` type($source) `,` type($result)";
+  let hasVerifier = 0;
+}
+
+//===----------------------------------------------------------------------===//
+// AIE4 mode registers
+//===----------------------------------------------------------------------===//
+
+def AIEVec_AIE4GetCtrlRegOp
+    : AIEVec_Op<"aie4.get_ctrl_reg", [DeclareOpInterfaceMethods<
+                                         MemoryEffectsOpInterface>]>,
+      Arguments<(ins AIEVec_AIE4ModeRegisterAttr:$reg)>,
+      Results<(outs I32:$result)> {
+  let summary = "AIE4 read a rounding, saturation or float mode register";
+  let description = [{
+    Returns the current value of the mode register `reg`, for example to
+    restore it after an override (see `aievec.aie4.set_ctrl_reg`). Reads
+    only that register. Lowers to `llvm.aie4.get.ctrl.reg`.
+  }];
+  let assemblyFormat = "$reg attr-dict `:` type($result)";
+  let hasVerifier = 0;
+}
+
+def AIEVec_AIE4SetCtrlRegOp
+    : AIEVec_Op<"aie4.set_ctrl_reg", [DeclareOpInterfaceMethods<
+                                         MemoryEffectsOpInterface>]>,
+      Arguments<(ins AIEVec_AIE4ModeRegisterAttr:$reg, I32:$value)> {
+  let summary = "AIE4 write a rounding, saturation or float mode register";
+  let description = [{
+    Writes `value` only to the selected mode register `reg`.
+    Lowers to `llvm.aie4.set.ctrl.reg`.
+
+    Each core initializes its modes once at entry (see `aie.core`). A
+    callee that changes a mode leaves it changed on return unless it
+    restores the previous value. To override a mode temporarily, save
+    its value and restore it after the last operation that needs it.
+
+    ```mlir
+    %old = aievec.aie4.get_ctrl_reg crRnd : i32
+    %pos_inf = arith.constant 9 : i32
+    aievec.aie4.set_ctrl_reg crRnd, %pos_inf : i32
+    %y = aievec.aie4.srs %acc {shift = 4 : i32, isSigned = true}
+         : vector<64xi32> -> vector<64xi8>
+    aievec.aie4.set_ctrl_reg crRnd, %old : i32
+    ```
+
+    AIEVec operations such as `aievec.aie4.add_f32`, `aievec.aie4.sub_f32`
+    and `aievec.aie4.conv_f32_bf16` declare which registers they read.
+    Use them when an operation must stay inside an override. MLIR can
+    move or fold pure `arith` operations before `convert-aievec-to-llvm`.
+
+    For the following operations with an explicit rounding mode,
+    `convert-aievec-to-llvm` saves the register, sets the requested mode
+    for the intrinsic and restores the previous value.
+
+    * `crRnd` controls `arith.truncf` from `f32` to `bf16` or `f16` and
+      from `vector<32xf32>` to `vector<32xbf16>`.
+    * `crVecRnd` controls `arith.addf` and `arith.subf` on `f32` or
+      `vector<32xf32>` when `aie4-flush-subnormals` is enabled. Otherwise
+      these operations retain their explicit mode in `arith`.
+
+    Both registers encode `downward` as 0, `upward` as 1, `toward_zero`
+    as 2, `to_nearest_away` as 11 and `to_nearest_even` as 12.
+  }];
+  let assemblyFormat = "$reg `,` $value attr-dict `:` type($value)";
   let hasVerifier = 0;
 }
 
