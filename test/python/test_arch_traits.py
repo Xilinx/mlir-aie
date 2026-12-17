@@ -17,10 +17,8 @@ selects on the architectures that have one, so it is built for each.
 """
 
 import concurrent.futures
-import functools
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -37,23 +35,6 @@ def _peano_available() -> bool:
         return os.path.isfile(config.peano_cxx_path())
     except RuntimeError:
         return False
-
-
-@functools.cache
-def _peano_targets_aie4() -> bool:
-    """Whether the installed Peano has the AIE4 target, probed as lit does."""
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
-    try:
-        from aie_lit_utils.lit_config_helpers import LitConfigHelper
-    finally:
-        sys.path.pop(0)
-    tools = str(Path(config.peano_cxx_path()).parent)
-    return LitConfigHelper.peano_supports_aie4(tools)
-
-
-def _require_target(arch):
-    if arch == "aie4" and not _peano_targets_aie4():
-        pytest.skip("the installed Peano has no aie4 target")
 
 
 def _compile(source: str, *flags: str) -> subprocess.CompletedProcess:
@@ -77,7 +58,6 @@ def _compile(source: str, *flags: str) -> subprocess.CompletedProcess:
 @pytest.mark.skipif(not _peano_available(), reason="needs an installed Peano")
 @pytest.mark.parametrize("arch", list(ARCH_TRAITS))
 def test_header_row_matches_python_row(arch):
-    _require_target(arch)
     t = ARCH_TRAITS[arch]
     expected = {
         "__AIE_ARCH__": t.aie_arch,
@@ -117,7 +97,6 @@ def test_default_device_is_of_its_architecture(arch):
 def test_every_kernel_builds_from_its_portable_branch(arch, tmp_path, monkeypatch):
     if not (Path(config.aie_runtime_lib_dir()) / arch.upper()).is_dir():
         pytest.skip(f"this build has no aie_runtime_lib/{arch.upper()}")
-    _require_target(arch)
     monkeypatch.setenv("AIE_KERNELS_PORTABLE", "1")
     with set_current_device(from_name(ARCH_TRAITS[arch].device, n_cols=1)):
         builds = list(kernel_builds())

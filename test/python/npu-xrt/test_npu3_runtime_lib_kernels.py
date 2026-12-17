@@ -5,7 +5,7 @@
 #
 
 # RUN: %run_on_npu3% %pytest %s
-# REQUIRES: ryzen_ai_npu3, peano_aie4, aiebu_aie4, xrt_python_bindings
+# REQUIRES: ryzen_ai_npu3, peano, aiebu_aie4, xrt_python_bindings
 
 """IRON library kernels that lean on aie_runtime_lib/AIE4, on npu3.
 
