@@ -42,8 +42,7 @@ static std::string getCtrlPktAllocName(int col, int chan) {
 
 // An AIE4 TileControl takes the control packet without its stream header.
 static bool overlayKeepsHeader(const AIETargetModel &model, Port dest) {
-  return !(isa<AIE4TargetModel>(model) &&
-           dest.bundle == WireBundle::TileControl);
+  return !isa<AIE4TargetModel>(model) || dest.bundle != WireBundle::TileControl;
 }
 
 struct AIEAssignTileCtrlIDsPass
