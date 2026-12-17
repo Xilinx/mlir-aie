@@ -12441,7 +12441,8 @@ list.</p>
 <ul>
 <li><code>symbol</code>: a symbol pointing to the data to be patched.</li>
 <li><code>num_entries</code>: the number of Shim DMA BD entries to patch, at least 1.
-  When there is more than one entry the sets of BDs must be contiguous.</li>
+  When there is more than one entry the sets of BDs must be contiguous.
+  <code>cert-legalize-pages</code> rejects more than one entry.</li>
 <li><code>offset</code>: index into the argument list of the offset. 65535 instead
   patches relative to the base of the control code.</li>
 </ul>
