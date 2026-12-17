@@ -24,6 +24,18 @@
 // CHECK-DAG: exec:{{.*}}elfs_main_core_1_2.elf
 // CHECK: wrote edge 'insts_
 
+// A core's module is the lowered device without the other cores' functions,
+// nested modules included: core_0_2's keeps the public nested @helper but
+// neither @core_1_2 nor the public nested @core_9_9. LLVM IR translation skips
+// nested modules, so only the lowered MLIR shows a leftover @core_9_9.
+// RUN: rm -rf %t.prj
+// RUN: aiecc --unified --get-core-elfs --dump-intermediates --tmpdir=%t.prj %s
+// RUN: FileCheck %s --check-prefix=LOWERED --implicit-check-not=@core_1_2 \
+// RUN:   --implicit-check-not=@core_9_9 < %t.prj/lowered_main_core_0_2.mlir
+// LOWERED: llvm.func @core_0_2(
+// LOWERED: module @user
+// LOWERED: llvm.func @helper(
+
 module {
   aie.device(npu2_4col) {
     %tile_0_0 = aie.tile(0, 0)
@@ -81,6 +93,15 @@ module {
       aiex.npu.dma_memcpy_nd(%out[%c0,%c0,%c0,%c0][%c1,%c1,%c1,%c16][%c0,%c0,%c0,%c1]) {metadata = @out, id = 1 : i64} : memref<16xi32>
       aiex.npu.dma_memcpy_nd(%in[%c0,%c0,%c0,%c0][%c1,%c1,%c1,%c16][%c0,%c0,%c0,%c1]) {metadata = @in, id = 0 : i64, issue_token = true} : memref<16xi32>
       aiex.npu.dma_wait {symbol = @out}
+    }
+  }
+
+  module @user {
+    func.func @core_9_9() {
+      return
+    }
+    func.func @helper() {
+      return
     }
   }
 }
