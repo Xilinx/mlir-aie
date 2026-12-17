@@ -4433,7 +4433,9 @@ be built from source):</p>
 </code></pre></div>
 </li>
 <li>
-<p>Install the Peano compiler (the <code>llvm-aie</code> wheels) and dependencies:
+<p>Install the Peano compiler (the <code>llvm-aie</code> wheels) and dependencies.
+   If you set <code>PEANO_INSTALL_DIR</code> for a source build, CMake requires a Peano
+   installation with AIE2, AIE2P and AIE4 support.
    <div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="c1"># Install Peano from the llvm-aie wheel, pinned to the tested nightly in</span>
 <a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="c1"># utils/peano-requirements.txt (the same pin CI uses; bumped by the update-peano</span>
 <a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a><span class="c1"># workflow). To grab the latest nightly instead, install `llvm-aie` directly</span>
