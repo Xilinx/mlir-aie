@@ -90,3 +90,44 @@ func.func @test_srs_shift_ups_no_fold(%in : vector<16xi32>) -> vector<16xi32> {
     %1 = aievec.ups %0 {shift = 0 : i8} : vector<16xi16>, vector<16xi32>
     return %1 : vector<16xi32>
 }
+
+// -----
+
+// An unsigned saturating srs clamps a negative value: not folded.
+// CHECK-LABEL: func.func @test_ups_srs_unsigned_saturate_no_fold(
+// CHECK: %[[UPS:.*]] = aievec.ups
+// CHECK: %[[SRS:.*]] = aievec.srs %[[UPS]], %{{.*}} {saturate, sign = 0 : i32}
+// CHECK: return %[[SRS]]
+func.func @test_ups_srs_unsigned_saturate_no_fold(%in : vector<32xi16>) -> vector<32xi16> {
+    %c0 = arith.constant 0 : i32
+    %0 = aievec.ups %in {shift = 0 : i8} : vector<32xi16>, vector<32xi32>
+    %1 = aievec.srs %0, %c0 {saturate, sign = 0 : i32} : vector<32xi32>, i32, vector<32xi16>
+    return %1 : vector<32xi16>
+}
+
+// -----
+
+// A signed saturating srs leaves a value of its own type as it is: folded.
+// CHECK-LABEL: func.func @test_ups_srs_signed_saturate_fold(
+// CHECK-SAME: %[[IN:.*]]: vector<32xi16>
+// CHECK-NEXT: return %[[IN]]
+func.func @test_ups_srs_signed_saturate_fold(%in : vector<32xi16>) -> vector<32xi16> {
+    %c0 = arith.constant 0 : i32
+    %0 = aievec.ups %in {shift = 0 : i8} : vector<32xi16>, vector<32xi32>
+    %1 = aievec.srs %0, %c0 {saturate} : vector<32xi32>, i32, vector<32xi16>
+    return %1 : vector<32xi16>
+}
+
+// -----
+
+// A saturating srs clamps the accumulator: an ups of it is not folded.
+// CHECK-LABEL: func.func @test_srs_saturate_ups_no_fold(
+// CHECK: %[[SRS:.*]] = aievec.srs %{{.*}} {saturate}
+// CHECK: %[[UPS:.*]] = aievec.ups %[[SRS]]
+// CHECK: return %[[UPS]]
+func.func @test_srs_saturate_ups_no_fold(%in : vector<32xi32>) -> vector<32xi32> {
+    %c0 = arith.constant 0 : i32
+    %0 = aievec.srs %in, %c0 {saturate} : vector<32xi32>, i32, vector<32xi16>
+    %1 = aievec.ups %0 {shift = 0 : i8} : vector<32xi16>, vector<32xi32>
+    return %1 : vector<32xi32>
+}

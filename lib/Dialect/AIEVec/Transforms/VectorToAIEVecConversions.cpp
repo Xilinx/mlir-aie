@@ -5059,13 +5059,15 @@ static std::optional<int64_t> getConstantSplatValue(Value val) {
 
 // What matchShiftClampTrunc finds (the clamp ops are both set or both null).
 // Under a clamp the shift may instead be a left one of a value widened from
-// the destination type (`shliOp`), or there may be none (`unshifted`).
+// the destination type (`shliOp`, by `leftShift`), or there may be none
+// (`unshifted`).
 struct ShiftClampTrunc {
   arith::MinSIOp minOp;
   arith::MaxSIOp maxOp;
   arith::ShRSIOp shrsiOp;
   int32_t sign;
   arith::ShLIOp shliOp = nullptr;
+  int8_t leftShift = 0;
   Value unshifted = nullptr;
 };
 
@@ -5129,9 +5131,11 @@ static std::optional<ShiftClampTrunc> matchShiftClampTrunc(Value in,
   m.shrsiOp = source.getDefiningOp<arith::ShRSIOp>();
   if (!m.shrsiOp && m.minOp) {
     auto srcType = dyn_cast<VectorType>(source.getType());
+    // (into an accumulator of 32 or more bits)
     if (!srcType || !isa<IntegerType>(srcType.getElementType()) ||
         srcType.getElementType().getIntOrFloatBitWidth() <=
-            dstScalarType.getIntOrFloatBitWidth())
+            dstScalarType.getIntOrFloatBitWidth() ||
+        srcType.getElementType().getIntOrFloatBitWidth() < 32)
       return std::nullopt;
     if (auto shli = source.getDefiningOp<arith::ShLIOp>()) {
       // (a shift that cannot overflow the wide type, as the ups does not)
@@ -5143,6 +5147,7 @@ static std::optional<ShiftClampTrunc> matchShiftClampTrunc(Value in,
           *shift > room || m.sign != 1)
         return std::nullopt;
       m.shliOp = shli;
+      m.leftShift = static_cast<int8_t>(*shift);
       return m;
     }
     m.unshifted = source;
@@ -5186,15 +5191,13 @@ struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
     if (chain.shliOp) {
       wideType = cast<VectorType>(chain.shliOp.getType());
       auto ext = chain.shliOp.getLhs().getDefiningOp<arith::ExtSIOp>();
-      auto shift = getConstantSplatValue(chain.shliOp.getRhs());
       if (getVectorLaneSize(wideType) % 16 != 0)
         return failure();
       acc = aievec::UPSOp::create(rewriter, loc, wideType, ext.getIn(),
-                                  static_cast<int8_t>(*shift));
+                                  chain.leftShift);
     } else {
       wideType = cast<VectorType>(chain.unshifted.getType());
-      if (getVectorLaneSize(wideType) % 16 != 0 ||
-          wideType.getElementType().getIntOrFloatBitWidth() < 32)
+      if (getVectorLaneSize(wideType) % 16 != 0)
         return failure();
       acc = aievec::CastOp::create(rewriter, loc, wideType, chain.unshifted,
                                    /*isResAcc=*/true);

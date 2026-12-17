@@ -260,6 +260,10 @@ OpFoldResult SRSOp::fold(FoldAdaptor adaptor) {
   if (upsOp.getShift() != 0)
     return nullptr;
 
+  // nor an unsigned saturation, which clamps a negative x
+  if (getSaturate() && getSign() == 0)
+    return nullptr;
+
   if (upsOp.getSource().getType() != getResult().getType())
     return nullptr;
 
@@ -387,6 +391,9 @@ OpFoldResult UPSOp::fold(FoldAdaptor adaptor) {
   APInt srsShift;
   if (!matchPattern(srsOp.getShift(), m_ConstantInt(&srsShift)) ||
       !srsShift.isZero())
+    return nullptr;
+  // A saturating SRS clamps the accumulator.
+  if (srsOp.getSaturate())
     return nullptr;
   // An SRS to a float narrower than the accumulator rounds; the value it
   // feeds back is not the accumulator it came from.

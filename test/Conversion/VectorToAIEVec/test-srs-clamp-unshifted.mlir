@@ -84,3 +84,21 @@ func.func @wide_shift_left_clamp_trunc(%x: vector<32xi16>) -> vector<32xi16> {
   %t = arith.trunci %b : vector<32xi32> to vector<32xi16>
   return %t : vector<32xi16>
 }
+
+// -----
+
+// A wide type narrower than 32 bits has no accumulator: the chain stays.
+// CHECK-LABEL: func.func @narrow_wide_shift_left_clamp_trunc(
+// CHECK: arith.shli
+// CHECK-NOT: aievec.ups {{.*}} {shift = 3 : i8}
+func.func @narrow_wide_shift_left_clamp_trunc(%x: vector<32xi8>) -> vector<32xi8> {
+  %w = arith.extsi %x : vector<32xi8> to vector<32xi16>
+  %k = arith.constant dense<3> : vector<32xi16>
+  %s = arith.shli %w, %k : vector<32xi16>
+  %lo = arith.constant dense<-128> : vector<32xi16>
+  %hi = arith.constant dense<127> : vector<32xi16>
+  %a = arith.maxsi %s, %lo : vector<32xi16>
+  %b = arith.minsi %a, %hi : vector<32xi16>
+  %t = arith.trunci %b : vector<32xi16> to vector<32xi8>
+  return %t : vector<32xi8>
+}
