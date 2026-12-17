@@ -5059,8 +5059,9 @@ static std::optional<int64_t> getConstantSplatValue(Value val) {
 
 // What matchShiftClampTrunc finds (the clamp ops are both set or both null).
 // Under a clamp the shift may instead be a left one of a value widened from
-// the destination type (`shliOp`, by `leftShift`), or there may be none
-// (`unshifted`).
+// the destination type (`shliOp`, by `leftShift`), or there may be none; then
+// `accSource` is what goes into the accumulator, that narrow value or the
+// unshifted one.
 struct ShiftClampTrunc {
   arith::MinSIOp minOp;
   arith::MaxSIOp maxOp;
@@ -5068,7 +5069,7 @@ struct ShiftClampTrunc {
   int32_t sign;
   arith::ShLIOp shliOp = nullptr;
   int8_t leftShift = 0;
-  Value unshifted = nullptr;
+  Value accSource = nullptr;
 };
 
 // The chain that ends with a trunci of `in` to `dstType`, if
@@ -5138,19 +5139,23 @@ static std::optional<ShiftClampTrunc> matchShiftClampTrunc(Value in,
         srcType.getElementType().getIntOrFloatBitWidth() < 32)
       return std::nullopt;
     if (auto shli = source.getDefiningOp<arith::ShLIOp>()) {
-      // (a shift that cannot overflow the wide type, as the ups does not)
-      auto ext = shli.getLhs().getDefiningOp<arith::ExtSIOp>();
+      // (a shift that cannot overflow the wide type, as the ups does not, of
+      // a 16-bit value, the one an ups widens)
+      std::optional<Value> narrow = getSourceOfWideningOp(shli.getLhs());
       auto shift = getConstantSplatValue(shli.getRhs());
       int64_t room = srcType.getElementType().getIntOrFloatBitWidth() -
                      dstScalarType.getIntOrFloatBitWidth();
-      if (!ext || ext.getIn().getType() != dstType || !shift || *shift < 0 ||
-          *shift > room || m.sign != 1)
+      if (!narrow || narrow->getType() != dstType ||
+          dstScalarType.getIntOrFloatBitWidth() != 16 ||
+          getSignednessOfWideningOp(shli.getLhs()) != std::optional(true) ||
+          !shift || *shift < 0 || *shift > room || m.sign != 1)
         return std::nullopt;
       m.shliOp = shli;
       m.leftShift = static_cast<int8_t>(*shift);
+      m.accSource = *narrow;
       return m;
     }
-    m.unshifted = source;
+    m.accSource = source;
     return m;
   }
   if (!m.shrsiOp)
@@ -5179,43 +5184,6 @@ static std::optional<ShiftClampTrunc> matchShiftClampTrunc(Value in,
 struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
   using OpConversionPattern::OpConversionPattern;
 
-  // The clamped chain without a right shift: the value, or the narrow value
-  // shifted left by an ups, into the accumulator, then a saturating srs.
-  static LogicalResult
-  rewriteClampedTrunc(arith::TruncIOp truncOp, ShiftClampTrunc chain,
-                      ConversionPatternRewriter &rewriter) {
-    auto dstType = cast<VectorType>(truncOp.getOut().getType());
-    Location loc = truncOp.getLoc();
-    Value acc;
-    VectorType wideType;
-    if (chain.shliOp) {
-      wideType = cast<VectorType>(chain.shliOp.getType());
-      auto ext = chain.shliOp.getLhs().getDefiningOp<arith::ExtSIOp>();
-      if (getVectorLaneSize(wideType) % 16 != 0)
-        return failure();
-      acc = aievec::UPSOp::create(rewriter, loc, wideType, ext.getIn(),
-                                  chain.leftShift);
-    } else {
-      wideType = cast<VectorType>(chain.unshifted.getType());
-      if (getVectorLaneSize(wideType) % 16 != 0)
-        return failure();
-      acc = aievec::CastOp::create(rewriter, loc, wideType, chain.unshifted,
-                                   /*isResAcc=*/true);
-    }
-    auto zero =
-        arith::ConstantOp::create(rewriter, loc, rewriter.getI32IntegerAttr(0));
-    auto srsOp =
-        aievec::SRSOp::create(rewriter, loc, dstType, acc, zero, chain.sign);
-    srsOp.setSaturate(true);
-    rewriter.replaceOp(truncOp, srsOp.getResult());
-    for (Operation *op :
-         {chain.minOp.getOperation(), chain.maxOp.getOperation(),
-          chain.shliOp ? chain.shliOp.getOperation() : nullptr})
-      if (op && op->use_empty())
-        rewriter.eraseOp(op);
-    return success();
-  }
-
   explicit ShiftClampTruncToSRSPattern(MLIRContext *context,
                                        PatternBenefit benefit = 2)
       : OpConversionPattern(context, benefit) {}
@@ -5235,24 +5203,27 @@ struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
     arith::MaxSIOp maxOp = chain->maxOp;
     arith::ShRSIOp shrsiOp = chain->shrsiOp;
     int32_t sign = chain->sign;
-    if (!shrsiOp)
-      return rewriteClampedTrunc(truncOp, *chain, rewriter);
-    auto srcType = cast<VectorType>(shrsiOp.getLhs().getType());
-    Type srcScalarType = srcType.getElementType();
-    Type dstScalarType = dstType.getElementType();
-
     Location loc = truncOp.getLoc();
 
-    // Extract the shift amount
-    auto shiftVal = getShiftValue(shrsiOp.getRhs(), rewriter, loc);
-    if (!shiftVal)
-      return failure();
-
-    // Get the wide input (pre-shift), without the bits the shift drops.
-    Value wideInput =
-        clearShiftedOutBits(rewriter, loc, shrsiOp.getLhs(), *shiftVal);
-    if (!wideInput)
-      return failure();
+    // The wide input (pre-shift), without the bits the shift drops; with no
+    // right shift, the chain's own value and a shift of 0.
+    Value wideInput = chain->accSource;
+    std::optional<Value> shiftVal;
+    if (shrsiOp) {
+      shiftVal = getShiftValue(shrsiOp.getRhs(), rewriter, loc);
+      if (!shiftVal)
+        return failure();
+      wideInput =
+          clearShiftedOutBits(rewriter, loc, shrsiOp.getLhs(), *shiftVal);
+      if (!wideInput)
+        return failure();
+    } else {
+      shiftVal = arith::ConstantOp::create(rewriter, loc,
+                                           rewriter.getI32IntegerAttr(0));
+    }
+    auto srcType = cast<VectorType>(wideInput.getType());
+    Type srcScalarType = srcType.getElementType();
+    Type dstScalarType = dstType.getElementType();
 
     unsigned laneSize = getVectorLaneSize(srcType);
     bool needsPadding = (laneSize % 16 != 0);
@@ -5286,8 +5257,9 @@ struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
     Value accValue;
     if (accElWidth == 16) {
       Type accType = getVectorOpDestType(paddedSrcType, /*AIE2=*/true);
-      accValue =
-          aievec::UPSOp::create(rewriter, loc, accType, wideInput).getResult();
+      accValue = aievec::UPSOp::create(rewriter, loc, accType, wideInput,
+                                       chain->leftShift)
+                     .getResult();
     } else {
       // For i32/i64: CastOp with isResAcc=true marks as accumulator
       accValue = aievec::CastOp::create(rewriter, loc, paddedSrcType, wideInput,
@@ -5322,8 +5294,9 @@ struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
       opsToErase.push_back(minOp);
     if (maxOp && maxOp->use_empty())
       opsToErase.push_back(maxOp);
-    if (shrsiOp->use_empty())
-      opsToErase.push_back(shrsiOp);
+    for (Operation *op : {shrsiOp.getOperation(), chain->shliOp.getOperation()})
+      if (op && op->use_empty())
+        opsToErase.push_back(op);
     for (Operation *op : opsToErase)
       rewriter.eraseOp(op);
 
