@@ -6,14 +6,13 @@
 //===----------------------------------------------------------------------===//
 
 // What aiecc refuses for AIE4: mixed AIE4/other modules,
-// --reconfig-init-entry, an entry without a runtime sequence, control packets,
-// and non-AIE4 runtime artifacts.
+// --reconfig-init-entry, an entry without a runtime sequence, standalone
+// control packets, and non-AIE4 runtime artifacts.
 
 // RUN: rm -rf aie4_refused && mkdir -p aie4_refused
 // RUN: not aiecc -n --get-full-elf --expand-load-pdis --reconfig-teardown --reconfig-init-entry --tmpdir=aie4_refused/init %s 2>&1 | FileCheck %s --check-prefix=INIT
-// RUN: not aiecc -n --get-full-elf --load-pdi-to-ctrl-pkt --tmpdir=aie4_refused/ldpdi %s 2>&1 | FileCheck %s --check-prefix=CTRL
-// RUN: not aiecc -n --get-npu-insts --generate-ctrl-pkt-overlay --tmpdir=aie4_refused/overlay %s 2>&1 | FileCheck %s --check-prefix=CTRL
 // RUN: not aiecc -n --get-ctrlpkt --tmpdir=aie4_refused/ctrlpkt %s 2>&1 | FileCheck %s --check-prefix=CTRL
+// RUN: not aiecc -n --get-full-elf --load-pdi-to-ctrl-pkt --get-ctrlpkt --tmpdir=aie4_refused/ctrlpkt_elf %s 2>&1 | FileCheck %s --check-prefix=CTRL
 // RUN: not aiecc -n --get-xclbin --tmpdir=aie4_refused/xclbin %s 2>&1 | FileCheck %s --check-prefix=RUNTIME
 // RUN: not aiecc -n --get-npu-insts --tmpdir=aie4_refused/insts %s 2>&1 | FileCheck %s --check-prefix=RUNTIME
 // RUN: sed -n 's|^// NOSEQIN: ||p' %s > aie4_refused/noseq.mlir
@@ -22,7 +21,7 @@
 // RUN: not aiecc -n --get-full-elf --tmpdir=aie4_refused/mixed aie4_refused/mixed.mlir 2>&1 | FileCheck %s --check-prefix=MIXED
 
 // INIT: error: 'aie.device' op cannot take --reconfig-init-entry: the AIE4 array does not keep its state for a hardware context
-// CTRL: error: 'aie.device' op aiecc does not generate control packets for AIE4 yet (--load-pdi-to-ctrl-pkt, --generate-ctrl-pkt-overlay, --get-ctrlpkt)
+// CTRL: error: 'aie.device' op has no standalone control packets on AIE4 (--get-ctrlpkt); with --load-pdi-to-ctrl-pkt the full ELF carries them
 // RUNTIME: error: 'aie.device' op has no xclbin, PDI, CDO or instruction stream on AIE4
 // MIXED: error: 'aie.device' op cannot be compiled with the AIE4 device 'main'
 

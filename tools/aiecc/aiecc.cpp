@@ -1172,11 +1172,10 @@ static mlir::LogicalResult verifyAie4Module(mlir::ModuleOp module,
     return (*aie4).emitOpError(
         "cannot take --reconfig-init-entry: the AIE4 array does not keep its "
         "state for a hardware context");
-  if (loadPdiToCtrlPkt || ctrlPktOverlay || generateCtrlpkt)
+  if (generateCtrlpkt)
     return (*aie4).emitOpError(
-        "aiecc does not generate control packets for AIE4 yet "
-        "(--load-pdi-to-ctrl-pkt, --generate-ctrl-pkt-overlay, "
-        "--get-ctrlpkt)");
+        "has no standalone control packets on AIE4 (--get-ctrlpkt); with "
+        "--load-pdi-to-ctrl-pkt the full ELF carries them");
   if (generateXclbin || generatePdi || generateCdo || generateNpuInsts ||
       generateElf)
     return (*aie4).emitOpError(
@@ -2803,6 +2802,13 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
           .filter("fullElfCtrlpktNonEmpty",
                   [](const std::vector<char> &bin) { return !bin.empty(); });
 
+  // The argument slot of a sequence's control-packet buffer (see
+  // makePatchInfoJson).
+  auto ctrlPktArgIdx = [](RuntimeSequenceOp seq) -> int {
+    return seq.getBody().empty()
+               ? 0
+               : xilinx::AIEX::getHostBufferCount(seq.getBody().front());
+  };
   // When control packets are enabled, the control data is passed into the
   // runtime sequence as an argument; `fullElfPatchInfo` records its slot (see
   // makePatchInfoJson) and size.
@@ -2810,16 +2816,12 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
       bundle(fullElfCtrlpkt.out, ctrlPktSeqs.out)
           .map<llvm::json::Value>(
               "full_elf_{0}.patch_info.json",
-              [](const Item<std::vector<char>> &binItem,
-                 const Item<OpInModule<RuntimeSequenceOp>> &seqItem,
-                 Item<llvm::json::Value> &out) -> mlir::LogicalResult {
-                RuntimeSequenceOp seq = seqItem.get().op;
-                int argIdx = seq.getBody().empty()
-                                 ? 0
-                                 : xilinx::AIEX::getHostBufferCount(
-                                       seq.getBody().front());
-                out.value =
-                    makePatchInfoJson(argIdx, (int64_t)binItem.get().size());
+              [ctrlPktArgIdx](
+                  const Item<std::vector<char>> &binItem,
+                  const Item<OpInModule<RuntimeSequenceOp>> &seqItem,
+                  Item<llvm::json::Value> &out) -> mlir::LogicalResult {
+                out.value = makePatchInfoJson(ctrlPktArgIdx(seqItem.get().op),
+                                              (int64_t)binItem.get().size());
                 return mlir::success();
               });
 
@@ -2981,31 +2983,58 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
           return xilinx::AIE::AIETranslateToUcDma(*clone, *out.value,
                                                   out.filePath);
         });
-    auto &aie4Config =
-        bundle(npuLowered.out, certAsm.out)
+    // A sequence's control packets reach it in an argument, as on other
+    // targets, but the AIE4 patch info also names their payload, which aiebu
+    // carries in the ELF for XRT to copy into that argument. Only the entry's
+    // kept sequence is the program's, so the config names only its patch info.
+    auto &aie4PatchInfo =
+        bundle(fullElfCtrlpkt.out, ctrlPktSeqs.out)
             .map<llvm::json::Value>(
-                "full_elf_config.json",
-                [findEntry, matchesSequenceFilter](
-                    const Item<ModRef> &mod, const Item<std::string> &asmItem,
+                "full_elf_{0}.aie4_patch_info.json",
+                [ctrlPktArgIdx, fullElfInputPath](
+                    const Item<std::vector<char>> &binItem,
+                    const Item<OpInModule<RuntimeSequenceOp>> &seqItem,
                     Item<llvm::json::Value> &out) -> mlir::LogicalResult {
-                  DeviceOp device = findEntry(mod.get().get());
+                  out.value = makeAie4PatchInfoJson(
+                      ctrlPktArgIdx(seqItem.get().op),
+                      (int64_t)binItem.get().size(), fullElfInputPath(binItem));
+                  return mlir::success();
+                });
+    auto &aie4Config =
+        bundle(npuLowered.out, certAsm.out, aie4PatchInfo.out)
+            .join<llvm::json::Value>(
+                "full_elf_config.json",
+                [findEntry, matchesSequenceFilter, fullElfInputPath](
+                    const Node<ModRef> &mod, const Node<std::string> &asmItem,
+                    const Node<llvm::json::Value> &patchInfos,
+                    Item<llvm::json::Value> &out) -> mlir::LogicalResult {
+                  DeviceOp device = findEntry(mod.items.front().get().get());
                   if (!device)
                     return mlir::failure();
-                  out.value =
-                      makeAie4ConfigJson(device, matchesSequenceFilter,
-                                         absolutePath(asmItem.asFile()));
+                  llvm::StringMap<std::string> patchInfoPaths;
+                  for (const auto &item : patchInfos.items)
+                    patchInfoPaths[item.key] = fullElfInputPath(item);
+                  out.value = makeAie4ConfigJson(
+                      device, matchesSequenceFilter,
+                      absolutePath(asmItem.items.front().asFile()),
+                      patchInfoPaths);
                   return mlir::success();
                 });
     std::string elfName =
         llvm::sys::path::filename(fullElfName.getValue()).str() + ".unstamped";
 #ifdef AIECC_HAS_AIEBU_CONFIG_ELF
     aie4FullElf =
-        &bundle(aie4Config.out, certAsm.out)
-             .map<File>(
+        &bundle(aie4Config.out, certAsm.out, aie4PatchInfo.out,
+                fullElfCtrlpkt.out)
+             .join<File>(
                  elfName,
-                 [](const Item<llvm::json::Value> &config,
-                    const Item<std::string> &program,
-                    Item<File> &out) -> mlir::LogicalResult {
+                 [fullElfInputPath](const Node<llvm::json::Value> &configs,
+                                    const Node<std::string> &programs,
+                                    const Node<llvm::json::Value> &patchInfos,
+                                    const Node<std::vector<char>> &ctrlPkts,
+                                    Item<File> &out) -> mlir::LogicalResult {
+                   const auto &config = configs.items.front();
+                   const auto &program = programs.items.front();
                    // Written for the Python JIT, which reads the kernel name
                    // from it.
                    (void)config.asFile();
@@ -3044,6 +3073,15 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
                          name, std::vector<char>((*buf)->getBufferStart(),
                                                  (*buf)->getBufferEnd()));
                    }
+                   // The config and patch infos name these by path.
+                   for (const auto &item : patchInfos.items) {
+                     std::string json = item.asString();
+                     files.emplace_back(
+                         fullElfInputPath(item),
+                         std::vector<char>(json.begin(), json.end()));
+                   }
+                   for (const auto &item : ctrlPkts.items)
+                     files.emplace_back(fullElfInputPath(item), item.get());
                    return assembleFullElf(config.asString(), std::move(files),
                                           out, verbose, /*aie4=*/true);
                  });
@@ -3389,14 +3427,6 @@ int main(int argc, char **argv) {
   if (!cli::resolveOptions(resume.active)) {
     return 1;
   }
-  // --reconfig-teardown's default under --load-pdi-to-ctrl-pkt depends on the
-  // outputs, which a resume may select differently, so a checkpoint records
-  // the resolved value.
-  if (!resume.active && cli::loadPdiToCtrlPkt &&
-      !cli::reconfigTeardown.getNumOccurrences())
-    graphArgv.insert(llvm::find(graphArgv, "--"),
-                     cli::reconfigTeardown ? "--reconfig-teardown=true"
-                                           : "--reconfig-teardown=false");
   verifyEachPass = verifyEach;
 
   if (checkLutBanks && (xchesscc || xbridge)) {
@@ -3579,6 +3609,18 @@ int main(int argc, char **argv) {
     if (keepsLoadedDevices)
       keptDevices = devicesReachedFrom(*input, deviceName);
   }
+  // An AIE4 configuration starts with a partition reset, which leaves a
+  // teardown nothing to undo, so AIE4 takes one only when asked.
+  if (aie4 && !reconfigTeardown.getNumOccurrences())
+    reconfigTeardown = false;
+  // --reconfig-teardown's default under --load-pdi-to-ctrl-pkt depends on the
+  // outputs and the target, which a resume may not see the same way, so a
+  // checkpoint records the resolved value.
+  if (!resume.active && loadPdiToCtrlPkt &&
+      !reconfigTeardown.getNumOccurrences())
+    graphArgv.insert(llvm::find(graphArgv, "--"),
+                     reconfigTeardown ? "--reconfig-teardown=true"
+                                      : "--reconfig-teardown=false");
   MeasuredCoreData measuredCores;
   auto sharedObjects = std::make_shared<SharedCoreObjects>();
   auto linkExpansions = std::make_shared<ExpandedLink::Expansions>();
