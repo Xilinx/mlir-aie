@@ -58,6 +58,10 @@ public:
       pair.first.replaceAllUsesWith(pair.second);
     for (Operation *op : eraseList)
       op->erase();
+    // A pass instance runs on many operations, such as every device of a
+    // module.
+    replaceList.clear();
+    eraseList.clear();
   }
 
 private:
