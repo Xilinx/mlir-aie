@@ -31,6 +31,8 @@ struct StructuralGraph {
   /// Add `op` as a node whose features are its name and attributes, symbol
   /// names and references left out. Returns the features to extend.
   std::string &add(mlir::Operation *op);
+  /// The same, printing the attributes through `state`.
+  std::string &add(mlir::Operation *op, mlir::AsmState &state);
 
   /// Link `from` to `to` under `label`, and `to` back to `from`.
   void link(mlir::Operation *from, mlir::Operation *to, llvm::StringRef label);
