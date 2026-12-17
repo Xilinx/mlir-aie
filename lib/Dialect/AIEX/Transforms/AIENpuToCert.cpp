@@ -152,8 +152,7 @@ private:
 
   // The words `op` writes, or nullopt if they are not known.
   std::optional<SmallVector<uint32_t>> payloadWords(AIEX::NpuBlockWriteOp op);
-  // Whether a mask write to the register at `address` may fold to a plain
-  // write: only software writes it (core and DMA channel control).
+  // Whether a mask write may fold when the previous word is known.
   bool isPlainRegister(uint32_t address);
   // Whether writing `value` to `address` pushes a DMA queue entry or enables a
   // core.
@@ -183,16 +182,21 @@ ConfigUcDmaWriter::payloadWords(AIEX::NpuBlockWriteOp op) {
 }
 
 bool ConfigUcDmaWriter::isPlainRegister(uint32_t address) {
-  // The register database does not record field access types, and a
-  // read-write register such as a lock value can still be changed by a running
-  // DMA or core, so the registers that fold are listed by name.
+  // Partition reset writes these words in full. Folding assumes the bits
+  // outside the mask retain their values until the update. The database
+  // lacks field access types, so list only core and data channel controls
+  // and exclude the dedicated trace and control-packet DMA channels.
   const AIE::RegisterInfo *reg = targetModel.lookupRegisterByAddress(address);
   if (!reg)
     return false;
   StringRef name = reg->name;
-  return name.equals_insensitive("Core_Control") ||
-         (name.starts_with_insensitive("DMA_") &&
-          name.ends_with_insensitive("_Ctrl"));
+  if (name.equals_insensitive("Core_Control"))
+    return true;
+  unsigned channel;
+  return (name.consume_front_insensitive("DMA_S2MM_") ||
+          name.consume_front_insensitive("DMA_MM2S_")) &&
+         name.consume_back_insensitive("_Ctrl") &&
+         !name.getAsInteger(10, channel);
 }
 
 ConfigUcDmaWriter::Starter ConfigUcDmaWriter::starterAt(uint32_t address,
