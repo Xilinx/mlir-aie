@@ -5679,7 +5679,10 @@ BufferOp operations are converted to a GlobalMemrefOp and references to
 those buffers are converted to GetGlobalMemrefOp.  Other AIE operations
 inside the cores are generally lowered to appropriate function intrinsics.
 Other AIE operations (e.g. CoreOp, TileOp, LockOp) outside the core are removed.</p>
-<p>Optionally, tileCol and tileRow can specify a single core to export</p>
+<p>Use <code>tilecol</code> and <code>tilerow</code> to export a single core.</p>
+<p>On AIE4, the pass initializes rounding, saturation and floating-point
+mode registers at core entry. See <code>aie.core</code> for the defaults and how
+to override them with <code>aie4.modes</code>.</p>
 <h4 id="options_12">Options<a class="headerlink" href="#options_12" title="Permanent link">&para;</a></h4>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>-device  : Device to generate code for
 <a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>-tilecol : X coordinate of tile to generate code for
