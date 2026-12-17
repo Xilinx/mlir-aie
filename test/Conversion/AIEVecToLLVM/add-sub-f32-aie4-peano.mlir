@@ -5,7 +5,7 @@
 // MLIR loop-invariant code motion and CSE and through opt -O2, although its
 // operands are loop-invariant; an arith.addf would be hoisted.
 //
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf add_sub_f32_aie4_peano && mkdir -p add_sub_f32_aie4_peano
 // RUN: aie-opt %s --loop-invariant-code-motion --cse \
 // RUN:   --convert-aievec-to-llvm="aie-target=aie4" --canonicalize --cse \

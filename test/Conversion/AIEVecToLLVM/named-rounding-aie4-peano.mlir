@@ -7,7 +7,7 @@
 // of its override. Named scalar truncf results compile when stored side by
 // side.
 //
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf named_rounding_aie4_peano && mkdir -p named_rounding_aie4_peano
 // RUN: aie-opt %s --convert-aievec-to-llvm="aie-target=aie4 aie4-flush-subnormals" --canonicalize \
 // RUN:   --cse --convert-func-to-llvm --convert-to-llvm=dynamic=true \

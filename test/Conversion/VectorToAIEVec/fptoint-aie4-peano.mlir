@@ -5,7 +5,7 @@
 // tests on the float bits stay native integer compares (no float compare is
 // formed from them), and each conversion is two native conversions.
 //
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf fptoint_aie4_peano && mkdir -p fptoint_aie4_peano
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4" \
 // RUN:   --convert-aievec-to-llvm="aie-target=aie4" --canonicalize \
