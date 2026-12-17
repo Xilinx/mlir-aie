@@ -256,6 +256,10 @@ OpFoldResult SRSOp::fold(FoldAdaptor adaptor) {
   if (!intAttr || intAttr.getInt() != 0)
     return nullptr;
 
+  // nor one whose ups shifted left
+  if (upsOp.getShift() != 0)
+    return nullptr;
+
   if (upsOp.getSource().getType() != getResult().getType())
     return nullptr;
 
@@ -371,15 +375,18 @@ ParseResult SRSOp::parse(OpAsmParser &parser, OperationState &result) {
 
 // UPS fold method. It will fold with a preceding SRS operation.
 OpFoldResult UPSOp::fold(FoldAdaptor adaptor) {
-  // TODO: Both UPS and SRS have an aditional parameter (shift) that's being
-  // TODO: ignored here. Somebody should take a careful look at it.
-  // TODO: In next llvm version: auto srsDefOp =
-  // adaptor.getSource().getDefiningOp();
+  // ups(srs(acc)) -> acc only where neither shifts.
+  if (getShift() != 0)
+    return nullptr;
   auto *srcDefOp = getSource().getDefiningOp();
   if (!srcDefOp)
     return nullptr;
   auto srsOp = llvm::dyn_cast<SRSOp>(srcDefOp);
   if (!srsOp)
+    return nullptr;
+  APInt srsShift;
+  if (!matchPattern(srsOp.getShift(), m_ConstantInt(&srsShift)) ||
+      !srsShift.isZero())
     return nullptr;
   // An SRS to a float narrower than the accumulator rounds; the value it
   // feeds back is not the accumulator it came from.

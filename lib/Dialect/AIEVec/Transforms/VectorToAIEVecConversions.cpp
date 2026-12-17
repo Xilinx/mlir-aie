@@ -5058,11 +5058,15 @@ static std::optional<int64_t> getConstantSplatValue(Value val) {
 }
 
 // What matchShiftClampTrunc finds (the clamp ops are both set or both null).
+// Under a clamp the shift may instead be a left one of a value widened from
+// the destination type (`shliOp`), or there may be none (`unshifted`).
 struct ShiftClampTrunc {
   arith::MinSIOp minOp;
   arith::MaxSIOp maxOp;
   arith::ShRSIOp shrsiOp;
   int32_t sign;
+  arith::ShLIOp shliOp = nullptr;
+  Value unshifted = nullptr;
 };
 
 // The chain that ends with a trunci of `in` to `dstType`, if
@@ -5119,8 +5123,31 @@ static std::optional<ShiftClampTrunc> matchShiftClampTrunc(Value in,
     }
   }
 
-  // Now source should be the shrsi result
+  // Now source should be the shrsi result. A clamped chain may instead be
+  // unshifted, or shifted left from the destination type: an srs saturates as
+  // the clamp does, and an ups shifts left exactly.
   m.shrsiOp = source.getDefiningOp<arith::ShRSIOp>();
+  if (!m.shrsiOp && m.minOp) {
+    auto srcType = dyn_cast<VectorType>(source.getType());
+    if (!srcType || !isa<IntegerType>(srcType.getElementType()) ||
+        srcType.getElementType().getIntOrFloatBitWidth() <=
+            dstScalarType.getIntOrFloatBitWidth())
+      return std::nullopt;
+    if (auto shli = source.getDefiningOp<arith::ShLIOp>()) {
+      // (a shift that cannot overflow the wide type, as the ups does not)
+      auto ext = shli.getLhs().getDefiningOp<arith::ExtSIOp>();
+      auto shift = getConstantSplatValue(shli.getRhs());
+      int64_t room = srcType.getElementType().getIntOrFloatBitWidth() -
+                     dstScalarType.getIntOrFloatBitWidth();
+      if (!ext || ext.getIn().getType() != dstType || !shift || *shift < 0 ||
+          *shift > room || m.sign != 1)
+        return std::nullopt;
+      m.shliOp = shli;
+      return m;
+    }
+    m.unshifted = source;
+    return m;
+  }
   if (!m.shrsiOp)
     return std::nullopt;
 
@@ -5147,6 +5174,45 @@ static std::optional<ShiftClampTrunc> matchShiftClampTrunc(Value in,
 struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
   using OpConversionPattern::OpConversionPattern;
 
+  // The clamped chain without a right shift: the value, or the narrow value
+  // shifted left by an ups, into the accumulator, then a saturating srs.
+  static LogicalResult
+  rewriteClampedTrunc(arith::TruncIOp truncOp, ShiftClampTrunc chain,
+                      ConversionPatternRewriter &rewriter) {
+    auto dstType = cast<VectorType>(truncOp.getOut().getType());
+    Location loc = truncOp.getLoc();
+    Value acc;
+    VectorType wideType;
+    if (chain.shliOp) {
+      wideType = cast<VectorType>(chain.shliOp.getType());
+      auto ext = chain.shliOp.getLhs().getDefiningOp<arith::ExtSIOp>();
+      auto shift = getConstantSplatValue(chain.shliOp.getRhs());
+      if (getVectorLaneSize(wideType) % 16 != 0)
+        return failure();
+      acc = aievec::UPSOp::create(rewriter, loc, wideType, ext.getIn(),
+                                  static_cast<int8_t>(*shift));
+    } else {
+      wideType = cast<VectorType>(chain.unshifted.getType());
+      if (getVectorLaneSize(wideType) % 16 != 0 ||
+          wideType.getElementType().getIntOrFloatBitWidth() < 32)
+        return failure();
+      acc = aievec::CastOp::create(rewriter, loc, wideType, chain.unshifted,
+                                   /*isResAcc=*/true);
+    }
+    auto zero =
+        arith::ConstantOp::create(rewriter, loc, rewriter.getI32IntegerAttr(0));
+    auto srsOp =
+        aievec::SRSOp::create(rewriter, loc, dstType, acc, zero, chain.sign);
+    srsOp.setSaturate(true);
+    rewriter.replaceOp(truncOp, srsOp.getResult());
+    for (Operation *op :
+         {chain.minOp.getOperation(), chain.maxOp.getOperation(),
+          chain.shliOp ? chain.shliOp.getOperation() : nullptr})
+      if (op && op->use_empty())
+        rewriter.eraseOp(op);
+    return success();
+  }
+
   explicit ShiftClampTruncToSRSPattern(MLIRContext *context,
                                        PatternBenefit benefit = 2)
       : OpConversionPattern(context, benefit) {}
@@ -5166,6 +5232,8 @@ struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
     arith::MaxSIOp maxOp = chain->maxOp;
     arith::ShRSIOp shrsiOp = chain->shrsiOp;
     int32_t sign = chain->sign;
+    if (!shrsiOp)
+      return rewriteClampedTrunc(truncOp, *chain, rewriter);
     auto srcType = cast<VectorType>(shrsiOp.getLhs().getType());
     Type srcScalarType = srcType.getElementType();
     Type dstScalarType = dstType.getElementType();
