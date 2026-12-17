@@ -20,7 +20,7 @@ module {
     %tile_0_3 = aie.tile(0, 3)
 
     // expected-warning@+2 {{link_with on aie.core is deprecated; attach link_with to the func.func declaration instead}}
-    // expected-note@+1 {{so do 1 more cores of this device}}
+    // expected-note@+1 {{so do 1 more core of this device}}
     %core_0_2 = aie.core(%tile_0_2) {
       aie.end
     } {link_with = "legacy.o"}

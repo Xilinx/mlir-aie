@@ -166,9 +166,10 @@ struct AIEAssignCoreLinkFilesPass
       InFlightDiagnostic diag = deprecatedCores.front().emitWarning(
           "link_with on aie.core is deprecated; attach link_with to "
           "the func.func declaration instead");
-      if (deprecatedCores.size() > 1)
-        diag.attachNote() << "so do " << deprecatedCores.size() - 1
-                          << " more cores of this device";
+      if (size_t more = deprecatedCores.size() - 1)
+        diag.attachNote() << "so do " << more << " more "
+                          << (more == 1 ? "core" : "cores")
+                          << " of this device";
     }
 
     // Device-scope consistency check.  aiecc has a "unified" mode in which all
