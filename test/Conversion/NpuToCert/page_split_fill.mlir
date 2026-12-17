@@ -65,12 +65,13 @@ aie.device(xcve3858) {
 
 // -----
 
-// The three pushes fit together at 8060 bytes, above the old threshold.
-// The DMA chain merge still has its own 8000-byte limit.
+// On AIE4 all three pushes merge on one page even though the descriptors
+// and payloads alone exceed the old 8000-byte merge limit.
 // CHECK-LABEL: aie.device(npu3)
 // CHECK: aiex.cert.page
 // CHECK-NEXT: aiex.cert.job(1)
-// CHECK: aiex.cert.uc_dma_write_des_sync(@f3)
+// CHECK-NEXT: aiex.cert.uc_dma_write_des_sync(@f3)
+// CHECK-NEXT: }
 // CHECK-NOT: aiex.cert.page
 aie.device(npu3) {
   memref.global "private" constant @g1 : memref<1000xi32> = dense<1>

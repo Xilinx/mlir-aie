@@ -111,6 +111,244 @@ static LogicalResult prependPartitionReset(AIE::DeviceOp device) {
       /*incoming=*/device);
 }
 
+// Marks an aiex.npu.blockwrite whose enqueue is `new_chain` (see
+// cert.uc_dma_write_des_sync). Private to this file.
+static constexpr llvm::StringLiteral kChainStart =
+    "aie_npu_to_cert.chain_start";
+
+// Rewrites the configuration writes of an AIE4 device as block writes, which
+// NpuBlockWriteToCertUcDma lowers to uC-DMA chains. See
+// docs/AIE4ConfigurationDelivery.md.
+class ConfigUcDmaWriter {
+public:
+  explicit ConfigUcDmaWriter(AIE::DeviceOp device)
+      : device(device), targetModel(device.getTargetModel()),
+        payloads(device, "config_") {
+    for (auto global : device.getBody()->getOps<memref::GlobalOp>())
+      globals[global.getSymNameAttr()] = global;
+  }
+
+  // Converts the writes of the ops in [begin, end). The register values known
+  // there are those the writes from `windowBegin` on leave.
+  void convert(Block::iterator windowBegin, Block::iterator begin,
+               Block::iterator end);
+
+private:
+  struct Word {
+    Operation *op;
+    uint32_t address, value;
+  };
+  // Words written together by one block write.
+  struct Run {
+    SmallVector<Word> words;
+    bool newChain = false;
+  };
+  enum class Starter { None, Queue, Core };
+
+  AIE::DeviceOp device;
+  const AIE::AIETargetModel &targetModel;
+  AIEX::BlockwriteData payloads;
+  llvm::DenseMap<StringAttr, memref::GlobalOp> globals;
+
+  // The words `op` writes, or nullopt if they are not known.
+  std::optional<SmallVector<uint32_t>> payloadWords(AIEX::NpuBlockWriteOp op);
+  // Whether a mask write may fold when the previous word is known.
+  bool isPlainRegister(uint32_t address);
+  // Whether writing `value` to `address` pushes a DMA queue entry or enables a
+  // core.
+  Starter starterAt(uint32_t address, uint32_t value);
+  bool continues(const Word &prev, uint32_t address);
+  void emit(const Run &run);
+};
+
+std::optional<SmallVector<uint32_t>>
+ConfigUcDmaWriter::payloadWords(AIEX::NpuBlockWriteOp op) {
+  auto get = op.getData().getDefiningOp<memref::GetGlobalOp>();
+  if (!get)
+    return std::nullopt;
+  memref::GlobalOp global = globals.lookup(get.getNameAttr().getAttr());
+  if (!global)
+    return std::nullopt;
+  auto initialValue = global.getInitialValue();
+  if (!initialValue)
+    return std::nullopt;
+  auto data = dyn_cast<DenseIntElementsAttr>(*initialValue);
+  if (!data || data.getElementType().getIntOrFloatBitWidth() != 32)
+    return std::nullopt;
+  SmallVector<uint32_t> words;
+  for (const APInt &word : data.getValues<APInt>())
+    words.push_back(word.getZExtValue());
+  return words;
+}
+
+bool ConfigUcDmaWriter::isPlainRegister(uint32_t address) {
+  // Partition reset writes these words in full. Folding assumes the bits
+  // outside the mask retain their values until the update. The database
+  // lacks field access types, so list only core and data channel controls
+  // and exclude the dedicated trace and control-packet DMA channels.
+  const AIE::RegisterInfo *reg = targetModel.lookupRegisterByAddress(address);
+  if (!reg)
+    return false;
+  StringRef name = reg->name;
+  if (name.equals_insensitive("Core_Control"))
+    return true;
+  unsigned channel;
+  return (name.consume_front_insensitive("DMA_S2MM_") ||
+          name.consume_front_insensitive("DMA_MM2S_")) &&
+         name.consume_back_insensitive("_Ctrl") &&
+         !name.getAsInteger(10, channel);
+}
+
+ConfigUcDmaWriter::Starter ConfigUcDmaWriter::starterAt(uint32_t address,
+                                                        uint32_t value) {
+  const AIE::RegisterInfo *reg = targetModel.lookupRegisterByAddress(address);
+  if (!reg)
+    return Starter::None;
+  StringRef name = reg->name;
+  if (name.ends_with_insensitive("_Start_Queue") ||
+      name.ends_with_insensitive("_Task_Queue"))
+    return Starter::Queue;
+  if (name.equals_insensitive("Core_Control"))
+    if (const AIE::BitFieldInfo *enable = reg->getField("Enable"))
+      if (std::optional<uint32_t> mask = targetModel.getFieldMask(*enable))
+        return value & *mask ? Starter::Core : Starter::None;
+  return Starter::None;
+}
+
+bool ConfigUcDmaWriter::continues(const Word &prev, uint32_t address) {
+  return address == prev.address + 4 &&
+         targetModel.getTileFromAddress(address) ==
+             targetModel.getTileFromAddress(prev.address);
+}
+
+void ConfigUcDmaWriter::convert(Block::iterator windowBegin,
+                                Block::iterator begin, Block::iterator end) {
+  // The value of each register word the writes so far fix.
+  llvm::DenseMap<uint32_t, uint32_t> known;
+  SmallVector<Run> runs;
+  Run current;
+  auto flush = [&] {
+    if (!current.words.empty())
+      runs.push_back(std::move(current));
+    current = Run();
+  };
+  bool queueSeen = false, coreSeen = false;
+  auto add = [&](Operation *op, uint32_t address, uint32_t value) {
+    // The first queue push and the first core enable each get a chain of their
+    // own, which starts a new one.
+    Starter kind = starterAt(address, value);
+    bool starter = kind == Starter::Queue  ? !std::exchange(queueSeen, true)
+                   : kind == Starter::Core ? !std::exchange(coreSeen, true)
+                                           : false;
+    if (starter ||
+        (!current.words.empty() && !continues(current.words.back(), address)))
+      flush();
+    current.words.push_back({op, address, value});
+    if (starter) {
+      current.newChain = true;
+      flush();
+    }
+  };
+
+  bool inRange = false;
+  for (auto it = windowBegin; it != end; ++it) {
+    inRange |= it == begin;
+    Operation &op = *it;
+    // The reset marker still follows its writes while inlining.
+    if (!inRange && isa<AIEX::NpuWriteResetOp>(op))
+      continue;
+    if (isa<arith::ConstantOp, memref::GetGlobalOp>(op))
+      continue;
+    if (isa<AIEX::NpuMaskPollOp, AIEX::NpuSyncOp>(op)) {
+      flush();
+      continue;
+    }
+    if (auto write = dyn_cast<AIEX::NpuWrite32Op>(op)) {
+      std::optional<uint32_t> address;
+      if (!write.getBuffer())
+        address = write.getAbsoluteAddress();
+      std::optional<uint32_t> value =
+          AIEX::getConstantIntOperand(write.getValue());
+      if (address && value) {
+        known[*address] = *value;
+        if (inRange) {
+          add(&op, *address, *value);
+          continue;
+        }
+      } else if (address) {
+        known.erase(*address);
+      } else {
+        known.clear();
+      }
+      flush();
+      continue;
+    }
+    if (auto write = dyn_cast<AIEX::NpuMaskWrite32Op>(op)) {
+      std::optional<uint32_t> address;
+      if (!write.getBuffer())
+        address = write.getAbsoluteAddress();
+      std::optional<uint32_t> value =
+          AIEX::getConstantIntOperand(write.getValue());
+      std::optional<uint32_t> mask =
+          AIEX::getConstantIntOperand(write.getMask());
+      bool folded = false;
+      if (!address) {
+        known.clear();
+      } else if (!value || !mask) {
+        known.erase(*address);
+      } else if (auto word = known.find(*address); word != known.end()) {
+        word->second = (word->second & ~*mask) | (*value & *mask);
+        folded = inRange && isPlainRegister(*address);
+        if (folded)
+          add(&op, *address, word->second);
+      }
+      if (!folded)
+        flush();
+      continue;
+    }
+    flush();
+    if (auto write = dyn_cast<AIEX::NpuBlockWriteOp>(op)) {
+      std::optional<uint32_t> address;
+      if (!write.getBuffer())
+        address = write.getAbsoluteAddress();
+      std::optional<SmallVector<uint32_t>> words = payloadWords(write);
+      if (!address || !words) {
+        known.clear();
+        continue;
+      }
+      for (auto [i, word] : llvm::enumerate(*words))
+        known[*address + 4 * i] = word;
+      continue;
+    }
+    known.clear();
+  }
+  flush();
+  for (const Run &run : runs)
+    emit(run);
+}
+
+void ConfigUcDmaWriter::emit(const Run &run) {
+  Operation *first = run.words.front().op;
+  Location loc = first->getLoc();
+  SmallVector<uint32_t> values;
+  for (const Word &word : run.words)
+    values.push_back(word.value);
+  OpBuilder globalBuilder = OpBuilder::atBlockBegin(device.getBody());
+  memref::GlobalOp global =
+      payloads.getOrCreate(globalBuilder, device.getLoc(), values);
+  globals[global.getSymNameAttr()] = global;
+  OpBuilder builder(first);
+  auto data = memref::GetGlobalOp::create(builder, loc, global.getType(),
+                                          global.getName());
+  auto write = AIEX::NpuBlockWriteOp::create(
+      builder, loc, builder.getUI32IntegerAttr(run.words.front().address),
+      data.getResult(), nullptr, nullptr, nullptr);
+  if (run.newChain)
+    write->setAttr(kChainStart, builder.getUnitAttr());
+  for (const Word &word : run.words)
+    word.op->erase();
+}
+
 // Returns the PDI id to use for a cert.load_pdi that references `deviceSymName`
 // within `parentDevice`. If a load_pdi for that symbol already exists, its id
 // is reused so repeated loads of the same PDI share an id; otherwise a fresh id
@@ -314,7 +552,8 @@ struct NpuBlockWriteToCertUcDma : OpConversionPattern<AIEX::NpuBlockWriteOp> {
       symbolName = "chain_" + std::to_string(nextChainId++);
 
     // Create a new uc_dma_write_des_sync operation
-    rewriter.replaceOpWithNewOp<AIEX::CertUcDmaWriteDesSyncOp>(op, symbolName);
+    rewriter.replaceOpWithNewOp<AIEX::CertUcDmaWriteDesSyncOp>(
+        op, symbolName, op->hasAttr(kChainStart));
 
     // Create the uc_dma_chain operation
     // Find the nearest device to insert the chain
@@ -802,6 +1041,40 @@ struct NpuAddressPatchToCertApplyOffset57
   }
 };
 
+// Returns the enqueue that MergeConsecutiveCertUcDmaWriteDesSyncOps would fold
+// into `op`, or null; null for a `new_chain` enqueue. The AIE4 page cost model
+// calls this too, so pricing and merging agree.
+//
+// Merging moves the earlier enqueue to `op`'s position, so only cert.nop (no
+// side effects) may lie between them; any other op, including ops added to the
+// dialect later, blocks the merge. Both chains must be referenced only by these
+// two enqueues, because the merge rewrites one chain and erases the other.
+static AIEX::CertUcDmaWriteDesSyncOp
+findMergeablePrevious(AIEX::CertUcDmaWriteDesSyncOp op,
+                      const SymbolTable &symbolTable,
+                      const llvm::DenseMap<StringAttr, unsigned> &useCounts) {
+  if (op.getNewChain())
+    return nullptr;
+  Block::iterator it(op);
+  AIEX::CertUcDmaWriteDesSyncOp prev = nullptr;
+  while (it != op->getBlock()->begin() && !prev) {
+    --it;
+    prev = dyn_cast<AIEX::CertUcDmaWriteDesSyncOp>(&*it);
+    if (!prev && !isa<AIEX::CertNopOp>(&*it))
+      return nullptr;
+  }
+  if (!prev)
+    return nullptr;
+  auto chain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(op.getSymbol());
+  auto prevChain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(prev.getSymbol());
+  if (!chain || !prevChain)
+    return nullptr;
+  if (useCounts.lookup(chain.getSymNameAttr()) != 1 ||
+      useCounts.lookup(prevChain.getSymNameAttr()) != 1)
+    return nullptr;
+  return prev;
+}
+
 struct MergeConsecutiveCertUcDmaWriteDesSyncOps
     : OpRewritePattern<AIEX::CertUcDmaWriteDesSyncOp> {
   // symbolTable is the device's. useCounts holds the symbol uses in the device,
@@ -815,66 +1088,41 @@ struct MergeConsecutiveCertUcDmaWriteDesSyncOps
 
   LogicalResult matchAndRewrite(AIEX::CertUcDmaWriteDesSyncOp op,
                                 PatternRewriter &rewriter) const override {
-    // Fusing the two enqueues sinks the earlier one to the later one's position
-    // in the job, so every op scanned over is an op the earlier DMA is moved
-    // past. Only ops with no architectural effect at all may be crossed; this
-    // is an allowlist rather than a denylist so a cert op added to this dialect
-    // later blocks the merge by default instead of silently becoming
-    // reorderable with respect to a DMA enqueue. cert.nop is the only such op
-    // today: it emits padding and carries no ordering, sync or side effect.
-    auto isTransparentToMerge = [](Operation *o) {
-      return isa<AIEX::CertNopOp>(o);
-    };
-
-    // Get the previous operation in the block
-    Block::iterator it(op);
-    AIEX::CertUcDmaWriteDesSyncOp prevWriteDesSync = nullptr;
-    while (it != op->getBlock()->begin() && !prevWriteDesSync) {
-      --it;
-      Operation *prevOp = &*it;
-      prevWriteDesSync = dyn_cast<AIEX::CertUcDmaWriteDesSyncOp>(prevOp);
-      if (!prevWriteDesSync && !isTransparentToMerge(prevOp))
-        return failure();
-    }
+    auto prevWriteDesSync = findMergeablePrevious(op, symbolTable, useCounts);
     if (!prevWriteDesSync)
       return failure();
+    auto chain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(op.getSymbol());
+    auto prevChain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(
+        prevWriteDesSync.getSymbol());
 
-    // find the uc_dma_chain
-    StringRef sym_name = op.getSymbol();
-    StringRef prev_sym_name = prevWriteDesSync.getSymbol();
-    auto chain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(sym_name);
-    auto prevChain = symbolTable.lookup<AIEX::CertUcDmaChainOp>(prev_sym_name);
-    if (!chain || !prevChain)
-      return failure();
+    // On AIE4 the merge needs no size limit: it runs after page splitting,
+    // stays within one page and only removes an enqueue, and the splitter
+    // already priced the merged form.
+    if (!isa<AIE::AIE4TargetModel>(
+            op->getParentOfType<AIE::DeviceOp>().getTargetModel())) {
+      // Compute the size of the current and previous chains. If their combined
+      // data size is greater than the cert page size, then we cannot merge
+      // them.
+      //
+      // A chain costs 16 bytes of descriptor per BD on top of the BD's payload
+      // -- the same accounting updateCostForOp (the page splitter's
+      // authoritative cost model) uses. Charging payload only under-reports a
+      // chain by 16 bytes per BD, which for many small BDs is most of its real
+      // size.
+      auto chainSize = [](AIEX::CertUcDmaChainOp c) {
+        uint32_t size = 0;
+        for (auto bdOp : c.getBody().front().getOps<AIEX::CertUcDmaBdOp>())
+          size +=
+              bdOp.getLength() * sizeof(int) + 16; // payload + bd descriptor
+        return size;
+      };
+      if ((chainSize(chain) + chainSize(prevChain)) >= cert_page_size)
+        return failure();
+    }
 
-    // The merge rewrites @chain's BD list in place and deletes @prevChain, so
-    // both symbols must be private to this pair of enqueues. Cert IR that is
-    // hand-authored rather than lowered from npu ops may enqueue one chain from
-    // several places: folding into a shared @chain would silently change those
-    // other enqueues, and erasing a shared @prevChain would leave a dangling
-    // symbol reference that neither the verifier nor the page cost model
-    // notices. Decline the merge instead.
-    auto isSingleUse = [&](AIEX::CertUcDmaChainOp c) {
-      return useCounts.lookup(c.getSymNameAttr()) == 1;
-    };
-    if (!isSingleUse(chain) || !isSingleUse(prevChain))
-      return failure();
-
-    // Compute the size of the current and previous chains. If their combined
-    // data size is greater than the cert page size, then we cannot merge them.
-    //
-    // A chain costs 16 bytes of descriptor per BD on top of the BD's payload --
-    // the same accounting updateCostForOp (the page splitter's authoritative
-    // cost model) uses. Charging payload only under-reports a chain by 16 bytes
-    // per BD, which for many small BDs is most of its real size.
-    auto chainSize = [](AIEX::CertUcDmaChainOp c) {
-      uint32_t size = 0;
-      for (auto bdOp : c.getBody().front().getOps<AIEX::CertUcDmaBdOp>())
-        size += bdOp.getLength() * sizeof(int) + 16; // payload + bd descriptor
-      return size;
-    };
-    if ((chainSize(chain) + chainSize(prevChain)) >= cert_page_size)
-      return failure();
+    // The merged enqueue starts where the earlier one did.
+    if (prevWriteDesSync.getNewChain())
+      rewriter.modifyOpInPlace(op, [&] { op.setNewChain(true); });
 
     IRMapping map;
     rewriter.setInsertionPointToStart(&chain.getBody().front());
@@ -1002,9 +1250,11 @@ struct SplitNpuBlockWriteOpPattern : OpRewritePattern<AIEX::NpuBlockWriteOp> {
 
     uint32_t baseAddr = op.getAddress();
 
-    AIEX::NpuBlockWriteOp::create(rewriter, loc, baseAddr,
-                                  firstGetGlobal.getResult(), nullptr, nullptr,
-                                  nullptr);
+    auto first = AIEX::NpuBlockWriteOp::create(rewriter, loc, baseAddr,
+                                               firstGetGlobal.getResult(),
+                                               nullptr, nullptr, nullptr);
+    if (Attribute start = op->getAttr(kChainStart))
+      first->setAttr(kChainStart, start);
 
     AIEX::NpuBlockWriteOp::create(rewriter, loc, baseAddr + firstChunkSize * 4,
                                   secondGetGlobal.getResult(), nullptr, nullptr,
@@ -1172,12 +1422,55 @@ struct AIENpuToCertPass
         return signalPassFailure();
       }
     }
+    // Inlining inserts writes immediately before each site. Save the original
+    // predecessor of the configuration and of any immediately preceding reset
+    // so the markers delimit the inserted writes even for adjacent sites.
+    struct ConfigSite {
+      Operation *config;
+      Operation *beforeConfig;
+      Operation *beforeWindow;
+    };
+    llvm::DenseMap<AIE::DeviceOp, SmallVector<ConfigSite>> sites;
     // Before inlineWriteConfigs, which hides whether a device is a pure
-    // dispatcher, and before the name fallback tags hand-written configuration.
-    for (auto dev : moduleOp.getOps<AIE::DeviceOp>())
+    // dispatcher, and before the name fallback tags hand-written configuration,
+    // which stays as written.
+    for (auto dev : moduleOp.getOps<AIE::DeviceOp>()) {
       if (failed(prependPartitionReset(dev)))
         return signalPassFailure();
-    if (failed(AIE::inlineWriteConfigs(moduleOp)))
+      if (!configUcDma || !isa<AIE::AIE4TargetModel>(dev.getTargetModel()))
+        continue;
+      AIE::RuntimeSequenceOp configure = findGeneratedConfigure(dev);
+      if (configure && !AIE::isPureDispatcher(dev)) {
+        Block &body = configure.getBody().front();
+        ConfigUcDmaWriter(dev).convert(body.begin(), body.begin(), body.end());
+      }
+      dev.walk([&](AIEX::NpuWriteConfigOp config) {
+        Operation *prev = config->getPrevNode();
+        Operation *beforeWindow = isa_and_nonnull<AIEX::NpuWriteResetOp>(prev)
+                                      ? prev->getPrevNode()
+                                      : prev;
+        sites[dev].push_back({config, prev, beforeWindow});
+      });
+    }
+    auto convertInlined = [&] {
+      for (auto &[dev, configs] : sites) {
+        // All payload globals are now available to the writer.
+        ConfigUcDmaWriter writer(dev);
+        for (const ConfigSite &site : configs) {
+          // At block start the range may include pooled constants and global
+          // references, which the writer skips.
+          auto after = [&](Operation *prev) {
+            return prev ? std::next(prev->getIterator())
+                        : site.config->getBlock()->begin();
+          };
+          auto begin = after(site.beforeConfig);
+          auto end = site.config->getIterator();
+          if (begin != end)
+            writer.convert(after(site.beforeWindow), begin, end);
+        }
+      }
+    };
+    if (failed(AIE::inlineWriteConfigs(moduleOp, convertInlined)))
       return signalPassFailure();
 
     // Collect all devices
@@ -1828,6 +2121,9 @@ findLocalRegisterCrossingIn(ArrayRef<Operation *> ops) {
 struct PageDataSeen {
   llvm::DenseSet<Operation *> chains;
   llvm::DenseSet<Operation *> payloads;
+  // Use counts for findMergeablePrevious; null disables merge-aware pricing.
+  const llvm::DenseMap<StringAttr, unsigned> *useCounts = nullptr;
+  AIEX::CertUcDmaWriteDesSyncOp lastSync;
 };
 
 // Both APPLY_OFFSET_57 and DMA pushes pull the payload into this page.
@@ -1888,7 +2184,13 @@ static void updateCostForOp(Operation &o, const SymbolTable &symbolTable,
     text_cost += 12; // ISA_OPSIZE_LOAD_PDI
     // NOLINTEND(bugprone-branch-clone)
   } else if (auto syncOp = dyn_cast<AIEX::CertUcDmaWriteDesSyncOp>(o)) {
-    text_cost += 4; // ISA_OPSIZE_UC_DMA_WRITE_DES_SYNC
+    // Cuts are planned before the job is split. Charge the first enqueue
+    // on each page even when its predecessor in the original job could merge.
+    if (!seen.useCounts || !seen.lastSync ||
+        findMergeablePrevious(syncOp, symbolTable, *seen.useCounts) !=
+            seen.lastSync)
+      text_cost += 4; // ISA_OPSIZE_UC_DMA_WRITE_DES_SYNC
+    seen.lastSync = syncOp;
     addChainDataCost(syncOp.getSymbol(), symbolTable, data_cost, seen);
   } else if (auto desOp = dyn_cast<AIEX::CertUcDmaWriteDesOp>(o)) {
     text_cost += 8; // ISA_OPSIZE_UC_DMA_WRITE_DES
@@ -1922,8 +2224,9 @@ static uint64_t pageBytes(uint64_t text, uint64_t data) {
   return cert_page_header + code + data;
 }
 
-static uint64_t estimatePageCost(AIEX::CertPageOp page,
-                                 const SymbolTable &symbolTable) {
+static uint64_t
+estimatePageCost(AIEX::CertPageOp page, const SymbolTable &symbolTable,
+                 const llvm::DenseMap<StringAttr, unsigned> *useCounts) {
   auto jobs = page.getBody().front().getOps<AIEX::CertJobOp>();
   llvm::EquivalenceClasses<Operation *> groups;
   llvm::DenseMap<int, Operation *> barrierJob;
@@ -1941,6 +2244,7 @@ static uint64_t estimatePageCost(AIEX::CertPageOp page,
   llvm::DenseMap<Operation *, PageDataSeen> seenByGroup;
   for (auto job : jobs) {
     PageDataSeen &seen = seenByGroup[groups.getLeaderValue(job)];
+    seen.useCounts = useCounts;
     text += cert_job_start_cost + cert_job_end_cost;
     for (Operation &op : job.getBody().front())
       updateCostForOp(op, symbolTable, text, data, seen);
@@ -2202,14 +2506,15 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
   // `symbolTable` is the device's; splitting only moves operations into new
   // jobs and pages and creates no symbols, so it never goes stale.
   SplitCertPageOpPattern(MLIRContext *context, const SymbolTable &symbolTable,
+                         const llvm::DenseMap<StringAttr, unsigned> *useCounts,
                          bool *hadError)
       : OpRewritePattern(context), symbolTable(symbolTable),
-        hadError(hadError) {}
+        useCounts(useCounts), hadError(hadError) {}
 
   LogicalResult matchAndRewrite(AIEX::CertPageOp op,
                                 PatternRewriter &rewriter) const override {
 
-    uint64_t cost = estimatePageCost(op, symbolTable);
+    uint64_t cost = estimatePageCost(op, symbolTable, useCounts);
     if (cost <= cert_page_limit)
       return failure();
 
@@ -2264,6 +2569,7 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
     auto costFrom = [&](size_t from, size_t to) {
       uint64_t text = cert_job_start_cost + cert_job_end_cost, data = 0;
       PageDataSeen seen;
+      seen.useCounts = useCounts;
       for (size_t i = from; i < to; ++i)
         updateCostForOp(*ops[i], symbolTable, text, data, seen);
       return pageBytes(text, data);
@@ -2272,6 +2578,7 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
     for (size_t start = 0;;) {
       uint64_t text = cert_job_start_cost + cert_job_end_cost, data = 0;
       PageDataSeen seen;
+      seen.useCounts = useCounts;
       std::optional<size_t> cut;
       size_t i = start;
       for (; i < ops.size(); ++i) {
@@ -2320,6 +2627,7 @@ struct SplitCertPageOpPattern : OpRewritePattern<AIEX::CertPageOp> {
   }
 
   const SymbolTable &symbolTable;
+  const llvm::DenseMap<StringAttr, unsigned> *useCounts;
   bool *hadError;
 };
 
@@ -2561,9 +2869,21 @@ struct AIECertPagesPass
     // the pattern emits while declining to split (see SplitCertPageOpPattern):
     // applyPatternsGreedily reports only whether the rewrite converged, so an
     // illegal-to-split page would otherwise print an error and still compile.
+    //
+    // Symbol use counts, shared by the splitter's pricing and the merge.
+    // Splitting doesn't change them, so count once. If any symbol use is
+    // unknown, the map stays empty and nothing merges.
+    llvm::DenseMap<StringAttr, unsigned> useCounts;
+    if (auto uses = SymbolTable::getSymbolUses(&getOperation().getRegion()))
+      for (const SymbolTable::SymbolUse &use : *uses)
+        ++useCounts[use.getSymbolRef().getRootReference()];
     bool splitError = false;
     RewritePatternSet p1(&getContext());
-    p1.insert<SplitCertPageOpPattern>(&getContext(), symbolTable, &splitError);
+    auto *mergeCounts =
+        isa<AIE::AIE4TargetModel>(getOperation().getTargetModel()) ? &useCounts
+                                                                   : nullptr;
+    p1.insert<SplitCertPageOpPattern>(&getContext(), symbolTable, mergeCounts,
+                                      &splitError);
     if (failed(applyPatternsGreedily(getOperation(), std::move(p1))))
       return signalPassFailure();
     if (splitError)
@@ -2572,12 +2892,7 @@ struct AIECertPagesPass
     if (failed(allocateJobIds(getOperation())))
       return signalPassFailure();
 
-    // Add the merge pattern for CertUcDmaWriteDesSyncOps. With an op whose
-    // symbol uses are unknown, no use is counted and nothing merges.
-    llvm::DenseMap<StringAttr, unsigned> useCounts;
-    if (auto uses = SymbolTable::getSymbolUses(&getOperation().getRegion()))
-      for (const SymbolTable::SymbolUse &use : *uses)
-        ++useCounts[use.getSymbolRef().getRootReference()];
+    // Add the merge pattern for CertUcDmaWriteDesSyncOps.
     RewritePatternSet p3(&getContext());
     p3.insert<MergeConsecutiveCertUcDmaWriteDesSyncOps>(&getContext(),
                                                         symbolTable, useCounts);

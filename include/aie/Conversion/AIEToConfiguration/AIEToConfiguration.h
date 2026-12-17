@@ -10,6 +10,7 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include <memory>
 
 namespace xilinx::AIEX {
@@ -63,7 +64,12 @@ mlir::LogicalResult insertConfigOps(
 
 // Inlines each aiex.npu.write_config, write_teardown and write_reset in
 // `module`. The arith and memref dialects must be loaded.
-mlir::LogicalResult inlineWriteConfigs(mlir::ModuleOp module);
+// If provided, `afterInsert` runs synchronously after all insertions succeed
+// and before the original write sites are erased. It may rewrite the inserted
+// ops but must leave the sites in place.
+mlir::LogicalResult
+inlineWriteConfigs(mlir::ModuleOp module,
+                   llvm::function_ref<void()> afterInsert = nullptr);
 
 std::unique_ptr<mlir::OperationPass<mlir::ModuleOp>>
 createAIEAnnotateCoreLockAcquiresPass();
