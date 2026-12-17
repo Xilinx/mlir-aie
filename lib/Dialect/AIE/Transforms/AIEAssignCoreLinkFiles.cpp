@@ -6,8 +6,9 @@
 //===----------------------------------------------------------------------===//
 //
 // This pass infers the per-core set of external link artifacts required by
-// each core by tracing call edges from that core to func.func declarations
-// that carry a "link_with" attribute.
+// each core by tracing call edges from that core, and through the functions
+// defined in the device that it calls, to func.func declarations that carry a
+// "link_with" attribute.
 //
 // How an artifact is linked is taken from metadata, never from the file name:
 // an optional "link_with_mode" attribute on the same func.func declaration
@@ -117,11 +118,14 @@ struct AIEAssignCoreLinkFilesPass
     // called and whose artifacts would otherwise be silently omitted.
     llvm::DenseSet<StringRef> usedFuncs;
 
-    // Only direct func.call edges are traced.  func.call_indirect ops and
-    // calls through intermediate wrapper functions are not followed.  To
-    // handle transitive dependencies, attach link_with directly to every
-    // func.func declaration that a core calls, even thin wrappers.
-    // TODO: extend to transitive call resolution.
+    // Direct func.call edges are traced, from the core and on through the
+    // bodies of the functions defined in the device that it calls, each once
+    // per core; a function's artifacts follow those of the call that reaches
+    // it.  func.call_indirect ops are not followed.
+    DenseMap<StringRef, mlir::func::FuncOp> definedFuncs;
+    for (auto funcOp : device.getOps<mlir::func::FuncOp>())
+      if (!funcOp.isExternal())
+        definedFuncs[funcOp.getName()] = funcOp;
     SmallVector<CoreLinkFiles> coreFiles;
     device.walk([&](CoreOp core) {
       CoreLinkFiles files;
@@ -138,24 +142,33 @@ struct AIEAssignCoreLinkFilesPass
         files.hadDeprecatedLinkWith = true;
       }
 
-      // Single walk over the core body: collect required artifacts and
-      // record called symbols (for the unused-func warning below).
-      core.walk([&](Operation *op) {
-        if (auto call = dyn_cast<mlir::func::CallOp>(op)) {
-          usedFuncs.insert(call.getCallee());
-          auto it = funcToObjs.find(call.getCallee());
-          if (it != funcToObjs.end())
-            for (const LinkArtifact &artifact : it->second)
-              (artifact.merge ? files.mergeFiles : files.linkFiles)
-                  .insert(artifact.path);
-        } else if (auto indCall = dyn_cast<mlir::func::CallIndirectOp>(op)) {
-          indCall.emitWarning(
-              "indirect call in core body — link_with attributes on "
-              "indirectly-called functions are not automatically resolved; "
-              "add a direct func.call to the required func.func declaration "
-              "so that aie-assign-core-link-files can trace the dependency");
-        }
-      });
+      // Walk the core body, and the body of each defined function it
+      // reaches: collect required artifacts and record called symbols (for
+      // the unused-func warning below).
+      DenseSet<Operation *> reached;
+      auto collect = [&](auto &self, Operation *root) -> void {
+        root->walk([&](Operation *op) {
+          if (auto call = dyn_cast<mlir::func::CallOp>(op)) {
+            usedFuncs.insert(call.getCallee());
+            auto it = funcToObjs.find(call.getCallee());
+            if (it != funcToObjs.end())
+              for (const LinkArtifact &artifact : it->second)
+                (artifact.merge ? files.mergeFiles : files.linkFiles)
+                    .insert(artifact.path);
+            auto def = definedFuncs.find(call.getCallee());
+            if (def != definedFuncs.end() && reached.insert(def->second).second)
+              self(self, def->second);
+          } else if (auto indCall = dyn_cast<mlir::func::CallIndirectOp>(op);
+                     indCall && root == core.getOperation()) {
+            indCall.emitWarning(
+                "indirect call in core body — link_with attributes on "
+                "indirectly-called functions are not automatically resolved; "
+                "add a direct func.call to the required func.func declaration "
+                "so that aie-assign-core-link-files can trace the dependency");
+          }
+        });
+      };
+      collect(collect, core);
 
       coreFiles.push_back(std::move(files));
     });
