@@ -456,6 +456,9 @@ class ArchTraits:
         bfp16: Has the bfp16ebs8 block type.
         ctz_popcount: Peano lowers ``__builtin_ctz`` and ``__builtin_popcount``.
         lut_16b_run: uint16 entries per bank run in an ``aie::lut`` table.
+        entry_rnd_even: A core may be entered in round to nearest even rather
+            than the floor crRnd resets to, so a kernel whose shifts rely on
+            floor sets it.
     """
 
     name: str
@@ -467,13 +470,15 @@ class ArchTraits:
     bfp16: bool
     lut_16b_run: int
     ctz_popcount: bool
+    entry_rnd_even: bool
 
 
 ARCH_TRAITS = {
     t.name: t
     for t in (
-        ArchTraits("aie2", 20, "npu1", 16, False, False, False, 8, False),
-        ArchTraits("aie2p", 21, "npu2", 32, True, True, True, 16, True),
+        ArchTraits("aie2", 20, "npu1", 16, False, False, False, 8, False, False),
+        ArchTraits("aie2p", 21, "npu2", 32, True, True, True, 16, True, False),
+        ArchTraits("aie4", 42, "npu3", 32, True, True, False, 32, True, True),
     )
 }
 
@@ -509,7 +514,7 @@ def _arch_traits() -> ArchTraits:
 
 def _vector_args(*indices):
     """``alignments`` for arguments every build, portable too, loads as whole vectors."""
-    align = {"aie2": 32, "aie2p": 64}.get(_detect_arch())
+    align = {"aie2": 32, "aie2p": 64, "aie4": 64}.get(_detect_arch())
     return tuple((i, align) for i in indices) if align else ()
 
 

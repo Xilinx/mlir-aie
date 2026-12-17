@@ -23,6 +23,7 @@ from ._common import (
     KernelContract,
     Param,
     Trace,
+    _detect_arch,
     _dtype_to_bit_width,
     _kernel_source,
     _make_extern,
@@ -32,6 +33,23 @@ from ._common import (
 )
 
 DTYPES: dict[str, tuple[dict, ...]] = {}
+
+
+def _refuse_accumulate_on_aie4(factory: str, source: str) -> None:
+    """Refuse, on aie4, a kernel whose source calls ``aie::accumulate``.
+
+    aie_api's AIE4 backend has no ``consume_terms`` for the 8- and 16-bit
+    data by int16 weights these kernels sum.
+
+    Raises:
+        NotImplementedError: When the bound device is an AIE4 one.
+    """
+    if _detect_arch() == "aie4":
+        raise NotImplementedError(
+            f"{factory}: {source} sums with aie::accumulate, which aie_api's "
+            "AIE4 backend does not provide for its types"
+        )
+
 
 #: The bf16 entries of a ``levels`` table: three channels' 256, the four
 #: fill values, padded to whole 64-byte vectors.
@@ -196,7 +214,12 @@ def gray2rgba(line_width: int = 1920, use_chess: bool = False) -> ExternalFuncti
 
 
 def rgba2gray(line_width: int = 1920, use_chess: bool = False) -> ExternalFunction:
-    """Convert an RGBA line to grayscale."""
+    """Convert an RGBA line to grayscale.
+
+    Raises:
+        NotImplementedError: On aie4.
+    """
+    _refuse_accumulate_on_aie4("rgba2gray", "rgba2gray.cc")
     flags = []
     if not use_chess and _tuned_arch() == "aie2p":
         # The pre-RA pipeliner's schedule of the 64-pixel loop ends up at II13
@@ -274,6 +297,7 @@ def add_weighted(
 
     Raises:
         ValueError: When ``dtype`` is not ``np.uint8`` or ``np.int16``.
+        NotImplementedError: On aie4.
     """
     bit_width = _dtype_to_bit_width(dtype, factory_name="add_weighted")
     if bit_width == 32:
@@ -285,6 +309,7 @@ def add_weighted(
     _require_vector_alignment(
         "add_weighted", line_width, 256 // bit_width, param="line_width"
     )
+    _refuse_accumulate_on_aie4("add_weighted", "addWeighted.cc")
     line_ty = np.ndarray[(line_width,), np.dtype[dtype]]
     return _make_extern(
         "addWeightedLine",

@@ -137,6 +137,14 @@ rgba2hue_aie(uint8_t *rgba_in, uint8_t *hue_out,
 #if AIE_TUNED_AIE2P
   const ::aie::rounding_mode rounding = ::aie::get_rounding();
   ::aie::set_rounding(::aie::rounding_mode::positive_inf);
+#elif AIE_ENTRY_RND_EVEN
+  // The shifts below round down, their offsets carrying the + 1, and wrap a
+  // negative hue: the modes crRnd and crSat reset to, and a core may be
+  // entered in others. The caller's modes are put back at the end.
+  const ::aie::rounding_mode rounding = ::aie::get_rounding();
+  const ::aie::saturation_mode saturation = ::aie::get_saturation();
+  ::aie::set_rounding(::aie::rounding_mode::floor);
+  ::aie::set_saturation(::aie::saturation_mode::none);
 #endif
   ::aie::vector<uint8_t, 32> r, g, b;
   ::aie::vector<uint8_t, 32> hue;
@@ -240,6 +248,10 @@ rgba2hue_aie(uint8_t *rgba_in, uint8_t *hue_out,
   for (int j = 0; (j < (width * height) / 32); j += 1) {
     body();
   }
+#if AIE_ENTRY_RND_EVEN
+  ::aie::set_rounding(rounding);
+  ::aie::set_saturation(saturation);
+#endif
 #endif
   event1();
 }

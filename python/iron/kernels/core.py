@@ -6,7 +6,8 @@
 """``set_rounding``: the core's rounding-mode register.
 
 The AIE core narrows accumulators (an ``srs`` shift, a bf16 store) in the
-rounding mode its mode register holds, and a fresh core boots in ``floor``.
+rounding mode its mode register holds. An AIE2 or AIE2P core keeps ``floor``,
+the mode the register resets to; an AIE4 core may be entered in ``conv_even``.
 A kernel that needs another mode names a setter as its contract's ``setup``,
 and a design calls it once before the kernel's first call; the mode persists
 on that core until something changes it.
