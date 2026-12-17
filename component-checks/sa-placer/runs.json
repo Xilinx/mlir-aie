@@ -1984,6 +1984,34 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer",
+   "id": "49993756704",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49993756704",
+   "date": "2026-12-17T06:38:56+00:00",
+   "commit": {
+    "id": "8b8a1fd190bb22c003902b7997a087af34c7bd00",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/8b8a1fd190bb22c003902b7997a087af34c7bd00",
+    "message": "[AIE4] AIEVec for npu3 (4/4): stated-mode SRS, truncf/fptosi, core-entry mode registers (#4141)",
+    "timestamp": "2026-12-17T02:33:17Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V45 96-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "8b8a1fd190",
+    "fixtures": "9b6b41d42657",
+    "cpu": "AMD EPYC 9V45 96-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 12,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
