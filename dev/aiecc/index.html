@@ -4441,6 +4441,9 @@ requires a full ELF:</p>
   that may have reset the array. IRON's host runtime does so itself; a host
   that shares the NPU with another process runs it before each entry.</li>
 </ul>
+<p>On AIE4 the generated configuration is written through uC-DMA chains (see
+<code>docs/AIE4ConfigurationDelivery.md</code>); <code>--no-config-uc-dma</code> writes it with one
+CERT register write per write, for debugging and bisecting.</p>
 <p>For the two configurations of <code>test/npu-xrt/reconfigure_loadpdi/aie.mlir</code>:</p>
 <table>
 <thead>

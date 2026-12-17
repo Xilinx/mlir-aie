@@ -12895,6 +12895,9 @@ symbol operand refers to a <code>cert.uc_dma_chain</code>.</p>
 </code></pre></div>
 <p>This operation enqueues a uC DMA transfer. The symbol operand refers to a
 cert.uc_dma_bd_chain operation.</p>
+<p>With <code>new_chain</code>, this enqueue starts a new chain: it is never merged into
+the enqueue before it, so the writes of the chains before it have landed
+when it starts.</p>
 <p>Example:
 <div class="highlight"><pre><span></span><code><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a>  cert.uc_dma_write_des_sync(@dma_descriptor)
 </code></pre></div></p>
@@ -12903,6 +12906,7 @@ cert.uc_dma_bd_chain operation.</p>
 <table>
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>symbol</code></td><td>::mlir::FlatSymbolRefAttr</td><td>flat symbol reference attribute</td></tr>
+<tr><td><code>new_chain</code></td><td>::mlir::UnitAttr</td><td>unit attribute</td></tr>
 </table>
 
 <h3 id="aiexcertwait_tcts-xilinxaiexcertwaittctsop"><code>aiex.cert.wait_tcts</code> (::xilinx::AIEX::CertWaitTCTSOp)<a class="headerlink" href="#aiexcertwait_tcts-xilinxaiexcertwaittctsop" title="Permanent link">&para;</a></h3>

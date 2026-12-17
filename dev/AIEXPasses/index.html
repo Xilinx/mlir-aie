@@ -5469,7 +5469,8 @@ programs, and other targets, keep the configuration itself as job 1. A
 main device that both configures its own resources and configures other
 devices is an error, since their reset would undo its configuration.</p>
 <h4 id="options_8">Options<a class="headerlink" href="#options_8" title="Permanent link">&para;</a></h4>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>-device-name : Name of the main device to emit (other devices are removed after absorption)
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>-device-name   : Name of the main device to emit (other devices are removed after absorption)
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>-config-uc-dma : On AIE4, write the generated configuration through uC-DMA chains: plain writes, and masked writes whose result the writes before them determine. Off keeps one CERT register write each (for debugging and bisecting)
 </code></pre></div>
 <h3 id="-aie-reorder-ctrl-packets-by-tile"><code>-aie-reorder-ctrl-packets-by-tile</code><a class="headerlink" href="#-aie-reorder-ctrl-packets-by-tile" title="Permanent link">&para;</a></h3>
 <p><em>Order ordinary control writes and remove overwritten words</em></p>

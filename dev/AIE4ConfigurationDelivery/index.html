@@ -3799,6 +3799,31 @@ register are written whole), so in CERT the writes are uC-DMA chains; only the
 <p>The configuration that follows also zeroes every declared memtile lock without
 an initializer (tiles with a core already zero all their locks), so a lock does
 not keep the count the previous dispatch left.</p>
+<p><code>aie-npu-to-cert</code> also uses uC-DMA chains for generated configuration sections
+and configurations it inlines after <code>aiex.npu.write_reset</code>. All columns stay
+on the issuing uC. The pass introduces no worker uCs or remote barriers.</p>
+<p>The pass combines consecutive plain writes to adjacent words on the same tile
+into a single block write. It folds a masked write into a full write only
+for <code>Core_Control</code>, <code>DMA_S2MM_&lt;n&gt;_Ctrl</code> and <code>DMA_MM2S_&lt;n&gt;_Ctrl</code>, where <code>&lt;n&gt;</code>
+is a data channel number. Dedicated trace and control-packet DMA channels
+are excluded even when their previous values are known.</p>
+<p>Earlier writes must establish the entire word. The pass tracks values from
+the start of the immediately preceding partition reset, if present, which
+writes these registers in full. Folding assumes that bits outside the mask
+retain their values and can be written back without side effects. For example,
+when enabling a core, the full write preserves the cleared <code>Reset</code> bit.
+The register database lacks field access types, so the pass restricts folding
+by register name. A remaining <code>MASK_WRITE_32</code> ends the chain.</p>
+<p>The first queue push and the first core enable each start a new chain.
+This lets writes to locks, buffers and routes complete before a DMA or core
+can use them. The page legalizer preserves these boundaries when it merges
+adjacent enqueues.</p>
+<p>To keep individual <code>WRITE_32</code> and <code>MASK_WRITE_32</code> instructions for debugging,
+use <code>aiecc --no-config-uc-dma</code> or <code>aie-npu-to-cert{config-uc-dma=false}</code>.
+The partition reset still uses uC DMA. The optimization leaves teardown,
+hand-written <code>configure</code> sequences, configurations already inlined by
+<code>aie-expand-load-pdi</code> with <code>inline-config=true</code>, control packets and transaction
+binaries unchanged.</p>
 <p>Not reset:</p>
 <ul>
 <li>memtile and core data memory. Buffers with initializers are written again;
