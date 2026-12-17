@@ -12,7 +12,7 @@
 // in the listing: the object is checked only for the writes and the
 // save/restore pairs.
 
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf aie4_core_entry_modes_peano && mkdir -p aie4_core_entry_modes_peano
 // RUN: aie-opt --aie-localize-locks --aie-normalize-address-spaces \
 // RUN:   --aie-standard-lowering --aiex-standard-lowering \
