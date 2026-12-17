@@ -216,89 +216,6 @@ static bool scalarClampInCompoundSRS(Operation *op) {
   return false;
 }
 
-// The value at the bottom of a chain of vector.shape_casts that ends at the
-// type it started from, or `v` itself. Flattening an op to rank 1 leaves such
-// round trips between it and the ops that use it.
-static Value skipShapeCastRoundTrip(Value v) {
-  Value src = v;
-  while (auto castOp = src.getDefiningOp<vector::ShapeCastOp>())
-    src = castOp.getSource();
-  return src.getType() == v.getType() ? src : v;
-}
-
-// Given a Value, if it is defined by a widening op (arith:ExtSIOp,
-// arith::ExtUIOp, arith::ExtFOp, aievec::UPSOp + aievec::SRSOp,
-// aievec::UPSOp + aievec::CastOp), return the source of the widening op.
-static std::optional<Value> getSourceOfWideningOp(Value src) {
-  src = skipShapeCastRoundTrip(src);
-  if (auto extSIOp = src.getDefiningOp<arith::ExtSIOp>())
-    return extSIOp.getIn();
-  if (auto extUIOp = src.getDefiningOp<arith::ExtUIOp>())
-    return extUIOp.getIn();
-  if (auto extFOp = src.getDefiningOp<arith::ExtFOp>())
-    return extFOp.getIn();
-  if (auto srsOp = src.getDefiningOp<aievec::SRSOp>()) {
-    // Conversion through AIE intrinsics takes two steps:
-    //     1) Load to accumulator: aievec.ups
-    //     2) Move from accumulator: aievec.srs
-    auto srsSource = srsOp.getSource();
-    if (srsSource)
-      if (auto upsOp = srsSource.getDefiningOp<aievec::UPSOp>())
-        return upsOp.getSource();
-  }
-  if (auto castOp = src.getDefiningOp<aievec::CastOp>()) {
-    // Conversion through AIE intrinsics can also take the following two steps:
-    //     1) Load to accumulator: aievec.ups
-    //     2) Move from accumulator: aievec.cast
-    auto castSource = castOp.getSource();
-    if (castSource)
-      if (auto upsOp = castSource.getDefiningOp<aievec::UPSOp>())
-        return upsOp.getSource();
-  }
-  return std::optional<Value>();
-}
-
-// The bf16 scalar that the f32 vector `src` splats, where `src` is a splat
-// of a scalar widened from bf16, possibly already lowered to aievec
-// broadcasts; else null.
-static Value getSplatOfWidenedBF16(Value src) {
-  src = skipShapeCastRoundTrip(src);
-  if (auto concatOp = src.getDefiningOp<aievec::ConcatOp>()) {
-    auto parts = concatOp.getSources();
-    if (parts.empty() || !llvm::all_equal(parts))
-      return {};
-    src = parts.front();
-  }
-  Value scalar;
-  if (auto bcastOp = src.getDefiningOp<vector::BroadcastOp>())
-    scalar = bcastOp.getSource();
-  else if (auto bcastOp = src.getDefiningOp<aievec::BroadcastScalarOp>())
-    scalar = bcastOp.getSource();
-  if (!scalar || isa<VectorType>(scalar.getType()))
-    return {};
-  if (auto extFOp = scalar.getDefiningOp<arith::ExtFOp>())
-    if (extFOp.getIn().getType().isBF16())
-      return extFOp.getIn();
-  return {};
-}
-
-// Whether the f32 vector `src` holds bf16 values: it is widened from bf16, a
-// splat of a scalar widened from bf16, or a constant that is exact in bf16.
-static bool holdsBF16(Value src) {
-  if (getSplatOfWidenedBF16(src))
-    return true;
-  if (auto wideSrc = getSourceOfWideningOp(src))
-    return getElementTypeOrSelf(wideSrc->getType()).isBF16();
-  DenseFPElementsAttr dense;
-  if (!matchPattern(src, m_Constant(&dense)) || !dense.getElementType().isF32())
-    return false;
-  return llvm::all_of(dense.getValues<APFloat>(), [](APFloat v) {
-    bool losesInfo = false;
-    v.convert(APFloat::BFloat(), APFloat::rmNearestTiesToEven, &losesInfo);
-    return !losesInfo;
-  });
-}
-
 // The bf16 values held by `src`, which must satisfy holdsBF16. A constant is
 // narrowed where it is used rather than folded to a bf16 constant, so it does
 // not occupy a vector register outside the code that uses it.
@@ -1450,50 +1367,11 @@ static bool isAIE2PF32MulF(arith::MulFOp op) {
          !(holdsBF16(op.getLhs()) && holdsBF16(op.getRhs()));
 }
 
-// exact * x as the emulated f32 multiply rounds it, for an `exact` holding
-// bf16 values (`exactBF16`): its lower bf16 parts are zero, so of the nine
-// part products only exact's three with x's parts remain, added in the same
-// order after one zero (exact's rest times x's first part) that keeps a zero
-// result's sign and an infinite exact's NaN. NaN payloads may differ.
-static Value mulExactBF16ByF32(ConversionPatternRewriter &rewriter,
-                               Location loc, Value exactBF16, Value exact,
-                               Value x) {
-  auto f32Ty = cast<VectorType>(x.getType());
-  auto bf16Ty = VectorType::get(f32Ty.getShape(), rewriter.getBF16Type());
-  auto shift =
-      arith::ConstantOp::create(rewriter, loc, rewriter.getI32IntegerAttr(0));
-  auto one = arith::ConstantOp::create(
-      rewriter, loc,
-      DenseElementsAttr::get(bf16Ty,
-                             rewriter.getOneAttr(rewriter.getBF16Type())));
-  auto toBF16 = [&](Value v) -> Value {
-    return aievec::SRSOp::create(rewriter, loc, bf16Ty, v, shift);
-  };
-  // v less its bf16 part p
-  auto rest = [&](Value p, Value v) -> Value {
-    return aievec::FMAElemOp::create(rewriter, loc, f32Ty, p, one, v,
-                                     /*fmsub=*/true);
-  };
-  auto mul = [&](Value l, Value r) -> Value {
-    return aievec::MulElemOp::create(rewriter, loc, f32Ty, l, r);
-  };
-  Value hi = toBF16(x);
-  Value xRest = rest(hi, x);
-  Value mid = toBF16(xRest);
-  Value lo = toBF16(rest(mid, xRest));
-  Value acc = mul(toBF16(rest(exactBF16, exact)), hi);
-  for (Value part : {lo, mid, hi})
-    acc = aievec::AddElemOp::create(rewriter, loc, f32Ty, acc,
-                                    mul(exactBF16, part));
-  return acc;
-}
-
 // The multiply-only form of the pattern above, as one mul_elem: an f32
 // product of 32 or 64 bf16 lanes, or of 32 f32 lanes; or a product of 32
 // bf16 lanes, into an f32 accumulator and an srs to bf16. The product of two
 // bf16 values is exact in f32 unless it underflows; the srs rounds it in the
-// core's rounding mode. An f32 product of 16 or 32 lanes of which one
-// operand holds bf16 values is mulExactBF16ByF32.
+// core's rounding mode.
 struct ConvertMulFToAIEVecMulElemOpAIE2PPattern
     : OpConversionPattern<arith::MulFOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -1521,15 +1399,6 @@ struct ConvertMulFToAIEVecMulElemOpAIE2PPattern
     }
     if (!elemTy.isF32())
       return failure();
-    if ((lanes == 16 || lanes == 32) && holdsBF16(lhs) != holdsBF16(rhs)) {
-      Value exact = holdsBF16(lhs) ? lhs : rhs;
-      Value x = holdsBF16(lhs) ? rhs : lhs;
-      Value product = mulExactBF16ByF32(
-          rewriter, loc, getBF16Source(rewriter, loc, exact), exact, x);
-      rewriter.replaceOpWithNewOp<aievec::CastOp>(mulOp, resVecTy, product,
-                                                  /*isResAcc=*/false);
-      return success();
-    }
     if (holdsBF16(lhs) && holdsBF16(rhs) && (lanes == 32 || lanes == 64)) {
       lhs = getBF16Source(rewriter, loc, lhs);
       rhs = getBF16Source(rewriter, loc, rhs);
