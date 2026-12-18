@@ -1,0 +1,27 @@
+<map id="Graphical Class Hierarchy" name="Graphical Class Hierarchy">
+<area shape="rect" id="Node000000" title=" " alt="" coords="5,387,141,431"/>
+<area shape="rect" id="Node000001" href="$structxilinx_1_1xllvm_1_1AIE4CRFPConvSatResource.html" title="crFPConvSat – overflow mode of the narrowing float conversions." alt="" coords="190,5,396,50"/>
+<area shape="poly" id="edge94_Node000000_Node000001" title=" " alt="" coords="73,371,81,305,100,222,114,178,133,136,157,96,187,60,205,48,202,53,191,64,162,99,138,138,119,180,105,223,86,306,79,371"/>
+<area shape="rect" id="Node000002" href="$structxilinx_1_1xllvm_1_1AIE4CRFPOrderResource.html" title="crFPOrder – ordering mode consulted by native float min/max/compare." alt="" coords="189,75,398,119"/>
+<area shape="poly" id="edge95_Node000000_Node000002" title=" " alt="" coords="77,371,89,318,109,253,141,187,162,157,187,130,206,118,203,122,190,134,166,160,146,190,114,255,94,319,82,372"/>
+<area shape="rect" id="Node000003" href="$structxilinx_1_1xllvm_1_1AIE4CRRndResource.html" title="crRnd – SRS / conversion rounding mode." alt="" coords="202,144,384,189"/>
+<area shape="poly" id="edge96_Node000000_Node000003" title=" " alt="" coords="83,371,98,331,120,285,150,239,187,199,208,187,205,191,190,203,154,242,125,287,103,333,88,372"/>
+<area shape="rect" id="Node000004" href="$structxilinx_1_1xllvm_1_1AIE4CRSatResource.html" title="crSat – SRS / UPS / pack saturation mode." alt="" coords="204,213,382,258"/>
+<area shape="poly" id="edge97_Node000000_Node000004" title=" " alt="" coords="93,372,133,319,158,292,187,268,211,257,208,261,190,273,162,296,137,322,98,375"/>
+<area shape="rect" id="Node000005" href="$structxilinx_1_1xllvm_1_1AIE4CRVecRndResource.html" title="crVecRnd – rounding mode of the float multiply, MAC and add." alt="" coords="203,283,384,327"/>
+<area shape="poly" id="edge98_Node000000_Node000005" title=" " alt="" coords="119,376,188,337,219,326,215,330,190,342,122,380"/>
+<area shape="rect" id="Node000006" href="$structxilinx_1_1xllvm_1_1AIE4CRVecSatResource.html" title="crVecSat – vector saturation mode consulted by the integer VMAC." alt="" coords="203,352,384,397"/>
+<area shape="poly" id="edge99_Node000000_Node000006" title=" " alt="" coords="154,394,205,387,201,390,157,398"/>
+<area shape="rect" id="Node000007" href="$structxilinx_1_1xllvm_1_1AIE4F2FFlagsResource.html" title="srF2FFlags – float &#45;&gt; float conversion exception flags." alt="" coords="194,421,392,466"/>
+<area shape="poly" id="edge100_Node000000_Node000007" title=" " alt="" coords="155,420,196,427,192,429,157,424"/>
+<area shape="rect" id="Node000008" href="$structxilinx_1_1xllvm_1_1AIE4F2IFlagsResource.html" title="srF2IFlags – float &#45;&gt; integer conversion exception flags." alt="" coords="196,491,390,535"/>
+<area shape="poly" id="edge101_Node000000_Node000008" title=" " alt="" coords="120,438,190,476,220,489,215,491,188,481,121,443"/>
+<area shape="rect" id="Node000009" href="$structxilinx_1_1xllvm_1_1AIE4FPVFlagsResource.html" title="srFPVFlags – float multiply, MAC and add exception flags." alt="" coords="194,560,393,605"/>
+<area shape="poly" id="edge102_Node000000_Node000009" title=" " alt="" coords="95,442,137,496,162,522,190,545,212,559,207,560,187,550,158,526,133,499,95,447"/>
+<area shape="rect" id="Node000010" href="$structxilinx_1_1xllvm_1_1AIE4SRSStatusResource.html" title="srSRS_of – SRS overflow status." alt="" coords="191,629,396,674"/>
+<area shape="poly" id="edge103_Node000000_Node000010" title=" " alt="" coords="85,444,103,485,125,531,154,576,190,615,209,628,204,629,187,619,150,579,120,533,98,487,85,449"/>
+<area shape="rect" id="Node000011" href="$structxilinx_1_1xllvm_1_1AIE4StochasticStateResource.html" title="lfsr_tile – the LFSR state that stochastic rounding (crRnd = 16) reads and advances; the narrowing op..." alt="" coords="190,699,396,743"/>
+<area shape="poly" id="edge104_Node000000_Node000011" title=" " alt="" coords="80,444,94,499,114,563,146,628,166,658,190,684,207,698,202,698,187,688,162,661,141,631,109,565,89,500,79,449"/>
+<area shape="rect" id="Node000012" href="$structxilinx_1_1xllvm_1_1AIE4UPSStatusResource.html" title="srUPS_of – UPS overflow status." alt="" coords="190,768,396,813"/>
+<area shape="poly" id="edge105_Node000000_Node000012" title=" " alt="" coords="76,444,86,512,105,595,119,638,138,680,162,719,191,754,207,768,201,767,187,758,157,722,133,682,114,640,100,596,81,513,76,450"/>
+</map>
