@@ -32,6 +32,7 @@
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIEX/AIEUtils.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
+#include "aie/Dialect/AIEX/IR/ControlPacketStream.h"
 #include "aie/Dialect/AIEX/Transforms/AIEXPasses.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -619,6 +620,12 @@ struct AIEExpandLoadPdiPass
       SetDeviceOp::create(
           builder, reload.load.getLoc(),
           FlatSymbolRefAttr::get(reload.device.getSymNameAttr()));
+      // Record the wire format before binary emission and DMA lowering
+      // take separate copies of the expanded sequence.
+      if (auto seq = reload.load->getParentOfType<AIE::RuntimeSequenceOp>();
+          seq &&
+          reload.device.getTargetModel().getTargetArch() == AIEArch::AIE4)
+        seq->setAttr(ControlPacketStream::batchAttr, builder.getUnitAttr());
       reload.load.erase();
     }
     for (auto [device, kind] : initEntries) {

@@ -3,8 +3,8 @@
 
 // RUN: aie-opt %s -aie-ctrl-packet-infer-tiles -aie-generate-column-control-overlay="configuration=true adaptive=false" --aie-import-overlay -aie-ctrl-packet-to-dma | FileCheck %s
 
-// An AIE4 tile applies only the first control packet of a DMA transfer, so
-// consecutive packets to one tile each get their own transfer: 4 + 2 words.
+// Standalone sequences without the reload layout keep a routing header and
+// a transfer per packet, even for adjacent writes to the same core.
 
 // CHECK-LABEL: aie.runtime_sequence
 // CHECK: %[[TASK0:.*]] = aiex.dma_configure_task_for @ctrlpkt_col0_mm2s_chan0 {

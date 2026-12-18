@@ -206,8 +206,20 @@ unchanged.
 
 Expanding to control packets (`--load-pdi-to-ctrl-pkt`) writes the reset and the
 column-control overlay in line, as CERT writes and uC-DMA chains, then sends
-the configuration as control packets from each shim's ControlMM2S DMA. A
-configuration written in line, or sent as control packets, cannot be combined
+the configuration as control packets from each shim's ControlMM2S DMA.
+
+The expansion marks the runtime sequence with `aiex.batch_control_packets`.
+Up to 128 consecutive writes to core data or program memory on the same
+unicast or multicast route share a transfer. The switch strips the one
+routing header at the start of the transfer. Each write keeps its own
+control word and payload of up to 16 words. An extra routing header would
+be decoded as a control word and could cause an unintended write. Reads,
+writes requesting a response, register accesses and writes to other tile
+kinds get separate transfers. Every intervening operation, including a
+compiler-only barrier, ends the batch. Standalone sequences without the
+attribute retain one routing header and transfer per control packet.
+
+A configuration written in line, or sent as control packets, cannot be combined
 with a `cert.preempt` (restore replays the section loaded last, not
 configuration written in line), nor with a program on more than one
 microcontroller (uC 0 would reset columns the other microcontrollers may be

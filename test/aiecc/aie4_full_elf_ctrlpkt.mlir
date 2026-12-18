@@ -17,6 +17,7 @@
 // RUN: aiecc --get-full-elf --load-pdi-to-ctrl-pkt --dump-intermediates --tmpdir=aie4_full_elf_ctrlpkt --output-dir=aie4_full_elf_ctrlpkt %s
 // RUN: FileCheck %s --check-prefix=CONFIG --input-file=aie4_full_elf_ctrlpkt/full_elf_config.json
 // RUN: FileCheck %s --check-prefix=PATCH --input-file=aie4_full_elf_ctrlpkt/full_elf_main_sequence.aie4_patch_info.json
+// RUN: FileCheck %s --check-prefix=DMA --input-file=aie4_full_elf_ctrlpkt/ctrlpkt_to_dma.mlir
 // RUN: test -s aie4_full_elf_ctrlpkt/full_elf_a_run.ctrlpkt.bin
 // RUN: FileCheck %s --check-prefix=ASM --input-file=aie4_full_elf_ctrlpkt/full_elf_cert.asm
 // RUN: llvm-readelf -S -r aie4_full_elf_ctrlpkt/aie.elf | FileCheck %s --check-prefix=ELF
@@ -36,6 +37,10 @@
 // PATCH-NEXT: "path": "{{.*}}full_elf_main_sequence.ctrlpkt.bin",
 // PATCH-NEXT: "size_in_bytes": {{[1-9][0-9]*}},
 // PATCH-NEXT: "xrt_id": 2
+
+// Each 32-word initializer is two 16-word writes under one routing header.
+// DMA: aie.dma_bd({{.*}} : memref<?xi32> offset = {{[0-9]+}} len = 35)
+// DMA: aie.dma_bd({{.*}} : memref<?xi32> offset = {{[0-9]+}} len = 35)
 
 // ASM: APPLY_OFFSET_57 {{ *}}@blockwrite_data_{{[0-9]+}}, 1, 2
 
