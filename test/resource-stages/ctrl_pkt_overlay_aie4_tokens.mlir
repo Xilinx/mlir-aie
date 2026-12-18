@@ -116,3 +116,81 @@ module {
     }
   }
 }
+
+// -----
+
+// Column 2's tokens reach column 0's controller through column 1's shim. Once
+// imported, that shim is the application's too, so the overlay routes its
+// tokens as well and the application gets no route of its own to the
+// controller the overlay holds.
+
+// CHECK-LABEL: aie.device(npu3) @column2
+// CHECK: aie.tile(1, 0) {controller_id = #aie.packet_info<pkt_id = [[ID1:[0-9]+]]>}
+// CHECK-NOT: aie.packet_flow
+// CHECK: aie.switchbox(%{{.*}}tile_1_0)
+// CHECK-DAG: aie.packet_rules(Control32 : 0) {
+// CHECK-DAG: aie.packet_rules(Control32 : 1) {
+// CHECK-DAG: aie.rule(31, [[ID1]], %{{.*}}) {aie.is_ctrl_pkt_overlay}
+// CHECK: } {aie.is_ctrl_pkt_overlay}
+// CHECK: aie.switchbox(%{{.*}}tile_0_0)
+// CHECK: aie.masterset(Controller32 : 0
+// CHECK-NOT: aie.packet_flow
+// CHECK-LABEL: aie.device(npu3) @ctrl_pkt_overlay
+
+module {
+  aie.device(npu3) @column2 {
+    %shim = aie.tile(2, 0)
+    %core = aie.tile(2, 2)
+    %buf = aie.buffer(%core) {sym_name = "buf"} : memref<16xi32>
+    aie.mem(%core) {
+      %0 = aie.dma_start(MM2S, 0, ^bb1, ^bb2)
+    ^bb1:
+      aie.dma_bd(%buf : memref<16xi32> offset = 0 len = 16)
+      aie.next_bd ^bb2
+    ^bb2:
+      aie.end
+    }
+    aie.flow(%core, DMA : 0, %shim, DMA : 0)
+    aie.shim_dma_allocation @out (%shim, S2MM, 0)
+    aie.runtime_sequence @run(%out: memref<16xi32>) {
+      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {id = 0 : i64, issue_token = true, metadata = @out} : memref<16xi32>
+      aiex.npu.dma_wait {symbol = @out}
+    }
+  }
+}
+
+// -----
+
+// Configurations share one overlay, so column 1's shim joins the column 0
+// configuration as well, and the overlay routes its tokens for both.
+
+// CHECK-LABEL: aie.device(npu3) @config0
+// CHECK: aie.tile(1, 0) {controller_id = #aie.packet_info<pkt_id = [[ID1:[0-9]+]]>}
+// CHECK-NOT: aie.packet_flow
+// CHECK: aie.switchbox(%{{.*}}tile_1_0)
+// CHECK-DAG: aie.packet_rules(Control32 : 0) {
+// CHECK-DAG: aie.packet_rules(Control32 : 1) {
+// CHECK-DAG: aie.rule(31, [[ID1]], %{{.*}}) {aie.is_ctrl_pkt_overlay}
+// CHECK: } {aie.is_ctrl_pkt_overlay}
+// CHECK-NOT: aie.packet_flow
+// CHECK-LABEL: aie.device(npu3) @config2
+// CHECK: aie.tile(1, 0) {controller_id = #aie.packet_info<pkt_id = [[ID1]]>}
+// CHECK-NOT: aie.packet_flow
+// CHECK-LABEL: aie.device(npu3) @ctrl_pkt_overlay
+
+module {
+  aie.device(npu3) @config0 {
+    %shim = aie.tile(0, 0)
+    %core = aie.tile(0, 2)
+    aie.core(%core) {
+      aie.end
+    }
+  }
+  aie.device(npu3) @config2 {
+    %shim = aie.tile(2, 0)
+    %core = aie.tile(2, 2)
+    aie.core(%core) {
+      aie.end
+    }
+  }
+}

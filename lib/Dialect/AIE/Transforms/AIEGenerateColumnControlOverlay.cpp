@@ -221,9 +221,10 @@ struct AIEGenerateColumnControlOverlayPass
       return failure();
     // A control-packet reload waits for its control DMA's tokens before the
     // application, which would route them, is configured.
+    std::set<TileID> tokenSources;
     if (configuration && aie4) {
       if (failed(addTokenRoutes(builder, overlay, users, columns, tokenTiles,
-                                ids)))
+                                ids, tokenSources)))
         return failure();
       if (failed(verifyUnicastIds(overlay, users, ids)))
         return failure();
@@ -242,15 +243,41 @@ struct AIEGenerateColumnControlOverlayPass
     // Detours around the application can fill a control channel's slave port
     // with rules, leaving none for a data flow that shares the channel. Such
     // an overlay routes again without the detours.
-    OwningOpRef<Operation *> unrouted;
-    if (!avoided.empty())
-      unrouted = overlay->clone();
-    if (failed(route(overlay, avoided)))
-      return failure();
-    if (unrouted && !controlChannelsHaveRuleSlots(overlay)) {
-      overlay.getRegion().takeBody(unrouted.get()->getRegion(0));
-      if (failed(route(overlay, {})))
+    auto routeOverlay = [&]() -> LogicalResult {
+      OwningOpRef<Operation *> unrouted;
+      if (!avoided.empty())
+        unrouted = overlay->clone();
+      if (failed(route(overlay, avoided)))
         return failure();
+      if (unrouted && !controlChannelsHaveRuleSlots(overlay)) {
+        overlay.getRegion().takeBody(unrouted.get()->getRegion(0));
+        if (failed(route(overlay, {})))
+          return failure();
+      }
+      return success();
+    };
+    // On AIE4 the token pass routes the tokens of every shim tile in the
+    // application, including the shims the overlay's routes pass through,
+    // which import adds. Their port to the controller is the overlay's, so the
+    // overlay routes their tokens too, and routes again until it passes
+    // through no other shim.
+    while (true) {
+      OwningOpRef<Operation *> unrouted;
+      if (aie4)
+        unrouted = overlay->clone();
+      if (failed(routeOverlay()))
+        return failure();
+      if (!aie4)
+        break;
+      std::set<TileID> transit;
+      for (TileOp tile : overlay.getOps<TileOp>())
+        if (tile.isShimNOCorPLTile() && !tokenSources.count(tile.getTileID()))
+          transit.insert(tile.getTileID());
+      if (transit.empty())
+        break;
+      overlay.getRegion().takeBody(unrouted.get()->getRegion(0));
+      addTokenFlows(builder, overlay, transit, ids);
+      tokenSources.insert(transit.begin(), transit.end());
     }
     // Reprogramming another master set of an active arbiter can stall control
     // packets.
@@ -414,39 +441,12 @@ struct AIEGenerateColumnControlOverlayPass
     return ids.lookup(tile.getTileID());
   }
 
-  // The overlay owns Controller32:0 of column 0's shim, the uC that runs the
-  // runtime sequence, so it routes every token there itself: from the covered
-  // shims, column 0's shim and every token-issuing tile. Applications keep no
-  // copy, and any other route from those ports would contend with it.
-  LogicalResult addTokenRoutes(OpBuilder &builder, DeviceOp overlay,
-                               ArrayRef<DeviceOp> users,
-                               const std::set<int> &columns,
-                               const llvm::SmallSet<TileID, 4> &tokenTiles,
-                               const DenseMap<TileID, int> &ids) {
+  // Routes each Control32 port of `sources` to Controller32:0 of column 0's
+  // shim, under the tile's controller ID.
+  static void addTokenFlows(OpBuilder &builder, DeviceOp overlay,
+                            const std::set<TileID> &sources,
+                            const DenseMap<TileID, int> &ids) {
     const auto &model = overlay.getTargetModel();
-    std::set<TileID> sources{{0, 0}};
-    for (int col : columns)
-      sources.insert({col, 0});
-    sources.insert(tokenTiles.begin(), tokenTiles.end());
-    // Not yet materialized BD chains, and tiles the application already
-    // routes to a controller, issue tokens too.
-    for (DeviceOp device : users) {
-      device.walk([&](AIEX::DMAStartBdChainOp start) {
-        if (start.getIssueToken())
-          if (auto tile =
-                  dyn_cast_or_null<TileOp>(start.getTile().getDefiningOp()))
-            sources.insert(tile.getTileID());
-      });
-      for (PacketFlowOp flow : device.getOps<PacketFlowOp>())
-        if (llvm::any_of(flow.getOps<PacketDestOp>(), [](PacketDestOp dest) {
-              return dest.getBundle() == WireBundle::Controller32;
-            }))
-          for (PacketSourceOp source : flow.getOps<PacketSourceOp>())
-            if (source.getBundle() == WireBundle::Control32)
-              sources.insert(
-                  cast<TileOp>(source.getTile().getDefiningOp()).getTileID());
-    }
-
     builder.setInsertionPointToStart(overlay.getBody());
     TileOp controller = TileOp::getOrCreate(builder, overlay, 0, 0);
     for (TileID source : sources) {
@@ -469,6 +469,43 @@ struct AIEGenerateColumnControlOverlayPass
         EndOp::create(builder, packet.getLoc());
       }
     }
+  }
+
+  // The overlay owns Controller32:0 of column 0's shim, the uC that runs the
+  // runtime sequence, so it routes every token there itself: from the covered
+  // shims, column 0's shim and every token-issuing tile, which it puts in
+  // `sources`. Applications keep no copy, and any other route from those ports
+  // would contend with it.
+  LogicalResult addTokenRoutes(OpBuilder &builder, DeviceOp overlay,
+                               ArrayRef<DeviceOp> users,
+                               const std::set<int> &columns,
+                               const llvm::SmallSet<TileID, 4> &tokenTiles,
+                               const DenseMap<TileID, int> &ids,
+                               std::set<TileID> &sources) {
+    sources.insert({0, 0});
+    for (int col : columns)
+      sources.insert({col, 0});
+    sources.insert(tokenTiles.begin(), tokenTiles.end());
+    // Not yet materialized BD chains, and tiles the application already
+    // routes to a controller, issue tokens too.
+    for (DeviceOp device : users) {
+      device.walk([&](AIEX::DMAStartBdChainOp start) {
+        if (start.getIssueToken())
+          if (auto tile =
+                  dyn_cast_or_null<TileOp>(start.getTile().getDefiningOp()))
+            sources.insert(tile.getTileID());
+      });
+      for (PacketFlowOp flow : device.getOps<PacketFlowOp>())
+        if (llvm::any_of(flow.getOps<PacketDestOp>(), [](PacketDestOp dest) {
+              return dest.getBundle() == WireBundle::Controller32;
+            }))
+          for (PacketSourceOp source : flow.getOps<PacketSourceOp>())
+            if (source.getBundle() == WireBundle::Control32)
+              sources.insert(
+                  cast<TileOp>(source.getTile().getDefiningOp()).getTileID());
+    }
+
+    addTokenFlows(builder, overlay, sources, ids);
 
     auto tileOf = [](Value v) {
       return cast<TileOp>(v.getDefiningOp()).getTileID();
