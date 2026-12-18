@@ -93,3 +93,53 @@ module @padded {
     }
   }
 }
+
+// -----
+
+// The length is past the memtile's 17-bit buffer_length, so the BD does not fit
+// with its d3 and splits into two executions of 65536 words each.
+// CHECK-LABEL: @too_long
+// CHECK:         aie.dma_bd({{.*}} offset = 0 len = 65536 sizes = [2, 64, 32, 32] strides = [1, 1, 1, 1])
+// LOWERED-LABEL: @too_long
+// LOWERED:         aiex.npu.writebd
+// LOWERED-SAME:      buffer_length = 65536 : i32
+// LOWERED:         aiex.npu.push_queue(0, 1, MM2S : 0) bd_id %{{.*}} repeat %c1_i32
+module @too_long {
+  aie.device(npu2) {
+    %tile = aie.tile(0, 1)
+    %buf = aie.buffer(%tile) {address = 0 : i32} : memref<131072xi32>
+    aie.runtime_sequence() {
+      %t = aiex.dma_configure_task(%tile, MM2S, 0) {
+        aie.dma_bd(%buf : memref<131072xi32> offset = 0 len = 131072 sizes = [1, 2, 64, 32, 32] strides = [0, 1, 1, 1, 1]) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t)
+      aiex.dma_await_task(%t)
+    }
+  }
+}
+
+// -----
+
+// A unit d3's stride is unused, so it need not be a whole number of granules:
+// the padded BD fits as it is and lowers without its d3.
+// CHECK-LABEL: @unit_d3_padded
+// CHECK:         aie.dma_bd({{.*}} offset = 0 len = 48 sizes = [1, 1, 2, 3, 4] strides = [0, 1, 12, 4, 1] pad
+// LOWERED-LABEL: @unit_d3_padded
+// LOWERED:         aiex.npu.writebd
+// LOWERED-SAME:      buffer_length = 12 : i32
+// LOWERED-SAME:      d0_zero_before = 1 : i32
+module @unit_d3_padded {
+  aie.device(npu2) {
+    %tile = aie.tile(0, 1)
+    %buf = aie.buffer(%tile) {address = 0 : i32} : memref<64xi8>
+    aie.runtime_sequence() {
+      %t = aiex.dma_configure_task(%tile, MM2S, 0) {
+        aie.dma_bd(%buf : memref<64xi8> offset = 0 len = 48 sizes = [1, 1, 2, 3, 4] strides = [0, 1, 12, 4, 1] pad [<const_pad_before = 0, const_pad_after = 0>, <const_pad_before = 0, const_pad_after = 0>, <const_pad_before = 0, const_pad_after = 0>, <const_pad_before = 0, const_pad_after = 0>, <const_pad_before = 4, const_pad_after = 0>]) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t)
+      aiex.dma_await_task(%t)
+    }
+  }
+}

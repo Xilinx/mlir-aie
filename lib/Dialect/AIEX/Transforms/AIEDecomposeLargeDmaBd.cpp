@@ -67,6 +67,7 @@ static std::optional<NdDmaPattern> constantPattern(NpuDmaMemcpyNdOp op) {
 // padding. d3 has no pad field.
 struct D3Pattern {
   SmallVector<int64_t, 4> sizes, strides;
+  int64_t len;
 };
 static std::optional<D3Pattern>
 d3Pattern(AIE::DMABDOp op, const AIE::AIETargetModel &tm, int col, int row) {
@@ -108,6 +109,10 @@ d3Pattern(AIE::DMABDOp op, const AIE::AIETargetModel &tm, int col, int row) {
   }
   if (!len || *len != extent)
     return std::nullopt;
+  p.len = *len;
+  // The lowering drops a unit d3, so its stride is never checked or used.
+  if (p.sizes[3] == 1)
+    p.strides[3] = 0;
   return p;
 }
 
@@ -117,6 +122,11 @@ static bool fitsWithD3(AIE::DMABDOp op, const AIE::AIETargetModel &tm, int col,
                        int row) {
   std::optional<D3Pattern> p = d3Pattern(op, tm, col, row);
   if (!p)
+    return false;
+  uint64_t lenGranules = static_cast<uint64_t>(p->len) *
+                         op.getBufferElementTypeWidthInBytes() * 8 /
+                         tm.getAddressGenGranularity();
+  if (lenGranules > tm.getDmaBdMaxLen(col, row))
     return false;
   auto bufferType = op.getBuffer().getType();
   SmallVector<int64_t, 4> hwSizes(5), hwStrides(5);
@@ -581,8 +591,10 @@ static void decomposeMemcpy(RewriterBase &rewriter, NpuDmaMemcpyNdOp op) {
   if (op.getLengthParameterAttr() || op.getLengthStateTableIdxAttr())
     return;
 
-  // A five-entry pattern is lowered as written: NdDmaPattern has no d3 slot.
-  const NdDmaPattern &pattern = *constant;
+  // A five-entry pattern is lowered as written, NdDmaPattern having no d3
+  // slot, unless its d3 has size one.
+  NdDmaPattern &pattern = *constant;
+  dropUnitD3(pattern.offsets, pattern.sizes, pattern.strides);
   if (pattern.sizes.size() != kNdDmaDims)
     return;
   if (isContiguousTransfer(pattern.sizes, pattern.strides))

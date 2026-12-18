@@ -958,10 +958,17 @@ AIEX::NpuDmaMemcpyNdOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   // oversized strides) still fail below. isDecomposableNdDmaPattern
   // suppresses its own diagnostics, so no stray error is emitted for the
   // accepted case.
-  llvm::SmallVector<int64_t, 4> inputOffsets =
-      llvm::map_to_vector(llvm::reverse(getMixedOffsets()), [](OpFoldResult s) {
-        return getConstantIntValue(s).value();
-      });
+  auto constant = [](OpFoldResult s) { return getConstantIntValue(s).value(); };
+  llvm::SmallVector<int64_t, 5> inputOffsets =
+      llvm::map_to_vector(llvm::reverse(getMixedOffsets()), constant);
+  // getConstantPattern dropped a unit d3; drop its offset too.
+  if (inputOffsets.size() > inputSizes.size()) {
+    llvm::SmallVector<int64_t, 5> sizes =
+        llvm::map_to_vector(llvm::reverse(getMixedSizes()), constant);
+    llvm::SmallVector<int64_t, 5> strides =
+        llvm::map_to_vector(llvm::reverse(getMixedStrides()), constant);
+    AIEX::dropUnitD3(inputOffsets, sizes, strides);
+  }
   // aie-decompose-large-dma-bd leaves a transfer with a runtime length, or
   // with five entries, alone, so it must be legal as written.
   // AIE1 patterns must fit directly, even when the decomposition pass is

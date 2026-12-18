@@ -68,3 +68,45 @@ module @aie4_shim_iteration {
     }
   }
 }
+
+// -----
+
+// A bd_chain's BD runs on the tile each start picks, so its length is pinned
+// only once the chain is materialized.
+// CHECK-LABEL: @chain
+// CHECK:         aie.bd_chain @c
+// CHECK-NEXT:      aie.dma_bd({{.*}} offset = 0 sizes = [1, %{{.*}}, 2, 2, 4] strides = [0, 16, 8, 4, 1])
+module @chain {
+  aie.device(npu1) {
+    %tile = aie.tile(0, 1)
+    %buf = aie.buffer(%tile) {address = 0 : i32} : memref<48xi32>
+    aie.bd_chain @c(%b: memref<48xi32>) {
+      %n = arith.constant 3 : i64
+      aie.dma_bd(%b : memref<48xi32> offset = 0 sizes = [1, %n, 2, 2, 4] strides = [0, 16, 8, 4, 1])
+      aie.end
+    }
+    aie.runtime_sequence() {
+      %t = aiex.dma_start_bd_chain @c(%buf) : (memref<48xi32>) on (%tile, MM2S, 0)
+    }
+  }
+}
+
+// -----
+
+// An unplaced memtile's BDs have a d3 like a placed one's.
+// CHECK-LABEL: @logical_memtile
+// CHECK:         aie.dma_bd({{.*}} offset = 0 len = 48 sizes = [1, 3, 2, 2, 4] strides = [0, 16, 8, 4, 1])
+module @logical_memtile {
+  aie.device(npu1) {
+    %tile = aie.logical_tile<MemTile>(?, ?)
+    %buf = aie.buffer(%tile) : memref<48xi32>
+    aie.runtime_sequence() {
+      %n = arith.constant 3 : i64
+      %t = aiex.dma_configure_task(%tile, MM2S, 0) {
+        aie.dma_bd(%buf : memref<48xi32> offset = 0 sizes = [1, %n, 2, 2, 4] strides = [0, 16, 8, 4, 1]) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%t)
+    }
+  }
+}

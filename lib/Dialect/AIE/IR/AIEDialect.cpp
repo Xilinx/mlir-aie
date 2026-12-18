@@ -6792,19 +6792,27 @@ struct LinearizeContiguousBDTransfer : public mlir::OpRewritePattern<DMABDOp> {
 
 // Whether a runtime task BD with `numDims` sizes runs them with a d3: five
 // entries, or four beside the iteration attribute, on a tile whose BDs have a
-// d3. A dma_configure_task_for BD runs on a shim.
-static bool runsWithD3(DMABDOp op, size_t numDims) {
+// d3. A dma_configure_task_for BD runs on a shim. Unknown for a bd_chain's BD,
+// whose tile each start of the chain picks.
+static std::optional<bool> runsWithD3(DMABDOp op, size_t numDims) {
   bool d3Form = numDims == 5 || (op.getIteration() && numDims == 4);
-  if (!d3Form || !op->getParentOfType<RuntimeSequenceOp>())
+  if (!d3Form)
+    return false;
+  if (op->getParentOfType<BDChainOp>())
+    return std::nullopt;
+  if (!op->getParentOfType<RuntimeSequenceOp>())
     return false;
   const AIETargetModel &tm = getTargetModel(op);
+  AIETileType tileType = AIETileType::ShimNOCTile;
   if (TileElement elem = getParentTileElement(op))
     if (TileLike tile = elem.getTileLike()) {
       std::optional<int> col = tile.tryGetCol();
       std::optional<int> row = tile.tryGetRow();
-      return col && row && tm.hasBdD3AddressDim(*col, *row);
+      if (col && row)
+        return tm.hasBdD3AddressDim(*col, *row);
+      tileType = tile.getTileType();
     }
-  const DmaBdLayout *layout = tm.getDmaBdLayout(AIETileType::ShimNOCTile);
+  const DmaBdLayout *layout = tm.getDmaBdLayout(tileType);
   return layout && layout->d3Stride.exists();
 }
 
@@ -6854,8 +6862,12 @@ struct FoldConstantBDDimList : public mlir::OpRewritePattern<DMABDOp> {
     bool wasDynamic = !op.getSizes().empty() || !op.getStrides().empty();
     if (!op.hasLen() && wasDynamic && dynSizes.empty() && dynStrides.empty() &&
         !staticSizes.empty()) {
+      std::optional<bool> withD3 = runsWithD3(op, staticSizes.size());
+      // Fold once the chain is materialized onto its tile.
+      if (!withD3)
+        return mlir::failure();
       int64_t extent = 1;
-      size_t addressDims = runsWithD3(op, staticSizes.size()) ? 4 : 3;
+      size_t addressDims = *withD3 ? 4 : 3;
       for (int64_t s : llvm::ArrayRef(staticSizes).take_back(addressDims))
         extent *= s;
       foldLen = static_cast<int32_t>(extent);
