@@ -137,9 +137,8 @@ struct AIEGenerateColumnControlOverlayPass
         }
       }
     const auto &model = overlay.getTargetModel();
-    // An AIE4 column is configured through the shim's ControlMM2S DMA, whose
-    // channels carry no data, so no circuit holds them. Its task-complete
-    // tokens return over the Control32 ports, not TileControl.
+    // AIE4 uses a separate ControlMM2S DMA. Its task-complete tokens
+    // return over the Control32 ports.
     bool aie4 = isa<AIE4TargetModel>(model);
     auto ids = model.getTileToControllerIdMap(true);
     auto flow = [&](TileOp source, Port src, TileOp dest, Port dst,
@@ -191,15 +190,15 @@ struct AIEGenerateColumnControlOverlayPass
       unsigned best = std::numeric_limits<unsigned>::max();
       int count = adaptive ? model.getNumDMAChannels(col, 0, direction) : 1;
       for (int ch = 0; ch < count; ++ch)
-        if ((aie4 || !fixedCircuits.lookup(col).contains(ch)) &&
+        if (!fixedCircuits.lookup(col).contains(ch) &&
             packetDemand.lookup({col, ch}) < best) {
           channel = ch;
           best = packetDemand.lookup({col, ch});
         }
       if (channel < 0) {
         overlay.emitOpError("failed to generate control overlay: no available "
-                            "shim MM2S channel in column ")
-            << col;
+                            "shim ")
+            << stringifyDMAChannelDir(direction) << " channel in column " << col;
         return failure();
       }
       controlPort[col] = {bundle, channel};
@@ -421,6 +420,43 @@ struct AIEGenerateColumnControlOverlayPass
     packetDemand.clear();
     fixedCircuits.clear();
     for (DeviceOp device : devices) {
+      if (isa<AIE4TargetModel>(device.getTargetModel())) {
+        // A resident DMA would overwrite the channel carrying the reload.
+        // Choose one free in every configuration, independently of data DMA.
+        // A design can also route a control channel without starting it
+        // statically. Its source port must remain available after import.
+        auto reservePort = [&](Value tile, Port port) {
+          if (port.bundle == WireBundle::DMAControl)
+            if (auto col = cast<TileLike>(tile.getDefiningOp()).tryGetCol())
+              fixedCircuits[*col].insert(port.channel);
+        };
+        for (auto flow : device.getOps<FlowOp>())
+          reservePort(flow.getSource(),
+                      {flow.getSourceBundle(), flow.getSourceChannel()});
+        for (auto flow : device.getOps<PacketFlowOp>())
+          for (auto src : flow.getOps<PacketSourceOp>())
+            reservePort(src.getTile(), src.port());
+        for (auto box : device.getOps<SwitchboxOp>()) {
+          for (auto conn : box.getOps<ConnectOp>())
+            reservePort(box.getTile(), conn.sourcePort());
+          for (auto rules : box.getOps<PacketRulesOp>())
+            reservePort(box.getTile(), rules.sourcePort());
+        }
+        for (auto dma : device.getOps<ShimDMAOp>()) {
+          auto reserve = [&](auto op) {
+            if (op.getChannelDir() == DMAChannelDir::ControlMM2S)
+              fixedCircuits[dma.getTileID().col].insert(op.getChannelIndex());
+          };
+          dma.walk([&](DMAStartOp start) {
+            // Symbolic starts have no index until endpoint allocation,
+            // which also diagnoses incompatible DMA directions.
+            if (!start.getEndpoint())
+              reserve(start);
+          });
+          dma.walk([&](DMAOp task) { reserve(task); });
+        }
+        continue;
+      }
       ShimMM2SUses uses = shimMM2SUses(device, packetSwitched);
       for (auto &[tile, channels] : uses.circuits)
         if (std::optional<int> col = cast<TileLike>(tile).tryGetCol())
