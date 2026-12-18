@@ -164,6 +164,10 @@ aieTargetModelGetDmaBdStepBits(AieTargetModel targetModel, int col, int row);
 MLIR_CAPI_EXPORTED uint32_t
 aieTargetModelGetDmaBdIterBits(AieTargetModel targetModel, int col, int row);
 
+/// Whether the tile's data BDs have a fourth addressing dimension (d3).
+MLIR_CAPI_EXPORTED bool
+aieTargetModelHasBdD3AddressDim(AieTargetModel targetModel, int col, int row);
+
 MLIR_CAPI_EXPORTED uint32_t
 aieTargetModelGetNumMemTileRows(AieTargetModel targetModel);
 
@@ -175,11 +179,12 @@ aieTargetModelGetNumBanks(AieTargetModel targetModel, int col, int row);
 
 /// Whether one DMA buffer descriptor of tile (col, row) on `device` holds the
 /// pattern, as aie-normalize-dma-bd-dims and the DMA lowerings take it.
-/// `sizes` and `strides` are four dimensions, outermost first, and `len` the
-/// descriptor's length, all in elements of `elementType`.
+/// `sizes` and `strides` are `numDims` dimensions, outermost first: four, or
+/// five, [iteration, d3, d2, d1, d0], on a tile whose BDs have a d3. `len` is
+/// the descriptor's length. All are in elements of `elementType`.
 MLIR_CAPI_EXPORTED bool aieDmaBdFits(uint32_t device, int col, int row,
                                      MlirType elementType, int64_t offset,
-                                     const int64_t *sizes,
+                                     intptr_t numDims, const int64_t *sizes,
                                      const int64_t *strides, int64_t len);
 
 MLIR_CAPI_EXPORTED uint32_t aieTargetModelGetMaxChannelNumForAdjacentTile(

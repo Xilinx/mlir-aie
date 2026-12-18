@@ -63,6 +63,13 @@ public:
     return keyOf(cfg.getTileOp(), cfg.getDirection(), cfg.getChannel());
   }
 
+  /// How many tasks `key`'s queue holds.
+  static uint32_t depthOf(const AIE::AIETargetModel &tm,
+                          const ChannelKey &key) {
+    return tm.getDmaTaskQueueDepth(key[0], key[1], key[3],
+                                   static_cast<AIE::DMAChannelDir>(key[2]));
+  }
+
   /// One channel's queue: its pushes not yet known to have completed, oldest
   /// first, each true when it issues a completion token.
   struct ChannelState {
@@ -554,8 +561,7 @@ inline void guardSequenceQueueDepth(mlir::Region &body, DmaQueueModel &queue,
                                     const AIE::AIETargetModel &tm, bool enforce,
                                     bool warnUnsafeBdReuse, EffectFn effectOf) {
   auto depthOf = [&](const DmaQueueModel::ChannelKey &k) {
-    return tm.getDmaTaskQueueDepth(k[0], k[1], k[3],
-                                   static_cast<AIE::DMAChannelDir>(k[2]));
+    return DmaQueueModel::depthOf(tm, k);
   };
 
   struct PathState {

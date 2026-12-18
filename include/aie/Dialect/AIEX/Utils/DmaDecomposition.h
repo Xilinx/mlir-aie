@@ -92,6 +92,13 @@ mlir::FailureOr<llvm::SmallVector<NdDmaPattern>> decomposeNdDmaPattern(
     const NdDmaPattern &pattern, const xilinx::AIE::AIETargetModel &targetModel,
     int tileCol, int tileRow);
 
+/// Drops the unit d3 of a five-entry innermost-first pattern, as the lowering
+/// does, moving its offset into d0's. Leaves the pattern as it is and returns
+/// false when d0's stride cannot carry that offset.
+bool dropUnitD3(llvm::SmallVectorImpl<int64_t> &offsets,
+                llvm::SmallVectorImpl<int64_t> &sizes,
+                llvm::SmallVectorImpl<int64_t> &strides);
+
 /// How aie-decompose-large-dma-bd splits a runtime task's descriptor.
 struct TaskBdDecomposition {
   /// The descriptor lowers as it is.

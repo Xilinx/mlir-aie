@@ -1878,7 +1878,7 @@ std::optional<std::string> Placer::PinnedChannels::whyApart(End a,
       auto tile = cast<TileLike>(fifo.getProducerTile().getDefiningOp());
       if (tile.isShimTile())
         continue;
-      if (!tile.isCoreTile() || targetModel->getDmaTaskQueueDepth() == 0)
+      if (!tile.isCoreTile() || !targetModel->hasCoreIssuedDmaTasks())
         return std::string("only a shim, or a core that pushes its tasks, "
                            "sends two fifos on one channel");
     }

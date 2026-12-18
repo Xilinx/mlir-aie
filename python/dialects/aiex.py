@@ -96,6 +96,54 @@ def shim_dims(tap: TensorAccessPattern, ndims: int = 4):
     return tap.offset, sizes, zero_leading_unit_strides(sizes, strides, start=at)
 
 
+def _shim_has_d3() -> bool:
+    """Whether the enclosing device's shim BDs have a fourth addressing dimension.
+
+    There a five-entry pattern is [iteration, d3, d2, d1, d0]; elsewhere every
+    dimension before the last three iterates.
+    """
+    op = InsertionPoint.current.block.owner
+    while op is not None and not isinstance(op.opview, aie.DeviceOp):
+        op = op.parent
+    if op is None:
+        return False
+    tm = get_target_model(op.opview.device.value)
+    return any(
+        tm.is_shim_noc_tile(col, 0) and tm.has_bd_d3_address_dim(col, 0)
+        for col in range(tm.columns())
+    )
+
+
+def _shim_tap_dims(tap: TensorAccessPattern):
+    """shim_dims for a shim BD: where the shim BDs have a d3, a walk that still
+    has five or more dimensions once coalesced keeps five."""
+    if tap.rank >= 5 and _shim_has_d3():
+        coalesced = tap.coalesce()
+        if coalesced.rank >= 5:
+            return shim_dims(coalesced, 5)
+    return shim_dims(tap, 4)
+
+
+def _memcpy_offsets(offset, strides):
+    """dma_memcpy_nd offsets that start a walk at flat element `offset`.
+
+    The lowering adds offsets[i] * strides[i]. Four entries keep the offset
+    at d0; five put it in the innermost dimension of stride 1.
+    """
+    offsets = [0] * len(strides)
+    if len(strides) == 5 and not is_sym(offset) and offset != 0:
+        unit = [i for i, s in enumerate(strides) if not is_sym(s) and s == 1]
+        if not unit:
+            raise ValueError(
+                f"npu_dma_memcpy_nd: the offset {offset} of a five-dimension "
+                "access pattern needs a dimension of stride 1"
+            )
+        offsets[unit[-1]] = offset
+    else:
+        offsets[-1] = offset
+    return offsets
+
+
 def npu_write32(address, value, buffer=None, column=None, row=None, **kwargs):
     return _npu_write32(
         _as_i32(address),
@@ -175,8 +223,8 @@ class NpuDmaMemcpyNd(NpuDmaMemcpyNdOp):
         bd_id: Identifier integer for the particular Buffer Descriptor control registers used for this memcpy. A buffer descriptor contains all information needed for a DMA transfer described in the parameters below.
         mem: Reference to a host buffer, given as an argument to the sequence function, that this transfer will read from or write to.
         tap (optional): A TensorAccessPattern is an alternative method of specifying offset/sizes/strides for determining an access pattern over the mem buffer.
-        offsets (optional): Start points for data transfer in each dimension. There is a maximum of four offset dimensions.
-        sizes: The extent of data to be transferred across each dimension. There is a maximum of four size dimensions.
+        offsets (optional): Start points for data transfer in each dimension. There are four offset dimensions, or five where the shim BDs have a d3.
+        sizes: The extent of data to be transferred across each dimension. There are four size dimensions, [iteration, d2, d1, d0], or five, [iteration, d3, d2, d1, d0], where the shim BDs have a d3 (AIE4).
         strides (optional): Interval steps between data points in each dimension, useful for striding-across and reshaping data.
         burst_length (optional): The configuration of the burst length for the DMA task. If 0, defaults to the highest available value.
         axcache (optional): The raw 4-bit AxCACHE value for the DMA's AXI-MM transfers. If
@@ -227,15 +275,15 @@ class NpuDmaMemcpyNd(NpuDmaMemcpyNdOp):
                 "NpuDmaMemcpyNd can take either a TileAccessPattern OR (sizes and/or strides and/or offsets), but not both."
             )
         if tap:
-            offset, sizes, strides = shim_dims(tap)
-            offsets = [0] * 3 + [offset]
+            offset, sizes, strides = _shim_tap_dims(tap)
+            offsets = _memcpy_offsets(offset, strides)
         else:
-            if offsets is None:
-                offsets = [0] * 4
             if sizes is None:
                 sizes = [0] * 4
+            if offsets is None:
+                offsets = [0] * len(sizes)
             if strides is None:
-                strides = [0] * 3 + [1]
+                strides = [0] * (len(sizes) - 1) + [1]
         dynamic_offsets, _packed_offsets, static_offsets = _dispatch_mixed_values(
             offsets
         )
@@ -344,7 +392,7 @@ def shim_dma_bd(
         )
 
     if tap:
-        offset, sizes, strides = shim_dims(tap)
+        offset, sizes, strides = _shim_tap_dims(tap)
 
     if offset is None:
         offset = 0
@@ -353,11 +401,16 @@ def shim_dma_bd(
     if strides is None:
         strides = [0] * (len(sizes) - 1) + [1]
 
-    if not any(is_sym(s) for s in sizes[-3:]):
+    # One execution of the BD moves its addressing dimensions: the last three,
+    # or, where the shim BDs have a d3, the last four of five or all four
+    # beside the iteration attribute.
+    d3_dims = 4 if iteration is not None else 5
+    addr_sizes = sizes[-4:] if len(sizes) == d3_dims and _shim_has_d3() else sizes[-3:]
+    if not any(is_sym(s) for s in addr_sizes):
         if transfer_len is None:
-            transfer_len = sprod(sizes[-3:])
+            transfer_len = sprod(addr_sizes)
         if length_parameter is not None and length_unit is None:
-            length_unit = sprod(sizes[-3:])
+            length_unit = sprod(addr_sizes)
 
     dma_bd(
         mem,
@@ -403,7 +456,7 @@ def shim_dma_single_bd_task(
         mem: Reference to a host buffer, given as an argument to the sequence function, that this transfer will read from or write to.
         tap (optional): A TensorAccessPattern is an alternative method of specifying offset/sizes/strides for determining an access pattern over the mem buffer.
         offset (optional): Starting point for the data transfer. Default values is 0.
-        sizes: The extent of data to be transferred across each dimension. The dimensions before the last three are iteration dimensions, one execution of the BD per index; past four in all, which must then be constant, the compiler splits the transfer into several BDs.
+        sizes: The extent of data to be transferred across each dimension. The dimensions before the last three are iteration dimensions, one execution of the BD per index; past four in all, which must then be constant, the compiler splits the transfer into several BDs. Where the shim BDs have a d3 (AIE4), five entries are [iteration, d3, d2, d1, d0].
         strides (optional): Interval steps between data points in each dimension, useful for striding-across and reshaping data.
         issue_token (optional): If a token is issued, one may call dma_await_task on the returned task. Default is False.
         burst_length (optional): The configuration of the burst length for the DMA task. If 0, defaults to the highest available value.
@@ -433,15 +486,22 @@ def shim_dma_single_bd_task(
         )
 
     if tap:
-        offset, sizes, strides = shim_dims(tap)
+        offset, sizes, strides = _shim_tap_dims(tap)
 
     # The iteration attribute (when set) claims the shim's single iteration/repeat
-    # slot, so the BD carries ONLY its access dimensions (<=3) and does NOT also
-    # hoist an outer dimension.
+    # slot, so the BD carries ONLY its access dimensions (<=3, or <=4 where the
+    # shim BDs have a d3) and does NOT also hoist an outer dimension.
     repeat_count = 0
     repeat_count_val = None
     if iteration is not None:
-        if sizes is not None and len(sizes) > 3:
+        if _shim_has_d3():
+            if sizes is not None and len(sizes) > 4:
+                raise ValueError(
+                    "shim_dma_single_bd_task: iteration= supports at most 4 "
+                    "access dimensions here (the iteration attribute claims "
+                    f"the iteration slot); got {len(sizes)}."
+                )
+        elif sizes is not None and len(sizes) > 3:
             raise ValueError(
                 "shim_dma_single_bd_task: iteration= supports at most 3 access "
                 "dimensions (the iteration attribute claims the 4th/iteration "
@@ -470,7 +530,8 @@ def shim_dma_single_bd_task(
         # the repeat_count attribute; a runtime sizes[0] (4 dims at most) flows into
         # the repeat_count_val operand so a dynamic tile count is supported.
         if sizes:
-            outer = sizes[:-3]
+            # With a d3, five entries have one iteration dimension.
+            outer = sizes[:1] if len(sizes) == 5 and _shim_has_d3() else sizes[:-3]
             if all(isinstance(v, (int, np.integer)) for v in outer):
                 runs = int(np.prod([int(v) for v in outer]))
                 if runs > 1:

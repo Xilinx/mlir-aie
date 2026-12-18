@@ -15,6 +15,7 @@
 #include "aie/Dialect/AIEX/AIEUtils.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 #include "aie/Dialect/AIEX/Transforms/AIEXPasses.h"
+#include "aie/Dialect/AIEX/Utils/DmaQueueModel.h"
 
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Pass/Pass.h"
@@ -34,8 +35,10 @@ struct AIESplitLongRepeatsPass
     : xilinx::AIEX::impl::AIESplitLongRepeatsBase<AIESplitLongRepeatsPass> {
   void runOnOperation() override {
     AIE::DeviceOp device = getOperation();
-    uint32_t maxRepeat = device.getTargetModel().getMaxRepeatCount();
-    int64_t queueDepth = device.getTargetModel().getDmaTaskQueueDepth();
+    const AIE::AIETargetModel &tm = device.getTargetModel();
+    uint32_t maxRepeat = tm.getMaxRepeatCount();
+    // Without a pollable occupancy register no push can wait for a free slot.
+    bool pollable = tm.getDmaTaskQueueSizeMask() != 0;
     // A target without a repeat field has nothing to split into; its push
     // verifier reports the count instead.
     if (maxRepeat == 0)
@@ -81,13 +84,28 @@ struct AIESplitLongRepeatsPass
             << ")";
         return signalPassFailure();
       }
-      if (queueDepth > 0 && pushes > queueDepth)
-        start.emitWarning("repeat count ")
+      // The pushes go to the task's channel, whose queue depth is its own.
+      int64_t queueDepth = tm.getDmaTaskQueueDepth();
+      DMAConfigureTaskOp cfg = start.getTaskOp();
+      if (!cfg)
+        cfg = getUniqueReachableConfigure(start.getTask());
+      if (cfg && cfg.tryGetTileOp())
+        queueDepth = DmaQueueModel::depthOf(tm, DmaQueueModel::keyOf(cfg));
+      if (queueDepth > 0 && pushes > queueDepth) {
+        InFlightDiagnostic warning =
+            start.emitWarning("repeat count ")
             << *rc << " needs " << pushes << " queue pushes, more than the "
-            << queueDepth
-            << " the channel's queue holds, so the sequence waits for this "
-               "channel to drain before going on. A transfer this one waits "
-               "on must be started before it, or the wait never ends.";
+            << queueDepth << " the channel's queue holds, ";
+        if (pollable)
+          warning << "so the sequence waits for this channel to drain before "
+                     "going on. A transfer this one waits on must be started "
+                     "before it, or the wait never ends.";
+        else
+          warning << "and this target reports no pollable task-queue "
+                     "occupancy register for the sequence to wait on. A push "
+                     "onto a full queue is dropped by hardware and its "
+                     "transfer never runs.";
+      }
       // Leading starts withhold the token, so an await on the task still
       // returns only after the last pass.
       OpBuilder b(start);
