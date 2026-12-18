@@ -191,15 +191,19 @@ NB_MODULE(_aie, m) {
       [](uint32_t device, int col, int row, MlirType elementType,
          int64_t offset, const std::vector<int64_t> &sizes,
          const std::vector<int64_t> &strides, int64_t len) {
-        if (sizes.size() != 4 || strides.size() != 4)
-          throw nb::value_error("dma_bd_fits takes four sizes and strides");
-        return aieDmaBdFits(device, col, row, elementType, offset, sizes.data(),
+        if ((sizes.size() != 4 && sizes.size() != 5) ||
+            strides.size() != sizes.size())
+          throw nb::value_error(
+              "dma_bd_fits takes four or five sizes and as many strides");
+        return aieDmaBdFits(device, col, row, elementType, offset,
+                            static_cast<intptr_t>(sizes.size()), sizes.data(),
                             strides.data(), len);
       },
       "device"_a, "col"_a, "row"_a, "element_type"_a, "offset"_a, "sizes"_a,
       "strides"_a, "len"_a,
       "Whether one DMA buffer descriptor of a tile holds an access pattern: "
-      "four sizes and strides, outermost first, and the descriptor's length.");
+      "four sizes and strides, outermost first, or five, [iteration, d3, d2, "
+      "d1, d0], on a tile whose BDs have a d3, and the descriptor's length.");
 
   nb::class_<PyAieTargetModel>(m, "AIETargetModel")
       .def(
@@ -359,6 +363,13 @@ NB_MODULE(_aie, m) {
            [](PyAieTargetModel &self, int col, int row) {
              return aieTargetModelGetDmaBdIterBits(self.get(), col, row);
            })
+      .def(
+          "has_bd_d3_address_dim",
+          [](PyAieTargetModel &self, int col, int row) {
+            return aieTargetModelHasBdD3AddressDim(self.get(), col, row);
+          },
+          "Whether the tile's data BDs have a fourth addressing dimension "
+          "(d3).")
       .def("get_address_gen_granularity",
            [](PyAieTargetModel &self) {
              return aieGetTargetModelAddressGenGranularity(self.get());

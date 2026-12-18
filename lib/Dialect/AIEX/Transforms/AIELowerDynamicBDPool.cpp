@@ -206,6 +206,16 @@ struct AIELowerDynamicBDPoolPass
             "bd_id), or make the sequence straight-line so the static "
             "allocator assigns all IDs.");
 
+    // Pools are keyed by their id range alone, so the private pools of the
+    // two ControlMM2S channels of a tile would merge into one.
+    AIE::DMAChannelDir dir = cfg.getDirection();
+    if (AIE::getDMAChannelBundle(dir) != AIE::WireBundle::DMA)
+      return cfg.emitOpError()
+             << "cannot draw buffer descriptor IDs for a "
+             << AIE::stringifyDMAChannelDir(dir)
+             << " channel from the runtime pool; give its buffer descriptors "
+                "a bd_id in a sequence without runtime control flow";
+
     AIE::TileOp tile = cfg.getTileOp();
     auto [begin, end] = bdPartition(cfg);
     if (bds.size() > end - begin)

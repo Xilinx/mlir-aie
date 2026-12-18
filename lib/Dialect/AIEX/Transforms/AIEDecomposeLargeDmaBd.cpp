@@ -61,29 +61,34 @@ static std::optional<NdDmaPattern> constantPattern(NpuDmaMemcpyNdOp op) {
   return pattern;
 }
 
-// Whether one BD with a d3 holds constant, unpadded `op` as it is.
-// NdDmaPattern has no d3 slot, so decomposing would make d3 the iteration.
-static bool fitsWithD3(AIE::DMABDOp op, const AIE::AIETargetModel &tm, int col,
-                       int row) {
+// `op`'s pattern, innermost first as [d0, d1, d2, d3, iteration], when the BD
+// runs it with a d3: on a tile with a d3, five constant entries, or four
+// beside the iteration attribute, whose length covers d0..d3 and the d0..d2
+// padding. d3 has no pad field.
+struct D3Pattern {
+  SmallVector<int64_t, 4> sizes, strides;
+  int64_t len;
+};
+static std::optional<D3Pattern>
+d3Pattern(AIE::DMABDOp op, const AIE::AIETargetModel &tm, int col, int row) {
   std::optional<AIE::BDIterationAttr> iter = op.getIteration();
   size_t numDims = op.getMixedSizes().size();
   if (!tm.hasBdD3AddressDim(col, row) ||
       (numDims != kNdDmaDims + 1 && (!iter || numDims != kNdDmaDims)) ||
-      op.getPadDimensions().has_value() ||
       (op.getOffset() && !op.getConstantOffset()))
-    return false;
+    return std::nullopt;
   std::optional<SmallVector<int64_t>> outerSizes =
       getConstantIntValues(op.getMixedSizes());
   std::optional<SmallVector<int64_t>> outerStrides =
       getConstantIntValues(op.getMixedStrides());
   if (!outerSizes || !outerStrides)
-    return false;
-  // Innermost first: [d0, d1, d2, d3, iteration].
-  SmallVector<int64_t, 4> sizes(outerSizes->rbegin(), outerSizes->rend());
-  SmallVector<int64_t, 4> strides(outerStrides->rbegin(), outerStrides->rend());
+    return std::nullopt;
+  D3Pattern p;
+  p.sizes.assign(outerSizes->rbegin(), outerSizes->rend());
+  p.strides.assign(outerStrides->rbegin(), outerStrides->rend());
   if (iter) {
-    sizes.push_back(iter->getSize());
-    strides.push_back(iter->getStride());
+    p.sizes.push_back(iter->getSize());
+    p.strides.push_back(iter->getStride());
   }
   auto bufferType = op.getBuffer().getType();
   std::optional<int64_t> len;
@@ -91,17 +96,50 @@ static bool fitsWithD3(AIE::DMABDOp op, const AIE::AIETargetModel &tm, int col,
     len = op.getConstantLen();
   else if (bufferType.hasStaticShape())
     len = bufferType.getNumElements();
-  if (!len || *len != sizes[0] * sizes[1] * sizes[2] * sizes[3])
+  int64_t extent = p.sizes[3];
+  ArrayRef<AIE::BDPadLayoutAttr> pads =
+      op.getPadDimensions().value_or(ArrayRef<AIE::BDPadLayoutAttr>{});
+  for (unsigned i = 0; i < 3; ++i) {
+    int64_t padded = p.sizes[i];
+    if (i < pads.size()) {
+      AIE::BDPadLayoutAttr pad = pads[pads.size() - 1 - i];
+      padded += pad.getConstPadBefore() + pad.getConstPadAfter();
+    }
+    extent *= padded;
+  }
+  if (!len || *len != extent)
+    return std::nullopt;
+  p.len = *len;
+  // The lowering drops a unit d3, so its stride is never checked or used.
+  if (p.sizes[3] == 1)
+    p.strides[3] = 0;
+  return p;
+}
+
+// Whether one BD with a d3 holds `op` as it is. NdDmaPattern has no d3 slot,
+// so decomposing makes d3 an iteration.
+static bool fitsWithD3(AIE::DMABDOp op, const AIE::AIETargetModel &tm, int col,
+                       int row) {
+  std::optional<D3Pattern> p = d3Pattern(op, tm, col, row);
+  if (!p)
     return false;
+  uint64_t lenGranules = static_cast<uint64_t>(p->len) *
+                         op.getBufferElementTypeWidthInBytes() * 8 /
+                         tm.getAddressGenGranularity();
+  if (lenGranules > tm.getDmaBdMaxLen(col, row))
+    return false;
+  auto bufferType = op.getBuffer().getType();
   SmallVector<int64_t, 4> hwSizes(5), hwStrides(5);
-  getHardwareStridesWraps(tm, op, col, row, bufferType, sizes, strides, hwSizes,
-                          hwStrides);
+  getHardwareStridesWraps(tm, op, col, row, bufferType, p->sizes, p->strides,
+                          hwSizes, hwStrides);
+  // A padded BD leaves linear mode, as in the lowering.
+  bool linear = !op.getPadDimensions().has_value() &&
+                isLinearModeD3Transfer(tm, col, row, p->sizes, p->strides);
   ScopedDiagnosticHandler quiet(op->getContext(),
                                 [](Diagnostic &) { return success(); });
   return succeeded(verifyStridesWraps(
       op, [&] { return mlir::emitError(op->getLoc()); }, bufferType, col, row,
-      sizes, strides, hwSizes, hwStrides,
-      isLinearModeD3Transfer(tm, col, row, sizes, strides)));
+      p->sizes, p->strides, hwSizes, hwStrides, linear));
 }
 
 static SmallVector<int64_t, 4> toOuter(ArrayRef<int64_t> inner) {
@@ -195,10 +233,15 @@ struct IterationScale {
   }
 };
 
+// `execFactor` is how many executions of the decomposition one execution of
+// the original takes beyond the iteration dimensions: its d3 size where it
+// runs d0..d3 in one, else 1.
 static IterationScale iterationScale(int64_t iterations,
-                                     const NdDmaPattern &after) {
-  int64_t common = std::gcd(after.sizes[3], iterations);
-  return {after.sizes[3] / common, iterations / common};
+                                     const NdDmaPattern &after,
+                                     int64_t execFactor = 1) {
+  int64_t executions = after.sizes[3] * execFactor;
+  int64_t common = std::gcd(executions, iterations);
+  return {executions / common, iterations / common};
 }
 
 static unsigned countTaskBds(DMAConfigureTaskLike taskOp) {
@@ -291,10 +334,12 @@ struct Slices {
 // can. Every use of the task has to be one splitIntoTasks rewrites, and every
 // start has to run whole passes over the pattern, a pass being one execution
 // per index of the `iterations`-long iteration dimension: the slices of a pass
-// are issued in turn, so a partial pass has no slice boundary to stop at.
+// are issued in turn, so a partial pass has no slice boundary to stop at. A run
+// of the original is `execFactor` executions (see iterationScale).
 static std::optional<std::string>
 whyNotSeparateTasks(AIE::DMABDOp bd, DMAConfigureTaskLike taskOp,
-                    int64_t iterations) {
+                    int64_t iterations, int64_t execFactor) {
+  int64_t passRuns = iterations / std::gcd(iterations, execFactor);
   std::string why;
   llvm::raw_string_ostream os(why);
   if (bd.getBdIdVal()) {
@@ -328,9 +373,9 @@ whyNotSeparateTasks(AIE::DMABDOp bd, DMAConfigureTaskLike taskOp,
     std::optional<uint32_t> rc = start.getRepeatCount();
     int64_t runs = static_cast<int64_t>(rc ? *rc : taskOp.getRepeatCount());
     ++runs;
-    if (runs % iterations != 0) {
+    if (runs % passRuns != 0) {
       os << "a start runs it " << runs
-         << " times, not a whole number of passes over its " << iterations
+         << " times, not a whole number of passes over its " << passRuns
          << "-long iteration dimension";
       return why;
     }
@@ -349,7 +394,7 @@ static void splitIntoTasks(RewriterBase &rewriter, AIE::DMABDOp bd,
                            DMAConfigureTaskLike taskOp,
                            ArrayRef<NdDmaPattern> slices,
                            int64_t baseFlatOffset, int64_t iterations,
-                           Slices &state) {
+                           int64_t execFactor, Slices &state) {
   bool token = taskOp.getIssueToken();
   int64_t taskRuns = static_cast<int64_t>(taskOp.getRepeatCount()) + 1;
   SmallVector<Operation *> users(taskOp->getResult(0).getUsers());
@@ -401,7 +446,8 @@ static void splitIntoTasks(RewriterBase &rewriter, AIE::DMABDOp bd,
     auto start = cast<DMAStartTaskOp>(user);
     std::optional<uint32_t> rc = start.getRepeatCount();
     int64_t runs = rc ? static_cast<int64_t>(*rc) + 1 : taskRuns;
-    int64_t count = runs / iterations * static_cast<int64_t>(slices.size());
+    int64_t count =
+        runs * execFactor / iterations * static_cast<int64_t>(slices.size());
     int64_t group = state.nextGroup++;
     // Only the last start of the last slice may issue the token: an earlier
     // pass's would complete an await before the transfer has.
@@ -545,7 +591,12 @@ static void decomposeMemcpy(RewriterBase &rewriter, NpuDmaMemcpyNdOp op) {
   if (op.getLengthParameterAttr() || op.getLengthStateTableIdxAttr())
     return;
 
-  const NdDmaPattern &pattern = *constant;
+  // A five-entry pattern is lowered as written, NdDmaPattern having no d3
+  // slot, unless its d3 has size one.
+  NdDmaPattern &pattern = *constant;
+  dropUnitD3(pattern.offsets, pattern.sizes, pattern.strides);
+  if (pattern.sizes.size() != kNdDmaDims)
+    return;
   if (isContiguousTransfer(pattern.sizes, pattern.strides))
     return;
 
@@ -641,6 +692,19 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
   const AIE::AIETargetModel &targetModel = AIE::getTargetModel(op);
   if (fitsWithD3(op, targetModel, col, row))
     return success();
+  // A runtime-valued BD in the d3 form (see d3Pattern) fits one BD with a d3
+  // as it is; its lowering checks the runtime values on the host, as for a
+  // runtime four-entry BD.
+  size_t numDims = op.getMixedSizes().size();
+  bool d3Form = targetModel.hasBdD3AddressDim(col, row) &&
+                (numDims == kNdDmaDims + 1 ||
+                 (op.getIteration() && numDims == kNdDmaDims));
+  bool runtimeValued = !getConstantIntValues(op.getMixedSizes()) ||
+                       !getConstantIntValues(op.getMixedStrides()) ||
+                       (op.getOffset() && !op.getConstantOffset()) ||
+                       (op.getLen() && !op.getConstantLen());
+  if (d3Form && runtimeValued)
+    return success();
   FailureOr<TaskBdDecomposition> plan =
       decomposeTaskBdPattern(op, targetModel, col, row);
   if (failed(plan)) {
@@ -681,6 +745,10 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
   // One pass over the pattern, in executions of the descriptor.
   int64_t iterations =
       iterationCount(plan->pass); // NOLINT(bugprone-unchecked-optional-access)
+  // A BD with a d3 runs d0..d3 in one execution, which the pieces take one
+  // execution per index of d3 to run.
+  std::optional<D3Pattern> d3 = d3Pattern(op, targetModel, col, row);
+  int64_t execFactor = d3 ? d3->sizes[3] : 1;
   // Bind a plain reference now that plan is known non-failed, so nothing past
   // this point looks like an optional access.
   SmallVector<NdDmaPattern> &bds =
@@ -708,7 +776,7 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
     // the repeat slot -- so len has to be recomputed alongside the shape.
     int32_t len = static_cast<int32_t>(lenFromInnermost3(sub.sizes));
 
-    IterationScale scale = iterationScale(iterations, sub);
+    IterationScale scale = iterationScale(iterations, sub, execFactor);
     int64_t runs = 0;
     if (!scale.isOne()) {
       if (taskOp.getRepeatCountVal())
@@ -792,12 +860,12 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
   // whose descriptors aie-assign-runtime-sequence-bd-ids can recycle one by
   // one.
   bool sharedRepeat = llvm::all_of(bds, [&](const NdDmaPattern &sub) {
-    return iterationScale(iterations, sub).isOne();
+    return iterationScale(iterations, sub, execFactor).isOne();
   });
   bool chainFits =
       sharedRepeat &&
       bds.size() <= targetModel.getNumBDsForChannel(col, row, channel, dir);
-  uint32_t depth = targetModel.getDmaTaskQueueDepth();
+  uint32_t depth = targetModel.getDmaTaskQueueDepth(col, row, channel, dir);
   if (!chainFits || (depth > 0 && bds.size() > depth)) {
     // The dynamic BD pool allocates a chain under runtime control flow, but
     // separate tasks there are left whole.
@@ -811,10 +879,10 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
       return success();
     }
     std::optional<std::string> why =
-        whyNotSeparateTasks(op, taskOp, iterations);
+        whyNotSeparateTasks(op, taskOp, iterations, execFactor);
     if (!why) {
       splitIntoTasks(rewriter, op, taskOp, bds, baseFlatOffset, iterations,
-                     slices);
+                     execFactor, slices);
       return success();
     }
     if (!sharedRepeat)

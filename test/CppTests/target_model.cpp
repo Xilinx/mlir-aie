@@ -344,6 +344,24 @@ void test() {
                                stringifyAIEDevice(dev).str());
     }
   }
+  for (auto dev :
+       {AIE::AIEDevice::npu1, AIE::AIEDevice::npu2, AIE::AIEDevice::xcve2802}) {
+    const AIE::AIETargetModel &tm = AIE::getTargetModel(dev);
+    if (!tm.hasCoreIssuedDmaTasks())
+      throw std::runtime_error("Failed hasCoreIssuedDmaTasks for " +
+                               stringifyAIEDevice(dev).str());
+    // A memtile BD has a d3 (D2_Wrap and D3_Stepsize); shim and core BDs
+    // do not.
+    int coreRow = 1 + tm.getNumMemTileRows();
+    const AIE::DmaBdLayout *mem = tm.getDmaBdLayout(AIE::AIETileType::MemTile);
+    if (!mem || !tm.hasBdD3AddressDim(0, 1) || tm.hasBdD3AddressDim(0, 0) ||
+        tm.hasBdD3AddressDim(0, coreRow) || mem->d2Size.word != 4 ||
+        mem->d2Size.shift != 17 || mem->d2Size.width != 10 ||
+        mem->d3Stride.word != 5 || mem->d3Stride.shift != 0 ||
+        mem->d3Stride.width != 17)
+      throw std::runtime_error("Failed memtile d3 layout for " +
+                               stringifyAIEDevice(dev).str());
+  }
   // AIE1 has no queued DMA-task model, so it reports 0 ("unsupported"), the
   // same convention getMaxRepeatCount uses.
   if (AIE::getTargetModel(AIE::AIEDevice::xcvc1902).getDmaTaskQueueDepth() !=
@@ -351,6 +369,8 @@ void test() {
     throw std::runtime_error("Failed xcvc1902 getDmaTaskQueueDepth "
                              "(expected 0, AIE1 has no task queue)");
   }
+  if (AIE::getTargetModel(AIE::AIEDevice::xcvc1902).hasCoreIssuedDmaTasks())
+    throw std::runtime_error("Failed xcvc1902 hasCoreIssuedDmaTasks");
   // Burst encodings: AIE2PS supports 512B (4 encodings, not 3)
   auto bursts = ve3858.getShimBurstEncodingsAndLengths();
   if (bursts.size() != 4) {

@@ -68,6 +68,48 @@ static LogicalResult emitUnplacedTileError(Operation *op,
   return err;
 }
 
+// A four-entry pattern is [iteration, d2, d1, d0], even on a tile with a d3.
+// On an AIE4 tile with one, a constant four-entry pattern whose outermost entry
+// strides may have been meant as [d3, d2, d1, d0]; its dims are returned.
+static std::optional<SmallVector<AIE::BDDimLayoutAttr>>
+fourEntryD3Candidate(const AIE::AIETargetModel &tm, AIE::TileOp tile,
+                     AIE::DMABDOp bd) {
+  if (tm.getTargetArch() != AIE::AIEArch::AIE4 || bd.getIteration() ||
+      !tm.hasBdD3AddressDim(tile.getCol(), tile.getRow()))
+    return std::nullopt;
+  // Without diagnostics: a runtime-valued BD is no candidate.
+  std::optional<SmallVector<int64_t>> sizes =
+      getConstantIntValues(bd.getMixedSizes());
+  std::optional<SmallVector<int64_t>> strides =
+      getConstantIntValues(bd.getMixedStrides());
+  if (!sizes || !strides || sizes->size() != 4 || strides->size() != 4 ||
+      (*strides)[0] == 0)
+    return std::nullopt;
+  SmallVector<AIE::BDDimLayoutAttr> dims;
+  for (auto [size, stride] : llvm::zip(*sizes, *strides))
+    dims.push_back(AIE::BDDimLayoutAttr::get(bd.getContext(),
+                                             static_cast<uint32_t>(size),
+                                             static_cast<uint32_t>(stride)));
+  return dims;
+}
+
+// Spells out the five-entry form of a fourEntryD3Candidate.
+static void attachFiveEntryD3Note(InFlightDiagnostic &diag,
+                                  ArrayRef<AIE::BDDimLayoutAttr> dims) {
+  std::string sizes, strides;
+  llvm::raw_string_ostream sizesOs(sizes), stridesOs(strides);
+  for (AIE::BDDimLayoutAttr dim : dims) {
+    sizesOs << ", " << dim.getSize();
+    stridesOs << ", " << dim.getStride();
+  }
+  diag.attachNote() << "the outermost entry of a four-entry sizes/strides "
+                       "list is the iteration dimension, not D3; to address "
+                       "D3 on this tile, write five entries [iteration, d3, "
+                       "d2, d1, d0] (here sizes = [1"
+                    << sizes << "] strides = [0" << strides
+                    << "]) or set the `iteration` attribute";
+}
+
 struct DMAStartTaskOpPattern : OpRewritePattern<DMAStartTaskOp> {
   DMAStartTaskOpPattern(MLIRContext *context,
                         llvm::DenseMap<Operation *, bool> &onlyPushedOnce)
@@ -513,12 +555,11 @@ struct AIEDMATasksToNPUPass
 
   // The lock / packet / next_bd fields for a BD block. A runtime lock value is
   // guarded and encoded with `builder`; only the dynamic path reaches that.
-  FailureOr<BdTemplateFields>
-  gatherBdTemplateFields(OpBuilder &builder, Block &block, AIE::DMABDOp bd_op,
-                         AIE::TileOp &tile,
-                         const AIE::AIETargetModel &target_model,
-                         std::optional<xilinx::AIE::PacketInfoAttr> packet,
-                         bool outOfOrder = false) {
+  FailureOr<BdTemplateFields> gatherBdTemplateFields(
+      OpBuilder &builder, Block &block, AIE::DMABDOp bd_op, AIE::TileOp &tile,
+      const AIE::AIETargetModel &target_model, AIE::DMAChannelDir channelDir,
+      std::optional<xilinx::AIE::PacketInfoAttr> packet,
+      bool outOfOrder = false) {
     BdTemplateFields f;
     // Out-of-order S2MM ignores Next_BD; the IR chain only lists the receive
     // BDs. Leave the BDs unchained, as the static AIE-RT lowering does.
@@ -586,6 +627,20 @@ struct AIEDMATasksToNPUPass
     if (failed(
             AIE::verifyBdLockPair(block, outOfOrder, acquire_op, release_op)))
       return failure();
+    // A ControlMM2S or TraceS2MM BD has no lock fields, so a lock it uses would
+    // be dropped, whether or not the lock has an ID yet.
+    if (const AIE::DmaBdLayout *layout = target_model.getDmaBdLayout(
+            tile.getCol(), tile.getRow(), channelDir)) {
+      StringRef missing;
+      if (release_op && !layout->lockRelValue.exists())
+        missing = "lock_rel_val";
+      else if (acquire_op && !layout->lockAcqEnable.exists())
+        missing = "lock_acq_enable";
+      if (!missing.empty())
+        return bd_op->emitOpError()
+               << AIE::stringifyDMAChannelDir(channelDir)
+               << " buffer descriptors have no " << missing << " field";
+    }
     // A memtile BD may use locks of its neighbours, so each lock ID is offset
     // by the base index of the tile that owns that lock, as in AIERT.cpp.
     auto lockIdFor = [&](AIE::LockOp lock, int32_t id) -> FailureOr<int32_t> {
@@ -650,8 +705,9 @@ struct AIEDMATasksToNPUPass
     int col = tile.getCol();
     int row = tile.getRow();
 
-    auto fieldsOr = gatherBdTemplateFields(builder, block, bd_op, tile,
-                                           target_model, packet, outOfOrder);
+    auto fieldsOr =
+        gatherBdTemplateFields(builder, block, bd_op, tile, target_model,
+                               channelDir, packet, outOfOrder);
     if (failed(fieldsOr))
       return failure();
     // failed() above guards the deref; FailureOr hides the std::optional base's
@@ -673,40 +729,42 @@ struct AIEDMATasksToNPUPass
       bdIdOfr = builder.getI32IntegerAttr(*staticBdId);
     }
 
-    // Normalize sizes/strides to a 4-element outermost-first mixed list (the
-    // shared emitter's contract, matching memcpy_nd's always-4D operands),
-    // padding absent leading dims with size 1 / stride 0. dma_bd's mixed lists
-    // are outermost-first and variable-length (0..4 dims). A BD with no dims is
-    // a contiguous scan, so its innermost stride is 1, which keeps it linear
-    // like the static path.
+    // Normalize sizes/strides to memcpy_nd's operand form (the shared
+    // emitter's contract), with a d3 when the BD runs with one, as on the
+    // static path. Absent leading dims are padded with size 1 / stride 0.
+    // dma_bd's mixed lists are outermost-first and variable-length. A BD with
+    // no dims is a contiguous scan, so its innermost stride is 1, which keeps
+    // it linear like the static path.
     SmallVector<OpFoldResult> sizes(bd_op.getMixedSizes());
     SmallVector<OpFoldResult> strides(bd_op.getMixedStrides());
-    if (sizes.size() > 4 || strides.size() > 4)
+    std::optional<AIE::BDIterationAttr> iter = bd_op.getIteration();
+    bool d3Form = target_model.hasBdD3AddressDim(col, row) &&
+                  (sizes.size() == 5 || (iter && sizes.size() == 4));
+    size_t rank = d3Form ? 5 : 4;
+    if (sizes.size() > rank || strides.size() > rank ||
+        (iter && sizes.size() == rank))
       return bd_op->emitOpError(
           "At most four data layout transformation dimensions may be "
           "provided; aie-decompose-large-dma-bd splits a longer one.");
-    if (bd_op.getIteration() && sizes.size() == 4)
-      return bd_op->emitOpError(
-          "a fourth addressing dimension (d3) is not supported with runtime "
-          "values yet");
     OpFoldResult one = builder.getI64IntegerAttr(1);
     OpFoldResult zeroOfr = builder.getI64IntegerAttr(0);
-    SmallVector<OpFoldResult, 4> sizes4(4, one), strides4(4, zeroOfr);
+    SmallVector<OpFoldResult, 5> sizesN(rank, one), stridesN(rank, zeroOfr);
     if (strides.empty())
-      strides4.back() = one;
+      stridesN.back() = one;
     for (size_t i = 0; i < sizes.size(); i++) {
-      sizes4[4 - sizes.size() + i] = sizes[i];
-      strides4[4 - strides.size() + i] = strides[i];
+      sizesN[rank - sizes.size() + i] = sizes[i];
+      stridesN[rank - strides.size() + i] = strides[i];
     }
     // The iteration attribute takes the outermost (iteration) slot, which
     // verifyTaskBDDimensions has kept free of sizes/strides.
-    if (std::optional<AIE::BDIterationAttr> iter = bd_op.getIteration()) {
-      sizes4.front() = builder.getI64IntegerAttr(iter->getSize());
-      strides4.front() = builder.getI64IntegerAttr(iter->getStride());
+    if (iter) {
+      sizesN.front() = builder.getI64IntegerAttr(iter->getSize());
+      stridesN.front() = builder.getI64IntegerAttr(iter->getStride());
     }
     // len as OpFoldResult: the runtime operand if present, else the static_len
     // attr (a constant BD with runtime sizes/strides still reaches here). With
-    // runtime dims and no len, the transfer is their d0*d1*d2 extent; with
+    // runtime dims and no len, the transfer is the extent of every dim but the
+    // iteration (d0*d1*d2, and d3 where there is one); with
     // constant dims or none, it is the whole buffer, as on the static path.
     // That default needs a constant offset, or it could run past the buffer.
     OpFoldResult lenOfr;
@@ -724,12 +782,12 @@ struct AIEDMATasksToNPUPass
       lenOfr = builder.getI64IntegerAttr(bufTy.getNumElements());
     }
 
-    // As on the static path, the lowest three dims (d3 repeats the BD) must
-    // cover a constant length exactly.
+    // As on the static path, every dim but the iteration must cover a
+    // constant length exactly.
     std::optional<int64_t> constLen =
         lenOfr ? getConstantIntValue(lenOfr) : std::nullopt;
     std::optional<int64_t> dimsLen = 1;
-    for (OpFoldResult s : llvm::drop_begin(sizes4)) {
+    for (OpFoldResult s : llvm::drop_begin(sizesN)) {
       std::optional<int64_t> c = getConstantIntValue(s);
       if (!c) {
         dimsLen.reset();
@@ -740,13 +798,16 @@ struct AIEDMATasksToNPUPass
     uint64_t elemWidth =
         static_cast<uint64_t>(bd_op.getBufferElementTypeWidthInBytes()) * 8;
     if (!sizes.empty() && constLen && dimsLen && *dimsLen != *constLen) {
+      StringRef addressDims = d3Form ? "four" : "three";
       auto err = bd_op->emitOpError(
                      "Buffer descriptor length does not match length of "
-                     "transfer expressed by lowest three dimensions of data "
-                     "layout transformation strides/wraps. ")
+                     "transfer expressed by lowest ")
+                 << addressDims
+                 << " dimensions of data layout transformation strides/wraps. "
                  << "BD length is " << (*constLen * elemWidth / 8)
-                 << " bytes. Lowest three dimensions of data layout "
-                    "transformation would result in transfer of "
+                 << " bytes. Lowest " << addressDims
+                 << " dimensions of data layout transformation would result in "
+                    "transfer of "
                  << (*dimsLen * elemWidth / 8) << " bytes. ";
       err.attachNote() << "Do not include the highest dimension size in "
                           "transfer length, as this is the BD repeat count.";
@@ -757,15 +818,31 @@ struct AIEDMATasksToNPUPass
     // is a plain linear transfer of `len` elements (canonicalization strips a
     // contiguous [1, 1, 1, N] to this form, and the static path encodes it
     // linear from `len` alone), so give it exactly that shape. With any other
-    // dims, `len` must agree with their d0*d1*d2 extent.
+    // dims, `len` must agree with their extent.
     bool linear =
         sizes.empty() ||
-        (lenOfr && isConstantIntValue(strides4[3], 1) &&
-         llvm::all_of(ArrayRef(sizes4).drop_back(),
+        (lenOfr && isConstantIntValue(stridesN.back(), 1) &&
+         llvm::all_of(ArrayRef(sizesN).drop_back(),
                       [](OpFoldResult v) { return isConstantIntValue(v, 1); }));
     if (linear) {
-      sizes4[3] = lenOfr;
-      strides4[3] = one;
+      // A runtime d0 the shape replaces must still equal `len`, as the static
+      // path requires, so a mismatch is refused on the host. (A constant d0
+      // beside a runtime `len` is taken as a placeholder and dropped.)
+      if (!sizes.empty() && !getConstantIntValue(sizesN.back()) &&
+          sizesN.back() != lenOfr) {
+        Value d0V = getAsI64(builder, loc, sizesN.back());
+        Value lenV = getAsI64(builder, loc, lenOfr);
+        if (!d0V || !lenV)
+          return failure();
+        Value same = builder.createOrFold<arith::CmpIOp>(
+            loc, arith::CmpIPredicate::eq, d0V, lenV);
+        if (failed(emitRuntimeCheck(builder, loc, same,
+                                    "a runtime DMA length must equal the "
+                                    "d0*d1*d2 extent of its dimensions")))
+          return failure();
+      }
+      sizesN.back() = lenOfr;
+      stridesN.back() = one;
     }
 
     // The BD-level repeat_count (encoder output) is unused here: the dma_task
@@ -773,10 +850,11 @@ struct AIEDMATasksToNPUPass
     // op's repeat_count, not the BD's outer dim.
     SmallVector<Value> bdWords;
     Value bdRepeatCount;
-    if (failed(buildBdWords(
-            builder, loc, target_model, col, row, f, sizes4, strides4,
-            elemWidth, bd_op.getBurstLength(), bd_op.getAxcacheOrDefault(),
-            linear ? OpFoldResult() : lenOfr, bdRepeatCount, bdWords)))
+    if (failed(buildBdWords(builder, loc, target_model, col, row, f, sizesN,
+                            stridesN, elemWidth, bd_op.getBurstLength(),
+                            bd_op.getAxcacheOrDefault(),
+                            linear ? OpFoldResult() : lenOfr, bdRepeatCount,
+                            bdWords, channelDir)))
       return failure();
 
     // The walk must stay inside the host buffer it reads or writes.
@@ -784,8 +862,33 @@ struct AIEDMATasksToNPUPass
       OpFoldResult offsetOfr = unsignedOffset(builder, bd_op);
       if (failed(guardWithinHostBuffer(
               builder, loc, cast<BaseMemRefType>(trace->rootArg.getType()),
-              trace->offsetInBytes, elemWidth / 8, {offsetOfr}, {one}, sizes4,
-              strides4)))
+              trace->offsetInBytes, elemWidth / 8, {offsetOfr}, {one}, sizesN,
+              stridesN)))
+        return failure();
+    }
+
+    // A runtime bd_id addresses the BD as an offset into its pool. The private
+    // pools of the ControlMM2S and TraceS2MM channels are small and sit next
+    // to each other and to channel registers, so the id must be in the pool.
+    if (runtimeBdId &&
+        AIE::getDMAChannelBundle(channelDir) != AIE::WireBundle::DMA) {
+      auto [first, last] =
+          target_model.getBdIdRangeForChannel(col, row, channel, channelDir);
+      Value id = getAsI64(builder, loc, runtimeBdId);
+      Value fromFirst = builder.createOrFold<arith::SubIOp>(
+          loc, id,
+          arith::ConstantOp::create(builder, loc,
+                                    builder.getI64IntegerAttr(first)));
+      Value inPool = builder.createOrFold<arith::CmpIOp>(
+          loc, arith::CmpIPredicate::ule, fromFirst,
+          arith::ConstantOp::create(
+              builder, loc, builder.getI64IntegerAttr(last - first - 1)));
+      if (failed(emitRuntimeCheck(builder, loc, inPool,
+                                  "a runtime BD id must be in [" +
+                                      Twine(first) + ":" + Twine(last - 1) +
+                                      "] for " +
+                                      AIE::stringifyDMAChannelDir(channelDir) +
+                                      " channel " + Twine(channel))))
         return failure();
     }
 
@@ -870,16 +973,27 @@ struct AIEDMATasksToNPUPass
       // outermost-first; the helper wants innermost-first.
       uint64_t elemWidth =
           static_cast<uint64_t>(bd_op.getBufferElementTypeWidthInBytes()) * 8;
-      SmallVector<OpFoldResult, 4> sizesRev(
+      SmallVector<OpFoldResult, 5> sizesRev(
           llvm::reverse(bd_op.getMixedSizes()));
-      SmallVector<OpFoldResult, 4> stridesRev(
+      SmallVector<OpFoldResult, 5> stridesRev(
           llvm::reverse(bd_op.getMixedStrides()));
+      // A d3 of size 1 is dropped, stride and all, as on the static path.
+      bool d3Form = target_model.hasBdD3AddressDim(col, row) &&
+                    (sizesRev.size() == 5 ||
+                     (bd_op.getIteration() && sizesRev.size() == 4));
+      if (d3Form && stridesRev.size() == sizesRev.size() &&
+          isConstantIntValue(sizesRev[3], 1)) {
+        sizesRev.erase(sizesRev.begin() + 3);
+        stridesRev.erase(stridesRev.begin() + 3);
+      }
+      // The iteration is the fourth entry, or the fifth with a d3, unless the
+      // iteration attribute holds it.
+      std::optional<int> iterDim;
+      if (!bd_op.getIteration())
+        iterDim = sizesRev.size() == 5 ? 4 : 3;
       if (failed(verifyConstBdRealizability(
               bd_op, sizesRev, stridesRev, elemWidth,
-              target_model.getAddressGenGranularity())))
-        return failure();
-      if (failed(verifyRuntimeBdTarget(bd_op, target_model, col, row,
-                                       channelDir, /*runtimeValued=*/true)))
+              target_model.getAddressGenGranularity(), iterDim)))
         return failure();
       return rewriteSingleBDDynamic(builder, block, bd_op, tile, channel,
                                     channelDir, packet, runtimeBdId,
@@ -923,17 +1037,30 @@ struct AIEDMATasksToNPUPass
       dimsStorage->push_back(AIE::BDDimLayoutAttr::get(
           builder.getContext(), len / bd_op.getBufferElementTypeWidthInBytes(),
           1));
+    // Padding, innermost aligned with the dims.
+    SmallVector<AIE::BDPadLayoutAttr> padStorage;
+    if (std::optional<llvm::ArrayRef<AIE::BDPadLayoutAttr>> pads =
+            bd_op.getPadDimensions())
+      padStorage.assign(pads->begin(), pads->end());
     // With a fourth addressing dimension, five entries (or four alongside the
     // iteration attribute) are [iteration, d3, d2, d1, d0]; four without it
-    // keep [iteration, d2, d1, d0]. A d3 of size 1 is dropped.
+    // keep [iteration, d2, d1, d0]. A d3 of size 1 is dropped with its pad.
     bool useD3 = false;
     if (target_model.hasBdD3AddressDim(tile.getCol(), tile.getRow()) &&
         (dimsStorage->size() == 5 || (iter && dimsStorage->size() == 4))) {
       size_t d3Index = dimsStorage->size() == 5 ? 1 : 0;
-      if ((*dimsStorage)[d3Index].getSize() == 1)
+      if ((*dimsStorage)[d3Index].getSize() == 1) {
         dimsStorage->erase(dimsStorage->begin() + d3Index);
-      else
+        if (padStorage.size() >= 4) {
+          auto *d3Pad = padStorage.begin() + (padStorage.size() - 4);
+          if (d3Pad->getConstPadBefore() || d3Pad->getConstPadAfter())
+            return bd_op->emitOpError()
+                   << "D3 zero padding is not supported on this tile.";
+          padStorage.erase(d3Pad);
+        }
+      } else {
         useD3 = true;
+      }
     }
     if (useD3 && bd_op.getLengthStateTableIdxAttr())
       return bd_op->emitOpError(
@@ -949,9 +1076,9 @@ struct AIEDMATasksToNPUPass
     llvm::SmallVector<int64_t, 4> strides =
         llvm::SmallVector<int64_t, 4>(numSlots, 0);
 
-    // Padding
-    std::optional<llvm::ArrayRef<AIE::BDPadLayoutAttr>> padDims =
-        bd_op.getPadDimensions();
+    std::optional<llvm::ArrayRef<AIE::BDPadLayoutAttr>> padDims;
+    if (bd_op.getPadDimensions())
+      padDims = llvm::ArrayRef<AIE::BDPadLayoutAttr>(padStorage);
     llvm::SmallVector<int64_t, 4> padBefore =
         llvm::SmallVector<int64_t, 4>(4, 0);
     llvm::SmallVector<int64_t, 4> padAfter =
@@ -1058,10 +1185,18 @@ struct AIEDMATasksToNPUPass
                               buffer_type, input_sizes, input_strides, sizes,
                               strides);
 
-      if (failed(verifyStridesWraps(
-              bd_op, [&] { return bd_op->emitOpError(); }, buffer_type,
-              tile.getCol(), tile.getRow(), input_sizes, input_strides, sizes,
-              strides, treatAsLinear))) {
+      std::optional<SmallVector<AIE::BDDimLayoutAttr>> d3Candidate =
+          fourEntryD3Candidate(target_model, tile, bd_op);
+      auto emitStrideWrapError = [&] {
+        InFlightDiagnostic err = bd_op->emitOpError();
+        if (d3Candidate && (*d3Candidate)[0].getSize() > 1)
+          attachFiveEntryD3Note(err, *d3Candidate);
+        return err;
+      };
+      if (failed(verifyStridesWraps(bd_op, emitStrideWrapError, buffer_type,
+                                    tile.getCol(), tile.getRow(), input_sizes,
+                                    input_strides, sizes, strides,
+                                    treatAsLinear))) {
         return failure();
       }
 
@@ -1080,9 +1215,8 @@ struct AIEDMATasksToNPUPass
         // d2_stride
         d2stride = strides[2];
 
-        // TODO: d2_size is a dead field; AIEDmaToNpu.cpp memtile word-packing
-        // never writes it (see its `// TODO: D2Size`); the real D2 repeat
-        // count is carried entirely by buffer_length, same as on shim tiles.
+        // Without a d3 the BD lowering does not write d2_size: buffer_length
+        // carries the d2 extent, as on shim tiles.
         d2size = (target_model.isMemTile(tile.getCol(), tile.getRow()))
                      ? sizes[2]
                      : 0;
@@ -1127,8 +1261,17 @@ struct AIEDMATasksToNPUPass
             << " dimensions of data layout transformation would result in "
                "transfer of "
             << (len_dims_addr_granularity * addr_granularity / 8) << " bytes. ";
-        err.attachNote() << "Do not include the highest dimension size in "
-                            "transfer length, as this is the BD repeat count.";
+        // A length covering all four entries means they were meant as d3..d0.
+        uint64_t fourEntryLen = bd_op.getBufferElementTypeWidthInBytes();
+        if (d3Candidate)
+          for (AIE::BDDimLayoutAttr dim : *d3Candidate)
+            fourEntryLen *= dim.getSize();
+        if (d3Candidate && fourEntryLen == len)
+          attachFiveEntryD3Note(err, *d3Candidate);
+        else
+          err.attachNote() << "Do not include the highest dimension size in "
+                              "transfer length, as this is the BD repeat "
+                              "count.";
         return failure();
       }
     } else {
@@ -1143,10 +1286,23 @@ struct AIEDMATasksToNPUPass
                << "        Padding is supported only on MemTiles.";
       }
     }
-    auto fieldsOr = gatherBdTemplateFields(builder, block, bd_op, tile,
-                                           target_model, packet, outOfOrder);
+    auto fieldsOr =
+        gatherBdTemplateFields(builder, block, bd_op, tile, target_model,
+                               channelDir, packet, outOfOrder);
     if (failed(fieldsOr))
       return failure();
+    // A ControlMM2S or TraceS2MM BD has a narrower buffer_length than the
+    // write_bd operand that carries it.
+    if (AIE::getDMAChannelBundle(channelDir) != AIE::WireBundle::DMA) {
+      const AIE::DmaBdLayout *layout =
+          target_model.getDmaBdLayout(tile.getCol(), tile.getRow(), channelDir);
+      if (layout && len_addr_granularity > layout->bufferLength.mask())
+        return bd_op->emitOpError()
+               << "buffer length " << len_addr_granularity
+               << " exceeds the [0:" << layout->bufferLength.mask()
+               << "] range of " << AIE::stringifyDMAChannelDir(channelDir)
+               << " buffer descriptors";
+    }
     bool channelLocalIds = target_model.usesChannelLocalBdIds(
         tile.getCol(), tile.getRow(), channelDir);
     // failed() above guards the deref; see note in rewriteSingleBDDynamic.
@@ -1340,8 +1496,15 @@ struct AIEDMATasksToNPUPass
     // One push onto the task queue runs one iteration of a BD's iteration
     // dimension; only a push's repeat_count runs the rest. Warn once the
     // BDs are known to lower, so an invalid one gets only its error.
-    SmallVector<std::pair<Location, int64_t>> unrepeatedIterations;
+    // A fourEntryD3Candidate also gets the five-entry form.
+    struct UnrepeatedIteration {
+      Location loc;
+      int64_t iterations;
+      std::optional<SmallVector<AIE::BDDimLayoutAttr>> d3Candidate;
+    };
+    SmallVector<UnrepeatedIteration> unrepeatedIterations;
     if (onlyPushedOnce.lookup(op)) {
+      const AIE::AIETargetModel &tm = AIE::getTargetModel(op);
       for (auto bd_op : body.getOps<AIE::DMABDOp>()) {
         SmallVector<OpFoldResult> sizes = bd_op.getMixedSizes();
         std::optional<int64_t> iterations;
@@ -1350,7 +1513,9 @@ struct AIEDMATasksToNPUPass
         else if (sizes.size() == 4 || sizes.size() == 5)
           iterations = getConstantIntValue(sizes.front());
         if (iterations && *iterations > 1)
-          unrepeatedIterations.emplace_back(bd_op.getLoc(), *iterations);
+          unrepeatedIterations.push_back(
+              {bd_op.getLoc(), *iterations,
+               fourEntryD3Candidate(tm, tile, bd_op)});
       }
     }
 
@@ -1365,12 +1530,16 @@ struct AIEDMATasksToNPUPass
       }
     }
 
-    for (auto [loc, iterations] : unrepeatedIterations)
-      mlir::emitWarning(loc)
-          << "iteration dimension of size " << iterations
+    for (const UnrepeatedIteration &u : unrepeatedIterations) {
+      InFlightDiagnostic warning =
+          mlir::emitWarning(u.loc)
+          << "iteration dimension of size " << u.iterations
           << " is pushed with repeat_count 0, so only its first iteration "
              "runs; set repeat_count = "
-          << iterations - 1;
+          << u.iterations - 1;
+      if (u.d3Candidate)
+        attachFiveEntryD3Note(warning, *u.d3Candidate);
+    }
 
     op.erase();
 

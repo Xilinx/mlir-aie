@@ -510,7 +510,9 @@ struct AIEObjectFifoLowerDMAsPass
     if (unbounded)
       objects = perTask;
     int64_t tasks = llvm::divideCeil(objects, perTask);
-    if (tasks > device.getTargetModel().getDmaTaskQueueDepth())
+    auto tile = first.getTile().getDefiningOp<TileOp>();
+    if (tasks > device.getTargetModel().getDmaTaskQueueDepth(
+                    tile.getCol(), tile.getRow(), channel, DMAChannelDir::S2MM))
       return first.emitOpError("shared receiving channel needs ")
              << tasks << " initial tasks for " << objects
              << " objects, exceeding its queue capacity; use an unbounded "

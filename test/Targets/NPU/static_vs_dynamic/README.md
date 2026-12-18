@@ -40,7 +40,10 @@ ops but reach them differently:
 Both paths are covered on both device generations: `memcpy_nd.mlir` /
 `dma_task.mlir` target npu2, and `memcpy_nd_npu1.mlir` / `dma_task_npu1.mlir`
 target npu1. Device info is baked into the TXN header words, so equivalence is
-checked per generation.
+checked per generation. `aie4_d3.mlir` (a d3 on an npu3 shim and mem tile),
+`aie4_linear_channels.mlir` (npu3 ControlMM2S and TraceS2MM BDs) and
+`dma_task_dynamic_memtile_d3.mlir` (a d3 on an npu2 mem tile) compare register
+state.
 
 Between them the tests exercise every op the C++ TXN target supports: `write32`,
 `maskwrite32`, `blockwrite`, `blockwrite_values`, `address_patch`, and `sync`.

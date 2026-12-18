@@ -183,6 +183,11 @@ uint32_t aieTargetModelGetDmaBdIterBits(AieTargetModel targetModel, int col,
   return unwrap(targetModel).getDmaBdIterBits(col, row);
 }
 
+bool aieTargetModelHasBdD3AddressDim(AieTargetModel targetModel, int col,
+                                     int row) {
+  return unwrap(targetModel).hasBdD3AddressDim(col, row);
+}
+
 uint32_t aieTargetModelGetNumMemTileRows(AieTargetModel targetModel) {
   return unwrap(targetModel).getNumMemTileRows();
 }
@@ -197,8 +202,8 @@ uint32_t aieTargetModelGetNumBanks(AieTargetModel targetModel, int col,
 }
 
 bool aieDmaBdFits(uint32_t device, int col, int row, MlirType elementType,
-                  int64_t offset, const int64_t *sizes, const int64_t *strides,
-                  int64_t len) {
+                  int64_t offset, intptr_t numDims, const int64_t *sizes,
+                  const int64_t *strides, int64_t len) {
   Type elemType = unwrap(elementType);
   MLIRContext *ctx = elemType.getContext();
   ctx->getOrLoadDialect<xilinx::AIE::AIEDialect>();
@@ -214,50 +219,81 @@ bool aieDmaBdFits(uint32_t device, int col, int row, MlirType elementType,
   int64_t elemBits = DataLayout::closest(dev).getTypeSizeInBits(elemType);
   if (offset * elemBits % tm.getAddressGenGranularity())
     return false;
+  if (numDims != xilinx::AIEX::kNdDmaDims &&
+      (numDims != xilinx::AIEX::kNdDmaDims + 1 ||
+       !tm.hasBdD3AddressDim(col, row)))
+    return false;
 
   SmallVector<xilinx::AIE::BDDimLayoutAttr> dims;
-  for (unsigned d = 0; d < xilinx::AIEX::kNdDmaDims; d++) {
+  for (intptr_t d = 0; d < numDims; d++) {
     if (sizes[d] < 0 || sizes[d] > UINT32_MAX || strides[d] < 0 ||
         strides[d] > UINT32_MAX)
       return false;
     dims.push_back(
         xilinx::AIE::BDDimLayoutAttr::get(ctx, sizes[d], strides[d]));
   }
+  auto fitsLength = [&](ArrayRef<int64_t> addressSizes) {
+    int64_t bits = elemBits;
+    for (int64_t size : addressSizes)
+      if (llvm::MulOverflow(bits, size, bits))
+        return false;
+    return static_cast<uint64_t>(bits / tm.getAddressGenGranularity()) <=
+           tm.getDmaBdMaxLen(col, row);
+  };
+  // Five entries are [iteration, d3, d2, d1, d0], their length d0..d3.
+  bool fiveEntries = numDims == xilinx::AIEX::kNdDmaDims + 1;
+  if (fiveEntries) {
+    int64_t extent = 1;
+    for (xilinx::AIE::BDDimLayoutAttr dim : llvm::drop_begin(dims))
+      extent *= dim.getSize();
+    if (len != extent)
+      return false;
+  }
   // The dimensions the lowerings see: a descriptor the normalize pass makes
-  // one linear transfer is held to its length alone.
+  // one linear transfer is held to its length alone. Five entries are
+  // normalized only where the shims have no d3, and not when that would
+  // leave four.
+  const xilinx::AIE::DmaBdLayout *shimLayout =
+      tm.getDmaBdLayout(xilinx::AIE::AIETileType::ShimNOCTile);
+  bool shimD3 = shimLayout && shimLayout->d3Stride.exists();
   if (std::optional<SmallVector<xilinx::AIE::BDDimLayoutAttr>> normalized =
           xilinx::AIE::normalizedBDDims(dims, len)) {
-    if (normalized->empty()) {
-      int64_t bits;
-      return !llvm::MulOverflow(len, elemBits, bits) &&
-             static_cast<uint64_t>(bits / tm.getAddressGenGranularity()) <=
-                 tm.getDmaBdMaxLen(col, row);
+    if (!fiveEntries || (!shimD3 && normalized->size() < 4)) {
+      if (normalized->empty())
+        return fitsLength(len);
+      dims = *normalized;
     }
-    dims = *normalized;
   }
+  // A unit d3 is dropped.
+  if (dims.size() == xilinx::AIEX::kNdDmaDims + 1 && dims[1].getSize() == 1)
+    dims.erase(dims.begin() + 1);
   // Innermost first, the dimensions the descriptor lacks filled with units.
-  xilinx::AIEX::NdDmaPattern pattern;
-  for (unsigned d = 0; d < xilinx::AIEX::kNdDmaDims; d++) {
+  size_t slots = std::max<size_t>(dims.size(), xilinx::AIEX::kNdDmaDims);
+  SmallVector<int64_t, 4> patternSizes, patternStrides;
+  for (size_t d = 0; d < slots; d++) {
     bool held = d < dims.size();
-    pattern.offsets.push_back(0);
-    pattern.sizes.push_back(held ? dims[dims.size() - 1 - d].getSize() : 1);
-    pattern.strides.push_back(held ? dims[dims.size() - 1 - d].getStride() : 0);
+    patternSizes.push_back(held ? dims[dims.size() - 1 - d].getSize() : 1);
+    patternStrides.push_back(held ? dims[dims.size() - 1 - d].getStride() : 0);
   }
-  bool linear = xilinx::AIEX::isLinearModeTransfer(tm, col, row, pattern.sizes,
-                                                   pattern.strides);
-  if (!xilinx::AIEX::patternPassesVerification(
-          dev, MemRefType::get({ShapedType::kDynamic}, elemType), tm, col, row,
-          pattern, linear))
-    return false;
-
-  // The wrap checks leave the length field, d0 * d1 * d2 in address granules,
-  // to NpuWriteBdOp's verifier.
-  int64_t lenBits = elemBits;
-  for (int d = 0; d < 3; d++)
-    if (llvm::MulOverflow(lenBits, pattern.sizes[d], lenBits))
+  bool linear = xilinx::AIEX::isLinearModeTransfer(tm, col, row, patternSizes,
+                                                   patternStrides);
+  auto bufferType = MemRefType::get({ShapedType::kDynamic}, elemType);
+  SmallVector<int64_t, 4> hwSizes(slots), hwStrides(slots);
+  xilinx::AIEX::getHardwareStridesWraps(tm, dev, col, row, bufferType,
+                                        patternSizes, patternStrides, hwSizes,
+                                        hwStrides);
+  {
+    // Location-only: the result is all that is wanted.
+    ScopedDiagnosticHandler quiet(ctx, [](Diagnostic &) { return success(); });
+    if (failed(xilinx::AIEX::verifyStridesWraps(
+            dev, [&] { return mlir::emitError(loc); }, bufferType, col, row,
+            patternSizes, patternStrides, hwSizes, hwStrides, linear)))
       return false;
-  return static_cast<uint64_t>(lenBits / tm.getAddressGenGranularity()) <=
-         tm.getDmaBdMaxLen(col, row);
+  }
+
+  // The wrap checks leave the length field, d0 * d1 * d2 (and d3) in address
+  // granules, to NpuWriteBdOp's verifier.
+  return fitsLength(ArrayRef<int64_t>(patternSizes).drop_back());
 }
 
 uint32_t aieTargetModelGetNumDestSwitchboxConnections(
