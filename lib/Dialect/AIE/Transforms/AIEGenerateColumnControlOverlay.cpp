@@ -559,24 +559,29 @@ struct AIEGenerateColumnControlOverlayPass
         if (dest.getBundle() == WireBundle::TileControl)
           dests.insert(
               cast<TileOp>(dest.getTile().getDefiningOp()).getTileID());
-    // Reported on an application's tile where there is one.
-    DenseMap<TileID, TileOp> tiles;
+    // Only the overlay has the IDs resolved across all configurations. An
+    // application may omit an ID that another configuration supplies.
+    DenseMap<TileID, TileOp> resolved, locations;
     for (TileOp tile : overlay.getOps<TileOp>())
-      tiles[tile.getTileID()] = tile;
-    for (DeviceOp device : llvm::reverse(users))
+      resolved[tile.getTileID()] = tile;
+    for (DeviceOp device : users)
       for (TileOp tile : device.getOps<TileOp>())
-        tiles[tile.getTileID()] = tile;
+        if (tile->hasAttr("controller_id"))
+          locations[tile.getTileID()] = tile;
     std::map<std::pair<int, int>, TileID> owners;
     for (TileID dest : dests) {
-      TileOp tile = tiles.lookup(dest);
+      TileOp tile = resolved.lookup(dest);
       int id = controllerId(tile, ids);
       auto [it, inserted] = owners.try_emplace({dest.col, id}, dest);
-      if (!inserted)
+      if (!inserted) {
+        if (TileOp source = locations.lookup(dest))
+          tile = source;
         return tile.emitOpError("has controller ID ")
                << id << ", as tile (" << it->second.col << ", "
                << it->second.row
                << ") in its column does: the control overlay would deliver "
                   "each one's control packets to both";
+      }
     }
     return success();
   }
