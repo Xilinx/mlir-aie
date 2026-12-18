@@ -492,12 +492,13 @@ bool AIEX::NpuDmaMemcpyNdOp::isLinearTransferWithoutTransformation() {
 void AIEX::NpuDmaMemcpyNdOp::getConstantPattern(
     llvm::SmallVectorImpl<int64_t> &sizes,
     llvm::SmallVectorImpl<int64_t> &strides) {
+  auto constant = [](OpFoldResult v) { return getConstantIntValue(v).value(); };
   sizes.clear();
   strides.clear();
-  for (OpFoldResult s : llvm::reverse(getMixedSizes()))
-    sizes.push_back(getConstantIntValue(s).value());
-  for (OpFoldResult s : llvm::reverse(getMixedStrides()))
-    strides.push_back(getConstantIntValue(s).value());
+  llvm::append_range(sizes,
+                     llvm::map_range(llvm::reverse(getMixedSizes()), constant));
+  llvm::append_range(
+      strides, llvm::map_range(llvm::reverse(getMixedStrides()), constant));
   if (sizes.size() == 5 && sizes[3] == 1) {
     sizes.erase(sizes.begin() + 3);
     strides.erase(strides.begin() + 3);
@@ -1076,8 +1077,11 @@ LogicalResult AIEX::NpuSyncOp::verify() {
 LogicalResult AIEX::NpuWriteBdOp::verify() {
   const auto &targetModel = AIE::getTargetModel(*this);
   auto numBds = targetModel.getNumBDs(getColumn(), getRow());
+  // Only a BD without an active d1, d2 or d3 is linear, its length carried by
+  // buffer_length rather than the narrower D0 wrap field.
   bool isLinearTransfer =
-      (getD0Size() >= 1) && (getD1Size() == 1) && (getIterationSize() == 0);
+      (getD0Size() >= 1) && (getD1Size() == 1) && (getD2Size() <= 1) &&
+      (getD3Size().value_or(0) <= 1) && (getIterationSize() == 0);
   if (getBdId() >= numBds)
     return emitOpError("BD ID exceeds the maximum ID.");
   std::optional<uint32_t> channel = getChannel();

@@ -985,7 +985,7 @@ struct AIEDMATasksToNPUPass
       if ((*dimsStorage)[d3Index].getSize() == 1) {
         dimsStorage->erase(dimsStorage->begin() + d3Index);
         if (padStorage.size() >= 4) {
-          auto d3Pad = padStorage.begin() + (padStorage.size() - 4);
+          auto *d3Pad = padStorage.begin() + (padStorage.size() - 4);
           if (d3Pad->getConstPadBefore() || d3Pad->getConstPadAfter())
             return bd_op->emitOpError()
                    << "D3 zero padding is not supported on this tile.";

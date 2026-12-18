@@ -6794,8 +6794,8 @@ struct LinearizeContiguousBDTransfer : public mlir::OpRewritePattern<DMABDOp> {
 // entries, or four beside the iteration attribute, on a tile whose BDs have a
 // d3. A dma_configure_task_for BD runs on a shim.
 static bool runsWithD3(DMABDOp op, size_t numDims) {
-  if ((numDims != 5 && !(op.getIteration() && numDims == 4)) ||
-      !op->getParentOfType<RuntimeSequenceOp>())
+  bool d3Form = numDims == 5 || (op.getIteration() && numDims == 4);
+  if (!d3Form || !op->getParentOfType<RuntimeSequenceOp>())
     return false;
   const AIETargetModel &tm = getTargetModel(op);
   if (TileElement elem = getParentTileElement(op))
