@@ -16,8 +16,9 @@ def AIEAssignCoreLinkFiles : Pass<"aie-assign-core-link-files", "DeviceOp"> {
       "Infer per-core link_files/link_merge_files from func-level link_with";
   let description = [{
     Walks each aie.core and collects the external artifacts it needs by
-    tracing direct func.call edges to func.func declarations that carry a
-    "link_with" string attribute.
+    tracing func.call edges -- from the core, and on through the bodies of
+    the functions defined in the device that it calls -- to func.func
+    declarations that carry a "link_with" string attribute.
 
     Each artifact is routed by its optional "link_with_mode" attribute:
 
