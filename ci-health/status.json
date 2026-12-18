@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "generated_at": "2026-12-18T00:52:00+00:00",
+ "generated_at": "2026-12-18T06:51:06+00:00",
  "repo": "Xilinx/mlir-aie",
  "window_days": 14,
  "critical": [
@@ -10,30 +10,30 @@
    "every": 24,
    "legs": true,
    "why": "lit and IRON tests on npu1 and npu2; the only hardware test of main",
-   "runs": 370,
+   "runs": 357,
    "main": {
-    "passed": 10,
+    "passed": 11,
     "failed": 3,
     "timed_out": 0,
     "runner_lost": 0,
     "no_runner": 0,
     "cancelled": 0,
-    "rate": 0.769
+    "rate": 0.786
    },
    "latest_main": {
-    "id": 49941356799,
-    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49941356799",
+    "id": 50192485532,
+    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50192485532",
     "status": "completed",
-    "conclusion": "failure",
-    "created_at": "2026-12-17T00:26:44Z",
-    "run_started_at": "2026-12-17T00:26:44Z",
-    "updated_at": "2026-12-17T01:16:53Z",
-    "head_sha": "71d6643b0d6ca0b404a0b19ad9cf54d5efb6fd83",
+    "conclusion": "success",
+    "created_at": "2026-12-18T00:27:37Z",
+    "run_started_at": "2026-12-18T00:27:37Z",
+    "updated_at": "2026-12-18T02:31:43Z",
+    "head_sha": "aa8d23af30d83787dfe5f643c34d81cc82e430a6",
     "title": "Build and Test with AIE tools on Ryzen AI",
     "attempt": 1,
-    "outcome": "failed",
-    "waited": 6.6,
-    "took": 50.0,
+    "outcome": "passed",
+    "waited": 58.5,
+    "took": 123.9,
     "runners": [
      {
       "runner": "aie8",
@@ -41,17 +41,17 @@
       "outcome": "passed"
      },
      {
-      "runner": "aie2",
-      "passed": false,
-      "outcome": "failed"
-     },
-     {
-      "runner": "aie7",
+      "runner": "aie6",
       "passed": true,
       "outcome": "passed"
      },
      {
-      "runner": "aie9",
+      "runner": "aie2",
+      "passed": true,
+      "outcome": "passed"
+     },
+     {
+      "runner": "aie7",
       "passed": true,
       "outcome": "passed"
      },
@@ -66,78 +66,121 @@
    "newest_main": {
     "id": 50192485532,
     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50192485532",
-    "status": "queued",
-    "conclusion": null,
+    "status": "completed",
+    "conclusion": "success",
     "created_at": "2026-12-18T00:27:37Z",
     "run_started_at": "2026-12-18T00:27:37Z",
-    "updated_at": "2026-12-18T00:27:37Z",
+    "updated_at": "2026-12-18T02:31:43Z",
     "head_sha": "aa8d23af30d83787dfe5f643c34d81cc82e430a6",
     "title": "Build and Test with AIE tools on Ryzen AI",
     "attempt": 1
    },
    "latest_main_jobs": [
     {
-     "name": "Run Tests and Examples on Ryzen AI (Built from Source) (aie2p-8col)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49941356799/job/153929951757",
+     "name": "Pure HRX Build-Only (Windows, XRT-free packaging + HRX C++ compile)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50192485532/job/154793116014",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T00:26:45Z",
-     "started_at": "2026-12-17T00:26:53Z",
+     "created_at": "2026-12-18T00:27:38Z",
+     "started_at": "2026-12-18T00:27:50Z",
+     "runner": "GitHub Actions 1013717411",
+     "outcome": "passed"
+    },
+    {
+     "name": "Run Tests and Examples on Ryzen AI (Built from Source) (aie2p-8col)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50192485532/job/154793116199",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T00:27:38Z",
+     "started_at": "2026-12-18T00:27:49Z",
      "runner": "aie8",
      "outcome": "passed"
     },
     {
-     "name": "Run Tests and Examples on Ryzen AI (Built from Source) (aie2-4col)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49941356799/job/153929952000",
+     "name": "Pure HRX Build and Run (XRT-free packaging + libhrx dispatch)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50192485532/job/154793116377",
      "status": "completed",
-     "conclusion": "failure",
-     "created_at": "2026-12-17T00:26:45Z",
-     "started_at": "2026-12-17T00:26:53Z",
+     "conclusion": "success",
+     "created_at": "2026-12-18T00:27:38Z",
+     "started_at": "2026-12-18T00:49:30Z",
+     "runner": "aie6",
+     "outcome": "passed"
+    },
+    {
+     "name": "Run Tests and Examples on Ryzen AI (Built from Source) (aie2-4col)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50192485532/job/154793116414",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T00:27:38Z",
+     "started_at": "2026-12-18T01:26:11Z",
      "runner": "aie2",
-     "outcome": "failed"
+     "outcome": "passed"
     },
     {
      "name": "Peano-Only Build and Test, no Vitis/chess (aie2-4col, npu1)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49941356799/job/153929952099",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50192485532/job/154793116440",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T00:26:45Z",
-     "started_at": "2026-12-17T00:33:19Z",
+     "created_at": "2026-12-18T00:27:38Z",
+     "started_at": "2026-12-18T01:17:54Z",
      "runner": "aie7",
      "outcome": "passed"
     },
     {
      "name": "Peano-Only Build and Test, no Vitis/chess (aie2p-8col, npu2)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49941356799/job/153929952169",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50192485532/job/154793116531",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T00:26:45Z",
-     "started_at": "2026-12-17T00:26:53Z",
-     "runner": "aie9",
-     "outcome": "passed"
-    },
-    {
-     "name": "Pure HRX Build-Only (Windows, XRT-free packaging + HRX C++ compile)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49941356799/job/153929952199",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T00:26:45Z",
-     "started_at": "2026-12-17T00:26:54Z",
-     "runner": "GitHub Actions 1013584018",
-     "outcome": "passed"
-    },
-    {
-     "name": "Pure HRX Build and Run (XRT-free packaging + libhrx dispatch)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49941356799/job/153929952221",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T00:26:45Z",
-     "started_at": "2026-12-17T00:32:23Z",
+     "created_at": "2026-12-18T00:27:38Z",
+     "started_at": "2026-12-18T00:51:25Z",
      "runner": "aie9",
      "outcome": "passed"
     }
    ],
    "main_runs": [
+    {
+     "id": 50192485532,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50192485532",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T00:27:37Z",
+     "run_started_at": "2026-12-18T00:27:37Z",
+     "updated_at": "2026-12-18T02:31:43Z",
+     "head_sha": "aa8d23af30d83787dfe5f643c34d81cc82e430a6",
+     "title": "Build and Test with AIE tools on Ryzen AI",
+     "attempt": 1,
+     "outcome": "passed",
+     "waited": 58.5,
+     "took": 123.9,
+     "runners": [
+      {
+       "runner": "aie8",
+       "passed": true,
+       "outcome": "passed"
+      },
+      {
+       "runner": "aie6",
+       "passed": true,
+       "outcome": "passed"
+      },
+      {
+       "runner": "aie2",
+       "passed": true,
+       "outcome": "passed"
+      },
+      {
+       "runner": "aie7",
+       "passed": true,
+       "outcome": "passed"
+      },
+      {
+       "runner": "aie9",
+       "passed": true,
+       "outcome": "passed"
+      }
+     ],
+     "runners_version": 2
+    },
     {
      "id": 49941356799,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49941356799",
@@ -699,22 +742,22 @@
     }
    ],
    "pull_requests": {
-    "passed": 155,
-    "failed": 18,
-    "rate": 0.896
+    "passed": 154,
+    "failed": 16,
+    "rate": 0.906
    },
    "merge_queue": {
-    "passed": 100,
+    "passed": 93,
     "failed": 4,
-    "rate": 0.962
+    "rate": 0.959
    },
    "flaky": {
-    "commits": 347,
+    "commits": 337,
     "flaky": 39,
-    "rate": 0.112
+    "rate": 0.116
    },
-   "minutes_median": 56.4,
-   "minutes_p90": 117.8,
+   "minutes_median": 57.0,
+   "minutes_p90": 123.9,
    "queued_median": 13.1
   },
   {
@@ -723,9 +766,9 @@
    "every": 24,
    "legs": true,
    "why": "the same on a Windows Strix Halo machine",
-   "runs": 370,
+   "runs": 357,
    "main": {
-    "passed": 13,
+    "passed": 14,
     "failed": 0,
     "timed_out": 0,
     "runner_lost": 0,
@@ -734,22 +777,22 @@
     "rate": 1.0
    },
    "latest_main": {
-    "id": 49939298199,
-    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49939298199",
+    "id": 50190532898,
+    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50190532898",
     "status": "completed",
     "conclusion": "success",
-    "created_at": "2026-12-17T00:13:54Z",
-    "run_started_at": "2026-12-17T00:13:54Z",
-    "updated_at": "2026-12-17T01:11:45Z",
-    "head_sha": "71d6643b0d6ca0b404a0b19ad9cf54d5efb6fd83",
+    "created_at": "2026-12-18T00:14:49Z",
+    "run_started_at": "2026-12-18T00:14:49Z",
+    "updated_at": "2026-12-18T01:28:29Z",
+    "head_sha": "aa8d23af30d83787dfe5f643c34d81cc82e430a6",
     "title": "Build and Test with AIE tools on Ryzen AI (Windows)",
     "attempt": 1,
     "outcome": "passed",
-    "waited": 0.3,
-    "took": 57.5,
+    "waited": 15.8,
+    "took": 57.9,
     "runners": [
      {
-      "runner": "ephemeral-devlab-x2-la03-s05-d04-153922841557",
+      "runner": "ephemeral-devlab-x2-la03-s02-d08-154786425952",
       "passed": true,
       "outcome": "passed"
      }
@@ -759,11 +802,11 @@
    "newest_main": {
     "id": 50190532898,
     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50190532898",
-    "status": "in_progress",
-    "conclusion": null,
+    "status": "completed",
+    "conclusion": "success",
     "created_at": "2026-12-18T00:14:49Z",
     "run_started_at": "2026-12-18T00:14:49Z",
-    "updated_at": "2026-12-18T00:30:37Z",
+    "updated_at": "2026-12-18T01:28:29Z",
     "head_sha": "aa8d23af30d83787dfe5f643c34d81cc82e430a6",
     "title": "Build and Test with AIE tools on Ryzen AI (Windows)",
     "attempt": 1
@@ -771,16 +814,39 @@
    "latest_main_jobs": [
     {
      "name": "Run Tests and Examples on Ryzen AI (Built from Source, Windows)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49939298199/job/153922841557",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50190532898/job/154786425952",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T00:13:55Z",
-     "started_at": "2026-12-17T00:14:14Z",
-     "runner": "ephemeral-devlab-x2-la03-s05-d04-153922841557",
+     "created_at": "2026-12-18T00:14:50Z",
+     "started_at": "2026-12-18T00:30:37Z",
+     "runner": "ephemeral-devlab-x2-la03-s02-d08-154786425952",
      "outcome": "passed"
     }
    ],
    "main_runs": [
+    {
+     "id": 50190532898,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50190532898",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T00:14:49Z",
+     "run_started_at": "2026-12-18T00:14:49Z",
+     "updated_at": "2026-12-18T01:28:29Z",
+     "head_sha": "aa8d23af30d83787dfe5f643c34d81cc82e430a6",
+     "title": "Build and Test with AIE tools on Ryzen AI (Windows)",
+     "attempt": 1,
+     "outcome": "passed",
+     "waited": 15.8,
+     "took": 57.9,
+     "runners": [
+      {
+       "runner": "ephemeral-devlab-x2-la03-s02-d08-154786425952",
+       "passed": true,
+       "outcome": "passed"
+      }
+     ],
+     "runners_version": 2
+    },
     {
      "id": 49939298199,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49939298199",
@@ -1082,18 +1148,18 @@
     }
    ],
    "pull_requests": {
-    "passed": 159,
-    "failed": 21,
-    "rate": 0.883
+    "passed": 157,
+    "failed": 20,
+    "rate": 0.887
    },
    "merge_queue": {
-    "passed": 96,
-    "failed": 9,
-    "rate": 0.914
+    "passed": 92,
+    "failed": 5,
+    "rate": 0.948
    },
    "flaky": {
-    "commits": 348,
-    "flaky": 34,
+    "commits": 337,
+    "flaky": 33,
     "rate": 0.098
    },
    "minutes_median": 57.5,
@@ -1106,47 +1172,64 @@
    "every": 24,
    "legs": false,
    "why": "compilers, assertions and RTTI on Linux and Windows",
-   "runs": 370,
+   "runs": 357,
    "main": {
-    "passed": 10,
+    "passed": 11,
     "failed": 3,
     "timed_out": 0,
     "runner_lost": 0,
     "no_runner": 0,
     "cancelled": 0,
-    "rate": 0.769
+    "rate": 0.786
    },
    "latest_main": {
-    "id": 49940338045,
-    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49940338045",
+    "id": 50191525275,
+    "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50191525275",
     "status": "completed",
     "conclusion": "success",
-    "created_at": "2026-12-17T00:20:20Z",
-    "run_started_at": "2026-12-17T00:20:20Z",
-    "updated_at": "2026-12-17T00:54:27Z",
-    "head_sha": "71d6643b0d6ca0b404a0b19ad9cf54d5efb6fd83",
+    "created_at": "2026-12-18T00:21:16Z",
+    "run_started_at": "2026-12-18T00:21:16Z",
+    "updated_at": "2026-12-18T00:55:37Z",
+    "head_sha": "aa8d23af30d83787dfe5f643c34d81cc82e430a6",
     "title": "Compile across platforms",
     "attempt": 1,
     "outcome": "passed",
-    "waited": 0.2,
-    "took": 33.9,
+    "waited": 0.3,
+    "took": 34.1,
     "runners": [],
     "runners_version": 2
    },
    "newest_main": {
     "id": 50191525275,
     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50191525275",
-    "status": "in_progress",
-    "conclusion": null,
+    "status": "completed",
+    "conclusion": "success",
     "created_at": "2026-12-18T00:21:16Z",
     "run_started_at": "2026-12-18T00:21:16Z",
-    "updated_at": "2026-12-18T00:21:40Z",
+    "updated_at": "2026-12-18T00:55:37Z",
     "head_sha": "aa8d23af30d83787dfe5f643c34d81cc82e430a6",
     "title": "Compile across platforms",
     "attempt": 1
    },
    "latest_main_jobs": null,
    "main_runs": [
+    {
+     "id": 50191525275,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50191525275",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T00:21:16Z",
+     "run_started_at": "2026-12-18T00:21:16Z",
+     "updated_at": "2026-12-18T00:55:37Z",
+     "head_sha": "aa8d23af30d83787dfe5f643c34d81cc82e430a6",
+     "title": "Compile across platforms",
+     "attempt": 1,
+     "outcome": "passed",
+     "waited": 0.3,
+     "took": 34.1,
+     "runners": [],
+     "runners_version": 2
+    },
     {
      "id": 49940338045,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49940338045",
@@ -1370,21 +1453,21 @@
     }
    ],
    "pull_requests": {
-    "passed": 177,
-    "failed": 23,
-    "rate": 0.885
+    "passed": 174,
+    "failed": 22,
+    "rate": 0.888
    },
    "merge_queue": {
-    "passed": 96,
-    "failed": 10,
-    "rate": 0.906
+    "passed": 88,
+    "failed": 9,
+    "rate": 0.907
    },
    "flaky": {
-    "commits": 350,
+    "commits": 337,
     "flaky": 39,
-    "rate": 0.111
+    "rate": 0.116
    },
-   "minutes_median": 33.8,
+   "minutes_median": 33.9,
    "minutes_p90": 34.9,
    "queued_median": 0.2
   },
@@ -1394,7 +1477,7 @@
    "every": 24,
    "legs": false,
    "why": "the tests on each supported Python",
-   "runs": 370,
+   "runs": 357,
    "main": {
     "passed": 14,
     "failed": 0,
@@ -1675,19 +1758,19 @@
     }
    ],
    "pull_requests": {
-    "passed": 190,
+    "passed": 186,
     "failed": 9,
-    "rate": 0.955
+    "rate": 0.954
    },
    "merge_queue": {
-    "passed": 104,
+    "passed": 96,
     "failed": 1,
     "rate": 0.99
    },
    "flaky": {
-    "commits": 349,
-    "flaky": 37,
-    "rate": 0.106
+    "commits": 337,
+    "flaky": 36,
+    "rate": 0.107
    },
    "minutes_median": 32.6,
    "minutes_p90": 41.7,
@@ -1699,7 +1782,7 @@
    "every": 24,
    "legs": false,
    "why": "clang-tidy, pyright and the docs checks",
-   "runs": 370,
+   "runs": 357,
    "main": {
     "passed": 14,
     "failed": 0,
@@ -1980,19 +2063,19 @@
     }
    ],
    "pull_requests": {
-    "passed": 195,
+    "passed": 191,
     "failed": 36,
-    "rate": 0.844
+    "rate": 0.841
    },
    "merge_queue": {
-    "passed": 98,
-    "failed": 8,
-    "rate": 0.925
+    "passed": 95,
+    "failed": 2,
+    "rate": 0.979
    },
    "flaky": {
-    "commits": 350,
-    "flaky": 38,
-    "rate": 0.109
+    "commits": 337,
+    "flaky": 37,
+    "rate": 0.11
    },
    "minutes_median": 2.5,
    "minutes_p90": 2.9,
@@ -2000,10 +2083,10 @@
   }
  ],
  "merge_time": {
-  "merged": 91,
-  "hours_median": 21.8,
-  "hours_p90": 168.0,
-  "open": 44,
+  "merged": 89,
+  "hours_median": 19.5,
+  "hours_p90": 54.7,
+  "open": 39,
   "open_drafts": 15,
   "open_over_30_days": 28
  },
@@ -2015,6 +2098,18 @@
    "legs": true,
    "why": "the Kernels section's numbers; a leg that found no runner publishes nothing",
    "runs": [
+    {
+     "id": 50237857211,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50237857211",
+     "status": "in_progress",
+     "conclusion": null,
+     "created_at": "2026-12-18T06:10:33Z",
+     "run_started_at": "2026-12-18T06:10:33Z",
+     "updated_at": "2026-12-18T06:10:55Z",
+     "head_sha": "fdd957840a82c2c2d6bfb83d2bc75c05f1dbe9f4",
+     "title": "Nightly Kernel Checks on Ryzen AI",
+     "attempt": 1
+    },
     {
      "id": 49989701972,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49989701972",
@@ -2146,70 +2241,17 @@
      "head_sha": "e5bf4083123dd2dde1bf979bcd849af7782ecd15",
      "title": "Nightly Kernel Checks on Ryzen AI",
      "attempt": 1
-    },
-    {
-     "id": 47616649157,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47616649157",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-06T06:11:12Z",
-     "run_started_at": "2026-12-06T06:11:12Z",
-     "updated_at": "2026-12-06T06:57:14Z",
-     "head_sha": "fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
-     "title": "Nightly Kernel Checks on Ryzen AI",
-     "attempt": 1
     }
    ],
    "jobs": [
     {
      "name": "runners / pick",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49989701972/job/154090092594",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T06:10:36Z",
-     "started_at": "2026-12-17T06:10:47Z",
-     "runner": "GitHub Actions 1013616375",
-     "outcome": "passed"
-    },
-    {
-     "name": "Kernel checks (aie2-4col)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49989701972/job/154090715392",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T06:11:55Z",
-     "started_at": "2026-12-17T06:12:06Z",
-     "runner": "aie1",
-     "outcome": "passed"
-    },
-    {
-     "name": "Kernel checks (aie2p-8col)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49989701972/job/154090715417",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T06:11:55Z",
-     "started_at": "2026-12-17T06:12:06Z",
-     "runner": "aie8",
-     "outcome": "passed"
-    },
-    {
-     "name": "report",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49989701972/job/154114151466",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T07:02:13Z",
-     "started_at": "2026-12-17T07:02:22Z",
-     "runner": "GitHub Actions 1013622102",
-     "outcome": "passed"
-    },
-    {
-     "name": "publish / publish",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49989701972/job/154114395963",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T07:02:43Z",
-     "started_at": "2026-12-17T07:02:53Z",
-     "runner": "GitHub Actions 1013622149",
-     "outcome": "passed"
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50237857211/job/154943039177",
+     "status": "in_progress",
+     "conclusion": null,
+     "created_at": "2026-12-18T06:10:34Z",
+     "started_at": "2026-12-18T06:10:55Z",
+     "runner": "GitHub Actions 1013746359"
     }
    ]
   },
@@ -2220,6 +2262,18 @@
    "legs": true,
    "why": "the Performance and Placement sections' numbers",
    "runs": [
+    {
+     "id": 50241781647,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50241781647",
+     "status": "in_progress",
+     "conclusion": null,
+     "created_at": "2026-12-18T06:39:54Z",
+     "run_started_at": "2026-12-18T06:39:54Z",
+     "updated_at": "2026-12-18T06:41:36Z",
+     "head_sha": "fdd957840a82c2c2d6bfb83d2bc75c05f1dbe9f4",
+     "title": "Nightly Component Checks",
+     "attempt": 1
+    },
     {
      "id": 49993756704,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49993756704",
@@ -2351,60 +2405,36 @@
      "head_sha": "e5bf4083123dd2dde1bf979bcd849af7782ecd15",
      "title": "Nightly Component Checks",
      "attempt": 1
-    },
-    {
-     "id": 47619002619,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47619002619",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-06T06:39:35Z",
-     "run_started_at": "2026-12-06T06:39:35Z",
-     "updated_at": "2026-12-06T08:39:18Z",
-     "head_sha": "fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
-     "title": "Nightly Component Checks",
-     "attempt": 1
     }
    ],
    "jobs": [
     {
      "name": "SA placer seed sweep (CPU-only)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49993756704/job/154103374068",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T06:38:57Z",
-     "started_at": "2026-12-17T06:39:10Z",
-     "runner": "GitHub Actions 1013619970",
-     "outcome": "passed"
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50241781647/job/154955862238",
+     "status": "in_progress",
+     "conclusion": null,
+     "created_at": "2026-12-18T06:39:54Z",
+     "started_at": "2026-12-18T06:40:11Z",
+     "runner": "GitHub Actions 1013749351"
     },
     {
      "name": "runners / pick",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49993756704/job/154103374693",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50241781647/job/154955862516",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T06:38:57Z",
-     "started_at": "2026-12-17T06:39:10Z",
-     "runner": "GitHub Actions 1013619969",
+     "created_at": "2026-12-18T06:39:54Z",
+     "started_at": "2026-12-18T06:40:15Z",
+     "runner": "GitHub Actions 1013749352",
      "outcome": "passed"
     },
     {
      "name": "Design checks on hardware (mobilenet, llama, yolo26n; npu2)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49993756704/job/154111898677",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T06:57:25Z",
-     "started_at": "2026-12-17T06:57:33Z",
-     "runner": "aie8",
-     "outcome": "passed"
-    },
-    {
-     "name": "publish",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49993756704/job/154138905935",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T07:52:29Z",
-     "started_at": "2026-12-17T07:52:38Z",
-     "runner": "GitHub Actions 1013626998",
-     "outcome": "passed"
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50241781647/job/154956492420",
+     "status": "in_progress",
+     "conclusion": null,
+     "created_at": "2026-12-18T06:41:21Z",
+     "started_at": "2026-12-18T06:41:36Z",
+     "runner": "aie8"
     }
    ]
   },
@@ -2415,6 +2445,18 @@
    "legs": true,
    "why": "the buffer allocator and the packet router against their models at many times check-aie's scale; the Routing and Placement sections' numbers",
    "runs": [
+    {
+     "id": 50216278558,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T03:19:36Z",
+     "run_started_at": "2026-12-18T03:19:36Z",
+     "updated_at": "2026-12-18T03:49:07Z",
+     "head_sha": "0771255bfa9ed426e3ccfa67c2d1d1d983383c27",
+     "title": "Model-based tests",
+     "attempt": 1
+    },
     {
      "id": 49966500192,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192",
@@ -2546,139 +2588,127 @@
      "head_sha": "882dbec12e3dad1353076d09516db2e4cf698208",
      "title": "Model-based tests",
      "attempt": 1
-    },
-    {
-     "id": 47602876931,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47602876931",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-06T03:22:00Z",
-     "run_started_at": "2026-12-06T03:22:00Z",
-     "updated_at": "2026-12-06T03:48:21Z",
-     "head_sha": "fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
-     "title": "Model-based tests",
-     "attempt": 1
     }
    ],
    "jobs": [
     {
      "name": "Build, allocator and router lit tests",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192/job/154014094464",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558/job/154872670190",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T03:18:24Z",
-     "started_at": "2026-12-17T03:18:34Z",
-     "runner": "GitHub Actions 1013599810",
-     "outcome": "passed"
-    },
-    {
-     "name": "Router hops-on, npu2",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192/job/154017896026",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T03:26:25Z",
-     "started_at": "2026-12-17T03:26:39Z",
-     "runner": "GitHub Actions 1013600484",
+     "created_at": "2026-12-18T03:19:37Z",
+     "started_at": "2026-12-18T03:19:50Z",
+     "runner": "GitHub Actions 1013732209",
      "outcome": "passed"
     },
     {
      "name": "Router hops-off, npu2",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192/job/154017896051",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558/job/154877726654",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T03:26:25Z",
-     "started_at": "2026-12-17T03:26:39Z",
-     "runner": "GitHub Actions 1013600478",
-     "outcome": "passed"
-    },
-    {
-     "name": "Router hops-off, npu1",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192/job/154017896099",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T03:26:25Z",
-     "started_at": "2026-12-17T03:26:39Z",
-     "runner": "GitHub Actions 1013600485",
-     "outcome": "passed"
-    },
-    {
-     "name": "Router properties, npu2",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192/job/154017896103",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T03:26:25Z",
-     "started_at": "2026-12-17T03:26:39Z",
-     "runner": "GitHub Actions 1013600482",
-     "outcome": "passed"
-    },
-    {
-     "name": "Router properties, xcvc1902",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192/job/154017896105",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T03:26:25Z",
-     "started_at": "2026-12-17T03:26:39Z",
-     "runner": "GitHub Actions 1013600483",
-     "outcome": "passed"
-    },
-    {
-     "name": "Router hops-on, npu1",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192/job/154017896108",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T03:26:25Z",
-     "started_at": "2026-12-17T03:26:40Z",
-     "runner": "GitHub Actions 1013600481",
-     "outcome": "passed"
-    },
-    {
-     "name": "Router properties, npu1",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192/job/154017896109",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T03:26:25Z",
-     "started_at": "2026-12-17T03:26:39Z",
-     "runner": "GitHub Actions 1013600479",
+     "created_at": "2026-12-18T03:31:30Z",
+     "started_at": "2026-12-18T03:31:44Z",
+     "runner": "GitHub Actions 1013732987",
      "outcome": "passed"
     },
     {
      "name": "Router hops-off, xcvc1902",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192/job/154017896136",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558/job/154877726694",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T03:26:25Z",
-     "started_at": "2026-12-17T03:26:43Z",
-     "runner": "GitHub Actions 1013600480",
+     "created_at": "2026-12-18T03:31:30Z",
+     "started_at": "2026-12-18T03:31:49Z",
+     "runner": "GitHub Actions 1013732988",
+     "outcome": "passed"
+    },
+    {
+     "name": "Router properties, xcvc1902",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558/job/154877726730",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T03:31:30Z",
+     "started_at": "2026-12-18T03:31:50Z",
+     "runner": "GitHub Actions 1013732985",
      "outcome": "passed"
     },
     {
      "name": "Router hops-on, xcvc1902",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192/job/154017896237",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558/job/154877726733",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T03:26:25Z",
-     "started_at": "2026-12-17T03:26:40Z",
-     "runner": "GitHub Actions 1013600486",
+     "created_at": "2026-12-18T03:31:30Z",
+     "started_at": "2026-12-18T03:31:47Z",
+     "runner": "GitHub Actions 1013732989",
+     "outcome": "passed"
+    },
+    {
+     "name": "Router hops-off, npu1",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558/job/154877726746",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T03:31:30Z",
+     "started_at": "2026-12-18T03:31:44Z",
+     "runner": "GitHub Actions 1013732986",
+     "outcome": "passed"
+    },
+    {
+     "name": "Router properties, npu1",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558/job/154877726783",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T03:31:30Z",
+     "started_at": "2026-12-18T03:31:44Z",
+     "runner": "GitHub Actions 1013732990",
+     "outcome": "passed"
+    },
+    {
+     "name": "Router hops-on, npu1",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558/job/154877726801",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T03:31:30Z",
+     "started_at": "2026-12-18T03:31:48Z",
+     "runner": "GitHub Actions 1013732991",
+     "outcome": "passed"
+    },
+    {
+     "name": "Router properties, npu2",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558/job/154877726815",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T03:31:30Z",
+     "started_at": "2026-12-18T03:31:44Z",
+     "runner": "GitHub Actions 1013732992",
+     "outcome": "passed"
+    },
+    {
+     "name": "Router hops-on, npu2",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558/job/154877726843",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T03:31:30Z",
+     "started_at": "2026-12-18T03:31:44Z",
+     "runner": "GitHub Actions 1013732993",
      "outcome": "passed"
     },
     {
      "name": "Collect results",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192/job/154023077497",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558/job/154883280078",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T03:37:56Z",
-     "started_at": "2026-12-17T03:38:09Z",
-     "runner": "GitHub Actions 1013601557",
+     "created_at": "2026-12-18T03:44:59Z",
+     "started_at": "2026-12-18T03:45:13Z",
+     "runner": "GitHub Actions 1013734316",
      "outcome": "passed"
     },
     {
      "name": "publish",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192/job/154023247470",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558/job/154883475528",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T03:38:19Z",
-     "started_at": "2026-12-17T03:38:29Z",
-     "runner": "GitHub Actions 1013601576",
+     "created_at": "2026-12-18T03:45:27Z",
+     "started_at": "2026-12-18T03:48:33Z",
+     "runner": "GitHub Actions 1013734599",
      "outcome": "passed"
     }
    ]
@@ -2690,6 +2720,18 @@
    "legs": true,
    "why": "refreshes the latest-wheels releases users install from",
    "runs": [
+    {
+     "id": 50222532147,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:09:31Z",
+     "run_started_at": "2026-12-18T04:09:31Z",
+     "updated_at": "2026-12-18T05:00:37Z",
+     "head_sha": "27d17a8fb28bd478d249b0c3b74045156e343efc",
+     "title": "Publish Ryzen AI wheels",
+     "attempt": 1
+    },
     {
      "id": 49973454307,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307",
@@ -2821,219 +2863,207 @@
      "head_sha": "882dbec12e3dad1353076d09516db2e4cf698208",
      "title": "Publish Ryzen AI wheels",
      "attempt": 1
-    },
-    {
-     "id": 47606850086,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47606850086",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-06T04:10:06Z",
-     "run_started_at": "2026-12-06T04:10:06Z",
-     "updated_at": "2026-12-06T05:03:56Z",
-     "head_sha": "fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
-     "title": "Publish Ryzen AI wheels",
-     "attempt": 1
     }
    ],
    "jobs": [
     {
-     "name": "Build Linux wheels / Build and upload mlir_aie wheel (Linux 3.12 RTTI ON)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037074632",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T04:09:53Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604447",
-     "outcome": "passed"
-    },
-    {
-     "name": "Build Linux wheels / Build and upload mlir_aie wheels (Linux) (3.12, OFF)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037074975",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T04:09:53Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604449",
-     "outcome": "passed"
-    },
-    {
-     "name": "Build Linux wheels / Build and upload mlir_aie wheels (Linux) (3.14, ON)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037074984",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T04:09:53Z",
-     "started_at": "2026-12-17T04:10:11Z",
-     "runner": "GitHub Actions 1013604448",
-     "outcome": "passed"
-    },
-    {
-     "name": "Build Windows wheels / Build and upload mlir_aie wheels (Windows) (3.14, ON)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037075013",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T04:09:53Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604441",
-     "outcome": "passed"
-    },
-    {
-     "name": "Build Windows wheels / Build and upload mlir_aie wheel (Windows 3.13 RTTI ON)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037075055",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T04:09:54Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604442",
-     "outcome": "passed"
-    },
-    {
-     "name": "Build Linux wheels / Build and upload mlir_aie wheels (Linux) (3.14, OFF)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037075062",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T04:09:54Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604450",
-     "outcome": "passed"
-    },
-    {
-     "name": "Build Windows wheels / Build and upload mlir_aie wheels (Windows) (3.11, OFF)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037075064",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T04:09:54Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604440",
-     "outcome": "passed"
-    },
-    {
-     "name": "Build Windows wheels / Build and upload mlir_aie wheels (Windows) (3.11, ON)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037075077",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T04:09:54Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604439",
-     "outcome": "passed"
-    },
-    {
-     "name": "Build Windows wheels / Build and upload mlir_aie wheels (Windows) (3.14, OFF)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037075120",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T04:09:54Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604444",
-     "outcome": "passed"
-    },
-    {
-     "name": "Build Linux wheels / Build and upload mlir_aie wheels (Linux) (3.11, ON)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037075148",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T04:09:54Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604452",
-     "outcome": "passed"
-    },
-    {
-     "name": "Build Linux wheels / Build and upload mlir_aie wheels (Linux) (3.13, ON)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037075194",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T04:09:54Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604453",
-     "outcome": "passed"
-    },
-    {
      "name": "Build Linux wheels / Build and upload mlir_aie wheels (Linux) (3.13, OFF)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037075215",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893245751",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T04:09:54Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604451",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:52Z",
+     "runner": "GitHub Actions 1013736733",
      "outcome": "passed"
     },
     {
-     "name": "Build Windows wheels / Build and upload mlir_aie wheels (Windows) (3.12, ON)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037075222",
+     "name": "Build Linux wheels / Build and upload mlir_aie wheel (Linux 3.12 RTTI ON)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893245965",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T04:09:54Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604445",
-     "outcome": "passed"
-    },
-    {
-     "name": "Build Windows wheels / Build and upload mlir_aie wheels (Windows) (3.13, OFF)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037075269",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T04:09:54Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604443",
-     "outcome": "passed"
-    },
-    {
-     "name": "Build Linux wheels / Build and upload mlir_aie wheels (Linux) (3.11, OFF)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037075284",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T04:09:54Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604454",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:55Z",
+     "runner": "GitHub Actions 1013736734",
      "outcome": "passed"
     },
     {
      "name": "Build Windows wheels / Build and upload mlir_aie wheels (Windows) (3.12, OFF)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154037075297",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893245995",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T04:09:54Z",
-     "started_at": "2026-12-17T04:10:07Z",
-     "runner": "GitHub Actions 1013604446",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:48Z",
+     "runner": "GitHub Actions 1013736742",
      "outcome": "passed"
     },
     {
-     "name": "Build Linux wheels / Smoke-Test Wheel on Ryzen AI (aie2-4col, npu1)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154053119953",
+     "name": "Build Windows wheels / Build and upload mlir_aie wheels (Windows) (3.13, OFF)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893246014",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T04:46:36Z",
-     "started_at": "2026-12-17T04:46:44Z",
-     "runner": "aie2",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:48Z",
+     "runner": "GitHub Actions 1013736745",
      "outcome": "passed"
     },
     {
-     "name": "Build Linux wheels / Smoke-Test Wheel on Ryzen AI (aie2p-8col, npu2)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154053119976",
+     "name": "Build Windows wheels / Build and upload mlir_aie wheels (Windows) (3.14, OFF)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893246068",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T04:46:36Z",
-     "started_at": "2026-12-17T04:46:44Z",
-     "runner": "aie8",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:48Z",
+     "runner": "GitHub Actions 1013736743",
+     "outcome": "passed"
+    },
+    {
+     "name": "Build Windows wheels / Build and upload mlir_aie wheels (Windows) (3.11, OFF)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893246070",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:48Z",
+     "runner": "GitHub Actions 1013736741",
+     "outcome": "passed"
+    },
+    {
+     "name": "Build Windows wheels / Build and upload mlir_aie wheels (Windows) (3.14, ON)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893246076",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:48Z",
+     "runner": "GitHub Actions 1013736744",
+     "outcome": "passed"
+    },
+    {
+     "name": "Build Linux wheels / Build and upload mlir_aie wheels (Linux) (3.13, ON)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893246083",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:53Z",
+     "runner": "GitHub Actions 1013736735",
+     "outcome": "passed"
+    },
+    {
+     "name": "Build Linux wheels / Build and upload mlir_aie wheels (Linux) (3.11, OFF)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893246154",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:52Z",
+     "runner": "GitHub Actions 1013736737",
+     "outcome": "passed"
+    },
+    {
+     "name": "Build Windows wheels / Build and upload mlir_aie wheels (Windows) (3.12, ON)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893246176",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:48Z",
+     "runner": "GitHub Actions 1013736747",
+     "outcome": "passed"
+    },
+    {
+     "name": "Build Windows wheels / Build and upload mlir_aie wheel (Windows 3.13 RTTI ON)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893246187",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:48Z",
+     "runner": "GitHub Actions 1013736746",
+     "outcome": "passed"
+    },
+    {
+     "name": "Build Linux wheels / Build and upload mlir_aie wheels (Linux) (3.12, OFF)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893246202",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:48Z",
+     "runner": "GitHub Actions 1013736738",
+     "outcome": "passed"
+    },
+    {
+     "name": "Build Linux wheels / Build and upload mlir_aie wheels (Linux) (3.11, ON)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893246206",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:53Z",
+     "runner": "GitHub Actions 1013736736",
+     "outcome": "passed"
+    },
+    {
+     "name": "Build Linux wheels / Build and upload mlir_aie wheels (Linux) (3.14, OFF)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893246234",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:48Z",
+     "runner": "GitHub Actions 1013736739",
+     "outcome": "passed"
+    },
+    {
+     "name": "Build Linux wheels / Build and upload mlir_aie wheels (Linux) (3.14, ON)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893246425",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:51Z",
+     "runner": "GitHub Actions 1013736740",
+     "outcome": "passed"
+    },
+    {
+     "name": "Build Windows wheels / Build and upload mlir_aie wheels (Windows) (3.11, ON)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154893246523",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:09:32Z",
+     "started_at": "2026-12-18T04:09:48Z",
+     "runner": "GitHub Actions 1013736748",
      "outcome": "passed"
     },
     {
      "name": "Build Windows wheels / Smoke-Test Wheel on Ryzen AI (Windows)",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154053418722",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154907220382",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T04:47:17Z",
-     "started_at": "2026-12-17T04:48:23Z",
-     "runner": "ephemeral-devlab-x2-la03-s05-d05-154053418722",
+     "created_at": "2026-12-18T04:43:46Z",
+     "started_at": "2026-12-18T04:44:08Z",
+     "runner": "ephemeral-devlab-x2-la03-s05-d04-154907220382",
+     "outcome": "passed"
+    },
+    {
+     "name": "Build Linux wheels / Smoke-Test Wheel on Ryzen AI (aie2p-8col, npu2)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154907977920",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:45:40Z",
+     "started_at": "2026-12-18T04:45:53Z",
+     "runner": "aie8",
+     "outcome": "passed"
+    },
+    {
+     "name": "Build Linux wheels / Smoke-Test Wheel on Ryzen AI (aie2-4col, npu1)",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154907977964",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:45:40Z",
+     "started_at": "2026-12-18T04:45:53Z",
+     "runner": "aie7",
      "outcome": "passed"
     },
     {
      "name": "Publish wheels",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49973454307/job/154055528860",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222532147/job/154909805620",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T04:52:20Z",
-     "started_at": "2026-12-17T04:52:31Z",
-     "runner": "GitHub Actions 1013608225",
+     "created_at": "2026-12-18T04:50:13Z",
+     "started_at": "2026-12-18T04:50:37Z",
+     "runner": "GitHub Actions 1013740190",
      "outcome": "passed"
     }
    ]
@@ -3045,13 +3075,25 @@
    "why": "early warning that upstream LLVM broke the build",
    "runs": [
     {
+     "id": 50222610607,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50222610607",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:10:09Z",
+     "run_started_at": "2026-12-18T04:10:09Z",
+     "updated_at": "2026-12-18T05:45:52Z",
+     "head_sha": "27d17a8fb28bd478d249b0c3b74045156e343efc",
+     "title": "MLIR Distro",
+     "attempt": 1
+    },
+    {
      "id": 50191924904,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50191924904",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-12-18T00:23:53Z",
      "run_started_at": "2026-12-18T00:23:53Z",
-     "updated_at": "2026-12-18T00:24:30Z",
+     "updated_at": "2026-12-18T04:24:54Z",
      "head_sha": "aa8d23af30d83787dfe5f643c34d81cc82e430a6",
      "title": "MLIR Distro",
      "attempt": 1
@@ -3175,18 +3217,6 @@
      "head_sha": "55b2bc1b37f4ccc0c16f96e18ced762d905c7d03",
      "title": "MLIR Distro",
      "attempt": 1
-    },
-    {
-     "id": 49715972711,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49715972711",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-16T04:09:56Z",
-     "run_started_at": "2026-12-16T04:09:56Z",
-     "updated_at": "2026-12-16T08:33:07Z",
-     "head_sha": "771262decb3f2e4710c18658cf1fed469ac41d88",
-     "title": "MLIR Distro",
-     "attempt": 1
     }
    ],
    "jobs": null
@@ -3197,6 +3227,18 @@
    "every": 24,
    "why": "keeps dev-wheels under 1,000 assets; when it stops, PR wheel uploads fail",
    "runs": [
+    {
+     "id": 50223955911,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50223955911",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T04:20:47Z",
+     "run_started_at": "2026-12-18T04:20:47Z",
+     "updated_at": "2026-12-18T04:21:49Z",
+     "head_sha": "27d17a8fb28bd478d249b0c3b74045156e343efc",
+     "title": "Prune release assets",
+     "attempt": 1
+    },
     {
      "id": 49975006290,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49975006290",
@@ -3326,18 +3368,6 @@
      "run_started_at": "2026-12-07T04:24:27Z",
      "updated_at": "2026-12-07T04:24:42Z",
      "head_sha": "7c34013e6d1ac53b7148a744dbee5f7953a714c3",
-     "title": "Prune release assets",
-     "attempt": 1
-    },
-    {
-     "id": 47607807216,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47607807216",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-06T04:21:25Z",
-     "run_started_at": "2026-12-06T04:21:25Z",
-     "updated_at": "2026-12-06T04:21:41Z",
-     "head_sha": "fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
      "title": "Prune release assets",
      "attempt": 1
     }
@@ -3505,6 +3535,18 @@
    "why": "coverage, check-aie under ASan, UBSan and TSan, CodeQL C++ and clang-tidy over every file: the Code health section's numbers",
    "runs": [
     {
+     "id": 50209196630,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50209196630",
+     "status": "completed",
+     "conclusion": "failure",
+     "created_at": "2026-12-18T02:25:01Z",
+     "run_started_at": "2026-12-18T02:25:01Z",
+     "updated_at": "2026-12-18T03:50:20Z",
+     "head_sha": "a131221af257e4d2ad31a30e6e55b3b9d72f261b",
+     "title": "Code health",
+     "attempt": 1
+    },
+    {
      "id": 49958980760,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49958980760",
      "status": "completed",
@@ -3635,69 +3677,57 @@
      "head_sha": "882dbec12e3dad1353076d09516db2e4cf698208",
      "title": "Code health",
      "attempt": 1
-    },
-    {
-     "id": 47598271334,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/47598271334",
-     "status": "completed",
-     "conclusion": "failure",
-     "created_at": "2026-12-06T02:26:59Z",
-     "run_started_at": "2026-12-06T02:26:59Z",
-     "updated_at": "2026-12-06T04:40:36Z",
-     "head_sha": "fa21f0ec93caa93d4cc78156ef422b6fdff2d903",
-     "title": "Code health",
-     "attempt": 1
     }
    ],
    "jobs": [
     {
-     "name": "clang-tidy, every file",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49958980760/job/153989221596",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T02:24:16Z",
-     "started_at": "2026-12-17T02:24:30Z",
-     "runner": "GitHub Actions 1013594439",
-     "outcome": "passed"
-    },
-    {
-     "name": "check-aie under ASan and UBSan",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49958980760/job/153989221767",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-17T02:24:16Z",
-     "started_at": "2026-12-17T02:24:27Z",
-     "runner": "GitHub Actions 1013594441",
-     "outcome": "passed"
-    },
-    {
      "name": "check-aie under TSan",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49958980760/job/153989221792",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50209196630/job/154849205624",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T02:24:16Z",
-     "started_at": "2026-12-17T02:24:26Z",
-     "runner": "GitHub Actions 1013594440",
+     "created_at": "2026-12-18T02:25:02Z",
+     "started_at": "2026-12-18T02:25:20Z",
+     "runner": "GitHub Actions 1013726593",
      "outcome": "passed"
     },
     {
      "name": "coverage / C/C++ test code coverage",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49958980760/job/153989221858",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50209196630/job/154849206099",
      "status": "completed",
      "conclusion": "failure",
-     "created_at": "2026-12-17T02:24:16Z",
-     "started_at": "2026-12-17T02:24:32Z",
-     "runner": "GitHub Actions 1013594442",
+     "created_at": "2026-12-18T02:25:02Z",
+     "started_at": "2026-12-18T02:25:20Z",
+     "runner": "GitHub Actions 1013726592",
      "outcome": "failed"
     },
     {
-     "name": "publish",
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49958980760/job/154049454546",
+     "name": "check-aie under ASan and UBSan",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50209196630/job/154849206117",
      "status": "completed",
      "conclusion": "success",
-     "created_at": "2026-12-17T04:38:02Z",
-     "started_at": "2026-12-17T04:40:21Z",
-     "runner": "GitHub Actions 1013607098",
+     "created_at": "2026-12-18T02:25:02Z",
+     "started_at": "2026-12-18T02:25:19Z",
+     "runner": "GitHub Actions 1013726595",
+     "outcome": "passed"
+    },
+    {
+     "name": "clang-tidy, every file",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50209196630/job/154849206126",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T02:25:02Z",
+     "started_at": "2026-12-18T02:25:16Z",
+     "runner": "GitHub Actions 1013726594",
+     "outcome": "passed"
+    },
+    {
+     "name": "publish",
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50209196630/job/154885095098",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-18T03:49:27Z",
+     "started_at": "2026-12-18T03:49:46Z",
+     "runner": "GitHub Actions 1013734653",
      "outcome": "passed"
     }
    ]
@@ -4177,31 +4207,31 @@
   },
   {
    "name": "aie2",
-   "passed": 7,
+   "passed": 8,
    "failed": 1,
    "lost": 0
   },
   {
    "name": "aie6",
-   "passed": 11,
+   "passed": 12,
    "failed": 2,
    "lost": 0
   },
   {
    "name": "aie7",
-   "passed": 9,
+   "passed": 10,
    "failed": 0,
    "lost": 0
   },
   {
    "name": "aie8",
-   "passed": 12,
+   "passed": 13,
    "failed": 1,
    "lost": 0
   },
   {
    "name": "aie9",
-   "passed": 13,
+   "passed": 14,
    "failed": 0,
    "lost": 0
   },
@@ -4225,6 +4255,12 @@
   },
   {
    "name": "ephemeral-devlab-x2-la03-s02-d08-153033464210",
+   "passed": 1,
+   "failed": 0,
+   "lost": 0
+  },
+  {
+   "name": "ephemeral-devlab-x2-la03-s02-d08-154786425952",
    "passed": 1,
    "failed": 0,
    "lost": 0
