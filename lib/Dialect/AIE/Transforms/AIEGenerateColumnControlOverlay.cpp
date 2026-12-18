@@ -198,7 +198,8 @@ struct AIEGenerateColumnControlOverlayPass
       if (channel < 0) {
         overlay.emitOpError("failed to generate control overlay: no available "
                             "shim ")
-            << stringifyDMAChannelDir(direction) << " channel in column " << col;
+            << stringifyDMAChannelDir(direction) << " channel in column "
+            << col;
         return failure();
       }
       controlPort[col] = {bundle, channel};
