@@ -74,6 +74,22 @@ void AIEXDialect::initialize() {
 using xilinx::AIE::parseTypedDynamicIndexList;
 using xilinx::AIE::printTypedDynamicIndexList;
 
+// The declarative type-list parser requires at least one type. A run may
+// invoke a sequence without arguments, printed as `aiex.run @run() : ()`.
+static ParseResult parseRunArgTypes(OpAsmParser &parser,
+                                    SmallVectorImpl<Type> &types) {
+  return parser.parseCommaSeparatedList(AsmParser::Delimiter::Paren, [&] {
+    return parser.parseType(types.emplace_back());
+  });
+}
+
+static void printRunArgTypes(OpAsmPrinter &printer, Operation *,
+                             TypeRange types) {
+  printer << '(';
+  llvm::interleaveComma(types, printer);
+  printer << ')';
+}
+
 #define GET_OP_CLASSES
 #include "aie/Dialect/AIEX/IR/AIEX.cpp.inc"
 

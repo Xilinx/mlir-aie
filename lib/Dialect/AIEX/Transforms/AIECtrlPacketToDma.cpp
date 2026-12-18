@@ -7,6 +7,7 @@
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
+#include "aie/Dialect/AIEX/IR/ControlPacketStream.h"
 #include "aie/Dialect/AIEX/Transforms/AIEXPasses.h"
 
 #include "CtrlPacketRuns.h"
@@ -129,6 +130,8 @@ struct AIECtrlPacketToDmaPass
       auto packetData = entry.addArgument(ctrlPktMemrefType, loc);
       std::vector<BatchInfo> batches;
 
+      ControlPacketStream stream(f, targetModel);
+      f->removeAttr(ControlPacketStream::batchAttr);
       int64_t ddrOffset = 0;
 
       NpuControlPacketOp previous;
@@ -175,23 +178,19 @@ struct AIECtrlPacketToDmaPass
           TileID tile = ctrlPktOp.getTileFromAddr();
           int col = tile.col, row = tile.row;
 
-          // A read's length describes its response, not an outgoing payload.
-          int64_t ctrlPktSize = 2; // ctrl info word + packet header
-          if (auto data = ctrlPktOp.getData())
-            ctrlPktSize += data->size();
-
-          // Read requests must end their DMA transfer. A batch is one stream
-          // packet, routed by its first header, so its packets share their
-          // destination. AIE4 applies only the first packet of a multi-header
-          // transfer, so there each packet gets a transfer of its own.
+          auto encoding = stream.next(ctrlPktOp, *groups);
+          // AIE2p retains a routing word per packet even within a batch.
+          // AIE4 continuations have only a control word and payload.
           bool batchable = ctrlPktOp.getOpcode() == 0;
           std::optional<int32_t> multicast;
           if (auto id = ctrlPktOp.getMulticastId())
             multicast = *id;
-          if (targetModel.getTargetArch() == AIEArch::AIE2p && batchable &&
-              !new_batch && batches.back().tileId == TileID{col, row} &&
-              batches.back().multicast == multicast) {
-            batches.back().totalSize += ctrlPktSize;
+          bool extendAIE2p = targetModel.getTargetArch() == AIEArch::AIE2p &&
+                             batchable && !new_batch &&
+                             batches.back().tileId == TileID{col, row} &&
+                             batches.back().multicast == multicast;
+          if (extendAIE2p || !encoding.routingHeader) {
+            batches.back().totalSize += encoding.words;
             batches.back().interval = index;
             batches.back().ordinary &= interval.ordinary;
             batches.back().independent &= interval.independent;
@@ -222,7 +221,7 @@ struct AIECtrlPacketToDmaPass
                      "configuration=true, then -aie-import-overlay first";
               return signalPassFailure();
             }
-            batches.push_back({TileID{col, row}, ddrOffset, ctrlPktSize,
+            batches.push_back({TileID{col, row}, ddrOffset, encoding.words,
                                alloc.getSymName().str(), ctrlPktOp,
                                interval.delivery, static_cast<unsigned>(index),
                                interval.ordinary, interval.independent,
@@ -230,7 +229,7 @@ struct AIECtrlPacketToDmaPass
                                multicast});
           }
           new_batch = !batchable;
-          ddrOffset += ctrlPktSize;
+          ddrOffset += encoding.words;
           previous = ctrlPktOp;
         }
         previousIntervalMulticast =

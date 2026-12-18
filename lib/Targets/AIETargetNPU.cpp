@@ -13,6 +13,7 @@
 #include "aie/Dialect/AIE/Util/AIERegisterDatabase.h"
 #include "aie/Dialect/AIEX/AIEUtils.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
+#include "aie/Dialect/AIEX/IR/ControlPacketStream.h"
 #include "aie/Runtime/TxnEncoding.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -712,6 +713,7 @@ LogicalResult xilinx::AIE::AIETranslateControlPacketsToUI32Vec(
   const ControlPacketLayout layout = tm.getControlPacketLayout();
   llvm::DenseMap<TileID, AIE::PacketInfoAttr> controllerIds =
       AIEX::controllerIdsOf(deviceOp);
+  ControlPacketStream stream(seq, tm);
   SmallVector<AIEX::ControlPacketMulticast> multicasts;
   for (Operation &operation : seq.getBody().getOps()) {
     if (auto context = dyn_cast<AIEX::SetDeviceOp>(operation)) {
@@ -740,12 +742,7 @@ LogicalResult xilinx::AIE::AIETranslateControlPacketsToUI32Vec(
     if (data)
       size = data->size();
 
-    // Emit: stream_header (1 word) + ctrl_header (1 word) + data (size words).
-    // The stream header contains the routing pkt_id so the stream switch can
-    // route each control packet to the correct tile's TileControl port.
-    // The DMA BD does NOT use enable_packet -- it sends raw data, and the
-    // stream switch parses the embedded packet headers from the data stream.
-    auto words = reserveAndGetTail(instructions, 2 + size);
+    auto encoding = stream.next(packetOp, multicasts);
 
     std::optional<uint32_t> length = packetOp.getLength();
     if (!data && length)
@@ -787,7 +784,11 @@ LogicalResult xilinx::AIE::AIETranslateControlPacketsToUI32Vec(
                << "), which has no controller_id to route it by";
       hdr = (info.getPktType() & 0x7) << 12 | (info.assignedId() & 0xff);
     }
-    words[0] = withParity(hdr);
+    auto words = reserveAndGetTail(instructions, encoding.words);
+    if (encoding.routingHeader) {
+      words[0] = withParity(hdr);
+      words = words.drop_front();
+    }
 
     // The address in the control word's units (the verifier has checked the
     // alignment): within the tile's window where the layout says so, which
@@ -802,12 +803,12 @@ LogicalResult xilinx::AIE::AIETranslateControlPacketsToUI32Vec(
     hdr = layout.address.place(address / layout.addressGranuleBytes) |
           layout.beats.place(size - 1) | layout.opcode.place(opc) |
           id << layout.streamId.shift;
-    words[1] = withParity(hdr);
+    words[0] = withParity(hdr);
 
     // configuration data
     if (data && (opc == 0x0 || opc == 0x2)) {
       for (unsigned i = 0; i < size; i++)
-        words[i + 2] = (*data)[i];
+        words[i + 1] = (*data)[i];
     }
 
     uint32_t after =

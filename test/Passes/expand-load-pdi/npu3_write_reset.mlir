@@ -7,11 +7,10 @@
 
 // On AIE4 each expanded load becomes an aiex.npu.write_reset and its
 // write_config: no @empty_N device and no trailing reset (a written reset is
-// never skipped). Expansion to control packets is still refused.
+// never skipped). npu3_ctrlpkt_reset.mlir covers control-packet expansion.
 
 // RUN: aie-opt --split-input-file --verify-diagnostics --aie-expand-load-pdi %s | FileCheck %s
 // RUN: aie-opt --split-input-file --aie-expand-load-pdi="teardown=true init-entry=true" %s | FileCheck %s --check-prefix=INIT
-// RUN: not aie-opt --split-input-file --aie-expand-load-pdi="ctrl-pkt=true" %s 2>&1 | FileCheck %s --check-prefix=CTRLPKT
 
 // CHECK-NOT: @empty_
 // CHECK-LABEL: aie.device(npu3_1col) {
@@ -51,7 +50,6 @@ module {
   aie.device(npu3_1col) @main {
     %t = aie.tile(0, 0)
     aie.runtime_sequence @seq(%arg0: memref<1xi32>) {
-      // CTRLPKT: error: 'aiex.npu.load_pdi' op cannot be expanded to control packets on AIE4: a PDI load does not reset the array, and control packets cannot carry the reset
       aiex.npu.load_pdi {device_ref = @a}
       aiex.npu.load_pdi {device_ref = @b}
       aiex.npu.load_pdi {device_ref = @a}

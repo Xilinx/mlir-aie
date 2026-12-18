@@ -1,0 +1,30 @@
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+// Control-packet reloads of four cores running the same kernel, two in each
+// of two columns: the configuration words the cores share travel once per
+// multicast group, from the column's control DMA channel to every core's
+// TileControl. Span 1 gives one group per column, span 2 one group over both
+// columns, and span 0, all unicast, is the reference.
+//
+// REQUIRES: ryzen_ai_npu3, peano, aiebu_aie4
+//
+// RUN: rm -rf aie4_ctrlpkt_multicast && mkdir -p aie4_ctrlpkt_multicast
+// RUN: cd aie4_ctrlpkt_multicast
+// RUN: %host_clang -o test %S/test.cpp -std=c++17 %host_link_flags %xrt_flags
+// RUN: %aiecc --tmpdir=span1 --get-full-elf --load-pdi-to-ctrl-pkt --ctrlpkt-multicast-span=1 --full-elf-name=span1.elf --get=npu_expanded.mlir %S/aie.mlir
+// RUN: FileCheck %s --check-prefix=SPAN1 < npu_expanded.mlir
+// RUN: %run_on_npu3% ./test span1.elf | FileCheck %s
+// RUN: %aiecc --tmpdir=span2 --get-full-elf --load-pdi-to-ctrl-pkt --ctrlpkt-multicast-span=2 --full-elf-name=span2.elf --get=npu_expanded.mlir %S/aie.mlir
+// RUN: FileCheck %s --check-prefix=SPAN2 < npu_expanded.mlir
+// RUN: %run_on_npu3% ./test span2.elf | FileCheck %s
+// RUN: %aiecc --tmpdir=span0 --get-full-elf --load-pdi-to-ctrl-pkt --ctrlpkt-multicast-span=0 --full-elf-name=span0.elf %S/aie.mlir
+// RUN: %run_on_npu3% ./test span0.elf | FileCheck %s
+//
+// SPAN1-DAG: aie.ctrl_pkt_multicast = [{allocation = @ctrlpkt_col0_mm2s_chan0, {{.*}}, tiles = [#aie.tile<0, 2>, #aie.tile<0, 4>]}, {allocation = @ctrlpkt_col1_mm2s_chan0, {{.*}}, tiles = [#aie.tile<1, 2>, #aie.tile<1, 4>]}]
+// SPAN1-DAG: multicast_id = 0 : i32
+// SPAN1-DAG: multicast_id = 1 : i32
+// SPAN2-DAG: aie.ctrl_pkt_multicast = [{allocation = @ctrlpkt_col0_mm2s_chan0, {{.*}}, tiles = [#aie.tile<0, 2>, #aie.tile<0, 4>, #aie.tile<1, 2>, #aie.tile<1, 4>]}]
+// SPAN2-DAG: multicast_id = 0 : i32
+// CHECK-NOT: TIMEOUT
+// CHECK: PASS

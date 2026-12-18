@@ -74,6 +74,31 @@ struct ExistingRoutes {
           tile && flow.getDestBundle() == WireBundle::Controller32 &&
           flow.getSourceBundle() == WireBundle::Control32)
         sources.insert({tile->col, tile->row, flow.getSourceChannel()});
+    // An imported control overlay routes Control32 ports to the controller.
+    AIEDialect::IsCtrlPktOverlayAttrHelper overlay(device.getContext());
+    for (auto sb : device.getOps<SwitchboxOp>()) {
+      TileID tile{sb.colIndex(), sb.rowIndex()};
+      for (auto rules : sb.getOps<PacketRulesOp>()) {
+        if (rules.sourcePort().bundle != WireBundle::Control32)
+          continue;
+        for (auto rule : rules.getOps<PacketRuleOp>()) {
+          if (!overlay.isAttrPresent(rule))
+            continue;
+          sources.insert({tile.col, tile.row, rules.sourcePort().channel});
+          std::set<int> matched;
+          for (int id = 0; id <= maxId; ++id)
+            if ((id & rule.maskInt()) == rule.valueInt())
+              matched.insert(id);
+          ids.insert(matched.begin(), matched.end());
+          auto &routes = tileRoutes[tile];
+          if (llvm::none_of(routes, [&](const auto &route) {
+                return route.first == rule.valueInt() &&
+                       route.second == matched;
+              }))
+            routes.push_back({rule.valueInt(), matched});
+        }
+      }
+    }
   }
 
   bool routed(TileID tile, int channel) const {
@@ -123,6 +148,12 @@ struct AIEAssignTaskCompleteTokenRoutesPass
       return !existing.otherIds.count(id) &&
              (tokenIds.count(id) || !space.isTaken(id));
     };
+    // A configuration overlay reserves each tile's controller id for that
+    // tile's control traffic, which includes its tokens.
+    auto isFreeForOwnTokens = [&](int id) {
+      return !existing.otherIds.count(id) &&
+             (tokenIds.count(id) || !space.isHeld(id));
+    };
     // The id given in place of a preferred one another flow holds.
     DenseMap<int, int> replaced;
     DenseMap<TileID, int> preferred = model.getTileToControllerIdMap(true);
@@ -168,7 +199,7 @@ struct AIEAssignTaskCompleteTokenRoutesPass
               << "with packet id " << routes.front().first;
           return signalPassFailure();
         }
-        if (!isFree(pktId)) {
+        if (!isFreeForOwnTokens(pktId)) {
           tile.emitOpError("has controller_id ")
               << pktId
               << ", which another packet flow uses: its task-complete tokens "
@@ -191,7 +222,7 @@ struct AIEAssignTaskCompleteTokenRoutesPass
         tile->setAttr("controller_id", PacketInfoAttr::get(ctx, 0, pktId));
       } else {
         pktId = preferred[id];
-        if (!isFree(pktId)) {
+        if (!isFreeForOwnTokens(pktId)) {
           auto it = replaced.find(pktId);
           if (it == replaced.end()) {
             std::optional<int> free = space.takeLowestFrom(0);

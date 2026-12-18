@@ -636,11 +636,11 @@ PacketIdSpace::PacketIdSpace(DeviceOp device, bool reserveControllerIds)
           .isAttrPresent(device)) {
     for (auto [tile, id] :
          device.getTargetModel().getTileToControllerIdMap(true))
-      taken.insert(id);
+      reserved.insert(id);
     for (auto tile : device.getOps<TileOp>())
       if (auto id = tile->getAttrOfType<PacketInfoAttr>("controller_id");
           id && id.isAssigned())
-        taken.insert(id.assignedId());
+        reserved.insert(id.assignedId());
   }
   device.walk([&](PacketFlowOp flow) {
     for (int id : matchedPacketIds(flow, max))
@@ -648,11 +648,14 @@ PacketIdSpace::PacketIdSpace(DeviceOp device, bool reserveControllerIds)
   });
   // An id a rule already matches would reach that rule's master too, at any
   // slave port the rule's rules sit on; an imported overlay's rules match
-  // whole cubes of ids.
+  // whole cubes of ids. Those carry control traffic, which uses the
+  // controller-id scheme: they set ids aside as the reservation does.
+  AIEDialect::IsCtrlPktOverlayAttrHelper overlayMarker(device.getContext());
   device.walk([&](PacketRuleOp rule) {
+    auto &holder = overlayMarker.isAttrPresent(rule) ? reserved : taken;
     for (int id = 0; id <= max; ++id)
       if ((id & rule.maskInt()) == rule.valueInt())
-        taken.insert(id);
+        holder.insert(id);
   });
   device.walk([&](TracePacketOp packet) {
     if (std::optional<int32_t> id = packet.getId()) {
@@ -674,7 +677,7 @@ PacketIdSpace::PacketIdSpace(DeviceOp device, bool reserveControllerIds)
 
 std::optional<int> PacketIdSpace::takeLowestFrom(int from) {
   for (int id = from; id <= max; id++) {
-    if (taken.insert(id).second) {
+    if (!reserved.contains(id) && taken.insert(id).second) {
       return id;
     }
   }
