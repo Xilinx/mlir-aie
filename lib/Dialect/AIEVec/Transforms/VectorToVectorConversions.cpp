@@ -723,20 +723,6 @@ static APFloat roundedToBF16(APFloat v) {
   return v;
 }
 
-// True if `val` is an f32 vector whose elements are all bf16 values.
-static bool holdsBF16(Value val) {
-  // a splat of a scalar widened from bf16
-  if (auto bcastOp = val.getDefiningOp<vector::BroadcastOp>())
-    val = bcastOp.getSource();
-  if (auto extfOp = val.getDefiningOp<arith::ExtFOp>())
-    return getElementTypeOrSelf(extfOp.getIn().getType()).isBF16();
-  DenseFPElementsAttr dense;
-  return matchPattern(val, m_Constant(&dense)) &&
-         llvm::all_of(dense.getValues<APFloat>(), [](const APFloat &v) {
-           return roundedToBF16(v).bitwiseIsEqual(v);
-         });
-}
-
 // `val` rounded to bf16, still as f32. Constants are rounded here.
 static Value roundToBF16(PatternRewriter &rewriter, Location loc, Value val) {
   if (holdsBF16(val))
