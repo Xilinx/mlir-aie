@@ -241,7 +241,7 @@ inline cl::opt<bool> reconfigTeardown(
              "or overlay load before the next one; only the first "
              "configuration of a runtime sequence keeps it (requires full-ELF "
              "output and --expand-load-pdis or --load-pdi-to-ctrl-pkt; "
-             "default: on with --load-pdi-to-ctrl-pkt)"));
+             "default: on with --load-pdi-to-ctrl-pkt, off on AIE4)"));
 inline cl::opt<bool> reconfigInitEntry(
     "reconfig-init-entry",
     cl::desc("Move the one reset or overlay load to an argument-free "

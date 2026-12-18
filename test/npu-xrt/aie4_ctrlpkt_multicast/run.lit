@@ -7,7 +7,7 @@
 // TileControl. Span 1 gives one group per column, span 2 one group over both
 // columns, and span 0, all unicast, is the reference.
 //
-// REQUIRES: ryzen_ai_npu3, peano_aie4, aiebu_aie4
+// REQUIRES: ryzen_ai_npu3, peano, aiebu_aie4
 //
 // RUN: rm -rf aie4_ctrlpkt_multicast && mkdir -p aie4_ctrlpkt_multicast
 // RUN: cd aie4_ctrlpkt_multicast

@@ -204,12 +204,14 @@ On AIE4 an `aiex.npu.write_config` must follow an `aiex.npu.write_reset`, or an
 `write_reset` it places to the empty-device load, so other targets' output is
 unchanged.
 
-On AIE4 the expansion to control packets is refused: control packets cannot
-carry the reset (its core readback is a mask poll). A configuration written in
-line cannot be combined with a `cert.preempt` (restore replays the section
-loaded last, not configuration written in line), nor with a program on more
-than one microcontroller (uC 0 would reset columns the other microcontrollers
-may be using, with nothing ordering them).
+Expanding to control packets (`--load-pdi-to-ctrl-pkt`) writes the reset and the
+column-control overlay in line, as CERT writes and uC-DMA chains, then sends
+the configuration as control packets from each shim's ControlMM2S DMA. A
+configuration written in line, or sent as control packets, cannot be combined
+with a `cert.preempt` (restore replays the section loaded last, not
+configuration written in line), nor with a program on more than one
+microcontroller (uC 0 would reset columns the other microcontrollers may be
+using, with nothing ordering them).
 
 ## Preemption
 
