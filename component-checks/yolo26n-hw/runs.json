@@ -2027,6 +2027,40 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "yolo26n-hw",
+   "id": "50241781647",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50241781647",
+   "date": "2026-12-18T06:39:54+00:00",
+   "commit": {
+    "id": "fdd957840a82c2c2d6bfb83d2bc75c05f1dbe9f4",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/fdd957840a82c2c2d6bfb83d2bc75c05f1dbe9f4",
+    "message": "[AIE] Assign core link files through the functions a core calls (#4235)",
+    "timestamp": "2026-12-18T02:35:31Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "fdd957840a",
+    "peano": "22.0.0+ec00ccf6",
+    "kernels": "d34668260e93",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 68,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
