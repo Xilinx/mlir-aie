@@ -33,6 +33,16 @@ int64_t maxIterations(const AIE::AIETargetModel &tm, int col, int row) {
   return 1LL << tm.getDmaBdIterBits(col, row);
 }
 
+/// Whether one execution of `pattern`, its d0..d2, fits buffer_length.
+bool lengthFits(const AIE::AIETargetModel &tm, int col, int row,
+                uint64_t elemWidth, const NdDmaPattern &pattern) {
+  uint64_t elems = 1;
+  for (unsigned d = 0; d < 3; ++d)
+    elems *= static_cast<uint64_t>(pattern.sizes[d]);
+  return elems * elemWidth / tm.getAddressGenGranularity() <=
+         tm.getDmaBdMaxLen(col, row);
+}
+
 int64_t maxLegalInputSizeForDim(const AIE::AIETargetModel &tm, int col, int row,
                                 unsigned dim, int64_t stride,
                                 uint64_t elemWidth, uint32_t gran) {
@@ -386,12 +396,29 @@ reduceIterationDims(const NdDmaPattern &pattern) {
   return pieces;
 }
 
-// A contiguous pattern is lowered as a plain length, so only its iteration
-// dimension has a limit left to exceed.
-bool contiguousAndFits(const AIE::AIETargetModel &tm, int col, int row,
-                       const NdDmaPattern &pattern) {
-  return isContiguousTransfer(pattern.sizes, pattern.strides) &&
+// A pattern lowered as a plain length has only that length and its iteration
+// dimension left to exceed limits. The lowering takes every contiguous pattern
+// that way on a shim NOC tile, but elsewhere only [len, 1, 1].
+bool linearAndFits(const AIE::AIETargetModel &tm, int col, int row,
+                   uint64_t elemWidth, const NdDmaPattern &pattern) {
+  return isLinearModeTransfer(tm, col, row, pattern.sizes, pattern.strides) &&
+         lengthFits(tm, col, row, elemWidth, pattern) &&
          pattern.sizes[3] <= maxIterations(tm, col, row);
+}
+
+// A contiguous `pattern` with d0..d2 as one d0, in the [len, 1, 1] form.
+NdDmaPattern asLength(const NdDmaPattern &pattern) {
+  NdDmaPattern linear = pattern;
+  linear.offsets[0] = 0;
+  for (unsigned d = 0; d < 3; ++d)
+    linear.offsets[0] += pattern.offsets[d] * pattern.strides[d];
+  linear.sizes[0] = pattern.sizes[0] * pattern.sizes[1] * pattern.sizes[2];
+  for (unsigned d = 1; d < 3; ++d) {
+    linear.offsets[d] = 0;
+    linear.sizes[d] = 1;
+    linear.strides[d] = 0;
+  }
+  return linear;
 }
 
 // A contiguous pattern whose iteration dimension is too long, as consecutive
@@ -411,15 +438,30 @@ sliceIterations(const NdDmaPattern &pattern, int64_t chunk) {
 }
 
 // The 4-dimensional patterns a 4-dimensional one that is neither legal nor
-// contiguous and short enough lowers to.
+// lowered as a length that fits lowers to.
 FailureOr<SmallVector<NdDmaPattern>> decompose4d(Operation *forOp,
                                                  BaseMemRefType bufType,
                                                  const AIE::AIETargetModel &tm,
                                                  int col, int row,
                                                  const NdDmaPattern &pattern) {
-  if (isContiguousTransfer(pattern.sizes, pattern.strides))
-    return sliceIterations(pattern, maxIterations(tm, col, row));
-  return decomposeRecursive(forOp, bufType, tm, col, row, pattern);
+  uint64_t elemWidth =
+      DataLayout::closest(forOp).getTypeSizeInBits(bufType.getElementType());
+  if (!isContiguousTransfer(pattern.sizes, pattern.strides) ||
+      !lengthFits(tm, col, row, elemWidth, pattern))
+    return decomposeRecursive(forOp, bufType, tm, col, row, pattern);
+  FailureOr<SmallVector<NdDmaPattern>> slices =
+      sliceIterations(pattern, maxIterations(tm, col, row));
+  if (failed(slices))
+    return failure();
+  SmallVector<NdDmaPattern> &pieces =
+      *slices; // NOLINT(bugprone-unchecked-optional-access)
+  if (llvm::all_of(pieces, [&](const NdDmaPattern &slice) {
+        return linearAndFits(tm, col, row, elemWidth, slice) ||
+               patternPassesVerification(forOp, bufType, tm, col, row, slice);
+      }))
+    return pieces;
+  // Off a shim NOC tile, only this form lowers as a length.
+  return sliceIterations(asLength(pattern), maxIterations(tm, col, row));
 }
 
 // Drops the dimensions of size one past d0 while there are more than a BD
@@ -470,6 +512,10 @@ bool AIEX::patternPassesVerification(Operation *forOp,
                                      int tileRow, const NdDmaPattern &pattern,
                                      bool skipTransformationChecks) {
   if (pattern.sizes.size() != kNdDmaDims)
+    return false;
+  uint64_t elemWidth = DataLayout::closest(forOp).getTypeSizeInBits(
+      referencedBufType.getElementType());
+  if (!lengthFits(tm, tileCol, tileRow, elemWidth, pattern))
     return false;
   SmallVector<int64_t, kNdDmaDims> hwSizes(kNdDmaDims);
   SmallVector<int64_t, kNdDmaDims> hwStrides(kNdDmaDims);
@@ -531,6 +577,8 @@ AIEX::decomposeNdDmaPattern(Operation *forOp, BaseMemRefType referencedBufType,
       pattern.strides.size() != pattern.sizes.size() ||
       pattern.sizes.size() < kNdDmaDims)
     return failure();
+  uint64_t elemWidth = DataLayout::closest(forOp).getTypeSizeInBits(
+      referencedBufType.getElementType());
 
   if (pattern.sizes.size() > kNdDmaDims) {
     NdDmaPattern squeezed = pattern;
@@ -546,7 +594,7 @@ AIEX::decomposeNdDmaPattern(Operation *forOp, BaseMemRefType referencedBufType,
          *pieces) { // NOLINT(bugprone-unchecked-optional-access)
       // A piece already legal, or contiguous and so left to the lowering as a
       // plain length, is kept as it is.
-      if (contiguousAndFits(targetModel, tileCol, tileRow, piece) ||
+      if (linearAndFits(targetModel, tileCol, tileRow, elemWidth, piece) ||
           patternPassesVerification(forOp, referencedBufType, targetModel,
                                     tileCol, tileRow, piece)) {
         result.push_back(piece);
@@ -565,18 +613,16 @@ AIEX::decomposeNdDmaPattern(Operation *forOp, BaseMemRefType referencedBufType,
     return result;
   }
 
-  if (contiguousAndFits(targetModel, tileCol, tileRow, pattern))
+  if (linearAndFits(targetModel, tileCol, tileRow, elemWidth, pattern))
     return failure();
 
   if (patternPassesVerification(forOp, referencedBufType, targetModel, tileCol,
                                 tileRow, pattern))
     return failure();
 
-  DataLayout dataLayout = DataLayout::closest(forOp);
-  NdDmaPattern merged = mergeContiguousDims(
-      targetModel, tileCol, tileRow,
-      dataLayout.getTypeSizeInBits(referencedBufType.getElementType()),
-      targetModel.getAddressGenGranularity(), pattern);
+  NdDmaPattern merged =
+      mergeContiguousDims(targetModel, tileCol, tileRow, elemWidth,
+                          targetModel.getAddressGenGranularity(), pattern);
   if (patternPassesVerification(forOp, referencedBufType, targetModel, tileCol,
                                 tileRow, merged))
     return SmallVector<NdDmaPattern>{merged};
@@ -593,13 +639,13 @@ AIEX::decomposeTaskBdPattern(AIE::DMABDOp bd,
   if (!pattern)
     return failure();
   auto bufferType = bd.getBuffer().getType();
-  // See contiguousAndFits for why only d3 can make one too long.
+  uint64_t elemWidth =
+      static_cast<uint64_t>(bd.getBufferElementTypeWidthInBytes()) * 8;
   auto lowerable = [&](const NdDmaPattern &p) {
     if (p.sizes.size() != kNdDmaDims)
       return false;
-    if (isContiguousTransfer(p.sizes, p.strides))
-      return p.sizes[3] <= maxIterations(targetModel, tileCol, tileRow);
-    return patternPassesVerification(bd, bufferType, targetModel, tileCol,
+    return linearAndFits(targetModel, tileCol, tileRow, elemWidth, p) ||
+           patternPassesVerification(bd, bufferType, targetModel, tileCol,
                                      tileRow, p);
   };
 
