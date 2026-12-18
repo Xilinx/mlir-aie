@@ -4320,6 +4320,53 @@
     "offered": 150,
     "checked": 128
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu2",
+   "id": "50237857211",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50237857211",
+   "date": "2026-12-18T06:10:33+00:00",
+   "commit": {
+    "id": "fdd957840a82c2c2d6bfb83d2bc75c05f1dbe9f4",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/fdd957840a82c2c2d6bfb83d2bc75c05f1dbe9f4",
+    "message": "[AIE] Assign core link files through the functions a core calls (#4235)",
+    "timestamp": "2026-12-18T02:35:31Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "fdd957840a",
+    "peano": "22.0.0+ec00ccf6",
+    "kernels": "d34668260e93",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2734,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 1007,
+    "failed": 0,
+    "timed": 462,
+    "timing_failed": 0,
+    "untimed": 549,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 150,
+    "checked": 128
+   }
   }
  ]
 }
