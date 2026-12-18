@@ -150,7 +150,8 @@ placed, split ObjectFIFO IR. Application devices reference it using
 `overlay = @ctrl_pkt_overlay`; `aie-import-overlay` imports its resources before
 application allocation. Both passes run in the normal compilation pipeline.
 
-For ordinary compilation, the overlay contains completion-token packet flows.
+On AIE4, ordinary compilation routes completion tokens directly in each
+device. Other targets use an overlay containing completion-token packet flows.
 They remain unrouted until imported into each application. With
 `--generate-ctrl-pkt-overlay` or `--load-pdi-to-ctrl-pkt`, the generator also
 creates configuration transport and routes the standalone overlay once.
@@ -162,7 +163,15 @@ and prefers routes away from application traffic. Set it to `false` to use
 channel zero and default routes. Coverage includes occupied columns
 and expands when application routing touches additional columns.
 
-`aie-annotate-shim-sharing` records sharing permissions before allocation.
+On AIE4 the overlay uses a dedicated ControlMM2S channel per covered column.
+Adaptive placement skips channels that any participating configuration
+routes or programs through a resident shim DMA. All configurations must leave
+the same channel available even if they run at different times. Ordinary MM2S
+traffic uses separate channels. See the
+[AIE4 reload contract](../../docs/AIE4ConfigurationDelivery.md#control-packet-reloads).
+
+On targets that share data channels, `aie-annotate-shim-sharing` records
+sharing permissions before allocation.
 The allocator can place application endpoints on the overlay's fixed channels
 and add packet headers when the transfers do not overlap. Explicit
 `aie.shareable_with` lists override analysis; an empty list on a shim allocation

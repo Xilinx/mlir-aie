@@ -213,6 +213,28 @@ configuration written in line), nor with a program on more than one
 microcontroller (uC 0 would reset columns the other microcontrollers may be
 using, with nothing ordering them).
 
+### Control-packet reloads
+
+A single microcontroller can run a sequence of configurations with different
+tile footprints, programs, DMA settings and initialized buffers. Each expanded
+load writes the partition reset and reinstalls the shared overlay, even when
+reloading the same program. Before each reload, finish outstanding transfers,
+consume completion tokens and drain streams. The reset leaves data in switch
+FIFOs and does not clear uninitialized memory.
+
+The overlay delivers configuration packets to each tile by its column and
+controller ID. An explicit ID for a tile applies to every configuration that
+uses it. IDs must be unique within a column and may repeat across columns.
+The overlay needs one common ControlMM2S channel per covered column throughout
+the reload. Its completion tokens return to Controller32 port 0 on shim (0, 0)
+before the application's routes are available.
+
+The overlay can replace an application token flow from a port it owns if the
+flow goes to that controller alone, matches only the tile's ID and retains
+the packet header. An omitted header setting retains the header at Controller32.
+An explicit waypoint or a broader mask prevents replacement. The overlay
+routes first regardless of the application's routing priority hint.
+
 ## Preemption
 
 On restore the microcontroller brings memtile data back from DDR, then
