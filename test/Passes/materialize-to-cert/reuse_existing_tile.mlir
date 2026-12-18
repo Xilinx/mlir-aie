@@ -3,7 +3,8 @@
 
 // An overlay has already added tiles to the caller. Cloned callee locks must
 // remain after the existing tile, including when several callees reuse it.
-// RUN: aie-opt %s --aie-materialize-runtime-sequences --verify-each | FileCheck %s
+// Round-trip the argument-free calls before materialization.
+// RUN: aie-opt %s | aie-opt --aie-materialize-runtime-sequences --verify-each | FileCheck %s
 // CHECK-LABEL: aie.device(npu3_1col) {
 // CHECK: %[[T:.*]] = aie.tile(0, 2)
 // CHECK-DAG: aie.lock(%[[T]], 0)
@@ -13,8 +14,8 @@ module {
   aie.device(npu3_1col) @main {
     %t = aie.tile(0, 2)
     aie.runtime_sequence @sequence() {
-      aiex.configure @a { "aiex.run"() {runtime_sequence_symbol = @run} : () -> () }
-      aiex.configure @b { "aiex.run"() {runtime_sequence_symbol = @run} : () -> () }
+      aiex.configure @a { aiex.run @run() : () }
+      aiex.configure @b { aiex.run @run() : () }
     }
   }
   aie.device(npu3_1col) @a {
