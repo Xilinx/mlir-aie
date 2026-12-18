@@ -50,9 +50,18 @@ module {
       %c0 = arith.constant 0 : i64
       %c1 = arith.constant 1 : i64
       %c32 = arith.constant 32 : i64
-      aiex.npu.dma_memcpy_nd(%arg_out[%c0,%c0,%c0,%c0][%c1,%c1,%c1,%c32][%c0,%c0,%c0,%c1]) {metadata = @out, id = 1 : i64} : memref<32xi32>
-      aiex.npu.dma_memcpy_nd(%arg_in[%c0,%c0,%c0,%c0][%c1,%c1,%c1,%c32][%c0,%c0,%c0,%c1]) {metadata = @in, id = 0 : i64, issue_token = true} : memref<32xi32>
-      aiex.npu.dma_wait {symbol = @out}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out {
+        aie.dma_bd(%arg_out : memref<32xi32> offset = 0 len = 32) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @in {
+        aie.dma_bd(%arg_in : memref<32xi32> offset = 0 len = 32) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
     }
   }
 }

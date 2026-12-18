@@ -188,12 +188,20 @@ module {
         aie.dma_bd(%in : memref<1024xi32> offset = 512 len = 512) {bd_id = 1 : i32, packet = #aie.packet_info<pkt_type = 0, pkt_id = 28>}
         aie.end
       } {issue_token = true, repeat_count = 2 : i32}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 2560][1, 1, 1, 2560][0, 0, 0, 1]) { metadata = @out5_1, id = 2 : i64, issue_token = true } : memref<5120xi32>
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 2560][0, 0, 0, 1]) { metadata = @out4_1, id = 0 : i64, issue_token = true } : memref<5120xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @out5_1 {
+        aie.dma_bd(%out : memref<5120xi32> offset = 2560 len = 2560) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out4_1 {
+        aie.dma_bd(%out : memref<5120xi32> offset = 0 len = 2560) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
       aiex.dma_start_task(%task0)
-      aiex.npu.dma_wait {symbol = @out5_1}
+      aiex.dma_await_task(%mcpy_task_0)
       aiex.dma_await_task(%task0)
-      aiex.npu.dma_wait {symbol = @out4_1}
+      aiex.dma_await_task(%mcpy_task_1)
     }
   }
 }

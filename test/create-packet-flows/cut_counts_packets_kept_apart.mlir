@@ -39,7 +39,11 @@ module {
         aie.dma_bd(%a0 : memref<32xi32> offset = 0 len = 32) {bd_id = 0 : i32, packet = #aie.packet_info<pkt_type = 0, pkt_id = 30>}
         aie.end
       } {issue_token = true}
-      aiex.npu.dma_memcpy_nd(%a1[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1], packet = <pkt_id = 14, pkt_type = 0>) { metadata = @in0_0, id = 1 : i64, issue_token = true } : memref<16xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @in0_0 {
+        aie.dma_bd(%a1 : memref<16xi32> offset = 0 len = 16) {bd_id = 1 : i32, packet = #aie.packet_info<pkt_id = 14>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
       %lb0 = arith.constant 0 : index
       %ub0 = arith.constant 2 : index
       %st0 = arith.constant 1 : index
@@ -47,7 +51,7 @@ module {
         aiex.dma_start_task(%task0)
       }
       aiex.dma_await_task(%task0)
-      aiex.npu.dma_wait {symbol = @in0_0}
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }

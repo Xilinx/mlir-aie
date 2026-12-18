@@ -223,10 +223,18 @@ module {
     aie.shim_dma_allocation @out0(%t2_0, S2MM, 0)
     aie.shim_dma_allocation @out1(%t1_0, S2MM, 0)
     aie.runtime_sequence(%in: memref<1xi32>, %out: memref<512xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 256][0, 0, 0, 1]) {id = 0 : i64, issue_token = true, metadata = @out0} : memref<512xi32>
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 256][1, 1, 1, 256][0, 0, 0, 1]) {id = 0 : i64, issue_token = true, metadata = @out1} : memref<512xi32>
-      aiex.npu.dma_wait {symbol = @out0}
-      aiex.npu.dma_wait {symbol = @out1}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%out : memref<512xi32> offset = 0 len = 256) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out1 {
+        aie.dma_bd(%out : memref<512xi32> offset = 256 len = 256) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_1)
     }
   }
 }

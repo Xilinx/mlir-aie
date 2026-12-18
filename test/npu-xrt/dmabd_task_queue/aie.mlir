@@ -210,10 +210,26 @@ module {
     aie.shim_dma_allocation @airMemcpyId4 (%tile_0_0, MM2S, 0)
     aie.shim_dma_allocation @airMemcpyId5 (%tile_1_0, MM2S, 0)
     aie.runtime_sequence @six(%arg0: memref<5xi32>, %arg1: memref<96xi32>, %arg2: memref<96xi32>, %arg3: memref<9xi32>) {
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 5][0, 0, 0, 1]) {id = 0 : i64, metadata = @airMemcpyId4} : memref<5xi32>
-      aiex.npu.dma_memcpy_nd(%arg1[0, 0, 0, 0][1, 1, 1, 96][0, 0, 0, 1]) {id = 0 : i64, metadata = @airMemcpyId4} : memref<96xi32>
-      aiex.npu.dma_memcpy_nd(%arg2[0, 0, 0, 0][1, 1, 1, 96][0, 0, 0, 1]) {id = 0 : i64, metadata = @airMemcpyId5} : memref<96xi32>
-      aiex.npu.dma_memcpy_nd(%arg3[0, 0, 0, 0][1, 1, 1, 9][0, 0, 0, 1]) {id = 0 : i64, metadata = @airMemcpyId12} : memref<9xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @airMemcpyId4 {
+        aie.dma_bd(%arg0 : memref<5xi32> offset = 0 len = 5)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @airMemcpyId4 {
+        aie.dma_bd(%arg1 : memref<96xi32> offset = 0 len = 96)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @airMemcpyId5 {
+        aie.dma_bd(%arg2 : memref<96xi32> offset = 0 len = 96)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @airMemcpyId12 {
+        aie.dma_bd(%arg3 : memref<9xi32> offset = 0 len = 9)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_3)
       %cst_npu_0 = arith.constant 2 : i32
       %cst_npu_1 = arith.constant 0 : i32
       %cst_npu_2 = arith.constant 0 : i32
@@ -221,6 +237,10 @@ module {
       %cst_npu_4 = arith.constant 1 : i32
       %cst_npu_5 = arith.constant 1 : i32
       aiex.npu.sync(%cst_npu_0, %cst_npu_1, %cst_npu_2, %cst_npu_3, %cst_npu_4, %cst_npu_5) : i32, i32, i32, i32, i32, i32
+      aiex.dma_free_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_3)
     }
   }
 }

@@ -35,8 +35,16 @@ module {
     aie.shim_dma_allocation @out1 (%tile_0_0, MM2S, 1)
     aie.shim_dma_allocation @out2 (%tile_1_0, MM2S, 0)
     aie.runtime_sequence(%arg0: memref<1024xi32>, %arg1: memref<1024xi32>, %arg2: memref<1024xi32>, %arg3: memref<1024xi32>, %arg4: memref<1024xi32>, %arg5: memref<1024xi32>) {
-      aiex.npu.dma_memcpy_nd (%arg0[0, 0, 0, 0][1, 1, 1, 1024][0, 0, 0, 1]) {id = 0 : i64, metadata = @in0} : memref<1024xi32>
-      aiex.npu.dma_memcpy_nd (%arg1[0, 0, 0, 0][1, 1, 1, 1024][0, 0, 0, 1]) {id = 1 : i64, metadata = @out0} : memref<1024xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @in0 {
+        aie.dma_bd(%arg0 : memref<1024xi32> offset = 0 len = 1024) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%arg1 : memref<1024xi32> offset = 0 len = 1024) {bd_id = 1 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
       %cst_npu_0 = arith.constant 0 : i32
       %cst_npu_1 = arith.constant 0 : i32
       %cst_npu_2 = arith.constant 0 : i32
@@ -44,8 +52,18 @@ module {
       %cst_npu_4 = arith.constant 1 : i32
       %cst_npu_5 = arith.constant 1 : i32
       aiex.npu.sync(%cst_npu_0, %cst_npu_1, %cst_npu_2, %cst_npu_3, %cst_npu_4, %cst_npu_5) : i32, i32, i32, i32, i32, i32
-      aiex.npu.dma_memcpy_nd (%arg2[0, 0, 0, 0][1, 1, 1, 1024][0, 0, 0, 1]) {id = 2 : i64, metadata = @in1} : memref<1024xi32>
-      aiex.npu.dma_memcpy_nd (%arg3[0, 0, 0, 0][1, 1, 1, 1024][0, 0, 0, 1]) {id = 3 : i64, metadata = @out1} : memref<1024xi32>
+      aiex.dma_free_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @in1 {
+        aie.dma_bd(%arg2 : memref<1024xi32> offset = 0 len = 1024) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @out1 {
+        aie.dma_bd(%arg3 : memref<1024xi32> offset = 0 len = 1024) {bd_id = 3 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_3)
       %cst_npu_6 = arith.constant 0 : i32
       %cst_npu_7 = arith.constant 0 : i32
       %cst_npu_8 = arith.constant 0 : i32
@@ -53,8 +71,18 @@ module {
       %cst_npu_10 = arith.constant 1 : i32
       %cst_npu_11 = arith.constant 1 : i32
       aiex.npu.sync(%cst_npu_6, %cst_npu_7, %cst_npu_8, %cst_npu_9, %cst_npu_10, %cst_npu_11) : i32, i32, i32, i32, i32, i32
-      aiex.npu.dma_memcpy_nd (%arg4[0, 0, 0, 0][1, 1, 1, 1024][0, 0, 0, 1]) {id = 2 : i64, metadata = @in2} : memref<1024xi32>
-      aiex.npu.dma_memcpy_nd (%arg5[0, 0, 0, 0][1, 1, 1, 1024][0, 0, 0, 1]) {id = 3 : i64, metadata = @out2} : memref<1024xi32>
+      aiex.dma_free_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_3)
+      %mcpy_task_4 = aiex.dma_configure_task_for @in2 {
+        aie.dma_bd(%arg4 : memref<1024xi32> offset = 0 len = 1024) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_4)
+      %mcpy_task_5 = aiex.dma_configure_task_for @out2 {
+        aie.dma_bd(%arg5 : memref<1024xi32> offset = 0 len = 1024) {bd_id = 3 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_5)
       %cst_npu_12 = arith.constant 1 : i32
       %cst_npu_13 = arith.constant 0 : i32
       %cst_npu_14 = arith.constant 0 : i32
@@ -62,6 +90,8 @@ module {
       %cst_npu_16 = arith.constant 1 : i32
       %cst_npu_17 = arith.constant 1 : i32
       aiex.npu.sync(%cst_npu_12, %cst_npu_13, %cst_npu_14, %cst_npu_15, %cst_npu_16, %cst_npu_17) : i32, i32, i32, i32, i32, i32
+      aiex.dma_free_task(%mcpy_task_4)
+      aiex.dma_free_task(%mcpy_task_5)
     }
   }
 }

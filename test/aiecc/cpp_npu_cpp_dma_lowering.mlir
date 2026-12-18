@@ -25,8 +25,12 @@ module {
     %tile_0_0 = aie.tile(0, 0)
     aie.shim_dma_allocation @alloc0 (%tile_0_0, MM2S, 0)
     aie.runtime_sequence @seq(%arg0: memref<8xi32>) {
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 8][0, 0, 0, 1]) {id = 0 : i64, metadata = @alloc0} : memref<8xi32>
-      aiex.npu.dma_wait {symbol = @alloc0}
+      %mcpy_task_0 = aiex.dma_configure_task_for @alloc0 {
+        aie.dma_bd(%arg0 : memref<8xi32> offset = 0 len = 8) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }

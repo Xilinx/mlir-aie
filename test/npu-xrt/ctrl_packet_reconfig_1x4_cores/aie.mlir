@@ -345,9 +345,18 @@ module {
       %c4096_i64 = arith.constant 4096 : i64
       %c64_i64 = arith.constant 64 : i64
       aiex.configure @main {
-        aiex.npu.dma_memcpy_nd (%arg0[%c0_i64, %c0_i64, %c0_i64, %c0_i64][%c1_i64, %c4_i64, %c64_i64, %c64_i64][%c0_i64, %c4096_i64, %c64_i64, %c1_i64], packet = <pkt_id = 0, pkt_type = 0>) {id = 0 : i64, metadata = @objFifo_in0} : memref<4x64x64xi8>
-        aiex.npu.dma_memcpy_nd (%arg1[%c0_i64, %c0_i64, %c0_i64, %c0_i64][%c1_i64, %c4_i64, %c64_i64, %c64_i64][%c0_i64, %c4096_i64, %c64_i64, %c1_i64]) {id = 1 : i64, metadata = @objFifo_out0, issue_token = true} : memref<4x64x64xi8>
-        aiex.npu.dma_wait { symbol = @objFifo_out0 }
+        %mcpy_task_0 = aiex.dma_configure_task_for @objFifo_in0 {
+          aie.dma_bd(%arg0 : memref<4x64x64xi8> offset = 0 sizes = [4, 64, 64] strides = [4096, 64, 1]) {bd_id = 0 : i32, packet = #aie.packet_info<pkt_type = 0, pkt_id = 0>}
+          aie.end
+        }
+        aiex.dma_start_task(%mcpy_task_0)
+        %mcpy_task_1 = aiex.dma_configure_task_for @objFifo_out0 {
+          aie.dma_bd(%arg1 : memref<4x64x64xi8> offset = 0 sizes = [4, 64, 64] strides = [4096, 64, 1]) {bd_id = 1 : i32}
+          aie.end
+        } {issue_token = true}
+        aiex.dma_start_task(%mcpy_task_1)
+        aiex.dma_await_task(%mcpy_task_1)
+        aiex.dma_free_task(%mcpy_task_0)
       }
     }
   }

@@ -18,7 +18,11 @@ module {
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
       // expected-note @+1 {{unfinished transfer}}
-      aiex.npu.dma_memcpy_nd(%buf[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @data, id = 0 : i64, issue_token = true} : memref<16xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @data {
+        aie.dma_bd(%buf : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
       // expected-warning @+1 {{configures a device while runtime DMA transfers may still be in flight}}
       aiex.set_device @cfg
       %t = aiex.dma_configure_task_for @ctrl {
@@ -27,7 +31,7 @@ module {
       } {issue_token = true}
       aiex.dma_start_task(%t)
       aiex.dma_await_task(%t)
-      aiex.npu.sync(%c0, %c0, %c1, %c1, %c1, %c1) : i32, i32, i32, i32, i32, i32
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }
@@ -51,7 +55,11 @@ module {
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
       // expected-note @+1 {{unfinished transfer}}
-      aiex.npu.dma_memcpy_nd(%buf[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @data, id = 0 : i64, issue_token = true} : memref<16xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @data {
+        aie.dma_bd(%buf : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
       // expected-warning @+1 {{configures a device while runtime DMA transfers may still be in flight}}
       aiex.set_device @cfg
       %t = aiex.dma_configure_task_for @ctrl {
@@ -66,7 +74,7 @@ module {
       } {issue_token = true}
       aiex.dma_start_task(%u)
       aiex.dma_await_task(%u)
-      aiex.npu.sync(%c0, %c0, %c1, %c1, %c1, %c1) : i32, i32, i32, i32, i32, i32
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }
@@ -87,8 +95,12 @@ module {
     aie.runtime_sequence @synced(%buf : memref<16xi32>) {
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
-      aiex.npu.dma_memcpy_nd(%buf[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @data, id = 0 : i64, issue_token = true} : memref<16xi32>
-      aiex.npu.sync(%c0, %c0, %c1, %c1, %c1, %c1) : i32, i32, i32, i32, i32, i32
+      %mcpy_task_0 = aiex.dma_configure_task_for @data {
+        aie.dma_bd(%buf : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
       aiex.set_device @cfg
       %t = aiex.dma_configure_task_for @ctrl {
         aie.dma_bd(%buf : memref<16xi32> offset = 0 len = 16)
@@ -132,7 +144,11 @@ module {
     aie.runtime_sequence @reset(%buf : memref<16xi32>) {
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
-      aiex.npu.dma_memcpy_nd(%buf[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @data, id = 0 : i64, issue_token = true} : memref<16xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @data {
+        aie.dma_bd(%buf : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
       aiex.npu.load_pdi {device_ref = @other}
       aiex.set_device @cfg
       %t = aiex.dma_configure_task_for @ctrl {
@@ -141,7 +157,7 @@ module {
       } {issue_token = true}
       aiex.dma_start_task(%t)
       aiex.dma_await_task(%t)
-      aiex.npu.sync(%c0, %c0, %c1, %c1, %c1, %c1) : i32, i32, i32, i32, i32, i32
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }

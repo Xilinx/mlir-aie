@@ -17,8 +17,12 @@ module {
     // CHECK-LABEL: aie.runtime_sequence @main_seq
     aie.runtime_sequence @main_seq(%arg0: memref<64xi32>) {
       // CHECK: aiex.npu.load_pdi {device_ref = @config_with_symbols}
-      // CHECK: aiex.npu.dma_memcpy_nd(%[[ARG0:.*]][0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1])
-      // CHECK-SAME: metadata = @buffer_in
+      // CHECK: %[[TASK:.*]] = aiex.dma_configure_task_for @buffer_in {
+      // CHECK:   aie.dma_bd(%[[ARG0:.*]] : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+      // CHECK:   aie.end
+      // CHECK: }
+      // CHECK: aiex.dma_start_task(%[[TASK]])
+      // CHECK: aiex.dma_free_task(%[[TASK]])
       aiex.configure @config_with_symbols {
         aiex.run @seq_with_dma(%arg0) : (memref<64xi32>)
       }
@@ -32,7 +36,12 @@ module {
     aie.shim_dma_allocation @buffer_in(%tile20, S2MM, 0)
     
     aie.runtime_sequence @seq_with_dma(%arg0: memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) { metadata = @buffer_in, id = 0 : i64 } : memref<64xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @buffer_in {
+        aie.dma_bd(%arg0 : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
   }
 }

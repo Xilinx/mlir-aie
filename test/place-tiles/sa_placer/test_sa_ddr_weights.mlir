@@ -31,9 +31,19 @@ module @ddr_dynamic {
       %c1 = arith.constant 1 : index
       %trips = arith.index_cast %n : i32 to index
       scf.for %i = %c0 to %trips step %c1 {
-        aiex.npu.dma_memcpy_nd(%a[0, 0, 0, 0][1, 1, 1, 1024][0, 0, 0, 1]) {metadata = @w0, id = 0 : i64} : memref<4096xi32>
+        %mcpy_task_loop = aiex.dma_configure_task_for @w0 {
+          aie.dma_bd(%a : memref<4096xi32> offset = 0 len = 1024)
+          aie.end
+        }
+        aiex.dma_start_task(%mcpy_task_loop)
+        aiex.dma_free_task(%mcpy_task_loop)
       }
-      aiex.npu.dma_memcpy_nd(%b[0, 0, 0, 0][1, 1, 1, 3072][0, 0, 0, 1]) {metadata = @w1, id = 1 : i64} : memref<4096xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @w1 {
+        aie.dma_bd(%b : memref<4096xi32> offset = 0 len = 3072)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
   }
 }
@@ -54,9 +64,19 @@ module @ddr_static {
       %c1 = arith.constant 1 : index
       %trips = arith.constant 1 : index
       scf.for %i = %c0 to %trips step %c1 {
-        aiex.npu.dma_memcpy_nd(%a[0, 0, 0, 0][1, 1, 1, 1024][0, 0, 0, 1]) {metadata = @w0, id = 0 : i64} : memref<4096xi32>
+        %mcpy_task_loop = aiex.dma_configure_task_for @w0 {
+          aie.dma_bd(%a : memref<4096xi32> offset = 0 len = 1024)
+          aie.end
+        }
+        aiex.dma_start_task(%mcpy_task_loop)
+        aiex.dma_free_task(%mcpy_task_loop)
       }
-      aiex.npu.dma_memcpy_nd(%b[0, 0, 0, 0][1, 1, 1, 3072][0, 0, 0, 1]) {metadata = @w1, id = 1 : i64} : memref<4096xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @w1 {
+        aie.dma_bd(%b : memref<4096xi32> offset = 0 len = 3072)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
   }
 }

@@ -72,13 +72,30 @@ module {
     aie.shim_dma_allocation @outA(%t1_0, S2MM, 0)
     aie.shim_dma_allocation @outB(%t1_0, S2MM, 1)
     aie.runtime_sequence(%in: memref<1024xi32>, %out: memref<1024xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 512][0, 0, 0, 1]) {id = 0 : i64, issue_token = true, metadata = @inA} : memref<1024xi32>
-      aiex.npu.dma_wait {symbol = @inA}
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 512][1, 1, 1, 512][0, 0, 0, 1]) {id = 1 : i64, issue_token = true, metadata = @inB} : memref<1024xi32>
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 512][1, 1, 1, 512][0, 0, 0, 1]) {id = 0 : i64, issue_token = true, metadata = @outB} : memref<1024xi32>
-      aiex.npu.dma_wait {symbol = @outB}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 512][0, 0, 0, 1]) {id = 1 : i64, issue_token = true, metadata = @outA} : memref<1024xi32>
-      aiex.npu.dma_wait {symbol = @outA}
+      %mcpy_task_0 = aiex.dma_configure_task_for @inA {
+        aie.dma_bd(%in : memref<1024xi32> offset = 0 len = 512) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @inB {
+        aie.dma_bd(%in : memref<1024xi32> offset = 512 len = 512) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @outB {
+        aie.dma_bd(%out : memref<1024xi32> offset = 512 len = 512) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_1)
+      %mcpy_task_3 = aiex.dma_configure_task_for @outA {
+        aie.dma_bd(%out : memref<1024xi32> offset = 0 len = 512) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_3)
+      aiex.dma_await_task(%mcpy_task_3)
     }
     aie.packet_flow(15) {
       aie.packet_source<%t0_0, TileControl : 0>

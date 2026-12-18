@@ -135,9 +135,8 @@ module {
       %task = aiex.dma_configure_task_for @input {
         aie.dma_bd(%buffer : memref<16xi32> offset = 0 len = 16)
         aie.end
-      } {issue_token = true}
+      }
       aiex.dma_start_task(%task)
-      aiex.npu.dma_wait {symbol = @input}
       %result = scf.for %iteration = %zero to %one step %one iter_args(%forwarded = %task) -> (index) {
         aiex.dma_free_task(%forwarded)
         scf.yield %forwarded : index

@@ -81,11 +81,15 @@ module {
       %cst_npu_5 = arith.constant 0x0F0F0F0F : i32
       aiex.npu.maskwrite32(%cst_npu_3, %cst_npu_4, %cst_npu_5) {buffer = @input_buffer} : i32, i32, i32
 
-      aiex.npu.dma_memcpy_nd(%arg0[%c0_i64, %c0_i64, %c0_i64, %c0_i64] [%c1_i64, %c1_i64, %c1_i64, %c8_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 0 : i64, issue_token = true, metadata = @out0} : memref<8xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%arg0 : memref<8xi32> offset = 0 len = 8) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
       %cst_npu_6 = arith.constant 0x0001F000 : i32
       %cst_npu_7 = arith.constant 1 : i32
       aiex.npu.write32(%cst_npu_6, %cst_npu_7) {column = 0 : i32, row = 2 : i32} : i32, i32
-      aiex.npu.dma_wait {symbol = @out0}
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }
