@@ -1,22 +1,22 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "49966500192",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/49966500192",
- "date": "2026-12-17T03:18:23+00:00",
+ "id": "50216278558",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558",
+ "date": "2026-12-18T03:19:36+00:00",
  "commit": {
-  "id": "08e9a119a02db86c234aa3392afb2201bf88e54b",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/08e9a119a02db86c234aa3392afb2201bf88e54b",
-  "message": "[lit] Use the peano feature for AIE4 tests (#4228)",
-  "timestamp": "2026-12-16T22:31:54Z"
+  "id": "0771255bfa9ed426e3ccfa67c2d1d1d983383c27",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/0771255bfa9ed426e3ccfa67c2d1d1d983383c27",
+  "message": "[AIEX] Hoist the shim tile above the runtime sequence when lowering DMA tasks (#4222)",
+  "timestamp": "2026-12-17T23:22:03Z"
  },
  "event": "schedule",
  "pmode": null,
- "device": "Intel(R) Xeon(R) 6973P-C",
+ "device": "AMD EPYC 9V45 96-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "08e9a119a0",
-  "cpu": "Intel(R) Xeon(R) 6973P-C"
+  "commit": "0771255bfa",
+  "cpu": "AMD EPYC 9V45 96-Core Processor"
  },
  "sane": true,
  "published": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 135.8,
+    "value": 229.7,
     "unit": "s"
    }
   }
@@ -102,7 +102,7 @@
   {
    "name": "stress",
    "ok": true,
-   "detail": "300/300 placed in 0.0s (max 30s)"
+   "detail": "300/300 placed in 0.1s (max 30s)"
   }
  ]
 }
