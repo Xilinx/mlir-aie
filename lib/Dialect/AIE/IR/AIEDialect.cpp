@@ -1516,7 +1516,7 @@ LogicalResult ObjectFifoDmaEndpointOp::verify() {
 
   if (getReleaseStrategy() == ObjectFifoRelease::PushQueue) {
     if (!drains() || !getTileLike().isCoreTile() ||
-        getTargetModel(*this).getDmaTaskQueueDepth() == 0)
+        !getTargetModel(*this).hasCoreIssuedDmaTasks())
       return emitOpError("push_queue requires a sending DMA on a core tile "
                          "with core-issued task support");
     if (auto values = pool.getInitValues(); values && !values->empty())
@@ -2357,7 +2357,7 @@ std::optional<StringRef> ObjectFifoCreateOp::pushQueueRefusal() {
   auto tile = cast<TileLike>(getProducerTile().getDefiningOp());
   auto device = (*this)->getParentOfType<DeviceOp>();
   if (!tile.isCoreTile() || streamsFromProducer() ||
-      device.getTargetModel().getDmaTaskQueueDepth() == 0)
+      !device.getTargetModel().hasCoreIssuedDmaTasks())
     return StringRef("push_queue requires a sending DMA on a core tile with "
                      "core-issued task support");
   bool hasRelease = false;
@@ -4893,6 +4893,9 @@ LogicalResult DmaPollForQueueSpaceOp::verify() {
   }
   if (targetModel.getDmaTaskQueueDepth() == 0)
     return emitOpError("waits on a task queue, which this device has none of");
+  if (!targetModel.hasCoreIssuedDmaTasks())
+    return emitOpError("waits on a task queue, but the cores of this device "
+                       "cannot push DMA tasks");
   return success();
 }
 
@@ -6787,6 +6790,24 @@ struct LinearizeContiguousBDTransfer : public mlir::OpRewritePattern<DMABDOp> {
 };
 } // namespace
 
+// Whether a runtime task BD with `numDims` sizes runs them with a d3: five
+// entries, or four beside the iteration attribute, on a tile whose BDs have a
+// d3. A dma_configure_task_for BD runs on a shim.
+static bool runsWithD3(DMABDOp op, size_t numDims) {
+  if ((numDims != 5 && !(op.getIteration() && numDims == 4)) ||
+      !op->getParentOfType<RuntimeSequenceOp>())
+    return false;
+  const AIETargetModel &tm = getTargetModel(op);
+  if (TileElement elem = getParentTileElement(op))
+    if (TileLike tile = elem.getTileLike()) {
+      std::optional<int> col = tile.tryGetCol();
+      std::optional<int> row = tile.tryGetRow();
+      return col && row && tm.hasBdD3AddressDim(*col, *row);
+    }
+  const DmaBdLayout *layout = tm.getDmaBdLayout(AIETileType::ShimNOCTile);
+  return layout && layout->d3Stride.exists();
+}
+
 // Canonicalization pattern for DMABDOp: fold a constant offset/len/size/stride
 // operand back into the corresponding static_* attribute, removing the operand.
 namespace {
@@ -6827,13 +6848,15 @@ struct FoldConstantBDDimList : public mlir::OpRewritePattern<DMABDOp> {
     mlir::dispatchIndexOpFoldResults(strides, dynStrides, staticStrides);
 
     // Without `len`, a BD with runtime dims transfers their d0*d1*d2 extent,
-    // but a fully static one transfers its whole buffer. Pin the extent
-    // before the last runtime dim folds away so the transfer keeps its size.
+    // or d0..d3 where its pattern has a d3, but a fully static one transfers
+    // its whole buffer. Pin the extent before the last runtime dim folds away
+    // so the transfer keeps its size.
     bool wasDynamic = !op.getSizes().empty() || !op.getStrides().empty();
     if (!op.hasLen() && wasDynamic && dynSizes.empty() && dynStrides.empty() &&
         !staticSizes.empty()) {
       int64_t extent = 1;
-      for (int64_t s : llvm::ArrayRef(staticSizes).take_back(3))
+      size_t addressDims = runsWithD3(op, staticSizes.size()) ? 4 : 3;
+      for (int64_t s : llvm::ArrayRef(staticSizes).take_back(addressDims))
         extent *= s;
       foldLen = static_cast<int32_t>(extent);
     }

@@ -132,7 +132,15 @@ static void testDma() {
         "BD dimensions");
   check(tm.getMaxRepeatCount() == 4095, "repeat count");
   check(tm.getMaxOutOfOrderId() == 15, "out-of-order id");
-  check(tm.getDmaTaskQueueDepth() == 0, "task queue depth unsupported");
+  check(tm.getDmaTaskQueueDepth() == 16, "task queue depth");
+  for (auto [col, row] : {std::pair(0, 0), std::pair(0, 1), std::pair(0, 2)})
+    for (auto dir : {DMAChannelDir::MM2S, DMAChannelDir::S2MM})
+      check(tm.getDmaTaskQueueDepth(col, row, 0, dir) == 16,
+            "per-channel task queue depth");
+  check(tm.getDmaTaskQueueDepth(0, 0, 0, DMAChannelDir::ControlMM2S) == 8 &&
+            tm.getDmaTaskQueueDepth(0, 0, 1, DMAChannelDir::ControlMM2S) == 8,
+        "control MM2S task queue depth");
+  check(!tm.hasCoreIssuedDmaTasks(), "no core-issued tasks");
   // BD layouts are covered by target_model_bd_layout_npu3.
   check(tm.getDmaBdLayout(0, 0) && tm.getDmaBdLayout(0, 1) &&
             tm.getDmaBdLayout(0, 2),

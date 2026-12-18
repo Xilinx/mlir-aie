@@ -1,0 +1,32 @@
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+// REQUIRES: ryzen_ai_npu3, aiebu_aie4
+//
+// A five-entry dma_memcpy_nd and a five-entry dma_task shim BD reorder data
+// through the shim's d3. The lowered BDs program D2_Wrap and D3_Stepsize.
+//
+// RUN: rm -rf shim_dma_d3 && mkdir -p shim_dma_d3
+// RUN: cd shim_dma_d3
+// RUN: %aiecc --tmpdir=project --get-full-elf --full-elf-name=shim_dma_d3.elf %S/shim_dma_d3.mlir
+// RUN: FileCheck %s --check-prefix=LOWERING < project/full_elf_cert.asm
+// RUN: %host_clang %S/test.cpp -o test.exe -std=c++17 -Wall %xrt_flags %host_link_flags
+// RUN: %run_on_npu3% ./test.exe 2>&1 | FileCheck %s --check-prefix=PASS
+//
+// Both shim BDs: D1_Wrap 2 and D2_Wrap 3 (word 3), D0_Wrap 8 (word 4), d1 and
+// d2 steps 96 and 32 (words 5, 6), iteration size 1 and step 192 (word 7) and
+// D3_Stepsize 8 (word 8, bits 31:10).
+// LOWERING:      .long 0x03002003
+// LOWERING-NEXT: .long 0x00400000
+// LOWERING-NEXT: .long 0x00000060
+// LOWERING-NEXT: .long 0x00000020
+// LOWERING-NEXT: .long 0x004000c0
+// LOWERING-NEXT: .long 0x00002000
+// LOWERING:      .long 0x03002003
+// LOWERING-NEXT: .long 0x00400000
+// LOWERING-NEXT: .long 0x00000060
+// LOWERING-NEXT: .long 0x00000020
+// LOWERING-NEXT: .long 0x004000c0
+// LOWERING-NEXT: .long 0x00002000
+//
+// PASS: PASS: five-entry shim BDs reordered both frames

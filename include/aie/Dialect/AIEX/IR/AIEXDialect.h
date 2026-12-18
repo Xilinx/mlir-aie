@@ -69,7 +69,9 @@ bool isContiguousTransfer(llvm::ArrayRef<int64_t> sizes,
                           llvm::ArrayRef<int64_t> strides);
 
 // Whether the DMA lowerings encode the BD in linear mode (no ND wrap limits):
-// a linear transfer, or a contiguous one on a shim NOC tile. Innermost first.
+// a linear transfer, or a contiguous one on a shim NOC tile. Innermost first;
+// five entries are taken as [d0, d1, d2, d3, iteration]
+// (isLinearModeD3Transfer).
 bool isLinearModeTransfer(const AIE::AIETargetModel &targetModel, int col,
                           int row, llvm::ArrayRef<int64_t> sizes,
                           llvm::ArrayRef<int64_t> strides);

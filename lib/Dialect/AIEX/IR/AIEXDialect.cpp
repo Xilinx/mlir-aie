@@ -464,6 +464,8 @@ bool AIEX::isLinearModeD3Transfer(const AIE::AIETargetModel &targetModel,
 bool AIEX::isLinearModeTransfer(const AIE::AIETargetModel &targetModel, int col,
                                 int row, llvm::ArrayRef<int64_t> sizes,
                                 llvm::ArrayRef<int64_t> strides) {
+  if (sizes.size() == 5)
+    return isLinearModeD3Transfer(targetModel, col, row, sizes, strides);
   return isLinearTransfer(sizes, strides) ||
          (targetModel.isShimNOCTile(col, row) &&
           isContiguousTransfer(sizes, strides));
@@ -471,18 +473,35 @@ bool AIEX::isLinearModeTransfer(const AIE::AIETargetModel &targetModel, int col,
 
 // dma_memcpy_nd transfers of the form [*, 1, 1, len][*, 0, 0, 1] do not
 // specify any data layout transformation, but simply express a contiguous
-// transfer of `len`. The 4th dimension is excluded because a repeat count
-// is still compatible with a linear transfer.
+// transfer of `len`. The outermost dimension is excluded because a repeat
+// count is still compatible with a linear transfer.
 bool AIEX::NpuDmaMemcpyNdOp::isLinearTransferWithoutTransformation() {
-  llvm::SmallVector<int64_t, 4> inputSizes =
+  llvm::SmallVector<int64_t, 5> inputSizes =
       llvm::map_to_vector(llvm::reverse(getMixedSizes()), [](OpFoldResult s) {
         return getConstantIntValue(s).value();
       });
-  llvm::SmallVector<int64_t, 4> inputStrides =
+  llvm::SmallVector<int64_t, 5> inputStrides =
       llvm::map_to_vector(llvm::reverse(getMixedStrides()), [](OpFoldResult s) {
         return getConstantIntValue(s).value();
       });
+  if (inputSizes.size() == 5 && (inputSizes[3] != 1 || inputStrides[3] != 0))
+    return false;
   return isLinearTransfer(inputSizes, inputStrides);
+}
+
+void AIEX::NpuDmaMemcpyNdOp::getConstantPattern(
+    llvm::SmallVectorImpl<int64_t> &sizes,
+    llvm::SmallVectorImpl<int64_t> &strides) {
+  sizes.clear();
+  strides.clear();
+  for (OpFoldResult s : llvm::reverse(getMixedSizes()))
+    sizes.push_back(getConstantIntValue(s).value());
+  for (OpFoldResult s : llvm::reverse(getMixedStrides()))
+    strides.push_back(getConstantIntValue(s).value());
+  if (sizes.size() == 5 && sizes[3] == 1) {
+    sizes.erase(sizes.begin() + 3);
+    strides.erase(strides.begin() + 3);
+  }
 }
 
 // Canonicalization pattern: rewrite a contiguous row-major access pattern to
@@ -494,7 +513,9 @@ bool AIEX::NpuDmaMemcpyNdOp::isLinearTransferWithoutTransformation() {
 //   s1 == 1  ||  st1 == s0          (stride irrelevant when size is 1)
 //   s2 == 1  ||  st2 == s0 * s1
 // yielding a total of N = s0 * s1 * s2 contiguous elements.  The repeat
-// dimension s3 / stride st3 is unchanged by the fold.
+// dimension s3 / stride st3 is unchanged by the fold. A five-entry access
+// [s4, s3, s2, s1, s0] also needs s3 == 1 || st3 == s0 * s1 * s2, and folds
+// to the four-entry form [s4, 1, 1, s0 * s1 * s2 * s3].
 //
 // Note: this pattern applies only to NpuDmaMemcpyNdOp.  The analogous
 // dimensionsToStream / dimensionsFromStreamPerConsumer attributes on
@@ -534,38 +555,47 @@ struct LinearizeContiguousTransfer
       return mlir::failure();
 
     // getMixedSizes/Strides/Offsets return outermost-first; reverse to
-    // innermost-first so index 0 = d0 (innermost) and index 3 = repeat.
-    llvm::SmallVector<int64_t, 4> sizes = llvm::map_to_vector(
+    // innermost-first so index 0 = d0 (innermost) and the last index is the
+    // repeat.
+    llvm::SmallVector<int64_t, 5> sizes = llvm::map_to_vector(
         llvm::reverse(op.getMixedSizes()), [](mlir::OpFoldResult s) {
           return mlir::getConstantIntValue(s).value();
         });
-    llvm::SmallVector<int64_t, 4> strides = llvm::map_to_vector(
+    llvm::SmallVector<int64_t, 5> strides = llvm::map_to_vector(
         llvm::reverse(op.getMixedStrides()), [](mlir::OpFoldResult s) {
           return mlir::getConstantIntValue(s).value();
         });
-    llvm::SmallVector<int64_t, 4> offsets = llvm::map_to_vector(
+    llvm::SmallVector<int64_t, 5> offsets = llvm::map_to_vector(
         llvm::reverse(op.getMixedOffsets()), [](mlir::OpFoldResult s) {
           return mlir::getConstantIntValue(s).value();
         });
+    size_t iter = sizes.size() - 1;
 
-    // Require a contiguous row-major scan.
+    // Require a contiguous row-major scan, d3 included.
     if (!AIEX::isContiguousTransfer(sizes, strides))
       return mlir::failure();
+    if (iter == 4 && sizes[3] > 1 &&
+        strides[3] != sizes[0] * sizes[1] * sizes[2])
+      return mlir::failure();
 
-    // Fold d0/d1/d2 into one linear count; keep the repeat dimension intact.
-    // Build directly in outermost-first order for the replacement op.
-    int64_t N = sizes[0] * sizes[1] * sizes[2];
-    llvm::SmallVector<int64_t, 4> newSizesOuter = {sizes[3], 1, 1, N};
-    llvm::SmallVector<int64_t, 4> newStridesOuter = {strides[3], 0, 0, 1};
+    // Fold the data dimensions into one linear count; keep the repeat
+    // dimension intact. Build directly in outermost-first order for the
+    // replacement op.
+    int64_t N = 1;
+    for (size_t i = 0; i < iter; i++)
+      N *= sizes[i];
+    llvm::SmallVector<int64_t, 4> newSizesOuter = {sizes[iter], 1, 1, N};
+    llvm::SmallVector<int64_t, 4> newStridesOuter = {strides[iter], 0, 0, 1};
 
     // getOffsetInBytes() computes: sum(offsets[i] * strides[i] * elemSize).
     // After folding, the intermediate strides become 0, so any non-zero offset
     // in those dimensions would silently contribute 0 bytes.  Preserve the
-    // correct start address by collapsing the innermost three offset/stride
+    // correct start address by collapsing the data dimensions' offset/stride
     // pairs into a single linear element index at d0.
-    int64_t linearOffset = offsets[0] * strides[0] + offsets[1] * strides[1] +
-                           offsets[2] * strides[2];
-    llvm::SmallVector<int64_t, 4> newOffsetsOuter = {offsets[3], 0, 0,
+    int64_t linearOffset = 0;
+    for (size_t i = 0; i < iter; i++)
+      linearOffset += offsets[i] * strides[i];
+    llvm::SmallVector<int64_t, 4> newOffsetsOuter = {offsets[iter], 0, 0,
                                                      linearOffset};
 
     rewriter.replaceOpWithNewOp<AIEX::NpuDmaMemcpyNdOp>(
@@ -755,6 +785,20 @@ LogicalResult AIEX::NpuDmaMemcpyNdOp::verify() {
     return emitOpError(
         "length_parameter requires constant offsets, sizes and strides");
 
+  // The interface checks the offsets against the sizes.
+  size_t rank = getMixedSizes().size();
+  if (getMixedStrides().size() != rank)
+    return emitOpError("expected as many strides as sizes, but got ")
+           << getMixedStrides().size() << " strides and " << rank << " sizes";
+  if (rank == 5) {
+    if (!allStridesConstant || !allSizesConstant || !allOffsetsConstant)
+      return emitOpError("a five-entry access pattern with runtime offsets, "
+                         "sizes or strides is not supported yet");
+    if (hasLengthParameter)
+      return emitOpError(
+          "length_parameter is not supported with a five-entry access pattern");
+  }
+
   // The dynamic scope check needs the allocation resolved by verifySymbolUses.
   if (!allStridesConstant || !allSizesConstant || !allOffsetsConstant)
     return success();
@@ -881,17 +925,17 @@ AIEX::NpuDmaMemcpyNdOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   if (hasLengthParameter &&
       failed(AIE::verifyLengthParameterTile(*this, targetModel, col, row)))
     return failure();
+  if (getMixedSizes().size() == 5 && !targetModel.hasBdD3AddressDim(col, row))
+    return emitOpError("has a five-entry access pattern [iteration, d3, d2, "
+                       "d1, d0], but the buffer descriptors of tile (")
+           << col << ", " << row
+           << ") have no fourth addressing dimension (d3); give four entries "
+              "[iteration, d2, d1, d0]";
 
-  llvm::SmallVector<int64_t, 4> inputSizes =
-      llvm::map_to_vector(llvm::reverse(getMixedSizes()), [](OpFoldResult s) {
-        return getConstantIntValue(s).value();
-      });
-  llvm::SmallVector<int64_t, 4> inputStrides =
-      llvm::map_to_vector(llvm::reverse(getMixedStrides()), [](OpFoldResult s) {
-        return getConstantIntValue(s).value();
-      });
-  llvm::SmallVector<int64_t, 4> hardwareSizes(4);
-  llvm::SmallVector<int64_t, 4> hardwareStrides(4);
+  llvm::SmallVector<int64_t, 4> inputSizes, inputStrides;
+  getConstantPattern(inputSizes, inputStrides);
+  llvm::SmallVector<int64_t, 4> hardwareSizes(inputSizes.size());
+  llvm::SmallVector<int64_t, 4> hardwareStrides(inputSizes.size());
   getHardwareStridesWraps(targetModel, getOperation(), col, row, buffer,
                           inputSizes, inputStrides, hardwareSizes,
                           hardwareStrides);
@@ -917,8 +961,8 @@ AIEX::NpuDmaMemcpyNdOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       llvm::map_to_vector(llvm::reverse(getMixedOffsets()), [](OpFoldResult s) {
         return getConstantIntValue(s).value();
       });
-  // aie-decompose-large-dma-bd leaves a transfer with a runtime length
-  // alone, so it must be legal as written.
+  // aie-decompose-large-dma-bd leaves a transfer with a runtime length, or
+  // with five entries, alone, so it must be legal as written.
   // AIE1 patterns must fit directly, even when the decomposition pass is
   // scheduled: verification must not rely on it to legalize AIE1 transfers.
   if (!isAIE1 && !hasLengthParameter &&
@@ -1740,16 +1784,13 @@ AIEX::DMAConfigureTaskOp::canonicalize(AIEX::DMAConfigureTaskOp op,
 // parent is a DMA task op, not a *DMAOp), so this is the only check of the BD
 // dimension count on the runtime-sequence path.
 //
-// Every AIE2/AIE2P DMA BD register file carries getBDMaxDims ND address
-// dimensions (D0..) plus one separate iteration/repeat dimension: a core/shim
-// BD has D0..D2 + iteration, a MemTile BD has D0..D3 + iteration. On this path
-// aiex.shim_dma_single_bd_task hoists the leading tap dimension into that
-// iteration register, so a shim/core BD may carry one dimension beyond its ND
-// access limit (3 + 1). A MemTile is not given the +1: AIEDMATasksToNPU maps
-// the 4th task dimension onto the iteration register for every tile type and
-// caps the total at 4, which the MemTile's 4 ND dimensions already reach. Both
-// branches therefore land on the same uniform 4-dimension cap enforced later by
-// AIEDMATasksToNPU.
+// Every DMA BD register file carries getBDMaxDims ND address dimensions (D0..)
+// plus one separate iteration/repeat dimension. The leading dimension of a task
+// BD goes to the iteration register, so a BD may carry one dimension beyond its
+// ND access limit: four on a core or AIE2 shim tile, five on a tile whose BDs
+// have a D3 (a MemTile, an AIE4 shim), which AIEDMATasksToNPU lowers as
+// [iteration, d3, d2, d1, d0]. A MemTile whose BD layout lacks the D3 fields
+// gets no +1, so that it stays at [iteration, d2, d1, d0].
 //
 // A BD whose sizes and strides are all constant may give more: every dimension
 // past the third is an iteration dimension, and aie-decompose-large-dma-bd
