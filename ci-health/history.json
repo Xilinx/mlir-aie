@@ -3271,7 +3271,7 @@
   {
    "date": "2026-12-18",
    "merge": {
-    "merged": 89,
+    "merged": 87,
     "hours_median": 19.5,
     "hours_p90": 54.7,
     "open": 39
@@ -3287,7 +3287,7 @@
     "buildAndTestRyzenAIWindows.yml": {
      "main": 1.0,
      "pull_requests": 0.887,
-     "flaky": 0.098,
+     "flaky": 0.099,
      "minutes_median": 57.5,
      "queued_median": 0.4
     },
@@ -3307,7 +3307,7 @@
     },
     "lintAndFormat.yml": {
      "main": 1.0,
-     "pull_requests": 0.841,
+     "pull_requests": 0.842,
      "flaky": 0.11,
      "minutes_median": 2.5,
      "queued_median": 0.2
