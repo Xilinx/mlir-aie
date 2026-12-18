@@ -10,8 +10,8 @@
 // --aie-assign-task-complete-token-routes adds those to the device itself, so
 // an AIE4 device with token-issuing shim tiles gets no overlay and is left as it
 // is. The same design on npu2, without the AIE4 token flow, still gets one.
-// Configuring through the overlay is refused on AIE4
-// (npu3_unsupported_lowering.mlir).
+// Configuring through the overlay on AIE4 is tested in
+// generate_column_control_overlay_aie4.mlir.
 
 // RUN: aie-opt --aie-generate-column-control-overlay %s | FileCheck %s --check-prefix=NPU3
 // RUN: sed -e 's/npu3/npu2/' -e '/^    aie.packet_flow/,/^    }$/d' %s | aie-opt --aie-generate-column-control-overlay | FileCheck %s --check-prefix=NPU2

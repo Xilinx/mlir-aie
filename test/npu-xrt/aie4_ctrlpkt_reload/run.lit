@@ -1,0 +1,20 @@
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+// An A -> B program whose configurations are delivered as control-packet
+// reloads: each reload resets the partition in line, loads the column control
+// overlay, then streams the device's configuration through it, waiting on the
+// control DMA's completion tokens. The same program configured by expanded
+// LOAD_PDI writes is the reference.
+//
+// REQUIRES: ryzen_ai_npu3, aiebu_aie4
+//
+// RUN: rm -rf aie4_ctrlpkt_reload && mkdir -p aie4_ctrlpkt_reload
+// RUN: cd aie4_ctrlpkt_reload
+// RUN: %host_clang -o test %S/test.cpp -std=c++17 %host_link_flags %xrt_flags
+// RUN: %aiecc --tmpdir=packets --get-full-elf --load-pdi-to-ctrl-pkt --full-elf-name=packets.elf %S/switch.mlir
+// RUN: %run_on_npu3% ./test packets.elf | FileCheck %s
+// RUN: %aiecc --tmpdir=loads --get-full-elf --expand-load-pdis --full-elf-name=loads.elf %S/switch.mlir
+// RUN: %run_on_npu3% ./test loads.elf | FileCheck %s
+// CHECK-NOT: TIMEOUT
+// CHECK: PASS

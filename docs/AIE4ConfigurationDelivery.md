@@ -204,12 +204,36 @@ On AIE4 an `aiex.npu.write_config` must follow an `aiex.npu.write_reset`, or an
 `write_reset` it places to the empty-device load, so other targets' output is
 unchanged.
 
-On AIE4 the expansion to control packets is refused: control packets cannot
-carry the reset (its core readback is a mask poll). A configuration written in
-line cannot be combined with a `cert.preempt` (restore replays the section
-loaded last, not configuration written in line), nor with a program on more
-than one microcontroller (uC 0 would reset columns the other microcontrollers
-may be using, with nothing ordering them).
+Expanding to control packets (`--load-pdi-to-ctrl-pkt`) writes the reset and the
+column-control overlay in line, as CERT writes and uC-DMA chains, then sends
+the configuration as control packets from each shim's ControlMM2S DMA. A
+configuration written in line, or sent as control packets, cannot be combined
+with a `cert.preempt` (restore replays the section loaded last, not
+configuration written in line), nor with a program on more than one
+microcontroller (uC 0 would reset columns the other microcontrollers may be
+using, with nothing ordering them).
+
+### Control-packet reloads
+
+A single microcontroller can run a sequence of configurations with different
+tile footprints, programs, DMA settings and initialized buffers. Each expanded
+load writes the partition reset and reinstalls the shared overlay, even when
+reloading the same program. Before each reload, finish outstanding transfers,
+consume completion tokens and drain streams. The reset leaves data in switch
+FIFOs and does not clear uninitialized memory.
+
+The overlay delivers configuration packets to each tile by its column and
+controller ID. An explicit ID for a tile applies to every configuration that
+uses it. IDs must be unique within a column and may repeat across columns.
+The overlay needs one common ControlMM2S channel per covered column throughout
+the reload. Its completion tokens return to Controller32 port 0 on shim (0, 0)
+before the application's routes are available.
+
+The overlay can replace an application token flow from a port it owns if the
+flow goes to that controller alone, matches only the tile's ID and retains
+the packet header. An omitted header setting retains the header at Controller32.
+An explicit waypoint or a broader mask prevents replacement. The overlay
+routes first regardless of the application's routing priority hint.
 
 ## Preemption
 

@@ -261,6 +261,23 @@ inline llvm::json::Value makePatchInfoJson(int ctrlPktArgIdx,
                                 {"name", "runtime_control_packet"}}}}}};
 }
 
+// AIE4 patch-info JSON for a runtime sequence's control-packet buffer. Unlike
+// makePatchInfoJson, the buffer names its payload (`ctrlPktPath`), which
+// aiebu's aie4_config assembler emits as the `.ctrlpkt-<xrtId>` section that
+// XRT copies into the buffer. `xrtId` is the buffer's slot, as for
+// makePatchInfoJson.
+inline llvm::json::Value makeAie4PatchInfoJson(int xrtId,
+                                               int64_t ctrlPktSizeBytes,
+                                               llvm::StringRef ctrlPktPath) {
+  using O = llvm::json::Object;
+  return O{
+      {"external_buffers", O{{"buffer0", O{{"xrt_id", xrtId},
+                                           {"logical_id", xrtId},
+                                           {"size_in_bytes", ctrlPktSizeBytes},
+                                           {"ctrl_pkt_buffer", true},
+                                           {"path", ctrlPktPath.str()}}}}}};
+}
+
 // Full-ELF config.json for aiebu's aie2_config assembler (in-process, or
 // `aiebu-asm -t aie2_config`). One xrt-kernel per device with ≥1 runtime
 // sequence. A kernel lists its own device's PDI and the PDIs its instantiated
@@ -359,11 +376,15 @@ makeFullElfConfigJson(const Node<OpInModule<xilinx::AIE::DeviceOp>> &devices,
 // Full-ELF config.json for aiebu's aie4_config assembler: one xrt-kernel
 // named after `entry`, an instance per kept sequence, each running
 // `certAsmPath` (so every instance runs every kept sequence: aiecc keeps one).
-// Arguments are named by number; count as in makeFullElfConfigJson.
+// Arguments are named by number; count as in makeFullElfConfigJson. An
+// instance whose sequence has an entry in `patchInfoPaths`, keyed
+// "<device>_<sequence>", names it as its patch_info_file (see
+// makeAie4PatchInfoJson).
 inline llvm::json::Value makeAie4ConfigJson(
     xilinx::AIE::DeviceOp entry,
     llvm::function_ref<bool(xilinx::AIE::RuntimeSequenceOp)> keep,
-    llvm::StringRef certAsmPath) {
+    llvm::StringRef certAsmPath,
+    const llvm::StringMap<std::string> &patchInfoPaths = {}) {
   using O = llvm::json::Object;
   int argCount = 3;
   llvm::json::Array instances;
@@ -373,8 +394,13 @@ inline llvm::json::Value makeAie4ConfigJson(
     if (!seq.getBody().empty())
       argCount = std::max<int>(
           argCount, xilinx::AIEX::getHostBufferCount(seq.getBody().front()));
-    instances.push_back(O{{"id", seq.getSymName().str()},
-                          {"ctrl_code_file", certAsmPath.str()}});
+    O inst{{"id", seq.getSymName().str()},
+           {"ctrl_code_file", certAsmPath.str()}};
+    if (auto it = patchInfoPaths.find(
+            npuSeqKey(entry.getSymName(), seq.getSymName()));
+        it != patchInfoPaths.end())
+      inst["patch_info_file"] = it->second;
+    instances.push_back(std::move(inst));
   }
   llvm::json::Array arguments;
   for (int i = 0; i < argCount; ++i)

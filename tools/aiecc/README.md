@@ -85,8 +85,13 @@ for each section.
 `--expand-load-pdis` works on AIE4: each load becomes a partition reset and
 the device's configuration, written in line. `--reconfig-init-entry` is
 refused: the AIE4 array does not keep its state for a hardware context.
-aiecc does not generate control packets for AIE4 yet
-(`--load-pdi-to-ctrl-pkt`, `--generate-ctrl-pkt-overlay`, `--get-ctrlpkt`).
+`--load-pdi-to-ctrl-pkt` works on AIE4: each load becomes a partition reset
+and the configuring column-control overlay, written in line, then the design's
+configuration sent as control packets from each shim's ControlMM2S DMA.
+`--generate-ctrl-pkt-overlay` also works on AIE4. The full ELF carries the packets as a
+`.ctrlpkt-<xrt_id>` section with patch information, so XRT fills the buffer and
+the host needs no change. `--get-ctrlpkt` is refused, since there is no
+standalone control-packet output.
 An AIE4 design has no xclbin, PDI, CDO or instruction stream, so
 `--get-xclbin`, `--get-pdi`, `--get-cdo`, `--get-npu-insts` and `--get-elf`
 are refused.
@@ -105,8 +110,10 @@ requires a full ELF:
   keeps only its first reset or overlay load. A device that starts a shim DMA
   channel itself is refused, since shim channels have no reset. Under
   `--expand-load-pdis` the teardown is an `aiex.npu.write_teardown`. On by
-  default under `--load-pdi-to-ctrl-pkt`; under it, the teardown is sent as
-  control packets and leaves the control overlay in place.
+  default under `--load-pdi-to-ctrl-pkt`, where the teardown is sent as control
+  packets and leaves the control overlay in place. AIE4 has no teardown (every
+  configuration starts with a partition reset): there it is off by default and
+  refused when given.
 - `--reconfig-init-entry` (with `--reconfig-teardown`): the reset moves into an
   argument-free `<device>:reconfig_init` entry; under `--load-pdi-to-ctrl-pkt` it
   also installs the control overlay. The host runs it before the first entry on a
@@ -143,7 +150,8 @@ placed, split ObjectFIFO IR. Application devices reference it using
 `overlay = @ctrl_pkt_overlay`; `aie-import-overlay` imports its resources before
 application allocation. Both passes run in the normal compilation pipeline.
 
-For ordinary compilation, the overlay contains completion-token packet flows.
+On AIE4, ordinary compilation routes completion tokens directly in each
+device. Other targets use an overlay containing completion-token packet flows.
 They remain unrouted until imported into each application. With
 `--generate-ctrl-pkt-overlay` or `--load-pdi-to-ctrl-pkt`, the generator also
 creates configuration transport and routes the standalone overlay once.
@@ -155,7 +163,15 @@ and prefers routes away from application traffic. Set it to `false` to use
 channel zero and default routes. Coverage includes occupied columns
 and expands when application routing touches additional columns.
 
-`aie-annotate-shim-sharing` records sharing permissions before allocation.
+On AIE4 the overlay uses a dedicated ControlMM2S channel per covered column.
+Adaptive placement skips channels that any participating configuration
+routes or programs through a resident shim DMA. All configurations must leave
+the same channel available even if they run at different times. Ordinary MM2S
+traffic uses separate channels. See the
+[AIE4 reload contract](../../docs/AIE4ConfigurationDelivery.md#control-packet-reloads).
+
+On targets that share data channels, `aie-annotate-shim-sharing` records
+sharing permissions before allocation.
 The allocator can place application endpoints on the overlay's fixed channels
 and add packet headers when the transfers do not overlap. Explicit
 `aie.shareable_with` lists override analysis; an empty list on a shim allocation

@@ -55,7 +55,14 @@ public:
   /// The largest id the target's header field holds.
   int maxId() const { return max; }
 
-  bool isTaken(int id) const { return taken.contains(id); }
+  bool isTaken(int id) const {
+    return taken.contains(id) || reserved.contains(id);
+  }
+  /// Whether something other than the controller-id reservation holds `id`.
+  /// The reservation, and the rules of an imported control overlay, set each
+  /// tile's controller id aside for that tile's own control traffic, which
+  /// may still use it.
+  bool isHeld(int id) const { return taken.contains(id); }
   void take(int id) { taken.insert(id); }
 
   /// Takes and returns the lowest free id at or above `from`, or nothing when
@@ -64,6 +71,8 @@ public:
 
 private:
   llvm::SmallDenseSet<int> taken;
+  // Controller ids the reservation alone holds.
+  llvm::SmallDenseSet<int> reserved;
   int max;
 };
 
