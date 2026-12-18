@@ -282,30 +282,46 @@ LogicalResult guardWithinHostBuffer(
   // The furthest element touched is sum(offset_k * offsetStride_k) +
   // sum((size_i - 1) * stride_i); it must be below `cap`. A term is in range
   // only if both factors are (a zero factor makes the other irrelevant), which
-  // also keeps the product from wrapping.
+  // also keeps the product below 2^64. The running sum must not wrap either:
+  // where the terms' bounds could take it past 2^64, it is checked against
+  // `cap` before the next term is added, which leaves room for any term.
   GuardBuilder g{builder, loc};
   Value ok, sum = g.cst(0);
-  auto addTerm = [&](Value c, Value t) {
+  uint64_t sumMax = 0; // bound on `sum` wherever `ok` holds
+  auto bound = [&](OpFoldResult v) {
+    std::optional<int64_t> c = getConstantIntValue(v);
+    return c ? std::min<uint64_t>((uint64_t)*c, cap - 1) : cap - 1;
+  };
+  auto addTerm = [&](Value c, Value t, uint64_t cMax, uint64_t tMax) {
     Value cZero = g.eq(c, 0);
     Value tFits = g.either(cZero, g.ule(t, cap - 1));
     Value tZero = g.eq(t, 0);
     Value inRange = g.both(tFits, g.either(tZero, g.ule(c, cap - 1)));
     ok = ok ? g.both(ok, inRange) : inRange;
+    uint64_t termMax = cMax * tMax;
+    if (llvm::SaturatingAdd(sumMax, termMax) ==
+        std::numeric_limits<uint64_t>::max()) {
+      ok = g.both(ok, g.ule(sum, cap - 1));
+      sumMax = cap - 1;
+    }
     sum = g.add(sum, g.mul(c, t));
+    sumMax += termMax;
   };
   for (auto [o, s] : llvm::zip(offsets, offsetStrides)) {
     Value ov = getAsI64(builder, loc, o);
     Value sv = getAsI64(builder, loc, s);
     if (!ov || !sv)
       return failure();
-    addTerm(ov, sv);
+    addTerm(ov, sv, bound(o), bound(s));
   }
   for (auto [sz, st] : llvm::zip(sizes, strides)) {
     Value szv = getAsI64(builder, loc, sz);
     Value stv = getAsI64(builder, loc, st);
     if (!szv || !stv)
       return failure();
-    addTerm(g.sub(szv, 1), stv);
+    std::optional<int64_t> szc = getConstantIntValue(sz);
+    uint64_t szMax = szc ? (*szc > 0 ? bound(sz) - 1 : 0) : cap - 1;
+    addTerm(g.sub(szv, 1), stv, szMax, bound(st));
   }
   Value cond = ok ? g.both(ok, g.ule(sum, cap - 1)) : g.ule(sum, cap - 1);
   return g.check(cond, "a runtime DMA access runs past the end of its " +
@@ -370,18 +386,13 @@ Value getBdRegisterBase(OpBuilder &builder, Location loc,
 LogicalResult verifyRuntimeBdTarget(Operation *op,
                                     const AIE::AIETargetModel &targetModel,
                                     int tileCol, int tileRow,
-                                    AIE::DMAChannelDir direction,
-                                    bool runtimeValued) {
-  if (direction == AIE::DMAChannelDir::TraceS2MM)
-    return op->emitOpError("cannot write a buffer descriptor for a ")
-           << AIE::stringifyDMAChannelDir(direction)
-           << " channel from the runtime sequence yet";
-  if (runtimeValued &&
-      AIE::getDMAChannelBundle(direction) != AIE::WireBundle::DMA)
-    return op->emitOpError("runtime-valued buffer descriptor fields are not "
-                           "supported on a ")
-           << AIE::stringifyDMAChannelDir(direction) << " channel";
-  return success();
+                                    AIE::DMAChannelDir direction) {
+  if (AIE::getDMAChannelBundle(direction) == AIE::WireBundle::DMA ||
+      targetModel.getDmaBdLayout(tileCol, tileRow, direction))
+    return success();
+  return op->emitOpError("cannot write a buffer descriptor for a ")
+         << AIE::stringifyDMAChannelDir(direction) << " channel of tile ("
+         << tileCol << ", " << tileRow << ") from the runtime sequence";
 }
 
 bool hasChannelPacketType(const AIE::AIETargetModel &targetModel, int tileCol,
@@ -909,73 +920,74 @@ LogicalResult placeChannelPacketTypeWrites(Operation *device,
 
 namespace {
 
-// Arrays are innermost-first: [d0, d1, d2, iter]. Every value is i32, ready to
-// pack into its BD field.
+// Arrays are innermost-first: [d0, d1, d2, d3, iter]. Every value is i32,
+// ready to pack into its BD field.
 struct EncodedBd {
-  Value hwS[4], hwT[4];  // granule-scaled wraps and -1-biased steps
+  Value hwS[5], hwT[5];  // granule-scaled wraps and biased steps
+  Value d2Wrap;          // D2_Wrap, set only for a BD with a d3
   Value bufLen;          // buffer_length, in address-gen granules
   Value iterSizeField;   // iteration_size, zeroed for a pure repeat
   Value repeatCount;     // outer-dim repeat for the caller's queue push
-  bool isLinear = false; // d0/d1/d2 folded into buffer_length
+  bool isLinear = false; // d0..d3 folded into buffer_length
 };
 
-LogicalResult encodeBdCommon(OpBuilder &builder, Location loc,
-                             const AIE::AIETargetModel &tm,
-                             const AIE::DmaBdLayout &layout, int tileCol,
-                             int tileRow, ArrayRef<OpFoldResult> mixedSizes,
-                             ArrayRef<OpFoldResult> mixedStrides,
-                             uint64_t elemWidth, OpFoldResult lenElems,
-                             EncodedBd &out) {
+LogicalResult
+encodeBdCommon(OpBuilder &builder, Location loc, const AIE::AIETargetModel &tm,
+               const AIE::DmaBdLayout &layout, int tileCol, int tileRow,
+               AIE::DMAChannelDir direction, ArrayRef<OpFoldResult> mixedSizes,
+               ArrayRef<OpFoldResult> mixedStrides, uint64_t elemWidth,
+               OpFoldResult lenElems, EncodedBd &out) {
   auto i32ty = builder.getIntegerType(32);
   uint32_t gran = tm.getAddressGenGranularity();
-  SmallVector<OpFoldResult, 4> sizesRev(llvm::reverse(mixedSizes));
-  SmallVector<OpFoldResult, 4> stridesRev(llvm::reverse(mixedStrides));
+  SmallVector<OpFoldResult, 5> sizesRev(llvm::reverse(mixedSizes));
+  SmallVector<OpFoldResult, 5> stridesRev(llvm::reverse(mixedStrides));
   auto cst = [&](OpFoldResult v) { return getConstantIntValue(v); };
   auto constEq = [&](OpFoldResult v, int64_t c) {
     auto k = cst(v);
     return k && *k == c;
   };
+  // Five entries are [iteration, d3, d2, d1, d0]. A d3 of size 1 is dropped,
+  // as on the static path, stride and all; four entries get a d3 of size 1 in
+  // its slot.
+  if (sizesRev.size() == 5 && constEq(sizesRev[3], 1))
+    stridesRev[3] = builder.getI64IntegerAttr(0);
+  bool useD3 = sizesRev.size() == 5 && !constEq(sizesRev[3], 1);
+  if (sizesRev.size() == 4) {
+    sizesRev.insert(sizesRev.begin() + 3, builder.getI64IntegerAttr(1));
+    stridesRev.insert(stridesRev.begin() + 3, builder.getI64IntegerAttr(0));
+  }
   // A transfer with no data layout transformation at all (mirrors
   // AIEX::isLinearTransfer). Canonicalization zeroes size-1 strides before this
   // runs, hence the stride == 0 tests.
   auto knownLinear = [&]() {
-    return constEq(sizesRev[1], 1) && constEq(sizesRev[2], 1) &&
+    return !useD3 && constEq(sizesRev[1], 1) && constEq(sizesRev[2], 1) &&
            constEq(stridesRev[0], 1) && constEq(stridesRev[1], 0) &&
            constEq(stridesRev[2], 0);
   };
-  // A contiguous row-major scan: each outer stride is the product of the inner
-  // sizes (mirrors AIEX::isContiguousTransfer). A runtime operand needed for
-  // the test falls back to ND mode.
-  auto knownContiguous = [&]() -> bool {
-    auto s0 = cst(stridesRev[0]);
-    if (!s0 || *s0 != 1)
-      return false;
-    auto sz0 = cst(sizesRev[0]);
-    auto d1sz = cst(sizesRev[1]);
-    auto d1st = cst(stridesRev[1]);
-    if (!d1sz || *d1sz != 1)
-      if (!sz0 || !d1st || *d1st != *sz0)
-        return false;
-    auto d2sz = cst(sizesRev[2]);
-    auto d2st = cst(stridesRev[2]);
-    if (!d2sz || *d2sz != 1) {
-      auto prod01 =
-          (sz0 && d1sz) ? std::optional<int64_t>(*sz0 * *d1sz) : std::nullopt;
-      if (!prod01 || !d2st || *d2st != *prod01)
-        return false;
-    }
-    return true;
-  };
-  // Folding d0/d1/d2 into buffer_length dodges the 10-bit d0 wrap, but only a
-  // shim NOC tile's 32-bit length field can absorb a merely-contiguous scan
-  // (17 bits on a mem tile, 14 on a core tile). The static path draws the line
-  // in the same place, in AIEDMATasksToNPU.cpp's treatAsLinear.
-  out.isLinear = knownLinear() ||
-                 (tm.isShimNOCTile(tileCol, tileRow) && knownContiguous());
+  // Folding d0..d3 into buffer_length dodges the d0 wrap, but only a shim NOC
+  // tile's length field is wide enough to absorb a merely-contiguous scan; the
+  // static path draws the line in the same place, in AIEDMATasksToNPU.cpp's
+  // treatAsLinear. The fold is still bounded by the layout's buffer_length.
+  out.isLinear =
+      knownLinear() || (tm.isShimNOCTile(tileCol, tileRow) &&
+                        isKnownContiguousPattern(sizesRev, stridesRev));
   bool isLinear = out.isLinear;
+  // A ControlMM2S or TraceS2MM BD has no addressing dimensions.
+  if (!layout.d0Size.exists() && !isLinear)
+    return emitError(loc)
+           << AIE::stringifyDMAChannelDir(direction)
+           << " buffer descriptors have no addressing dimensions: a "
+              "runtime-valued transfer must be known to be contiguous";
+  // Only a d3 that is neither dropped nor folded into the length needs the
+  // layout's d3 fields.
+  if (useD3 && !isLinear && !layout.d3Stride.exists())
+    return emitError(loc) << AIE::stringifyDMAChannelDir(direction)
+                          << " buffer descriptors of tile (" << tileCol << ", "
+                          << tileRow
+                          << ") have no d3, which this access pattern needs";
 
-  Value inS[4], inT[4];
-  for (int i = 0; i < 4; i++) {
+  Value inS[5], inT[5];
+  for (int i = 0; i < 5; i++) {
     inS[i] = getAsI64(builder, loc, sizesRev[i]);
     inT[i] = getAsI64(builder, loc, stridesRev[i]);
     if (!inS[i] || !inT[i])
@@ -987,41 +999,53 @@ LogicalResult encodeBdCommon(OpBuilder &builder, Location loc,
   // they fold away (the verifiers already checked those) or fail here.
   uint64_t ew = elemWidth;
   uint64_t wrapMax = (1ULL << tm.getDmaBdWrapBits(tileCol, tileRow)) - 1;
-  uint64_t maxLen = tm.getDmaBdMaxLen(tileCol, tileRow);
+  uint64_t d2WrapMax = layout.d2Size.exists() ? layout.d2Size.mask() : wrapMax;
+  uint64_t maxLen = layout.bufferLength.mask();
   uint64_t maxStride =
       ((1ULL << tm.getDmaBdStepBits(tileCol, tileRow)) - 1 + layout.stepBias) *
       gran / ew;
   uint64_t maxIterations = 1ULL << tm.getDmaBdIterBits(tileCol, tileRow);
   uint64_t maxRepeats = tm.getMaxRepeatCount() + 1;
   GuardBuilder g{builder, loc};
-  uint64_t sizeMax[4];
+  uint64_t sizeMax[5];
   auto checkSize = [&](int i, uint64_t hi) {
     sizeMax[i] = getConstantIntValue(sizesRev[i]).value_or(hi);
     return g.check(g.inRange1(inS[i], hi),
-                   (i == 3 ? Twine("a runtime DMA repeat count")
+                   (i == 4 ? Twine("a runtime DMA repeat count")
                            : "a runtime DMA d" + Twine(i) + " size") +
                        " must be in [1:" + Twine(hi) + "]");
   };
+  // d2 wraps (D2_Wrap) only when the BD steps a d3 of size > 1; otherwise
+  // buffer_length bounds it. A runtime d3 may be 1, so its bound is checked on
+  // the host, conditional on the d3 size.
+  bool d2WrapsConst = useD3 && !isLinear && cst(sizesRev[3]);
+  bool d2WrapsRuntime = useD3 && !isLinear && !d2WrapsConst;
   if (failed(checkSize(0, (isLinear ? maxLen : wrapMax) * gran / ew)) ||
       failed(checkSize(1, isLinear ? maxLen : wrapMax)) ||
-      failed(checkSize(2, maxLen)) || failed(checkSize(3, maxRepeats)))
+      failed(checkSize(2, d2WrapsConst ? d2WrapMax : maxLen)) ||
+      failed(checkSize(3, maxLen)) || failed(checkSize(4, maxRepeats)))
     return failure();
-  Value pureRepeat = g.eq(inT[3], 0);
+  if (d2WrapsRuntime &&
+      failed(g.check(g.either(g.ule(inS[3], 1), g.ule(inS[2], d2WrapMax)),
+                     "a runtime DMA d2 size must be in [1:" + Twine(d2WrapMax) +
+                         "] when the d3 size is > 1")))
+    return failure();
+  Value pureRepeat = g.eq(inT[4], 0);
   if (failed(g.check(
-          g.either(pureRepeat, g.ule(g.sub(inS[3], 1), maxIterations - 1)),
+          g.either(pureRepeat, g.ule(g.sub(inS[4], 1), maxIterations - 1)),
           "a runtime DMA iteration count must be in [1:" +
               Twine(maxIterations) + "]")))
     return failure();
   bool hasD0Stride = layout.d0Stride.exists();
-  for (int i = 0; i < 4; i++) {
-    if (i < 3 && (isLinear || (i == 0 && (ew > gran || !hasD0Stride))))
+  for (int i = 0; i < 5; i++) {
+    if (i < 4 && (isLinear || (i == 0 && (ew > gran || !hasD0Stride))))
       continue;
     Value inRange =
-        i == 3 ? g.ule(inT[3], maxStride) : g.inRange1(inT[i], maxStride);
+        i == 4 ? g.ule(inT[4], maxStride) : g.inRange1(inT[i], maxStride);
     if (failed(g.check(g.either(g.ule(inS[i], 1), inRange),
-                       (i == 3 ? Twine("a runtime DMA iteration stride")
+                       (i == 4 ? Twine("a runtime DMA iteration stride")
                                : "a runtime DMA d" + Twine(i) + " stride") +
-                           " must be in [" + Twine(i == 3 ? 0 : 1) + ":" +
+                           " must be in [" + Twine(i == 4 ? 0 : 1) + ":" +
                            Twine(maxStride) + "] when its size > 1")))
       return failure();
   }
@@ -1056,31 +1080,35 @@ LogicalResult encodeBdCommon(OpBuilder &builder, Location loc,
     };
     if (failed(checkMultiple(inS[0], "d0 size")))
       return failure();
-    for (int i = 1; i < 4; i++)
-      if (failed(checkMultiple(inT[i], i == 3 ? Twine("iteration stride")
+    for (int i = 1; i < 5; i++)
+      if (failed(checkMultiple(inT[i], i == 4 ? Twine("iteration stride")
                                               : "d" + Twine(i) + " stride")))
         return failure();
   }
 
   // Compute the hardware sizes/strides via the shared encoder.
-  Value hwS[4], hwT[4];
+  Value hwS[5], hwT[5];
   SsaStridePolicy policy(builder, loc);
   encodeHardwareStridesWraps(policy, elemWidth, gran, layout.stepBias, inS, inT,
                              hwS, hwT);
 
-  // buffer_length (word[0]) is the d0*d1*d2 extent in granules. Every size is
-  // already bounded by 2^32, so the d0*d1 product cannot wrap, and the final
-  // product only counts once d0*d1 is in range. The guard is skipped when the
-  // size bounds alone keep it in range. A dma_task's explicit `len` must agree
-  // with it.
-  Value d0d1 = g.mul(hwS[0], inS[1]);
-  Value bufLen = g.mul(d0d1, inS[2]);
-  uint64_t lenMax = llvm::SaturatingMultiply(
-      llvm::SaturatingMultiply(sizeMax[0] * ew / gran, sizeMax[1]), sizeMax[2]);
+  // buffer_length is the d0*d1*d2*d3 extent in granules (a d3 of size 1 adds
+  // nothing). Every size is already bounded by 2^32, and each partial product
+  // only counts once the previous one is in range, so none can wrap. The guard
+  // is skipped when the size bounds alone keep it in range. A dma_task's
+  // explicit `len` must agree with it.
+  SmallVector<Value, 3> partial = {g.mul(hwS[0], inS[1])};
+  for (int i = 2; i < 4; i++)
+    if (Value next = g.mul(partial.back(), inS[i]); next != partial.back())
+      partial.push_back(next);
+  Value bufLen = partial.back();
+  uint64_t lenMax = sizeMax[0] * ew / gran;
+  for (int i = 1; i < 4; i++)
+    lenMax = llvm::SaturatingMultiply(lenMax, sizeMax[i]);
   if (lenMax > maxLen) {
     Value lenFits = g.ule(bufLen, maxLen);
-    if (bufLen != d0d1)
-      lenFits = g.both(g.ule(d0d1, maxLen), lenFits);
+    for (Value p : llvm::drop_begin(llvm::reverse(partial)))
+      lenFits = g.both(g.ule(p, maxLen), lenFits);
     if (failed(g.check(lenFits, "a runtime DMA transfer exceeds the " +
                                     Twine(maxLen) +
                                     "-granule BD buffer_length")))
@@ -1099,39 +1127,99 @@ LogicalResult encodeBdCommon(OpBuilder &builder, Location loc,
                             Twine(divisor) + " elements (whole " +
                             Twine(gran / 8) + "-byte granules)"))))
       return failure();
-    Value lenGranules =
-        ew >= gran
-            ? g.mul(lenV, g.cst(ew / gran))
-            : builder.createOrFold<arith::DivUIOp>(loc, lenV, g.cst(gran / ew));
+    // Elements to granules; the multiple-of check above makes it exact. An
+    // element width that neither divides nor is a multiple of the granule
+    // (e.g. i24) scales by the full ratio.
+    Value lenGranules;
+    if (ew % gran == 0)
+      lenGranules = g.mul(lenV, g.cst(ew / gran));
+    else if (gran % ew == 0)
+      lenGranules =
+          builder.createOrFold<arith::DivUIOp>(loc, lenV, g.cst(gran / ew));
+    else
+      lenGranules = builder.createOrFold<arith::DivUIOp>(
+          loc, g.mul(lenV, g.cst(ew)), g.cst(gran));
     if (failed(g.check(g.eq(lenGranules, bufLen),
-                       "a runtime DMA length must equal the d0*d1*d2 extent "
-                       "of its dimensions")))
+                       Twine("a runtime DMA length must equal the ") +
+                           (useD3 ? "d0*d1*d2*d3" : "d0*d1*d2") +
+                           " extent of its dimensions")))
       return failure();
   }
 
   auto asI32 = [&](Value v) {
     return builder.createOrFold<arith::TruncIOp>(loc, i32ty, v);
   };
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 5; i++) {
     out.hwS[i] = asI32(hwS[i]);
     out.hwT[i] = asI32(hwT[i]);
   }
   out.bufLen = asI32(bufLen);
+  // D2_Wrap is written only for a BD with a d3, and a runtime d3 of size 1
+  // leaves it 0 like the static path, which drops such a d3.
+  if (useD3)
+    out.d2Wrap = asI32(policy.selectGT1(inS[3], hwS[2], policy.cst(0)));
 
   // iteration_size: a zero outer stride is a pure repeat (carried by
   // repeat_count), so the field must be 0 like AIEDmaToNpu; gate it on the
-  // stride while leaving hwS[3] for repeatCount. hwT[3] already collapses to 0.
-  out.iterSizeField = asI32(policy.selectGT0(inT[3], hwS[3], policy.cst(0)));
+  // stride while leaving hwS[4] for repeatCount. hwT[4] already collapses to 0.
+  out.iterSizeField = asI32(policy.selectGT0(inT[4], hwS[4], policy.cst(0)));
 
   // repeat_count for the queue push is the biased outer size (N > 1 ? N - 1 :
   // 0), matching the static path. A constant folds so the static push_queue
-  // lowering can consume it; a runtime size yields the SSA hwS[3].
-  if (auto outerConst = getConstantIntValue(sizesRev[3])) {
+  // lowering can consume it; a runtime size yields the SSA hwS[4].
+  if (auto outerConst = getConstantIntValue(sizesRev[4])) {
     int64_t r = *outerConst > 1 ? *outerConst - 1 : 0;
     out.repeatCount =
         arith::ConstantOp::create(builder, loc, IntegerAttr::get(i32ty, r));
   } else {
-    out.repeatCount = out.hwS[3];
+    out.repeatCount = out.hwS[4];
+  }
+  return success();
+}
+
+// A ControlMM2S or TraceS2MM layout lacks the lock fields, and TraceS2MM the
+// packet ones: a template field set there has nowhere to go, and a constant one
+// must fit its narrower field (as for NpuWriteBdOp's verifier, with its
+// messages).
+LogicalResult verifyTemplateFields(Location loc, const AIE::DmaBdLayout &layout,
+                                   AIE::DMAChannelDir direction,
+                                   const BdTemplateFields &f) {
+  struct {
+    StringRef name;
+    const AIE::DmaBdField &field;
+    int64_t value;
+    bool runtime;
+  } fields[] = {
+      {"enable_packet", layout.enablePacket, f.enable_packet, false},
+      {"packet_id", layout.packetId, f.packet_id, false},
+      {"packet_type", layout.packetType, f.packet_type, false},
+      {"out_of_order_id", layout.outOfOrderId, f.out_of_order_id, false},
+      {"iteration_current", layout.iterationCurrent, f.iteration_current,
+       false},
+      {"next_bd", layout.nextBd, f.next_bd_id, bool(f.next_bd_id_val)},
+      {"use_next_bd", layout.useNextBd, f.use_next_bd, false},
+      {"lock_rel_val", layout.lockRelValue, f.lock_rel_val,
+       bool(f.lock_rel_val_val)},
+      {"lock_rel_id", layout.lockRelId, f.lock_rel_id, false},
+      {"lock_acq_enable", layout.lockAcqEnable, f.lock_acq_enable, false},
+      {"lock_acq_val", layout.lockAcqValue, f.lock_acq_val,
+       bool(f.lock_acq_val_val)},
+      {"lock_acq_id", layout.lockAcqId, f.lock_acq_id, false},
+  };
+  for (const auto &field : fields) {
+    if (field.value == 0 && !field.runtime)
+      continue;
+    if (!field.field.exists())
+      return emitError(loc)
+             << AIE::stringifyDMAChannelDir(direction)
+             << " buffer descriptors have no " << field.name << " field";
+    if (!field.runtime &&
+        (field.value < 0 ||
+         static_cast<uint64_t>(field.value) > field.field.mask()))
+      return emitError(loc)
+             << field.name << " exceeds the [0:" << field.field.mask()
+             << "] range of " << AIE::stringifyDMAChannelDir(direction)
+             << " buffer descriptors";
   }
   return success();
 }
@@ -1187,9 +1275,14 @@ void packBdWords(OpBuilder &builder, Location loc,
     add(layout.d1Size, e.hwS[1]);
     add(layout.d1Stride, e.hwT[1]);
     add(layout.d2Stride, e.hwT[2]);
+    // As in WriteBdToBlockWritePattern, only a BD with a d3 wraps d2.
+    if (e.d2Wrap) {
+      add(layout.d2Size, e.d2Wrap);
+      add(layout.d3Stride, e.hwT[3]);
+    }
   }
   add(layout.iterationSize, e.iterSizeField);
-  add(layout.iterationStride, e.hwT[3]);
+  add(layout.iterationStride, e.hwT[4]);
 
   wordsOut.clear();
   for (auto [constWord, fields] : llvm::zip(constWords, runtimeWords)) {
@@ -1219,15 +1312,21 @@ buildBdWords(OpBuilder &builder, Location loc,
              const BdTemplateFields &f, ArrayRef<OpFoldResult> mixedSizes,
              ArrayRef<OpFoldResult> mixedStrides, uint64_t elemWidth,
              uint32_t burstLength, uint32_t axcache, OpFoldResult lenElems,
-             Value &repeatCountOut, SmallVectorImpl<Value> &wordsOut) {
-  const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(tileCol, tileRow);
+             Value &repeatCountOut, SmallVectorImpl<Value> &wordsOut,
+             AIE::DMAChannelDir direction) {
+  const AIE::DmaBdLayout *layout =
+      targetModel.getDmaBdLayout(tileCol, tileRow, direction);
   if (!layout)
-    return emitError(loc, "no buffer descriptor layout on tile (")
-           << tileCol << ", " << tileRow << ")";
+    return emitError(loc, "no ") << AIE::stringifyDMAChannelDir(direction)
+                                 << " buffer descriptor layout on tile ("
+                                 << tileCol << ", " << tileRow << ")";
+  if (AIE::getDMAChannelBundle(direction) != AIE::WireBundle::DMA &&
+      failed(verifyTemplateFields(loc, *layout, direction, f)))
+    return failure();
   EncodedBd e;
   if (failed(encodeBdCommon(builder, loc, targetModel, *layout, tileCol,
-                            tileRow, mixedSizes, mixedStrides, elemWidth,
-                            lenElems, e)))
+                            tileRow, direction, mixedSizes, mixedStrides,
+                            elemWidth, lenElems, e)))
     return failure();
   repeatCountOut = e.repeatCount;
 

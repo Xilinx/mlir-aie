@@ -692,6 +692,19 @@ static LogicalResult decomposeTaskBd(RewriterBase &rewriter, AIE::DMABDOp op,
   const AIE::AIETargetModel &targetModel = AIE::getTargetModel(op);
   if (fitsWithD3(op, targetModel, col, row))
     return success();
+  // A runtime-valued BD in the d3 form (see d3Pattern) fits one BD with a d3
+  // as it is; its lowering checks the runtime values on the host, as for a
+  // runtime four-entry BD.
+  size_t numDims = op.getMixedSizes().size();
+  bool d3Form = targetModel.hasBdD3AddressDim(col, row) &&
+                (numDims == kNdDmaDims + 1 ||
+                 (op.getIteration() && numDims == kNdDmaDims));
+  bool runtimeValued = !getConstantIntValues(op.getMixedSizes()) ||
+                       !getConstantIntValues(op.getMixedStrides()) ||
+                       (op.getOffset() && !op.getConstantOffset()) ||
+                       (op.getLen() && !op.getConstantLen());
+  if (d3Form && runtimeValued)
+    return success();
   FailureOr<TaskBdDecomposition> plan =
       decomposeTaskBdPattern(op, targetModel, col, row);
   if (failed(plan)) {

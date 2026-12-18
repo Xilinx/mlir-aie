@@ -148,28 +148,21 @@ void AIEX::getHardwareStridesWraps(const AIE::AIETargetModel &targetModel,
 
   ConstStridePolicy policy;
   int64_t stepBias = targetModel.getDmaBdStepBias(tileCol, tileRow);
-  int64_t inS[4] = {inputSizes[0], inputSizes[1], inputSizes[2],
-                    inputSizes[n - 1]};
-  int64_t inT[4] = {inputStrides[0], inputStrides[1], inputStrides[2],
-                    inputStrides[n - 1]};
-  int64_t outS[4], outT[4];
+  // Without a d3, the encoder gets one of size 1.
+  bool hasD3 = n == 5;
+  int64_t inS[5] = {inputSizes[0], inputSizes[1], inputSizes[2],
+                    hasD3 ? inputSizes[3] : 1, inputSizes[n - 1]};
+  int64_t inT[5] = {inputStrides[0], inputStrides[1], inputStrides[2],
+                    hasD3 ? inputStrides[3] : 0, inputStrides[n - 1]};
+  int64_t outS[5], outT[5];
   encodeHardwareStridesWraps(policy, elemWidth, addressGranularity, stepBias,
                              inS, inT, outS, outT);
-  for (int i = 0; i < 3; i++) {
+  for (size_t i = 0; i < n - 1; i++) {
     sizes[i] = outS[i];
     strides[i] = outT[i];
   }
-  sizes[n - 1] = outS[3];
-  strides[n - 1] = outT[3];
-  if (n == 5) {
-    // d3 is encoded like d2: put it in d2's place.
-    inS[2] = inputSizes[3];
-    inT[2] = inputStrides[3];
-    encodeHardwareStridesWraps(policy, elemWidth, addressGranularity, stepBias,
-                               inS, inT, outS, outT);
-    sizes[3] = outS[2];
-    strides[3] = outT[2];
-  }
+  sizes[n - 1] = outS[4];
+  strides[n - 1] = outT[4];
 }
 
 mlir::LogicalResult AIEX::verifyStridesWraps(
@@ -659,6 +652,13 @@ LogicalResult AIEX::NpuDmaMemcpyNdOp::verifyDynamicSizesStrides(
   if (!targetModel.isShimNOCTile(tile.getCol(), tile.getRow()))
     return emitOpError(
         "runtime sizes/strides are only supported for shim NOC tile DMAs.");
+  bool hasD3 = getMixedSizes().size() == 5;
+  if (hasD3 && !targetModel.hasBdD3AddressDim(tile.getCol(), tile.getRow()))
+    return emitOpError("has a five-entry access pattern [iteration, d3, d2, "
+                       "d1, d0], but the buffer descriptors of tile (")
+           << tile.getCol() << ", " << tile.getRow()
+           << ") have no fourth addressing dimension (d3); give four entries "
+              "[iteration, d2, d1, d0]";
 
   // No zero-padding with runtime sizes/strides.
   if (getD0ZeroBefore() || getD1ZeroBefore() || getD2ZeroBefore() ||
@@ -689,11 +689,12 @@ LogicalResult AIEX::NpuDmaMemcpyNdOp::verifyDynamicSizesStrides(
   // is a hard error, never a silent truncation); runtime sizes are guarded at
   // lowering. Bounds are checked on the ENCODED value, matching
   // verifyStridesWraps: d0 wrap scaled to granules (size * elemWidth / gran),
-  // iteration wrap biased by -1, d1 a raw element count. Sizes outermost-first.
+  // iteration wrap biased by -1, d1 a raw element count, and with a d3 a raw
+  // d2 wrap. Sizes outermost-first.
   DataLayout dataLayout = DataLayout::closest(getOperation());
   uint64_t elemWidth = dataLayout.getTypeSizeInBits(buffer.getElementType());
   uint32_t gran = targetModel.getAddressGenGranularity();
-  llvm::SmallVector<mlir::OpFoldResult, 4> sizesRev(llvm::reverse(sizes));
+  llvm::SmallVector<mlir::OpFoldResult, 5> sizesRev(llvm::reverse(sizes));
   auto checkSize = [&](mlir::OpFoldResult ofr, int64_t hwVal, int64_t hi,
                        llvm::StringRef what) -> LogicalResult {
     if (!getConstantIntValue(ofr))
@@ -708,7 +709,8 @@ LogicalResult AIEX::NpuDmaMemcpyNdOp::verifyDynamicSizesStrides(
   };
   int64_t d0Hw = (int64_t)(hwSize(sizesRev[0]) * elemWidth / gran);
   int64_t d1Hw = hwSize(sizesRev[1]);
-  int64_t iterRaw = hwSize(sizesRev[3]);
+  int iterDim = sizesRev.size() - 1;
+  int64_t iterRaw = hwSize(sizesRev[iterDim]);
   int64_t iterHw = iterRaw > 1 ? iterRaw - 1 : 0;
   std::optional<int64_t> outerStride = getConstantIntValue(strides.front());
   bool pureRepeat = outerStride && *outerStride == 0;
@@ -717,18 +719,45 @@ LogicalResult AIEX::NpuDmaMemcpyNdOp::verifyDynamicSizesStrides(
   int64_t wrapMax = (1LL << targetModel.getDmaBdWrapBits(tileType)) - 1;
   int64_t maxCount = pureRepeat ? targetModel.getMaxRepeatCount() + 1
                                 : 1LL << targetModel.getDmaBdIterBits(tileType);
-  if (failed(checkSize(sizesRev[0], d0Hw, wrapMax, "d0 size")) ||
-      failed(checkSize(sizesRev[1], d1Hw, wrapMax, "d1 size")) ||
-      failed(checkSize(sizesRev[3], iterHw, maxCount - 1,
+  llvm::SmallVector<mlir::OpFoldResult, 5> stridesRev(llvm::reverse(strides));
+  // A d3 of size 1 is dropped, stride and all, as on the static path.
+  if (hasD3 && isConstantIntValue(sizesRev[3], 1)) {
+    sizesRev.erase(sizesRev.begin() + 3);
+    stridesRev.erase(stridesRev.begin() + 3);
+    iterDim = 3;
+    hasD3 = false;
+  }
+  // The wrap fields bound only a transfer that uses them. A ControlMM2S or
+  // TraceS2MM BD has none, and a pattern known to be contiguous folds into
+  // buffer_length on a shim; the lowering checks the length either way.
+  const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(
+      tile.getCol(), tile.getRow(), allocOp.getChannelDir());
+  bool linearLayout = layout && !layout->d0Size.exists();
+  bool usesWraps =
+      !linearLayout && !isKnownContiguousPattern(sizesRev, stridesRev);
+  if ((usesWraps &&
+       (failed(checkSize(sizesRev[0], d0Hw, wrapMax, "d0 size")) ||
+        failed(checkSize(sizesRev[1], d1Hw, wrapMax, "d1 size")))) ||
+      failed(checkSize(sizesRev[iterDim], iterHw, maxCount - 1,
                        pureRepeat ? "repeat count" : "iteration size")))
     return failure();
+  // d2 wraps only with a d3 of size > 1; a runtime d3 that may be 1 leaves the
+  // bound to a host-side check.
+  std::optional<int64_t> d3Size =
+      hasD3 ? getConstantIntValue(sizesRev[3]) : std::nullopt;
+  if (usesWraps && d3Size && *d3Size > 1) {
+    int64_t d2WrapMax =
+        layout && layout->d2Size.exists() ? layout->d2Size.mask() : wrapMax;
+    if (failed(
+            checkSize(sizesRev[2], hwSize(sizesRev[2]), d2WrapMax, "d2 size")))
+      return failure();
+  }
 
   // Realizability of the CONSTANT size/stride operands (divisibility +
   // positivity, innermost-first). Runtime operands get a host-side check at
   // lowering time. Shared with the dma_task path.
-  llvm::SmallVector<mlir::OpFoldResult, 4> stridesRev(llvm::reverse(strides));
   if (failed(verifyConstBdRealizability(getOperation(), sizesRev, stridesRev,
-                                        elemWidth, gran)))
+                                        elemWidth, gran, iterDim)))
     return failure();
 
   // Runtime fields are checked at dispatch instead; see buildBdWords.
@@ -791,14 +820,9 @@ LogicalResult AIEX::NpuDmaMemcpyNdOp::verify() {
   if (getMixedStrides().size() != rank)
     return emitOpError("expected as many strides as sizes, but got ")
            << getMixedStrides().size() << " strides and " << rank << " sizes";
-  if (rank == 5) {
-    if (!allStridesConstant || !allSizesConstant || !allOffsetsConstant)
-      return emitOpError("a five-entry access pattern with runtime offsets, "
-                         "sizes or strides is not supported yet");
-    if (hasLengthParameter)
-      return emitOpError(
-          "length_parameter is not supported with a five-entry access pattern");
-  }
+  if (rank == 5 && hasLengthParameter)
+    return emitOpError(
+        "length_parameter is not supported with a five-entry access pattern");
 
   // The dynamic scope check needs the allocation resolved by verifySymbolUses.
   if (!allStridesConstant || !allSizesConstant || !allOffsetsConstant)

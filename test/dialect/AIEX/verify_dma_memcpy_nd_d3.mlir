@@ -41,10 +41,11 @@ module {
 
 // -----
 
+// So does one with runtime values.
 module {
-  aie.device(npu3) {
+  aie.device(npu2) {
     aie.runtime_sequence(%in : memref<128xi32>, %n : i64) {
-      // expected-error @below {{a five-entry access pattern with runtime offsets, sizes or strides is not supported yet}}
+      // expected-error @below {{the buffer descriptors of tile (0, 0) have no fourth addressing dimension (d3)}}
       aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0, 0][1, %n, 2, 3, 4][0, 32, 12, 4, 1]) {
         metadata = @of_fromMem,
         id = 0 : i64

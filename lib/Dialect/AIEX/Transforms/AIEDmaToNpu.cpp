@@ -470,8 +470,8 @@ public:
     uint64_t buffer_length_val = checkedLength.value_or(UINT64_MAX);
     buffer_length = IntegerAttr::get(i32ty, buffer_length_val);
 
-    // A ControlMM2S BD has a layout of its own: a linear transfer with a
-    // narrower buffer length.
+    // A ControlMM2S or TraceS2MM BD has a layout of its own: a linear transfer,
+    // with a narrower buffer length on ControlMM2S.
     if (AIE::getDMAChannelBundle(channelDir) != AIE::WireBundle::DMA) {
       const AIE::DmaBdLayout *layout =
           targetModel.getDmaBdLayout(tileCol, tileRow, channelDir);
@@ -497,6 +497,8 @@ public:
     // enable_packet
     if (auto packetInfo =
             op.getPacket() ? op.getPacket() : infoOp.getPacket()) {
+      if (failed(AIE::verifyAssignedPacket(op, *packetInfo)))
+        return failure();
       enable_packet = IntegerAttr::get(i32ty, 1);
       packet_id = IntegerAttr::get(i32ty, packetInfo->assignedId());
       // Where the packet type is a channel setting, it was written to the
@@ -763,7 +765,7 @@ public:
     int tileCol = shimTile.getCol();
     int tileRow = shimTile.getRow();
     if (failed(verifyRuntimeBdTarget(op, targetModel, tileCol, tileRow,
-                                     channelDir, /*runtimeValued=*/true)))
+                                     channelDir)))
       return failure();
 
     // Packet / token setup (identical to the static path).
@@ -772,6 +774,8 @@ public:
     BdTemplateFields fields;
     if (auto packetInfo =
             op.getPacket() ? op.getPacket() : infoOp.getPacket()) {
+      if (failed(AIE::verifyAssignedPacket(op, *packetInfo)))
+        return failure();
       fields.enable_packet = 1;
       fields.packet_id = packetInfo->assignedId();
       if (!hasChannelPacketType(targetModel, tileCol, tileRow))
@@ -782,18 +786,21 @@ public:
       issue_token = BoolAttr::get(ctx, true);
 
     // buffer_length is the size-product here, hence no explicit length; the
-    // encoder returns the hw repeat_count for the queue push.
+    // encoder returns the hw repeat_count for the queue push. The channel's
+    // direction selects the layout, and with it the BD pool.
     SmallVector<Value> words;
     Value repeatCount;
     if (failed(buildBdWords(rewriter, loc, targetModel, tileCol, tileRow,
                             fields, op.getMixedSizes(), op.getMixedStrides(),
                             op.getElementTypeBitwidth(), op.getBurstLength(),
                             op.getAxcacheOrDefault(),
-                            /*lenElems=*/OpFoldResult(), repeatCount, words)))
+                            /*lenElems=*/OpFoldResult(), repeatCount, words,
+                            channelDir)))
       return failure();
     Value bdBase =
         getBdRegisterBase(rewriter, loc, targetModel, tileCol, tileRow,
-                          rewriter.getI32IntegerAttr(op.getId()));
+                          rewriter.getI32IntegerAttr(op.getId()),
+                          infoOp.getChannelIndex(), channelDir);
     NpuBlockWriteValuesOp::create(rewriter, loc, bdBase, words);
 
     // Address patch for the buffer pointer; emitBufferAddressPatch folds a
