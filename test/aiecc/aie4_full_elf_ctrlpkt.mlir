@@ -17,6 +17,7 @@
 // RUN: aiecc --get-full-elf --load-pdi-to-ctrl-pkt --dump-intermediates --tmpdir=aie4_full_elf_ctrlpkt --output-dir=aie4_full_elf_ctrlpkt %s
 // RUN: FileCheck %s --check-prefix=CONFIG --input-file=aie4_full_elf_ctrlpkt/full_elf_config.json
 // RUN: FileCheck %s --check-prefix=PATCH --input-file=aie4_full_elf_ctrlpkt/full_elf_main_sequence.aie4_patch_info.json
+// RUN: FileCheck %s --check-prefix=SETUP --input-file=aie4_full_elf_ctrlpkt/npu_expanded.mlir
 // RUN: FileCheck %s --check-prefix=DMA --input-file=aie4_full_elf_ctrlpkt/ctrlpkt_to_dma.mlir
 // RUN: test -s aie4_full_elf_ctrlpkt/full_elf_a_run.ctrlpkt.bin
 // RUN: FileCheck %s --check-prefix=ASM --input-file=aie4_full_elf_ctrlpkt/full_elf_cert.asm
@@ -38,9 +39,18 @@
 // PATCH-NEXT: "size_in_bytes": {{[1-9][0-9]*}},
 // PATCH-NEXT: "xrt_id": 2
 
-// Each 32-word initializer is two 16-word writes under one routing header.
-// DMA: aie.dma_bd({{.*}} : memref<?xi32> offset = {{[0-9]+}} len = 35)
-// DMA: aie.dma_bd({{.*}} : memref<?xi32> offset = {{[0-9]+}} len = 35)
+// The first reload batches the two lock values, two 16-word writes and
+// both data-switch ports. Its BD programming and queue push remain separate.
+// The second reload has two memory writes and two port writes, without locks.
+// SETUP: aiex.control_packet {address = 7004160 : ui32, aiex.batch_setup_write, data = array<i32: 0>
+// SETUP-NEXT: aiex.control_packet {address = 7004176 : ui32, aiex.batch_setup_write, data = array<i32: 1>
+// SETUP: aiex.control_packet {address = 6995968 : ui32, data =
+// SETUP-NEXT: aiex.control_packet_barrier {independent}
+// SETUP-NEXT: aiex.control_packet {address = 6999572 : ui32, data =
+// DMA: aie.dma_bd({{.*}} : memref<?xi32> offset = 12 len = 43)
+// DMA: aie.dma_bd({{.*}} : memref<?xi32> offset = 55 len = 8)
+// DMA: aie.dma_bd({{.*}} : memref<?xi32> offset = 63 len = 3)
+// DMA: aie.dma_bd({{.*}} : memref<?xi32> offset = {{[0-9]+}} len = 39)
 
 // ASM: APPLY_OFFSET_57 {{ *}}@blockwrite_data_{{[0-9]+}}, 1, 2
 
@@ -63,6 +73,8 @@ module {
   aie.device(npu3_1col) @a {
     %shim = aie.tile(0, 0)
     %core = aie.tile(0, 2)
+    %done = aie.lock(%core, 0) {init = 0 : i32}
+    %ready = aie.lock(%core, 1) {init = 1 : i32}
     %cbuf = aie.buffer(%core) {sym_name = "cbuf", address = 1024 : i32, initial_value = dense<101> : tensor<32xi32>} : memref<32xi32>
     aie.mem(%core) {
       %0 = aie.dma_start(MM2S, 0, ^bb1, ^bb2)

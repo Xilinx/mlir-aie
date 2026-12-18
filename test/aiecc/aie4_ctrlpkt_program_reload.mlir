@@ -35,7 +35,10 @@ def programs(path, multicast):
         assert "aiex.npu.write_config @ctrl_pkt_overlay" in load
         assert re.findall(r"aiex.set_device @(\w+)", load) == [device]
         # Lock 0 on (0,2) belongs to A alone.
-        lock = "address = 7004160 : ui32, data = array<i32: 1>"
+        lock = (
+            "address = 7004160 : ui32, aiex.batch_setup_write, "
+            "data = array<i32: 1>"
+        )
         assert (lock in load) == (device == "a")
         image = [[], []]
         data = []

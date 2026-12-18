@@ -10,8 +10,10 @@
 
 #include "aie/Conversion/AIEToConfiguration/AIEToConfiguration.h"
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIE/Util/AIERegisterDatabase.h"
 #include "aie/Dialect/AIEX/AIEUtils.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
+#include "aie/Dialect/AIEX/IR/ControlPacketStream.h"
 #include "aie/Targets/AIERT.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -812,6 +814,36 @@ insertRecordedTransaction(AIERTControl &ctl, OpBuilder &builder,
           outputType == AIEToConfigurationOutputType::Transaction);
 }
 
+// Classify generated setup writes before activation, while the core and
+// its DMA channels are idle. Record the decision on the packet so neither
+// consumer of the stream layout needs to look up the register again.
+static bool isBatchableSetupWrite(const AIETargetModel &tm,
+                                  AIEX::NpuControlPacketOp packet) {
+  auto data = packet.getData();
+  if (packet.getOpcode() != 0 || !data || data->size() != 1)
+    return false;
+  TileID tile = tm.getTileFromAddress(packet.getAddress());
+  if (!tm.isCoreTile(tile.col, tile.row))
+    return false;
+  const RegisterInfo *reg = tm.lookupRegisterByAddress(packet.getAddress());
+  if (!reg)
+    return false;
+  StringRef name = reg->name;
+  unsigned index;
+  if (name.consume_front("LOCK"))
+    return name.consume_back("_VALUE") && !name.getAsInteger(10, index);
+
+  // Only the data ports. Leave the live control overlay, the 32-bit
+  // switch and unknown register families out of these batches.
+  if (!name.consume_front("STREAM_SWITCH_MANAGER_CONFIG_") &&
+      !name.consume_front("STREAM_SWITCH_SUBORDINATE_CONFIG_"))
+    return false;
+  auto [port, channel] = name.rsplit('_');
+  return !channel.getAsInteger(10, index) &&
+         (port == "AIE_CORE" || port == "DMA" || port == "NORTH" ||
+          port == "SOUTH" || port == "EAST" || port == "WEST");
+}
+
 LogicalResult xilinx::AIE::generateAndInsertConfigOps(
     OpBuilder &builder, xilinx::AIE::DeviceOp device,
     AIEX::BlockwriteData &blockwriteData, llvm::StringRef clElfDir,
@@ -841,10 +873,10 @@ LogicalResult xilinx::AIE::generateAndInsertConfigOps(
   DeviceOp configured = skipCtrlPktOverlay ? device : DeviceOp{};
   bool controlPackets =
       outputType == AIEToConfigurationOutputType::ControlPacket;
+  AIEX::ControlPacketBarrierOp setup;
   if (controlPackets) {
-    auto boundary =
-        AIEX::ControlPacketBarrierOp::create(builder, device.getLoc());
-    boundary.setIndependent(true);
+    setup = AIEX::ControlPacketBarrierOp::create(builder, device.getLoc());
+    setup.setIndependent(true);
   }
   if ((!device.getOps<CoreOp>().empty() &&
        failed(ctl.addAieElfs(device, clElfDir, aieSim))) ||
@@ -857,6 +889,14 @@ LogicalResult xilinx::AIE::generateAndInsertConfigOps(
     auto boundary =
         AIEX::ControlPacketBarrierOp::create(builder, device.getLoc());
     boundary.setIndependent(true);
+    if (skipCtrlPktOverlay && targetModel.getTargetArch() == AIEArch::AIE4) {
+      for (Operation &op : llvm::make_range(std::next(setup->getIterator()),
+                                            boundary->getIterator()))
+        if (auto packet = dyn_cast<AIEX::NpuControlPacketOp>(op);
+            packet && isBatchableSetupWrite(targetModel, packet))
+          packet->setAttr(AIEX::ControlPacketStream::setupAttr,
+                          builder.getUnitAttr());
+    }
     ctl.clearTransaction();
     ctl.startTransaction();
   }

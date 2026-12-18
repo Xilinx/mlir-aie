@@ -209,12 +209,16 @@ column-control overlay in line, as CERT writes and uC-DMA chains, then sends
 the configuration as control packets from each shim's ControlMM2S DMA.
 
 The expansion marks the runtime sequence with `aiex.batch_control_packets`.
-Up to 128 consecutive writes to core data or program memory on the same
-unicast or multicast route share a transfer. The switch strips the one
+Up to 128 consecutive eligible writes on the same unicast or multicast
+route share a transfer. Eligible writes include core data and program
+memory. During setup, before DMA activation and core enable, configuration
+generation also marks single-word core-tile lock values and data-switch
+port settings with `aiex.batch_setup_write`. They retain their original
+order, including repeated writes to the same lock. The switch strips the one
 routing header at the start of the transfer. Each write keeps its own
 control word and payload of up to 16 words. An extra routing header would
 be decoded as a control word and could cause an unintended write. Reads,
-writes requesting a response, register accesses and writes to other tile
+writes requesting a response, unmarked register writes and writes to other tile
 kinds get separate transfers. Every intervening operation, including a
 compiler-only barrier, ends the batch. Standalone sequences without the
 attribute retain one routing header and transfer per control packet.

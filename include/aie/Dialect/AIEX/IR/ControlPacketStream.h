@@ -18,6 +18,7 @@ namespace xilinx::AIEX {
 class ControlPacketStream {
 public:
   static constexpr llvm::StringLiteral batchAttr = "aiex.batch_control_packets";
+  static constexpr llvm::StringLiteral setupAttr = "aiex.batch_setup_write";
 
   ControlPacketStream(AIE::RuntimeSequenceOp seq, const AIE::AIETargetModel &tm)
       : tm(tm), batch(tm.getTargetArch() == AIE::AIEArch::AIE4 &&
@@ -35,7 +36,7 @@ public:
     auto data = packet.getData();
     unsigned payload = data ? data->size() : 0;
     bool eligible = batch && packet.getOpcode() == 0 && payload &&
-                    isCoreMemory(packet, payload, groups);
+                    canBatchCoreWrite(packet, payload, groups);
     bool extend = eligible && previous && previous->getNextNode() == packet &&
                   count < maxPackets &&
                   previous.getTileFromAddr() == packet.getTileFromAddr() &&
@@ -46,8 +47,8 @@ public:
   }
 
 private:
-  bool isCoreMemory(NpuControlPacketOp packet, unsigned words,
-                    llvm::ArrayRef<ControlPacketMulticast> groups) const {
+  bool canBatchCoreWrite(NpuControlPacketOp packet, unsigned words,
+                         llvm::ArrayRef<ControlPacketMulticast> groups) const {
     auto isCore = [&](AIE::TileID tile) {
       return tm.isCoreTile(tile.col, tile.row);
     };
@@ -60,8 +61,12 @@ private:
       return false;
     }
 
-    // AIE4 core data and program windows. Keep register accesses separate,
-    // including activation writes in an independent configuration interval.
+    // Only configuration generation can identify setup writes made while
+    // the cores and channels are idle. Do not infer this from independence.
+    if (words == 1 && packet->hasAttrOfType<mlir::UnitAttr>(setupAttr))
+      return true;
+
+    // AIE4 core data and program windows.
     constexpr uint32_t programBase = 0x80000;
     uint32_t start = packet.getLocalAddress();
     uint64_t end = start + uint64_t(words) * sizeof(uint32_t);
