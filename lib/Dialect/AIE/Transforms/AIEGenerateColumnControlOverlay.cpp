@@ -471,6 +471,32 @@ struct AIEGenerateColumnControlOverlayPass
     }
   }
 
+  // The overlay routes first, regardless of the application's priority hint.
+  // It may erase a flow only if it preserves the entire match set and the
+  // effective header policy. It cannot preserve explicit waypoints.
+  static LogicalResult checkTokenReplacement(PacketFlowOp flow,
+                                             PacketSourceOp source,
+                                             const AIETargetModel &model) {
+    TileID tile = cast<TileOp>(source.getTile().getDefiningOp()).getTileID();
+    int channels = model.getNumSourceSwitchboxConnections(
+        tile.col, tile.row, WireBundle::Control32);
+    if (source.channelIndex() < 0 || source.channelIndex() >= channels)
+      return source.emitOpError("the control overlay has no Control32 port ")
+             << source.channelIndex() << " on tile (" << tile.col << ", "
+             << tile.row << ")";
+    if (!flow.getVias().empty())
+      return flow.emitOpError("the control overlay cannot preserve explicit "
+                              "token route waypoints");
+    if (matchedPacketIds(flow, model.getMaxPacketId()).size() != 1)
+      return flow.emitOpError("the control overlay cannot replace a token "
+                              "route matching multiple packet IDs");
+    if (!keepsPktHeader({0, 0}, {WireBundle::Controller32, 0},
+                        flow.getKeepPktHeader()))
+      return flow.emitOpError("the control overlay keeps token packet headers "
+                              "at Controller32:0");
+    return success();
+  }
+
   // The overlay owns Controller32:0 of column 0's shim, the uC that runs the
   // runtime sequence, so it routes every token there itself: from the covered
   // shims, column 0's shim and every token-issuing tile, which it puts in
@@ -542,6 +568,9 @@ struct AIEGenerateColumnControlOverlayPass
                                         ids);
         if (!carried)
           return contends(flow);
+        if (failed(checkTokenReplacement(flow, sourceOps.front(),
+                                         overlay.getTargetModel())))
+          return failure();
         flow.erase();
       }
     }

@@ -968,9 +968,11 @@ def AIEGenerateColumnControlOverlay
     Controller32:0 of the shim in column 0, so it routes every task-complete
     token there itself: from each Control32 port of the covered shims, of column
     0's shim, of every token-issuing tile and of every shim its routes pass
-    through, under the tile's controller ID. An application's identical routes
-    are dropped; any other route from those ports is an error. Without
-    configuration AIE4 devices are left alone.
+    through, under the tile's controller ID. The overlay replaces a matching
+    application packet flow only if it matches that ID alone, retains the
+    header at the controller and specifies no waypoints. The overlay routes
+    first regardless of the application's priority hint. Other routes from
+    those ports are errors. Without configuration AIE4 devices are left alone.
 
     With configuration and `multicast-span=w` for `w > 0`, the pass groups core
     tiles into spans of `w` consecutive columns. The first span begins at the
