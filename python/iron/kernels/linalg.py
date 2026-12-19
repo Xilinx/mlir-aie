@@ -112,6 +112,8 @@ _MM_MAC_DIMS = {
         (bfloat16, np.float32): (4, 8, 8),
     },
 }
+# mm.cc builds mm_aie2p.h for AIE4 too.
+_MM_MAC_DIMS["aie4"] = _MM_MAC_DIMS["aie2p"]
 
 # AIE_API_EMULATE_BFLOAT16_MMUL_WITH_BFP16 swaps the bf16 MMUL implementation
 # on AIE2P from native bf16 mul-acc to BFP16-based emulation, which uses an
@@ -136,6 +138,7 @@ _MM_TILE_STEPS = {
     },
     "aie2p": {key: (2, 2) for key in _MM_MAC_DIMS["aie2p"]},
 }
+_MM_TILE_STEPS["aie4"] = _MM_TILE_STEPS["aie2p"]
 
 
 def mm_acc_dtype(input_dtype):
@@ -506,6 +509,11 @@ class _CascadeMatMulFactory:
         arch = arch or (
             resolve_target_arch(device) if device is not None else _detect_arch()
         )
+        if arch == "aie4" and any(key in d for d in _CASCADE_MM_MAC_DIMS.values()):
+            raise NotImplementedError(
+                "cascade_mm.mac_dims(): cascade_mm.cc uses AIE2's cascade and "
+                "vector intrinsics, which AIE4 does not provide"
+            )
         if arch not in _CASCADE_MM_MAC_DIMS or key not in _CASCADE_MM_MAC_DIMS[arch]:
             raise ValueError(
                 f"cascade_mm.mac_dims(): unsupported (arch, dtypes) = "
@@ -536,12 +544,16 @@ class _MhaFactory:
         Both products are the architecture's GEMM tile: on AIE2 ``mm_aie2.h``'s
         bf16 (4, 8, 4). On AIE2P ``QK^T`` is ``mm_aie2p.h``'s (4, 8, 8), or
         (8, 8, 8) with BFP16 emulation, and ``P*V`` (8, 8, 8).
+
+        Raises:
+            NotImplementedError: For aie4, which ``mha`` refuses.
         """
         arch = arch or (
             resolve_target_arch(device) if device is not None else _detect_arch()
         )
         if arch not in _MM_MAC_DIMS:
             raise ValueError(f"mha.mac_dims(): unsupported arch {arch}.")
+        _refuse_mha_on_aie4("mha.mac_dims()", arch)
         if arch == "aie2":
             return _MM_MAC_DIMS["aie2"][(bfloat16, bfloat16)]
         if pv:
@@ -820,6 +832,7 @@ def mv(
     Raises:
         ValueError: When the dtype combination is not supported, or both
             ``a_col_maj`` and ``a_coded`` are given.
+        NotImplementedError: For int16 on aie4.
     """
     if a_col_maj and a_coded:
         raise ValueError("mv(): a_col_maj and a_coded are two layouts of A; pick one")
@@ -841,6 +854,11 @@ def mv(
     if input_dtype != np.int16 or output_dtype != np.int32:
         raise ValueError(
             f"mv(): only (np.int16, np.int32) and (bfloat16, bfloat16) are supported, got ({input_dtype}, {output_dtype})"
+        )
+    if _detect_arch() == "aie4":
+        raise NotImplementedError(
+            "mv(): mv_i16.cc sums with aie::accumulate, which aie_api's AIE4 "
+            "backend does not provide for its types"
         )
 
     prefix = "matvec_vectorized" if vectorized else "matvec_scalar"
@@ -1335,11 +1353,18 @@ def attention_i8(
 
     Raises:
         ValueError: On a shape the kernel cannot tile.
+        NotImplementedError: On aie4.
     """
     if seq_len % 8 or key_dim % 8 or head_dim % 8 or width % 4 or seq_len % width:
         raise ValueError(
             f"attention_i8(): needs seq_len, key_dim, head_dim of 8k and a width of 4k "
             f"dividing seq_len, got {seq_len}, {key_dim}, {head_dim}, {width}"
+        )
+    if _detect_arch() == "aie4":
+        raise NotImplementedError(
+            "attention_i8(): uses aie::mmul<4, 8, 8> on int8, which aie_api's "
+            "AIE4 backend does not provide (it has 8x8x8 only), and lays its "
+            "exp and probability tables out in AIE2P's LUT runs"
         )
     shapes = dict(seq_len=seq_len, key_dim=key_dim, head_dim=head_dim, width=width)
     q_ty = np.ndarray[(key_dim * width,), np.dtype[np.int8]]
@@ -1389,6 +1414,19 @@ def attention_i8(
         ],
     )
     return fn
+
+
+def _refuse_mha_on_aie4(factory: str, arch: str | None = None) -> None:
+    """Refuse, on aie4, a build of ``mha.cc``, which is written for AIE2 and AIE2P.
+
+    Raises:
+        NotImplementedError: When ``arch``, or the bound device's, is aie4.
+    """
+    if (arch or _detect_arch()) == "aie4":
+        raise NotImplementedError(
+            f"{factory}: mha.cc takes AIE2's or AIE2P's GEMM and softmax "
+            "headers, which have no AIE4 code"
+        )
 
 
 def mha(
@@ -1544,7 +1582,7 @@ def mha(
             ``accurate_exp2`` or with ``pair``, ``soft_cap``,
             ``relative_band`` or ``emulate_bf16_mmul_with_bfp16``; ``kv_heads`` other
             than 1, 2, 4 or 8, or ``pair`` with bf16 scores at 8 rows, which
-            Peano's backend cannot build.
+            Peano's backend cannot build; any build on aie4.
     """
     if float_o and not pv:
         raise ValueError("mha: float_o is the P*V product's, so it needs pv")
@@ -1569,37 +1607,10 @@ def mha(
             "mha: pair is the fused block's, one KV head, no relative band, "
             f"over two halves of dim_k that are multiples of 16, got {dim_k}"
         )
-    if fused and arch not in ("aie2", "aie2p"):
-        raise NotImplementedError("mha: fused is written for tuned AIE2 and AIE2P")
-    if (
-        fused
-        and arch == "aie2p"
-        and (
-            not accurate_exp2
-            or pair
-            or soft_cap is not None
-            or relative_band
-            or emulate_bf16_mmul_with_bfp16
-        )
-    ):
-        raise NotImplementedError(
-            "mha: fused on AIE2P takes accurate_exp2, the pipeline's, and no "
-            "pair, soft_cap, relative_band or emulate_bf16_mmul_with_bfp16"
-        )
     if kv_heads < 1:
         raise ValueError(f"mha: kv_heads must be at least 1, got {kv_heads}")
     if kv_heads > 1 and not fused:
         raise ValueError(f"mha: kv_heads ({kv_heads}) past 1 is fused's")
-    if kv_heads not in (1, 2, 4, 8):
-        raise NotImplementedError(
-            f"mha: kv_heads {kv_heads}: Peano's backend cannot legalize "
-            "attend_block's KV pitch (G_UNMERGE_VALUES s20); use 1, 2, 4 or 8"
-        )
-    if pair and not f32_scores and dim_m == 8:
-        raise NotImplementedError(
-            "mha: pair with bf16 scores at 8 rows: Peano's backend cannot "
-            "legalize attend_pair (G_BITCAST <16 x s16>); use f32_scores or 16 rows"
-        )
     if group < 1 or dim_m % group:
         raise ValueError(f"mha: group ({group}) must divide dim_m ({dim_m})")
     for name, v, mult in (
@@ -1617,6 +1628,35 @@ def mha(
             "mha: f32_scores keeps the scores to float32 summation order, which "
             "a bfp16-emulated product gives up"
         )
+    band_flags = _mha_band_flags("mha", causal, window, packed)
+    if fused and arch not in ("aie2", "aie2p"):
+        raise NotImplementedError("mha: fused is written for tuned AIE2 and AIE2P")
+    if (
+        fused
+        and arch == "aie2p"
+        and (
+            not accurate_exp2
+            or pair
+            or soft_cap is not None
+            or relative_band
+            or emulate_bf16_mmul_with_bfp16
+        )
+    ):
+        raise NotImplementedError(
+            "mha: fused on AIE2P takes accurate_exp2, the pipeline's, and no "
+            "pair, soft_cap, relative_band or emulate_bf16_mmul_with_bfp16"
+        )
+    if kv_heads not in (1, 2, 4, 8):
+        raise NotImplementedError(
+            f"mha: kv_heads {kv_heads}: Peano's backend cannot legalize "
+            "attend_block's KV pitch (G_UNMERGE_VALUES s20); use 1, 2, 4 or 8"
+        )
+    if pair and not f32_scores and dim_m == 8:
+        raise NotImplementedError(
+            "mha: pair with bf16 scores at 8 rows: Peano's backend cannot "
+            "legalize attend_pair (G_BITCAST <16 x s16>); use f32_scores or 16 rows"
+        )
+    _refuse_mha_on_aie4("mha")
     score = np.float32 if f32_scores and not pv else bfloat16
     tile = np.ndarray[(dim_m * dim_n,), np.dtype[score]]
     a_ty = np.ndarray[(dim_m * dim_k,), np.dtype[bfloat16]]
@@ -1637,7 +1677,7 @@ def mha(
         flags.append("-DB_COL_MAJ")
     if accurate_exp2:
         flags.append("-DEXP2_BF16_ACCURATE=1")
-    flags += _mha_band_flags("mha", causal, window, packed)
+    flags += band_flags
     if group != 1:
         flags.append(f"-DMHA_GROUP={group}")
     if kv_heads > 1:
@@ -2395,6 +2435,7 @@ def mha_softmax(
         ValueError: A ``dim_m`` that is not a positive multiple of 8, a
             ``dim_n`` not 16, 32 or 64, a ``scale`` that is not positive and
             finite, or a negative window.
+        NotImplementedError: On aie4.
     """
     if dim_m <= 0 or dim_m % 8:
         raise ValueError(
@@ -2408,6 +2449,7 @@ def mha_softmax(
     if not 0 < scale < np.inf:
         raise ValueError(f"mha_softmax: scale must be positive and finite, got {scale}")
     band_flags = _mha_band_flags("mha_softmax", causal, window, packed)
+    _refuse_mha_on_aie4("mha_softmax")
     band = dict(dim_m=dim_m, dim_n=dim_n, causal=causal, window=window, packed=packed)
     scores = np.ndarray[
         (dim_m * dim_n,), np.dtype[np.float32 if f32_scores else bfloat16]
@@ -2725,6 +2767,7 @@ def cascade_mm(
 
     Raises:
         ValueError: When the dtype combination is not supported.
+        NotImplementedError: On aie4.
     """
     key = (input_dtype, output_dtype)
     if key not in _CASCADE_COMBOS:
@@ -2799,6 +2842,10 @@ def cascade_mm_put(
     its third argument (the ABI just mirrors ``get_only``), so the contract
     binds it to zeros. Its result leaves on the cascade stream, so it is
     judged with its GET half by the device test, not by the generic builder.
+
+    Raises:
+        ValueError: When the dtype combination is not supported.
+        NotImplementedError: On aie4.
     """
     key = (input_dtype, output_dtype)
     if key not in _CASCADE_COMBOS:

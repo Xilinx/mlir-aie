@@ -72,6 +72,13 @@ inline cl::opt<bool> dmaChainBds(
     "dma-chain-bds", cl::init(true),
     cl::desc("Chain eligible runtime DMA tasks with deferrable completion"));
 
+// On AIE4 the generated configuration goes through uC-DMA chains; this keeps
+// one CERT register write for each of its writes, for debugging and bisecting.
+inline cl::opt<bool> noConfigUcDma(
+    "no-config-uc-dma",
+    cl::desc("On AIE4, write the generated configuration with one CERT "
+             "register write each, not through uC-DMA chains"));
+
 inline cl::opt<bool> allowDeadlockProneRouting(
     "allow-deadlock-prone-routing",
     cl::desc("Warn of, rather than fail on, flows the router finds can "

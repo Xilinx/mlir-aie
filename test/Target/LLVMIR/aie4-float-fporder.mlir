@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf aie4_float_fporder && mkdir -p aie4_float_fporder
 // RUN: aie-opt %s --convert-aievec-to-llvm="aie-target=aie4b" --convert-func-to-llvm --convert-arith-to-llvm --reconcile-unrealized-casts | aie-translate --mlir-to-llvmir > aie4_float_fporder/input.ll
 // RUN: %PEANO_INSTALL_DIR/bin/opt -S -passes='default<O1>' aie4_float_fporder/input.ll | FileCheck %s --check-prefix=OPT

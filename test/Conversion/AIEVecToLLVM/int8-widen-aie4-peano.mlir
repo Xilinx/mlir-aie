@@ -4,7 +4,7 @@
 // Native int8 widening and MACs through Peano. The backend sets crUnpackSize
 // for the 8 -> 16 bit unpack itself.
 //
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf int8_widen_aie4_peano && mkdir -p int8_widen_aie4_peano
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4" \
 // RUN:   --convert-aievec-to-llvm="aie-target=aie4" --convert-to-llvm \

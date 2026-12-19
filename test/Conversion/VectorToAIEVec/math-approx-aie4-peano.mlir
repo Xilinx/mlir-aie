@@ -4,7 +4,7 @@
 // afn exp, exp2 and tanh compile with Peano to native VEXP2 and VTANH.
 // Peano's LLVM cannot parse the f0x literals aie-translate prints, so the
 // sed rewrites them in the double-widened hex form, as aiecc does.
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf math_approx_aie4_peano && mkdir -p math_approx_aie4_peano
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4" \
 // RUN:   --convert-aievec-to-llvm="aie-target=aie4" --convert-vector-to-llvm \

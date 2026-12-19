@@ -17,9 +17,9 @@
 #include <aie_api/aie.hpp>
 
 namespace {
-constexpr int CN = 3;
+constexpr int CHANNELS = 3;
 constexpr int COEF = 2048;
-constexpr int OUT_W = OUT_BYTES / CN;
+constexpr int OUT_W = OUT_BYTES / CHANNELS;
 
 int in_h, in_w, out_h, out_w, taken, emitted, xmax;
 bool ok;
@@ -68,7 +68,7 @@ void resize_linear_setup(int32_t *counts, int32_t rows, int32_t columns,
   out_w = out_columns;
   taken = emitted = 0;
   ok = rows >= 1 && columns >= 1 && out_rows >= 1 && out_columns >= 1 &&
-       CN * columns <= IN_BYTES && out_columns <= OUT_W;
+       CHANNELS * columns <= IN_BYTES && out_columns <= OUT_W;
   counts[0] = rows > 0 ? rows : 0;
   counts[1] = 0;
   if (!ok)
@@ -88,7 +88,7 @@ void resize_linear_setup(int32_t *counts, int32_t rows, int32_t columns,
       if (sx >= in_w - 1)
         fx = 0, sx = in_w - 1;
     }
-    xofs[dx] = (int16_t)(CN * sx);
+    xofs[dx] = (int16_t)(CHANNELS * sx);
     alpha[2 * dx] = weight((1.f - fx) * COEF);
     alpha[2 * dx + 1] = weight(fx * COEF);
   }
@@ -103,10 +103,11 @@ void resize_linear_take(const uint8_t *__restrict row, int32_t *counts) {
     int32_t *h = hor[taken & 1];
     for (int dx = 0; dx < out_w; dx++) {
       const uint8_t *s = row + xofs[dx];
-      for (int c = 0; c < CN; c++)
-        h[CN * dx + c] =
-            dx < xmax ? s[c] * alpha[2 * dx] + s[c + CN] * alpha[2 * dx + 1]
-                      : s[c] * COEF;
+      for (int c = 0; c < CHANNELS; c++)
+        h[CHANNELS * dx + c] =
+            dx < xmax
+                ? s[c] * alpha[2 * dx] + s[c + CHANNELS] * alpha[2 * dx + 1]
+                : s[c] * COEF;
     }
     for (int dy = emitted; dy < out_h; dy++, n++) {
       int r0, r1;
@@ -132,7 +133,7 @@ void resize_linear_emit(uint8_t *__restrict out) {
     int32_t b0, b1;
     row_of(emitted, r0, r1, b0, b1);
     const int32_t *s0 = hor[r0 & 1], *s1 = hor[r1 & 1];
-    width = CN * out_w;
+    width = CHANNELS * out_w;
     for (int x = 0; x < width; x++)
       out[x] = (uint8_t)((((b0 * (s0[x] >> 4)) >> 16) +
                           ((b1 * (s1[x] >> 4)) >> 16) + 2) >>

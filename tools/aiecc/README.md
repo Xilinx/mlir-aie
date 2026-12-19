@@ -114,6 +114,10 @@ requires a full ELF:
   that may have reset the array. IRON's host runtime does so itself; a host
   that shares the NPU with another process runs it before each entry.
 
+On AIE4 the generated configuration is written through uC-DMA chains (see
+`docs/AIE4ConfigurationDelivery.md`); `--no-config-uc-dma` writes it with one
+CERT register write per write, for debugging and bisecting.
+
 For the two configurations of `test/npu-xrt/reconfigure_loadpdi/aie.mlir`:
 
 | Options              | Entries                               |

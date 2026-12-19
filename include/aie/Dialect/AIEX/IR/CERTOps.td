@@ -271,6 +271,7 @@ def AIE_CertApplyOffset57Op
     - `symbol`: a symbol pointing to the data to be patched.
     - `num_entries`: the number of Shim DMA BD entries to patch, at least 1.
       When there is more than one entry the sets of BDs must be contiguous.
+      `cert-legalize-pages` rejects more than one entry.
     - `offset`: index into the argument list of the offset. 65535 instead
       patches relative to the base of the control code.
 
@@ -323,12 +324,16 @@ def AIE_CertUcDmaWriteDesSyncOp
     This operation enqueues a uC DMA transfer. The symbol operand refers to a
     cert.uc_dma_bd_chain operation.
 
+    With `new_chain`, this enqueue starts a new chain: it is never merged into
+    the enqueue before it, so the writes of the chains before it have landed
+    when it starts.
+
     Example:
     ```
       cert.uc_dma_write_des_sync(@dma_descriptor)
     ```
   }];
-  let arguments = (ins FlatSymbolRefAttr:$symbol);
+  let arguments = (ins FlatSymbolRefAttr:$symbol, UnitAttr:$new_chain);
   let assemblyFormat = [{
     `(` $symbol `)` attr-dict
   }];

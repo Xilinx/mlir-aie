@@ -8,7 +8,7 @@
 // aiecc lowers and compiles a scalar AIE4 core with Peano; locks become
 // llvm.aie4 intrinsics.
 
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf aie4_scalar_core && mkdir -p aie4_scalar_core
 // RUN: aiecc --get-core-elfs --tmpdir=aie4_scalar_core/prj --output-dir=aie4_scalar_core/out %s
 // RUN: FileCheck %s --check-prefix=LLVM --input-file=aie4_scalar_core/prj/peano-compat_main_core_0_2.ll

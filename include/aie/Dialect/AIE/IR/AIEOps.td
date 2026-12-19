@@ -479,6 +479,25 @@ def AIE_CoreOp
     `aiecc` derives this summary from source cores. Precompiled core ELFs can
     supply it explicitly.
 
+    On AIE4, `aie-standard-lowering` initializes six mode registers at core
+    entry. The discardable `aie4.modes` dictionary overrides individual defaults.
+
+    | Registers | Accepted values | Default |
+    | --- | --- | --- |
+    | `crRnd`, `crVecRnd` | `#aievec.aie4_rnd` | `conv_even` (12, nearest even) |
+    | `crSat`, `crVecSat` | `#aievec.aie4_sat` | `truncate` (0) |
+    | `crFPConvSat` | `i32` from 0 to 3 | 0 |
+    | `crFPOrder` | `i32` equal to 0 or 1 | 0 |
+
+    For example, this core changes only `crRnd`. For runtime overrides,
+    see `aievec.aie4.set_ctrl_reg`.
+
+    ```mlir
+    %core = aie.core(%tile) {
+      aie.end
+    } {aie4.modes = {crRnd = #aievec.aie4_rnd<pos_inf>}}
+    ```
+
     The `processor_bus` unit attribute requires the device configuration to
     enable this core's processor bus before starting the core. The bus provides
     access to the tile's memory-mapped registers; accessing them while it is

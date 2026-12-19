@@ -5,7 +5,7 @@
 // verifier rejects wrong signatures and attaches attributes to known
 // intrinsics, so an unknown llvm.aie4.* name shows up without attributes.
 
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: cat %S/xllvm-aie4.mlir %S/xllvm-aie4-ewise.mlir %S/xllvm-aie4-getss-srs-dynconf.mlir %S/xllvm-aie4-mmac.mlir %S/xllvm-aie4-shuffle.mlir \
 // RUN:   | grep -v '^//' | aie-translate --mlir-to-llvmir \
 // RUN:   | %PEANO_INSTALL_DIR/bin/opt -S -mtriple=aie4 | FileCheck %s

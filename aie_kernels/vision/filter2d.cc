@@ -40,6 +40,13 @@ void filter2d_3lines_aie(uint8_t *__restrict lineIn0,
                          int16_t *__restrict kernel) {
   event0();
 
+#if AIE_ENTRY_RND_EVEN
+  // The shifts below round down, the mode crRnd resets to, and a core may be
+  // entered in another. The caller's modes are put back at the end.
+  const ::aie::rounding_mode rounding = ::aie::get_rounding();
+  const ::aie::saturation_mode saturation = ::aie::get_saturation();
+  ::aie::set_rounding(::aie::rounding_mode::floor);
+#endif
   set_sat(); // Needed for int16 to saturate properly to uint8
 
   // One line per kernel row; the vectors below are indexed the same way.
@@ -233,6 +240,10 @@ void filter2d_3lines_aie(uint8_t *__restrict lineIn0,
   }
   ::aie::store_v(output, acc.to_vector<uint8>(SRS_SHIFT - 8));
   output += VecFactor;
+#endif
+#if AIE_ENTRY_RND_EVEN
+  ::aie::set_rounding(rounding);
+  ::aie::set_saturation(saturation);
 #endif
 
   event1();

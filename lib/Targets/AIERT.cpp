@@ -1141,6 +1141,9 @@ xilinx::AIE::AIERTControl::addInitConfig(DeviceOp &targetOp,
   if (failed(verifyDMAChannelsResolved(targetOp)))
     return failure();
 
+  // aie-npu-to-cert's AIE4 configuration chains rely on this order: all that
+  // another tile's DMA or core can depend on is written before the first queue
+  // push.
   if (failed(initLocks(targetOp))) {
     return failure();
   }

@@ -24,6 +24,7 @@ from ._common import (
     Param,
     Trace,
     _conv_act_dtype_info,
+    _detect_arch,
     _include_dirs,
     _kernel_source,
     _make_extern,
@@ -51,6 +52,34 @@ def _table_flags(table: bool, copies: int) -> list[str]:
     if copies not in (1, 2):
         raise ValueError(f"table_copies must be 1 or 2, got {copies}")
     return ["-DCONV_TABLE", f"-DTABLE_I8_COPIES={copies}"] if table else []
+
+
+def _refuse_mmul_4x8x8_on_aie4(factory: str, variant: str) -> None:
+    """Refuse, on aie4, a variant whose source takes 8-bit ``aie::mmul<4, 8, 8>``.
+
+    aie_api's AIE4 backend has only the 8x8x8 shape for 8-bit data.
+
+    Raises:
+        NotImplementedError: When the bound device is an AIE4 one.
+    """
+    if _detect_arch() == "aie4":
+        raise NotImplementedError(
+            f"{factory}: {variant} uses aie::mmul<4, 8, 8> on 8-bit data, which "
+            "aie_api's AIE4 backend does not provide (it has 8x8x8 only)"
+        )
+
+
+def _refuse_cascade_on_aie4(factory: str, source: str) -> None:
+    """Refuse, on aie4, a cascade half whose source uses AIE2's intrinsics.
+
+    Raises:
+        NotImplementedError: When the bound device is an AIE4 one.
+    """
+    if _detect_arch() == "aie4":
+        raise NotImplementedError(
+            f"{factory}: {source} uses AIE2's cascade and vector intrinsics, "
+            "which AIE4 does not provide"
+        )
 
 
 def _conv_dimensions(input_width, input_channels, output_channels):
@@ -652,10 +681,12 @@ def conv2dk1(
 
     Raises:
         ValueError: When ``act_dtype`` is not ``np.int8`` or ``np.uint8``.
+        NotImplementedError: On aie4.
     """
     func_name, flags = _conv_act_dtype_info(
         "conv2dk1", act_dtype, factory_name="conv2dk1"
     )
+    _refuse_mmul_4x8x8_on_aie4("conv2dk1", "conv2dk1.cc")
     in_ty = np.ndarray[(input_width * input_channels,), np.dtype[act_dtype]]
     wt_ty = np.ndarray[(input_channels * output_channels,), np.dtype[np.int8]]
     out_ty = np.ndarray[(input_width * output_channels,), np.dtype[np.uint8]]
@@ -751,6 +782,7 @@ def conv2dk3(
         ValueError: When ``act_dtype`` is not ``np.int8`` or ``np.uint8``,
             when ``input_width`` is not 32 without ``bias``, or on an option
             only the ``bias`` variant has.
+        NotImplementedError: On aie4.
 
     """
     if bias:
@@ -776,6 +808,8 @@ def conv2dk3(
     func_name, flags = _conv_act_dtype_info(
         "conv2dk3", act_dtype, factory_name="conv2dk3"
     )
+    # conv2dk3.cc compiles its 4-pixel kernel into every build, bias or not.
+    _refuse_mmul_4x8x8_on_aie4("conv2dk3", "conv2dk3.cc")
     if weight_output_channels is None:
         weight_output_channels = output_channels
     line_size = input_width * input_channels
@@ -1029,6 +1063,7 @@ def _conv2dk3_bias(
     flags += _table_flags(table, table_copies)
     flags += ["-DCONV_ROUND_EVEN"] * (rounding == "conv_even")
     flags += [f"-DCONV_IC_SLICE={input_slice}"] * (input_slice is not None)
+    _refuse_mmul_4x8x8_on_aie4("conv2dk3", "conv2dk3.cc")
     call_channels = input_slice or input_channels
     line_ty = np.ndarray[(input_width * call_channels,), np.dtype[np.int8]]
     wt_ty = np.ndarray[(9 * call_channels * output_channels,), np.dtype[np.int8]]
@@ -1120,6 +1155,7 @@ def conv2dk1_skip(
 
     Raises:
         ValueError: When ``act_dtype`` is not ``np.int8`` or ``np.uint8``.
+        NotImplementedError: On aie4.
 
     Note:
         The activations are ``uint8`` in two half-channel tensors whatever
@@ -1130,6 +1166,7 @@ def conv2dk1_skip(
     func_name, flags = _conv_act_dtype_info(
         "conv2dk1_skip", act_dtype, factory_name="conv2dk1_skip"
     )
+    _refuse_mmul_4x8x8_on_aie4("conv2dk1_skip", "conv2dk1_skip.cc")
     half_ch = input_channels // 2
     in0_ty = np.ndarray[(input_width * half_ch,), np.dtype[np.uint8]]
     in1_ty = np.ndarray[(input_width * half_ch,), np.dtype[np.uint8]]
@@ -1217,6 +1254,8 @@ def conv2dk1_i8(
         ValueError: On an unknown ``rounding``, ``table`` or ``input_slice``
             without ``bias``, a slice that does not split the input channels,
             or a width the variant cannot tile.
+        NotImplementedError: On aie4, with ``bias`` at a width that is not a
+            multiple of 8.
     """
     rounding = rounding or ("conv_even" if bias else "symmetric_inf")
     if rounding not in ("symmetric_inf", "conv_even"):
@@ -1242,6 +1281,10 @@ def conv2dk1_i8(
     flags += ["-DCONV_BIAS"] * bias + _table_flags(table, table_copies)
     flags += ["-DCONV_ROUND_EVEN"] * (rounding == "conv_even")
     flags += [f"-DCONV_IC_SLICE={input_slice}"] * (input_slice is not None)
+    if bias and input_width % 8:
+        _refuse_mmul_4x8x8_on_aie4(
+            "conv2dk1_i8", "bias at an input width that is not a multiple of 8"
+        )
     call_channels = input_slice or input_channels
     in_ty = np.ndarray[(input_width * call_channels,), np.dtype[np.int8]]
     wt_ty = np.ndarray[(call_channels * output_channels,), np.dtype[np.int8]]
@@ -1404,6 +1447,7 @@ def conv2dk1_skip_init(
             when ``input_width`` is not a positive multiple of 32, or when a
             channel count is not a positive multiple of what the source
             steps by (16 input channels, 8 output and skip channels).
+        NotImplementedError: On aie4.
     """
     func_name, flags = _conv_act_dtype_info(
         "conv2dk1_skip_init", act_dtype, factory_name="conv2dk1_skip_init"
@@ -1433,6 +1477,7 @@ def conv2dk1_skip_init(
                 f"conv2dk1_skip_init: {label} must be a positive multiple of "
                 f"{step}, got {count}"
             )
+    _refuse_mmul_4x8x8_on_aie4("conv2dk1_skip_init", "conv2dk1_skip_init.cc")
     half_ch = input_channels // 2
     total_in_ch = input_channels + skip_input_channels
     in0_ty = np.ndarray[(input_width * half_ch,), np.dtype[np.uint8]]
@@ -1970,6 +2015,8 @@ def bn_conv2dk3_dw(
     Raises:
         ValueError: When ``stride`` is not 1 or 2, or on an option only the
             ``bias`` variant has.
+        NotImplementedError: On aie4, with ``bias`` at a width that is not a
+            multiple of 8.
     """
     if bias:
         return _bn_conv2dk3_dw_bias(
@@ -2095,6 +2142,10 @@ def _bn_conv2dk3_dw_bias(input_width, channels, table, stride, rounding, table_c
     flags = ["-DCONV_BIAS", f"-DDW_BIAS_SYMBOL={name}"]
     flags += _table_flags(table, table_copies)
     flags += ["-DCONV_ROUND_EVEN"] * (rounding == "conv_even")
+    if input_width % 8:
+        _refuse_mmul_4x8x8_on_aie4(
+            "bn_conv2dk3_dw()", "bias at an input width that is not a multiple of 8"
+        )
     line_ty = np.ndarray[(input_width * channels,), np.dtype[np.int8]]
     wt_ty = np.ndarray[(9 * channels,), np.dtype[np.int8]]
     extra = [np.ndarray[(channels,), np.dtype[np.int32]]]
@@ -2231,16 +2282,20 @@ def bn_conv2dk1_partial_put_i8(
     Raises:
         ValueError: When ``block_index`` is not 13 or 14, or
             ``oc_blocks`` < 1.
+        NotImplementedError: On aie4.
     """
     _validate_bn_block_index(block_index, "bn_conv2dk1_partial_put_i8")
     in_ty = np.ndarray[(input_width * input_channels,), np.dtype[np.int8]]
     wt_ty = np.ndarray[(weight_count,), np.dtype[np.int8]]
+    flags = [
+        f"-DBN{block_index}_1_PARTIAL_PUT_I8_CAS_WIDTH_NEW"
+    ] + _cas_oc_blocks_flags(oc_blocks)
+    _refuse_cascade_on_aie4("bn_conv2dk1_partial_put_i8", "bn_conv2dk1_i8.cc")
     return _make_extern(
         f"bn{block_index}_1_conv2dk1_i8_ui8_partial_width_put_new",
         _kernel_source("conv/bn_conv2dk1_i8.cc"),
         [in_ty, wt_ty, *_i32s(7)],
-        compile_flags=[f"-DBN{block_index}_1_PARTIAL_PUT_I8_CAS_WIDTH_NEW"]
-        + _cas_oc_blocks_flags(oc_blocks),
+        compile_flags=flags,
     )
 
 
@@ -2278,17 +2333,21 @@ def bn_conv2dk1_partial_get_relu_i8(
     Raises:
         ValueError: When ``block_index`` is not 13 or 14, or
             ``oc_blocks`` < 1.
+        NotImplementedError: On aie4.
     """
     _validate_bn_block_index(block_index, "bn_conv2dk1_partial_get_relu_i8")
     in_ty = np.ndarray[(input_width * input_channels,), np.dtype[np.int8]]
     wt_ty = np.ndarray[(weight_count,), np.dtype[np.int8]]
     out_ty = np.ndarray[(input_width * output_channels,), np.dtype[np.uint8]]
+    flags = [
+        f"-DBN{block_index}_1_PARTIAL_GET_I8_CAS_WIDTH_NEW"
+    ] + _cas_oc_blocks_flags(oc_blocks)
+    _refuse_cascade_on_aie4("bn_conv2dk1_partial_get_relu_i8", "bn_conv2dk1_relu.cc")
     return _make_extern(
         f"bn{block_index}_1_conv2dk1_i8_ui8_partial_width_get_new",
         _kernel_source("conv/bn_conv2dk1_relu.cc"),
         [in_ty, wt_ty, out_ty, *_i32s(9)],
-        compile_flags=[f"-DBN{block_index}_1_PARTIAL_GET_I8_CAS_WIDTH_NEW"]
-        + _cas_oc_blocks_flags(oc_blocks),
+        compile_flags=flags,
     )
 
 
@@ -2389,18 +2448,22 @@ def bn_conv2dk1_input_split_partial_put_ui8(
     Raises:
         ValueError: When ``block_index`` is not 13 or 14, or
             ``oc_blocks`` < 1.
+        NotImplementedError: On aie4.
     """
     _validate_bn_block_index(block_index, "bn_conv2dk1_input_split_partial_put_ui8")
     in_ty = np.ndarray[(input_width * input_channels,), np.dtype[np.uint8]]
     wt_ty = np.ndarray[(weight_count,), np.dtype[np.int8]]
+    flags = [
+        f"-DBN{block_index}_1_INPUT_SPLIT_PARTIAL_PUT_UI8_UI8_CAS_WIDTH_NEW"
+    ] + _cas_oc_blocks_flags(oc_blocks)
+    _refuse_cascade_on_aie4(
+        "bn_conv2dk1_input_split_partial_put_ui8", "bn_conv2dk1_i8.cc"
+    )
     return _make_extern(
         f"bn{block_index}_1_conv2dk1_ui8_ui8_input_split_partial_width_put_new",
         _kernel_source("conv/bn_conv2dk1_i8.cc"),
         [in_ty, wt_ty, *_i32s(7)],
-        compile_flags=[
-            f"-DBN{block_index}_1_INPUT_SPLIT_PARTIAL_PUT_UI8_UI8_CAS_WIDTH_NEW"
-        ]
-        + _cas_oc_blocks_flags(oc_blocks),
+        compile_flags=flags,
     )
 
 
@@ -2435,20 +2498,24 @@ def bn_conv2dk1_input_split_partial_skip_get(
     Raises:
         ValueError: When ``block_index`` is not 13 or 14, or
             ``oc_blocks`` < 1.
+        NotImplementedError: On aie4.
     """
     _validate_bn_block_index(block_index, "bn_conv2dk1_input_split_partial_skip_get")
     in_ty = np.ndarray[(input_width * input_channels,), np.dtype[np.uint8]]
     wt_ty = np.ndarray[(weight_count,), np.dtype[np.int8]]
     out_ty = np.ndarray[(input_width * output_channels,), np.dtype[np.int8]]
     skip_ty = np.ndarray[(input_width * output_channels,), np.dtype[np.int8]]
+    flags = [
+        f"-DBN{block_index}_1_INPUT_SPLIT_PARTIAL_GET_UI8_I8_I8_CAS_WIDTH_NEW"
+    ] + _cas_oc_blocks_flags(oc_blocks)
+    _refuse_cascade_on_aie4(
+        "bn_conv2dk1_input_split_partial_skip_get", "bn_conv2dk1_skip.cc"
+    )
     return _make_extern(
         f"bn_{block_index}_2_conv2dk1_ui8_i8_i8_scalar_input_split_partial_width_get_new",
         _kernel_source("conv/bn_conv2dk1_skip.cc"),
         [in_ty, wt_ty, out_ty, skip_ty, *_i32s(10)],
-        compile_flags=[
-            f"-DBN{block_index}_1_INPUT_SPLIT_PARTIAL_GET_UI8_I8_I8_CAS_WIDTH_NEW"
-        ]
-        + _cas_oc_blocks_flags(oc_blocks),
+        compile_flags=flags,
     )
 
 

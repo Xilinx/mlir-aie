@@ -9,7 +9,7 @@
 // starts with the partition reset, then loads core (0, 2)'s program into its
 // program memory (0x680000) and enables the core last.
 
-// REQUIRES: aiebu_aie4, peano_aie4
+// REQUIRES: aiebu_aie4, peano
 // RUN: rm -rf aie4_full_elf_core && mkdir -p aie4_full_elf_core
 // RUN: aiecc --get-full-elf --dump-intermediates --tmpdir=aie4_full_elf_core/main --output-dir=aie4_full_elf_core/main %s
 // RUN: FileCheck %s --input-file=aie4_full_elf_core/main/main__site0.asm
@@ -20,10 +20,16 @@
 // CHECK: START_JOB 1
 // CHECK-NEXT: uC_DMA_WRITE_DES_SYNC
 // CHECK-NEXT: MASK_POLL_32 {{ *}}0x006a3000, 0x00000003, 0x00000002
-// ... then the core's program is loaded, and the core enabled last.
-// CHECK: MASK_WRITE_32 {{ *}}0x006a3000, 0x00000001, 0x00000001
-// CHECK-NEXT: END_JOB
+// ... then the core's program is loaded, and the core enabled last, through
+// uC-DMA chains too: no register write.
+// CHECK: uC_DMA_WRITE_DES_SYNC
+// CHECK-NOT: WRITE_32
+// CHECK: END_JOB
 // CHECK: UC_DMA_BD {{ *}}0, 0x00680000,
+// The enable, Core_Control = 1, comes after the program.
+// CHECK: UC_DMA_BD {{ *}}0, 0x006a3000, @[[ENABLE:[a-zA-Z0-9_]+]], 1, 0, 0
+// CHECK: [[ENABLE]]:
+// CHECK-NEXT: .long {{ *}}0x00000001
 
 // --device-name names the entry, and the cores of the devices it loads are
 // compiled too: @cfg's, and not @unused's. The loaded device's section is the

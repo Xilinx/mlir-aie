@@ -11,7 +11,7 @@
 // configuration starts with a partition reset, which leaves program memory as
 // an earlier design left it. Core (0, 3)'s Core_Control is 0x7A3000.
 
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf aie4_core_elf && mkdir -p aie4_core_elf
 // RUN: aie-translate --aie-generate-ldscript --tilecol=0 --tilerow=2 %s > aie4_core_elf/core.ld.script
 // RUN: echo 'int b[4]; void core_0_2(void) { b[0] = 7; }' > aie4_core_elf/core.c
