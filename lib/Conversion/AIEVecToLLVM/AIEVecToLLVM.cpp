@@ -4671,23 +4671,18 @@ static Value perform8x8x4MatMul(OpBuilder &rewriter, Location loc, Type i32ty,
       vector::ShuffleOp::create(rewriter, loc, lhsKM64bf16, lhsKM64bf16,
                                 llvm::to_vector(llvm::seq<int64_t>(32, 64)));
 
-  // Helper to extract and broadcast 8 elements to 32, then shuffle with T16_4x8
+  // Helper to broadcast row `idx`, 8 elements, to 32, then shuffle with
+  // T16_4x8. The broadcast is the extract-broadcast instruction: as a shuffle
+  // the backend builds it from shifts and selects.
   auto extractBroadcastShuffle = [&](Value src, int idx) -> Value {
-    SmallVector<int64_t> extractMask;
-    int startIdx = idx * 8;
-    for (int i = 0; i < 8; ++i)
-      extractMask.push_back(startIdx + i);
-    // Broadcast by repeating 4 times to get 32 elements
-    for (int rep = 0; rep < 3; ++rep) {
-      for (int i = 0; i < 8; ++i)
-        extractMask.push_back(startIdx + i);
-    }
-    auto broadcasted =
-        vector::ShuffleOp::create(rewriter, loc, src, src, extractMask);
+    auto srcI32 =
+        forceCastValueToType(rewriter, loc, src, VectorType::get({16}, i32ty));
+    auto idxCst = LLVM::ConstantOp::create(rewriter, loc, i32ty,
+                                           rewriter.getI32IntegerAttr(idx));
+    Value broadI32 = xllvm::VectorExtractBroadcast128I512AIE2pIntrOp::create(
+        rewriter, loc, VectorType::get({16}, i32ty), srcI32, idxCst);
 
     // Apply T16_4x8 shuffle pattern (mode 29)
-    auto broadI32 = forceCastValueToType(rewriter, loc, broadcasted,
-                                         VectorType::get({16}, i32ty));
     auto shuffleMode4x8 = LLVM::ConstantOp::create(
         rewriter, loc, i32ty, rewriter.getI32IntegerAttr(29));
     auto shuffled = xllvm::VectorShuffleAIE2pIntrOp::create(

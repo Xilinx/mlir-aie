@@ -65,6 +65,8 @@ func.func @matmul_aie2p_8x8x4(%A : vector<8x8xbf16>, %B : vector<8x4xbf16>,
 // CHECK:      llvm.mlir.constant(53 : i32) : i32
 // CHECK:      "xllvm.intr.aie2p.vshuffle"({{.*}}, {{.*}}, {{.*}}) : (vector<16xi32>, vector<16xi32>, i32) -> vector<16xi32>
 // CHECK:      "xllvm.intr.aie2p.vshuffle"({{.*}}, {{.*}}, {{.*}}) : (vector<16xi32>, vector<16xi32>, i32) -> vector<16xi32>
+// Each LHS column is an extract-broadcast of 128 bits, then mode 29
+// CHECK-COUNT-8: "xllvm.intr.aie2p.vextract.broadcast128.I512"({{.*}}, {{.*}}) : (vector<16xi32>, i32) -> vector<16xi32>
 // Performs 8 MAC operations with conf=60
 // CHECK-COUNT-8: "xllvm.intr.aie2p.I512.I512.ACC1024.bf.mac.conf"
 // CHECK:      vector.shape_cast {{.*}} : vector<32xf32> to vector<8x4xf32>
@@ -160,6 +162,7 @@ func.func @matmul_aie2p_i512_acc2048(%A : vector<4x8xbf16>, %B : vector<8x4xbf16
 // Pad ACC from 16 to 32 float
 // CHECK:      vector.shuffle %[[FC]], %[[FC]] [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
 // Uses shared helper perform8x8x4MatMul: split LHS, shuffle with modes 52/53, prepare 8 rows, prepare 8 columns
+// CHECK-COUNT-8: "xllvm.intr.aie2p.vextract.broadcast128.I512"
 // CHECK:      "xllvm.intr.aie2p.vshuffle"({{.*}}, {{.*}}, {{.*}}) : (vector<16xi32>, vector<16xi32>, i32) -> vector<16xi32>
 // Performs 8 MAC operations
 // CHECK-COUNT-8: "xllvm.intr.aie2p.I512.I512.ACC1024.bf.mac.conf"
