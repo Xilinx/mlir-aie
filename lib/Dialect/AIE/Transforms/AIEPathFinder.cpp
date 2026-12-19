@@ -431,6 +431,10 @@ void Pathfinder::initialize(int maxCol, int maxRow,
           WireBundle dstBundle,
           ArrayRef<std::pair<WireBundle, WireBundle>> extraBundles = {}) {
         TileID src = {col, row}, dst = {targetCol, targetRow};
+        // The graph has a tile one past the device's last row and column;
+        // no wire reaches it.
+        if (!targetModel.isValidTile(src) || !targetModel.isValidTile(dst))
+          return;
         SwitchboxConnect &sb =
             graph.try_emplace(wireKey(src, dst), src, dst).first->second;
         sb.isCrossbar = false;
