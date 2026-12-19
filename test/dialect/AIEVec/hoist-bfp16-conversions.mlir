@@ -648,6 +648,8 @@ aie.device(npu2) @name_taken {
 
 // Another core writes q under locks no DMA of q uses. Any lock may then
 // guard q, so the copy is built after the lock is acquired, in the loop.
+// (The other core writes q by halves of a tile, so q is not stored as
+// blocks.)
 // CHECK-LABEL: aie.device(npu2) @other_core
 // CHECK: aie.core(%tile_0_2) {
 // CHECK-NOT: aievec.fifo_st_push_bfp16
@@ -667,11 +669,13 @@ aie.device(npu2) @other_core {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
     %c16 = arith.constant 16 : index
+    %c32 = arith.constant 32 : index
     %one = arith.constant 1 : i32
-    %v = arith.constant dense<1.0> : vector<64xbf16>
+    %v = arith.constant dense<1.0> : vector<32xbf16>
     scf.for %blk = %c0 to %c16 step %c1 {
       aie.use_lock(%lqp, AcquireGreaterEqual, %one)
-      vector.transfer_write %v, %q[%c0, %c0] {in_bounds = [true]} : vector<64xbf16>, memref<4x64xbf16>
+      vector.transfer_write %v, %q[%c0, %c0] {in_bounds = [true]} : vector<32xbf16>, memref<4x64xbf16>
+      vector.transfer_write %v, %q[%c0, %c32] {in_bounds = [true]} : vector<32xbf16>, memref<4x64xbf16>
       aie.use_lock(%lq, Release, %one)
     }
     aie.end

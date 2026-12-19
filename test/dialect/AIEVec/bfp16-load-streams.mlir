@@ -972,3 +972,37 @@ func.func @stream_unaligned_start(%b: memref<584xi8>) {
   }
   return
 }
+
+// -----
+
+// A store stream: each iteration stores one tile as the next block, its
+// block index split into (pair, column) as a coalesced loop over 2-column
+// tiles delinearizes it (floordivsi, and remsi made non-negative with a
+// compare and a select). The stores become one stream started before the
+// loop.
+// CHECK-LABEL: func.func @store_floordiv
+// CHECK: aievec.fifo_start
+// CHECK: scf.for {{.*}} iter_args(
+// CHECK-NOT: aievec.fifo_start
+// CHECK: aievec.fifo_st_push_bfp16
+func.func @store_floordiv(%b: memref<576xi8>, %x: vector<8x8xf32>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c8 = arith.constant 8 : index
+  %c72 = arith.constant 72 : index
+  scf.for %i = %c0 to %c8 step %c1 {
+    %p = arith.floordivsi %i, %c2 : index
+    %r = arith.remsi %i, %c2 : index
+    %neg = arith.cmpi slt, %r, %c0 : index
+    %rp = arith.addi %r, %c2 : index
+    %c = arith.select %neg, %rp, %r : index
+    %p2 = arith.muli %p, %c2 : index
+    %blk = arith.addi %p2, %c : index
+    %o = arith.muli %blk, %c72 : index
+    %m, %e = aievec.to_bfp16 %x : vector<8x8xf32> -> vector<64xi8>, vector<8xi8>
+    %n, %s, %k = aievec.fifo_start %b[%o] : memref<576xi8> -> vector<32xi32>
+    %n1, %s1, %k1 = aievec.fifo_st_push_bfp16 %n, %s, %k, %m, %e : vector<32xi32>, vector<64xi8>, vector<8xi8> -> vector<32xi32>
+  }
+  return
+}

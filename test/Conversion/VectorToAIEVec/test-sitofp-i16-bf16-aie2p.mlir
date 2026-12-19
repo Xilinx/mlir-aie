@@ -85,3 +85,16 @@ func.func @uitofp_v32_i16_bf16(%v: vector<32xi16>) -> vector<32xbf16> {
   // CHECK: return %[[BF]] : vector<32xbf16>
   return %r : vector<32xbf16>
 }
+
+// An 8-bit input is widened to 16 bits, then converted as above: no scalar
+// conversion per lane.
+// CHECK-LABEL: @sitofp_v64_i8_bf16(
+// CHECK-NOT:   arith.sitofp
+// CHECK:       aievec.ups {{.*}} : vector<32xi16>, vector<32xi32>
+// CHECK:       aievec.ups {{.*}} : vector<32xi16>, vector<32xi32>
+// CHECK-NOT:   arith.sitofp
+// CHECK:       return
+func.func @sitofp_v64_i8_bf16(%v: vector<64xi8>) -> vector<64xbf16> {
+  %r = arith.sitofp %v : vector<64xi8> to vector<64xbf16>
+  return %r : vector<64xbf16>
+}

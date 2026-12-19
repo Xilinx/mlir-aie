@@ -8,6 +8,7 @@
 
 #include "aie/Dialect/AIE/IR/AIECoreSymbols.h"
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIE/Transforms/AIECoreRounding.h"
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecDialect.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecOps.h"
@@ -63,23 +64,6 @@ static StringRef getArchTargetTriple(AIEArch arch) {
 // AIE2PS has no core intrinsic set (see declareAIEIntrinsics).
 static bool hasCoreIntrinsics(const AIETargetModel &targetModel) {
   return !isa<AIE2PSTargetModel>(targetModel);
-}
-
-// The aie::rounding_mode encoding of an arith::RoundingMode.
-static int aieRoundingMode(arith::RoundingMode mode) {
-  switch (mode) {
-  case arith::RoundingMode::downward:
-    return 0; // floor
-  case arith::RoundingMode::upward:
-    return 1; // ceil
-  case arith::RoundingMode::toward_zero:
-    return 2; // symmetric_floor
-  case arith::RoundingMode::to_nearest_away:
-    return 11; // symmetric_inf
-  case arith::RoundingMode::to_nearest_even:
-    return 12; // conv_even
-  }
-  llvm_unreachable("unknown arith::RoundingMode");
 }
 
 // The prefix of the core intrinsics of `arch`. Only for targets with a core
@@ -975,83 +959,17 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
     // only if the core body contains aievec.srs or bf16 aievec.matmul ops.
     // Skip for cores with only lock/stream ops to avoid breaking existing
     // test SSA naming.
-    bool hasSRS = false;
-    bool hasIntegerSRS = false;
-    // Whether an SRS is only correct with saturation on (its `saturate`).
-    bool needsSaturation = false;
-    bool hasBF16Matmul = false;
-    // The rounding an SRS asks for (its roundingmode, as arith encodes it),
-    // and whether two of them disagree.
-    std::optional<arith::RoundingMode> askedRounding;
-    bool roundingConflict = false;
-    auto scan = [&](Operation *childOp) {
-      StringRef opName = childOp->getName().getStringRef();
-      if (opName == "aievec.srs") {
-        hasSRS = true;
-        if (childOp->hasAttr("saturate"))
-          needsSaturation = true;
-        if (auto mode = childOp->getAttrOfType<arith::RoundingModeAttr>(
-                "roundingmode")) {
-          if (askedRounding && *askedRounding != mode.getValue())
-            roundingConflict = true;
-          askedRounding = mode.getValue();
-        }
-        // Check if this is an integer SRS (e.g., i32→i8) vs float SRS
-        // (e.g., f32→bf16). Integer SRS needs positive_inf rounding to
-        // match C++ kernel behavior; float SRS works better with floor.
-        if (childOp->getNumResults() > 0) {
-          auto resultType = childOp->getResult(0).getType();
-          if (auto vecType = dyn_cast<VectorType>(resultType)) {
-            if (vecType.getElementType().isInteger())
-              hasIntegerSRS = true;
-          }
-        }
-      }
-      // Detect bf16 matmul ops — these need conv_even rounding to avoid
-      // systematic negative bias from floor rounding in BFP16 arithmetic.
-      // On AIE2P a bf16 matmul is a bfp16 one: aievec.to_bfp16 converts its
-      // bf16 operands, and aievec.matmul_aie2p_bfp16 may take them loaded.
-      if (opName == "aievec.to_bfp16" || opName == "aievec.matmul_aie2p_bfp16")
-        hasBF16Matmul = true;
-      if (opName == "aievec.matmul" || opName == "aievec.matmul_aie2p") {
-        if (childOp->getNumOperands() > 0) {
-          auto lhsType = childOp->getOperand(0).getType();
-          if (auto vecType = dyn_cast<VectorType>(lhsType))
-            if (vecType.getElementType().isBF16())
-              hasBF16Matmul = true;
-        }
-      }
-    };
     auto device = op->getParentOfType<DeviceOp>();
     // AIE4 cores write their own modes below and reject none; the ops scanned
-    // for are AIE2-family ones.
+    // for are AIE2-family ones. The ops may sit in a func the core calls.
     bool isAIE4 =
         device && device.getTargetModel().getTargetArch() == AIEArch::AIE4;
-    if (!isAIE4)
-      coreFunc.walk(scan);
-    // The ops may sit in a func the core calls.
-    if (device && !isAIE4) {
-      SmallVector<func::FuncOp> worklist;
-      DenseSet<Operation *> visited;
-      auto addCallees = [&](Operation *root) {
-        root->walk([&](func::CallOp call) {
-          auto callee = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
-              device, call.getCalleeAttr());
-          if (callee && visited.insert(callee).second)
-            worklist.push_back(callee);
-        });
-      };
-      addCallees(coreFunc);
-      while (!worklist.empty()) {
-        func::FuncOp callee = worklist.pop_back_val();
-        callee.walk(scan);
-        addCallees(callee);
-      }
-    }
-    if (roundingConflict)
+    CoreRounding rounding =
+        isAIE4 ? CoreRounding() : scanCoreRounding(coreFunc, device);
+    if (rounding.conflict)
       return op.emitOpError("rounds with more than one rounding mode, but a "
                             "core has one");
-    if (hasSRS || hasBF16Matmul) {
+    if (rounding.rounds()) {
       if (device) {
         AIEArch arch = device.getTargetModel().getTargetArch();
         if (!hasCoreIntrinsics(device.getTargetModel()))
@@ -1074,7 +992,8 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
             // On AIE2P, saturation is turned on only for a core with an SRS
             // that needs it. Other cores keep the AIE2 index (9), which on
             // AIE2P is crPackSize, so their SRS ops wrap around as before.
-            int satRegIdx = (arch == AIEArch::AIE2p && needsSaturation) ? 0 : 9;
+            int satRegIdx =
+                (arch == AIEArch::AIE2p && rounding.needsSaturation) ? 0 : 9;
             int rndRegIdx = (arch == AIEArch::AIE2p) ? 1 : 6;
             // saturation_mode::saturate = 1
             auto cSatIdx = arith::ConstantOp::create(
@@ -1094,9 +1013,7 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
             //  - conv_even (12) for float-only SRS (f32→bf16), matching the
             //    round-to-nearest-even semantics of arith.truncf.
             //  - the rounding an SRS asks for, when one does.
-            int roundingMode = hasIntegerSRS && !hasBF16Matmul ? 9 : 12;
-            if (askedRounding)
-              roundingMode = aieRoundingMode(*askedRounding);
+            int roundingMode = rounding.mode();
             auto cRndIdx = arith::ConstantOp::create(
                 rewriter, loc, rewriter.getI32IntegerAttr(rndRegIdx));
             auto cRoundingMode = arith::ConstantOp::create(

@@ -14,9 +14,12 @@
 #include "BFP16MatMulOperands.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIE/Transforms/AIECoreRounding.h"
+#include "aie/Dialect/AIE/Transforms/AIEFoldEvaluate.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecOps.h"
 #include "mlir/Analysis/AliasAnalysis/LocalAliasAnalysis.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
+#include "mlir/Dialect/Affine/Utils.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
@@ -25,9 +28,11 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "mlir/Dialect/Vector/Utils/VectorUtils.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "llvm/ADT/SetVector.h"
 
 #include <numeric>
 
@@ -48,9 +53,18 @@ constexpr int64_t kMaxDiv = 1 << 30;
 
 /// Returns `v` with the views it is made of looked through.
 static Value viewRoot(Value v) {
-  while (auto view = v.getDefiningOp<ViewLikeOpInterface>())
-    v = view.getViewSource();
+  if (auto m = dyn_cast<TypedValue<BaseMemRefType>>(v))
+    return memref::skipViewLikeOps(m);
   return v;
+}
+
+/// Whether `op` is a view of its first operand that the patterns look
+/// through: a reshape or cast of all of it, or (with `part`) a subview or a
+/// reinterpret_cast of part of it.
+static bool isViewOf(Operation *op, bool part = true) {
+  return isa<memref::CollapseShapeOp, memref::ExpandShapeOp, memref::CastOp,
+             memref::MemorySpaceCastOp>(op) ||
+         (part && isa<memref::SubViewOp, memref::ReinterpretCastOp>(op));
 }
 
 /// Returns the memory `v` is, or that `v` reshapes or casts as a whole (or,
@@ -60,9 +74,7 @@ static Value rootMemory(Value v, bool subviews = true) {
   while (Operation *d = v.getDefiningOp()) {
     if (isa<AIE::BufferOp, memref::AllocaOp>(d))
       return d->getResult(0);
-    if (!isa<memref::CollapseShapeOp, memref::ExpandShapeOp, memref::CastOp,
-             memref::MemorySpaceCastOp>(d) &&
-        !(subviews && isa<memref::SubViewOp>(d)))
+    if (!isViewOf(d, subviews))
       return {};
     v = d->getOperand(0);
   }
@@ -74,22 +86,35 @@ static AIE::BufferOp rootBuffer(Value v, bool subviews = true) {
   return m ? m.getDefiningOp<AIE::BufferOp>() : nullptr;
 }
 
-/// Returns the element offset of `t` from its buffer's start if it lays out
-/// its elements contiguously in row-major order: an identity layout, or a
-/// strided one with a static offset, such as a view of part of a buffer.
-static std::optional<int64_t> contiguousOffset(MemRefType t) {
-  if (!memref::isStaticShapeAndContiguousRowMajor(t))
-    return std::nullopt;
-  SmallVector<int64_t> strides;
-  int64_t offset;
-  if (failed(t.getStridesAndOffset(strides, offset)) ||
-      ShapedType::isDynamic(offset))
-    return std::nullopt;
-  return offset;
-}
-
 static int64_t mulCapped(int64_t a, int64_t b) {
   return (a >= kMaxDiv / std::max<int64_t>(b, 1)) ? kMaxDiv : a * b;
+}
+
+/// Where the memref a transfer accesses puts its elements in its buffer: the
+/// element offset of its start, static (`offset`) or the run-time offset of
+/// the memref.reinterpret_cast that makes it (`dynOffset`), and its strides.
+struct ViewLayout {
+  int64_t offset = 0;
+  Value dynOffset;
+  SmallVector<int64_t> strides;
+};
+
+/// The layout of `v`'s memref when its shape and strides are static.
+static std::optional<ViewLayout> viewLayout(Value v) {
+  auto t = dyn_cast<MemRefType>(v.getType());
+  if (!t || !t.hasStaticShape())
+    return std::nullopt;
+  ViewLayout l;
+  if (failed(t.getStridesAndOffset(l.strides, l.offset)) ||
+      llvm::any_of(l.strides, ShapedType::isDynamic))
+    return std::nullopt;
+  if (ShapedType::isDynamic(l.offset)) {
+    auto rc = v.getDefiningOp<memref::ReinterpretCastOp>();
+    if (!rc || rc.getOffsets().size() != 1)
+      return std::nullopt;
+    l.dynOffset = rc.getOffsets()[0];
+  }
+  return l;
 }
 
 static int64_t knownDivisor(Value v, int depth = 0);
@@ -190,27 +215,20 @@ static bool isTileTransfer(VectorTransferOpInterface op) {
     return false;
   auto memTy = dyn_cast<MemRefType>(op.getBase().getType());
   VectorType vecTy = op.getVectorType();
-  std::optional<int64_t> base = memTy ? contiguousOffset(memTy) : std::nullopt;
-  if (!base || vecTy.getNumElements() != kTile)
+  std::optional<ViewLayout> view = viewLayout(op.getBase());
+  if (!view || vecTy.getNumElements() != kTile)
     return false;
-  // Contiguous: the vector dims inside its outermost dim larger than 1 cover
-  // the corresponding memref dims entirely.
-  int64_t vr = vecTy.getRank(), mr = memTy.getRank();
-  if (vr > mr)
+  // Contiguous: one run of the memref's elements.
+  int64_t mr = memTy.getRank();
+  if (vecTy.getRank() > mr || !vector::isContiguousSlice(memTy, vecTy))
     return false;
-  int64_t outer = 0;
-  while (outer + 1 < vr && vecTy.getDimSize(outer) == 1)
-    ++outer;
-  for (int64_t i = outer + 1; i < vr; ++i)
-    if (vecTy.getDimSize(i) != memTy.getDimSize(mr - vr + i))
-      return false;
   // Tile-aligned: the element offset is a multiple of the tile size.
-  ArrayRef<int64_t> shape = memTy.getShape();
-  int64_t stride = 1, div = *base ? std::abs(*base) : kMaxDiv;
-  for (int64_t i = mr - 1; i >= 0; --i) {
-    div = std::gcd(div, mulCapped(knownDivisor(op.getIndices()[i]), stride));
-    stride *= shape[i];
-  }
+  int64_t div = view->dynOffset ? knownDivisor(view->dynOffset)
+                : view->offset  ? std::abs(view->offset)
+                                : kMaxDiv;
+  for (int64_t i = mr - 1; i >= 0; --i)
+    div = std::gcd(
+        div, mulCapped(knownDivisor(op.getIndices()[i]), view->strides[i]));
   return div % kTile == 0;
 }
 
@@ -242,20 +260,15 @@ static std::optional<TileRead> getTileRead(ToBFP16Op conv) {
 }
 
 /// Builds the element offset of `op` from the start of its buffer, through a
-/// contiguous memref.
+/// memref isTileTransfer accepts.
+static AffineExpr flatOffsetExpr(Value base, ValueRange indices,
+                                 SmallVectorImpl<Value> &syms);
+
 static Value linearOffset(OpBuilder &b, Location loc,
                           VectorTransferOpInterface op) {
-  auto memTy = cast<MemRefType>(op.getBase().getType());
-  Value off = arith::ConstantIndexOp::create(b, loc, *contiguousOffset(memTy));
-  int64_t stride = 1;
-  for (int64_t i = memTy.getRank() - 1; i >= 0; --i) {
-    Value s = arith::ConstantIndexOp::create(b, loc, stride);
-    off = arith::AddIOp::create(
-        b, loc, off,
-        arith::MulIOp::create(b, loc, op.getIndices()[i], s).getResult());
-    stride *= memTy.getDimSize(i);
-  }
-  return off;
+  SmallVector<Value> syms;
+  AffineExpr e = flatOffsetExpr(op.getBase(), op.getIndices(), syms);
+  return affine::expandAffineExpr(b, loc, e, /*dimValues=*/{}, syms);
 }
 
 /// Builds the index of the tile that `op` accesses in its buffer.
@@ -275,6 +288,19 @@ struct BufferLocks {
 
   bool contains(Value lock) const { return any || locks.contains(lock); }
 };
+
+/// Calls `fn` on each DMA buffer descriptor of `buf`'s device that moves
+/// `buf` or part of it, until `fn` interrupts; returns whether it did.
+static bool forEachDMABD(AIE::BufferOp buf,
+                         function_ref<WalkResult(AIE::DMABDOp)> fn) {
+  auto dev = buf->getParentOfType<AIE::DeviceOp>();
+  return dev && dev.walk([&](AIE::DMABDOp bd) {
+                     return rootBuffer(bd.getBuffer()) == buf
+                                ? fn(bd)
+                                : WalkResult::advance();
+                   })
+                    .wasInterrupted();
+}
 
 static BufferLocks bufferLocks(AIE::BufferOp buf, Operation *core) {
   BufferLocks bl;
@@ -318,9 +344,7 @@ static BufferLocks bufferLocks(AIE::BufferOp buf, Operation *core) {
     }
     return Value();
   };
-  dev.walk([&](AIE::DMABDOp bd) {
-    if (rootBuffer(bd.getBuffer()) != buf)
-      return;
+  forEachDMABD(buf, [&](AIE::DMABDOp bd) {
     for (Value lock : {scan(bd, /*forward=*/false,
                             [](AIE::UseLockOp ul) {
                               return ul.acquire() || ul.acquireGE();
@@ -329,8 +353,15 @@ static BufferLocks bufferLocks(AIE::BufferOp buf, Operation *core) {
                             [](AIE::UseLockOp ul) { return ul.release(); })})
       if (lock)
         bl.locks.insert(lock);
+    return WalkResult::advance();
   });
   return bl;
+}
+
+/// Whether a DMA moves `buf`, or part of it.
+static bool usedByDMA(AIE::BufferOp buf) {
+  return forEachDMABD(buf,
+                      [](AIE::DMABDOp) { return WalkResult::interrupt(); });
 }
 
 /// The calls of the private function `fn`, if it has some and nothing else
@@ -506,6 +537,20 @@ static AffineExpr toExpr(Value v, SmallVectorImpl<Value> &syms, int depth = 0) {
   return getAffineSymbolExpr(it - syms.begin(), ctx);
 }
 
+/// The element offset of `indices` into `base` from its buffer's start, by
+/// `base`'s view layout (viewLayout must accept it), the run-time values it
+/// takes as symbols in `syms`.
+static AffineExpr flatOffsetExpr(Value base, ValueRange indices,
+                                 SmallVectorImpl<Value> &syms) {
+  ViewLayout view = *viewLayout(base);
+  AffineExpr e = view.dynOffset
+                     ? toExpr(view.dynOffset, syms)
+                     : getAffineConstantExpr(view.offset, base.getContext());
+  for (int64_t i = indices.size() - 1; i >= 0; --i)
+    e = e + toExpr(indices[i], syms) * view.strides[i];
+  return e;
+}
+
 /// Splits `v` into a value plus a constant.
 static std::pair<Value, int64_t> splitConstant(Value v) {
   int64_t c = 0;
@@ -646,8 +691,11 @@ static std::optional<SteppedRead> steppedRead(vector::TransferReadOp rd) {
   // The index is from the start of the read's memref, so the read must be
   // of the buffer itself or of a view at its start.
   auto loop = dyn_cast<scf::ForOp>(rd->getParentOp());
-  if (!loop || rd.getIndices().size() != 1 ||
-      contiguousOffset(cast<MemRefType>(rd.getBase().getType())) != 0)
+  std::optional<ViewLayout> view = viewLayout(rd.getBase());
+  if (!loop || rd.getIndices().size() != 1 || !view || view->dynOffset ||
+      view->offset != 0 ||
+      !memref::isStaticShapeAndContiguousRowMajor(
+          cast<MemRefType>(rd.getBase().getType())))
     return std::nullopt;
   auto arg = dyn_cast<BlockArgument>(rd.getIndices()[0]);
   if (!arg || arg.getOwner() != loop.getBody() || arg.getArgNumber() == 0)
@@ -1066,25 +1114,10 @@ struct Decode {
   SmallVector<Value> extra;
 };
 
-/// Returns the flattened offset of `ld` into its identity-layout memref.
+/// Returns the flattened offset of `ld` into its buffer (matchDecode checks
+/// the view's layout).
 static AffineExpr flatIndex(memref::LoadOp ld, SmallVectorImpl<Value> &syms) {
-  auto t = cast<MemRefType>(ld.getMemRefType());
-  // (by the view's static strides and offset from its buffer's start; see
-  // matchDecode)
-  SmallVector<int64_t> strides;
-  int64_t offset = 0;
-  if (failed(t.getStridesAndOffset(strides, offset)))
-    llvm_unreachable("matchDecode checks the layout");
-  // (a run-time offset is the view's operand)
-  AffineExpr off = ShapedType::isDynamic(offset)
-                       ? toExpr(ld.getMemref()
-                                    .getDefiningOp<memref::ReinterpretCastOp>()
-                                    .getOffsets()[0],
-                                syms)
-                       : getAffineConstantExpr(offset, ld.getContext());
-  for (int64_t i = t.getRank() - 1; i >= 0; --i)
-    off = off + toExpr(ld.getIndices()[i], syms) * strides[i];
-  return off;
+  return flatOffsetExpr(ld.getMemref(), ld.getIndices(), syms);
 }
 
 /// The values `e` takes when each symbol i < `upper.size()` runs over
@@ -1197,13 +1230,7 @@ static std::optional<Decode> matchDecode(memref::StoreOp st) {
   Value bytes = expLd.getMemref();
   AIE::BufferOp bBuf;
   if (auto rc = bytes.getDefiningOp<memref::ReinterpretCastOp>()) {
-    auto rt = cast<MemRefType>(rc.getType());
-    SmallVector<int64_t> strides;
-    int64_t offset;
-    if (!rt.getElementType().isInteger(8) ||
-        failed(rt.getStridesAndOffset(strides, offset)) ||
-        llvm::any_of(strides, ShapedType::isDynamic) ||
-        (ShapedType::isDynamic(offset) && rc.getOffsets().size() != 1))
+    if (!rc.getType().getElementType().isInteger(8) || !viewLayout(rc))
       return std::nullopt;
     bytes = rc.getSource();
   }
@@ -1435,8 +1462,7 @@ static void collectViewUses(Value mem, SmallVectorImpl<Operation *> &views,
                             SmallVectorImpl<OpOperand *> &uses) {
   for (OpOperand &use : mem.getUses()) {
     Operation *user = use.getOwner();
-    if (isa<memref::CollapseShapeOp, memref::ExpandShapeOp, memref::CastOp,
-            memref::MemorySpaceCastOp, memref::SubViewOp>(user)) {
+    if (isViewOf(user) && user->getOperand(0) == mem) {
       views.push_back(user);
       collectViewUses(user->getResult(0), views, uses);
       continue;
@@ -1989,7 +2015,9 @@ struct StoreBFP16BlocksPattern : public OpRewritePattern<AIE::BufferOp> {
       if (!collectBufferUses(buf.getBuffer(), uses) || !agree(uses.acc))
         return rewriter.notifyMatchFailure(root,
                                            "an access not of whole tiles");
-      // One core, and no DMA, uses the buffer.
+      // Cores, and no DMA, use the buffer: one core, or several sharing a
+      // tile's memory. Each access is still of whole tiles, so the order of
+      // the cores' accesses does not matter either.
       SmallVector<Operation *> coreOps;
       llvm::append_range(coreOps, uses.acc.reads);
       llvm::append_range(coreOps, uses.acc.writes);
@@ -1997,13 +2025,10 @@ struct StoreBFP16BlocksPattern : public OpRewritePattern<AIE::BufferOp> {
         coreOps.push_back(call);
       if (coreOps.empty())
         return rewriter.notifyMatchFailure(root, "an unused buffer");
-      auto core = coreOps.front()->getParentOfType<AIE::CoreOp>();
-      BufferLocks locks = bufferLocks(buf, core);
-      if (!core || locks.any || !locks.locks.empty() ||
-          llvm::any_of(coreOps, [&](Operation *op) {
-            return op->getParentOfType<AIE::CoreOp>() != core;
+      if (usedByDMA(buf) || llvm::any_of(coreOps, [](Operation *op) {
+            return !op->getParentOfType<AIE::CoreOp>();
           }))
-        return rewriter.notifyMatchFailure(root, "not a buffer of one core");
+        return rewriter.notifyMatchFailure(root, "not a buffer of cores");
       // Uses by name, such as the runtime sequence's writes, are not seen
       // above. Checked last: it walks the whole device.
       if (StringAttr name = buf.getSymNameAttr())
@@ -2058,6 +2083,38 @@ struct StoreBFP16BlocksPattern : public OpRewritePattern<AIE::BufferOp> {
     bool transposed = transpose.value_or(false);
     if (transposed && elemTy.isF32())
       return rewriter.notifyMatchFailure(root, "f32 tiles read transposed");
+    // A core rounds with one mode (aie-standard-lowering's, AIE::
+    // scanCoreRounding), and the conversions move to the writes: every core
+    // that uses the tiles must round as the others do, and a conversion
+    // added to a core must not change the mode its own ops round with.
+    {
+      llvm::SetVector<AIE::CoreOp> cores;
+      auto addCore = [&](Operation *op) {
+        if (auto core = op->getParentOfType<AIE::CoreOp>())
+          cores.insert(core);
+      };
+      for (auto &[op, uses] : bufUses) {
+        for (auto read : uses.acc.reads)
+          addCore(read);
+        for (auto write : uses.acc.writes)
+          addCore(write);
+        for (auto [call, idx] : uses.calls)
+          addCore(call);
+      }
+      auto device = root->getParentOfType<AIE::DeviceOp>();
+      std::optional<int> mode;
+      for (AIE::CoreOp core : cores) {
+        AIE::CoreRounding before = AIE::scanCoreRounding(core, device);
+        AIE::CoreRounding after = before;
+        after.hasBF16Matmul = true;
+        if (before.conflict ||
+            (before.rounds() && before.mode() != after.mode()) ||
+            (mode && *mode != after.mode()))
+          return rewriter.notifyMatchFailure(root,
+                                             "cores that round differently");
+        mode = after.mode();
+      }
+    }
 
     int64_t tiles = bufTy.getNumElements() / kTile;
     // The blocks in the order the loops read them, in the core or in the
@@ -2092,31 +2149,24 @@ struct StoreBFP16BlocksPattern : public OpRewritePattern<AIE::BufferOp> {
       // A write of the tile right after the previous write's, in the same
       // block, continues its store stream instead of starting one (when the
       // blocks are in the tiles' order).
-      // The writes in program order.
+      // The writes in program order, core by core (or function by
+      // function).
       SmallVector<vector::TransferWriteOp> writes;
-      if (!acc.writes.empty()) {
-        llvm::SmallPtrSet<Operation *, 8> mine;
-        for (vector::TransferWriteOp wr : acc.writes)
-          mine.insert(wr);
-        Operation *top = acc.writes.front()->getParentOfType<AIE::CoreOp>();
-        if (!top)
-          top = acc.writes.front()->getParentOfType<func::FuncOp>();
+      llvm::SmallPtrSet<Operation *, 8> mine;
+      llvm::SetVector<Operation *> tops;
+      for (vector::TransferWriteOp wr : acc.writes) {
+        mine.insert(wr);
+        Operation *top = wr->getParentOfType<AIE::CoreOp>();
+        tops.insert(top ? top : wr->getParentOfType<func::FuncOp>());
+      }
+      for (Operation *top : tops)
         top->walk([&](vector::TransferWriteOp wr) {
           if (mine.contains(wr))
             writes.push_back(wr);
         });
-      }
       SmallVector<Value> syms;
       auto tileExpr = [&](vector::TransferWriteOp wr) {
-        auto memTy = cast<MemRefType>(wr.getBase().getType());
-        AffineExpr e =
-            getAffineConstantExpr(*contiguousOffset(memTy), wr.getContext());
-        int64_t stride = 1;
-        for (int64_t i = memTy.getRank() - 1; i >= 0; --i) {
-          e = e + toExpr(wr.getIndices()[i], syms) * stride;
-          stride *= memTy.getDimSize(i);
-        }
-        return e;
+        return flatOffsetExpr(wr.getBase(), wr.getIndices(), syms);
       };
       Block *prevBlock = nullptr;
       AffineExpr prevExpr;
@@ -2161,8 +2211,9 @@ struct StoreBFP16BlocksPattern : public OpRewritePattern<AIE::BufferOp> {
     // rewritten before the argument changes type, which their offsets use.
     for (auto [callee, idx] : args) {
       BlockArgument arg = callee.getArgument(idx);
-      auto newTy = blocksType(rewriter.getContext(), tiles,
-                              cast<MemRefType>(arg.getType()).getMemorySpace());
+      auto newTy =
+          blocksType(rewriter.getContext(), tiles,
+                     cast<BaseMemRefType>(arg.getType()).getMemorySpace());
       BufferUses &argUses = argAccesses[{callee, idx}];
       rewriteAccesses(argUses.acc, arg);
       for (Operation *v : llvm::reverse(argUses.views))
@@ -2189,66 +2240,21 @@ struct StoreBFP16BlocksPattern : public OpRewritePattern<AIE::BufferOp> {
   }
 };
 
-/// Evaluates index computations in `scope`, given the values in `env` for
-/// induction variables and iter_args. Supports constants, integer arithmetic
-/// and affine.apply; anything else is unknown.
+/// Evaluates index computations given the values in `env` for induction
+/// variables and iter_args: each pure op folded on its operands' values
+/// (AIE::foldToConstant); unknown where some value is.
 struct TripEvaluator {
-  Operation *scope;
   DenseMap<Value, int64_t> env;
 
-  std::optional<int64_t> eval(Value v, int depth = 0) {
-    if (auto it = env.find(v); it != env.end())
-      return it->second;
-    if (std::optional<int64_t> c = getConstantIntValue(v))
-      return c;
-    Operation *d = v.getDefiningOp();
-    if (!d || depth > 32 || !scope->isAncestor(d))
-      return std::nullopt;
-    auto bin = [&](auto f) -> std::optional<int64_t> {
-      std::optional<int64_t> a = eval(d->getOperand(0), depth + 1);
-      std::optional<int64_t> b = eval(d->getOperand(1), depth + 1);
-      if (!a || !b)
-        return std::nullopt;
-      return f(*a, *b);
-    };
-    if (isa<arith::AddIOp>(d))
-      return bin(
-          [](int64_t a, int64_t b) -> std::optional<int64_t> { return a + b; });
-    if (isa<arith::SubIOp>(d))
-      return bin(
-          [](int64_t a, int64_t b) -> std::optional<int64_t> { return a - b; });
-    if (isa<arith::MulIOp>(d))
-      return bin(
-          [](int64_t a, int64_t b) -> std::optional<int64_t> { return a * b; });
-    if (isa<arith::DivUIOp, arith::DivSIOp>(d))
-      return bin([](int64_t a, int64_t b) -> std::optional<int64_t> {
-        return b > 0 && a >= 0 ? std::optional<int64_t>(a / b) : std::nullopt;
-      });
-    if (isa<arith::RemUIOp, arith::RemSIOp>(d))
-      return bin([](int64_t a, int64_t b) -> std::optional<int64_t> {
-        return b > 0 && a >= 0 ? std::optional<int64_t>(a % b) : std::nullopt;
-      });
-    if (isa<arith::IndexCastOp, arith::IndexCastUIOp>(d))
-      return eval(d->getOperand(0), depth + 1);
-    if (auto ap = dyn_cast<affine::AffineApplyOp>(d)) {
-      SmallVector<int64_t> vals;
-      for (Value o : ap.getMapOperands()) {
-        std::optional<int64_t> x = eval(o, depth + 1);
-        if (!x)
-          return std::nullopt;
-        vals.push_back(*x);
-      }
-      AffineMap m = ap.getAffineMap();
-      SmallVector<AffineExpr> dims, syms;
-      MLIRContext *ctx = ap.getContext();
-      for (unsigned i = 0; i < m.getNumDims(); ++i)
-        dims.push_back(getAffineConstantExpr(vals[i], ctx));
-      for (unsigned i = 0; i < m.getNumSymbols(); ++i)
-        syms.push_back(getAffineConstantExpr(vals[m.getNumDims() + i], ctx));
-      auto c = dyn_cast<AffineConstantExpr>(
-          m.getResult(0).replaceDimsAndSymbols(dims, syms));
-      return c ? std::optional<int64_t>(c.getValue()) : std::nullopt;
-    }
+  std::optional<int64_t> eval(Value v) {
+    Attribute a = xilinx::AIE::foldToConstant(v, [&](Value x) -> Attribute {
+      auto it = env.find(x);
+      if (it == env.end())
+        return {};
+      return IntegerAttr::get(x.getType(), it->second);
+    });
+    if (auto i = dyn_cast_or_null<IntegerAttr>(a))
+      return i.getValue().getSExtValue();
     return std::nullopt;
   }
 };
@@ -2365,12 +2371,6 @@ static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn,
   if (!lb || !st || !n || *n <= 0 || offsets.empty())
     return false;
   int64_t trips = *n;
-  // (the core, or the function the loop is in)
-  Operation *scope = loop->getParentOfType<AIE::CoreOp>();
-  if (!scope)
-    scope = loop->getParentOfType<FunctionOpInterface>();
-  if (!scope)
-    scope = loop->getParentOp();
   SmallVector<SteppedArg, 2> stepped;
   std::optional<SmallVector<Value>> ivs =
       outerIVs(loop, valuesFromOutside(loop, offsets), stepped);
@@ -2394,7 +2394,7 @@ static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn,
     DenseMap<Value, int64_t> outer;
     for (auto [iv, x] : llvm::zip(*ivs, combo))
       outer[iv] = x;
-    TripEvaluator ev{scope, outer};
+    TripEvaluator ev{outer};
     bool known = true;
     for (SteppedArg &sa : stepped) {
       std::optional<int64_t> init = ev.eval(sa.init);

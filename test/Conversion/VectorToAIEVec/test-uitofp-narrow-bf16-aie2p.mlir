@@ -75,16 +75,15 @@ func.func @u4_64(%a: vector<32xi8>) -> vector<64xbf16> {
 
 // -----
 
-// A signed conversion of i8 cannot be zero-extended, and nibbles that are not
-// a bitcast have no unpack: both are left to the scalar fallback.
+// Nibbles that are not a bitcast have no unpack: left to the scalar fallback.
+// (A signed conversion of i8 is sign-extended to i16 instead:
+// test-sitofp-i16-bf16-aie2p.mlir.)
 // CHECK-LABEL: func @not_matched
 // CHECK-NOT: aievec.ups
-// CHECK: arith.sitofp %{{.*}} : i8 to bf16
 // CHECK: arith.uitofp %{{.*}} : i4 to bf16
-func.func @not_matched(%a: vector<32xi8>, %b: vector<32xi4>) -> (vector<32xbf16>, vector<32xbf16>) {
-  %0 = arith.sitofp %a : vector<32xi8> to vector<32xbf16>
+func.func @not_matched(%b: vector<32xi4>) -> vector<32xbf16> {
   %1 = arith.uitofp %b : vector<32xi4> to vector<32xbf16>
-  return %0, %1 : vector<32xbf16>, vector<32xbf16>
+  return %1 : vector<32xbf16>
 }
 
 // -----
