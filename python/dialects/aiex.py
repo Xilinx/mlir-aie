@@ -27,7 +27,7 @@ from .aie import (
     dma_bd,
     _as_i32,
 )
-from .transform.structured import MixedValues, _dispatch_mixed_values
+from .transform.structured import MixedValues
 from .._mlir_libs import get_dialect_registry
 from .._mlir_libs._aie import *
 from ..extras.meta import region_op
@@ -152,125 +152,6 @@ def npu_push_queue(
         _as_i32(bd_id),
         **kwargs,
     )
-
-
-def dma_wait(*args: ObjectFifoCreateOp | str):
-    if len(args) == 0:
-        raise ValueError(
-            "dma_wait must receive at least one dma_meta information to wait for"
-        )
-    for dma_meta in args:
-        str_name = dma_meta
-        if isinstance(dma_meta, ObjectFifoCreateOp):
-            str_name = dma_meta.sym_name.value
-        npu_dma_wait(str_name)
-
-
-class NpuDmaMemcpyNd(NpuDmaMemcpyNdOp):
-    """
-    Deprecated. Use ``shim_dma_single_bd_task`` + ``dma_start_task`` +
-    ``dma_await_task`` / ``dma_free_task`` instead.
-    See the migration guide in
-    ``programming_guide/section-2/section-2d/DMATasks.md``.
-
-    Enables data transfers between the AIE Engine array and external memory.
-
-    Args:
-        metadata: This is a reference to the object FIFO or the string name of an object FIFO that records a Shim Tile and one of its DMA channels allocated for the host-side memory transfer. In order to associate the memcpy operation with an object FIFO, this metadata string needs to match the object FIFO name string.
-        bd_id: Identifier integer for the particular Buffer Descriptor control registers used for this memcpy. A buffer descriptor contains all information needed for a DMA transfer described in the parameters below.
-        mem: Reference to a host buffer, given as an argument to the sequence function, that this transfer will read from or write to.
-        tap (optional): A TensorAccessPattern is an alternative method of specifying offset/sizes/strides for determining an access pattern over the mem buffer.
-        offsets (optional): Start points for data transfer in each dimension. There is a maximum of four offset dimensions.
-        sizes: The extent of data to be transferred across each dimension. There is a maximum of four size dimensions.
-        strides (optional): Interval steps between data points in each dimension, useful for striding-across and reshaping data.
-        burst_length (optional): The configuration of the burst length for the DMA task. If 0, defaults to the highest available value.
-        axcache (optional): The raw 4-bit AxCACHE value for the DMA's AXI-MM transfers. If
-            omitted, the target model's default AxCACHE value is used.
-        length_parameter (optional): Name of a scratchpad parameter n; the
-            transfer then moves the static length plus n * length_unit elements
-            (per iteration). Shim tiles only; see the length_parameter docs on
-            aie.dma_bd.
-        length_unit (optional): Elements added per unit of length_parameter; a
-            multiple of 16 bytes. Required with length_parameter.
-
-    Note:
-        Contiguous row-major access patterns are automatically folded to canonical linear form
-        by the compiler's canonicalization pass. For example, a 2D image access
-        ``sizes=[1, 1, height, width], strides=[0, 0, width, 1]`` is equivalent to
-        ``sizes=[1, 1, 1, height*width], strides=[0, 0, 0, 1]`` and will be canonicalized
-        to the latter. This means the natural multidimensional form can always be used
-        without concern for the hardware d0 dimension size limit.
-
-    Example:
-
-        npu_dma_memcpy_nd(of_in, 0, input_buffer, sizes=[1, 1, 1, 30])
-
-        The example above describes a linear transfer of 30 data elements, or 120 Bytes, from the input_buffer in host memory into an object FIFO with matching
-        metadata labeled "of_in".
-        The size dimensions are expressed right to left where the right is dimension 0 and the left dimension 3. Higher dimensions not used should be set to 1.
-    """
-
-    def __init__(
-        self,
-        metadata: str | ObjectFifoCreateOp,
-        bd_id,
-        mem,
-        tap: TensorAccessPattern | None = None,
-        offsets: MixedValues | None = None,
-        sizes: MixedValues | None = None,
-        strides: MixedValues | None = None,
-        issue_token: bool | None = None,
-        burst_length: int = 0,
-        axcache: int | None = None,
-        packet: tuple[int] | None = None,
-        offset_parameter: str | None = None,
-        length_parameter: str | None = None,
-        length_unit: int | None = None,
-    ):
-        if tap and not (offsets is None and sizes is None and strides is None):
-            raise ValueError(
-                "NpuDmaMemcpyNd can take either a TileAccessPattern OR (sizes and/or strides and/or offsets), but not both."
-            )
-        if tap:
-            offset, sizes, strides = shim_dims(tap)
-            offsets = [0] * 3 + [offset]
-        else:
-            if offsets is None:
-                offsets = [0] * 4
-            if sizes is None:
-                sizes = [0] * 4
-            if strides is None:
-                strides = [0] * 3 + [1]
-        dynamic_offsets, _packed_offsets, static_offsets = _dispatch_mixed_values(
-            offsets
-        )
-        dynamic_sizes, _packed_sizes, static_sizes = _dispatch_mixed_values(sizes)
-        dynamic_strides, _packed_strides, static_strides = _dispatch_mixed_values(
-            strides
-        )
-        if isinstance(metadata, ObjectFifoCreateOp):
-            metadata = metadata.sym_name.value
-        super().__init__(
-            mem,
-            dynamic_offsets,
-            dynamic_sizes,
-            dynamic_strides,
-            static_offsets,
-            static_sizes,
-            static_strides,
-            metadata,
-            bd_id,
-            issue_token=issue_token,
-            burst_length=burst_length,
-            axcache=axcache,
-            packet=packet,
-            offset_parameter=offset_parameter,
-            length_parameter=length_parameter,
-            length_unit=length_unit,
-        )
-
-
-npu_dma_memcpy_nd = NpuDmaMemcpyNd
 
 
 # Runtime sequence

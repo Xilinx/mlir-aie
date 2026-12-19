@@ -5,9 +5,8 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Decomposes oversized non-contiguous aiex.npu.dma_memcpy_nd ops and task-path
-// aie.dma_bd ops into one or more hardware-legal ND transfers before
-// aie-dma-to-npu / aie-dma-tasks-to-npu lowering.
+// Decomposes oversized non-contiguous task-path aie.dma_bd ops into one or
+// more hardware-legal ND transfers before aie-dma-tasks-to-npu lowering.
 //
 //===----------------------------------------------------------------------===//
 
@@ -42,24 +41,6 @@ using namespace xilinx;
 using namespace xilinx::AIEX;
 
 namespace {
-
-// `op`'s pattern, innermost first, when its offsets, sizes and strides are
-// constant.
-static std::optional<NdDmaPattern> constantPattern(NpuDmaMemcpyNdOp op) {
-  std::optional<SmallVector<int64_t>> offsets =
-      getConstantIntValues(op.getMixedOffsets());
-  std::optional<SmallVector<int64_t>> sizes =
-      getConstantIntValues(op.getMixedSizes());
-  std::optional<SmallVector<int64_t>> strides =
-      getConstantIntValues(op.getMixedStrides());
-  if (!offsets || !sizes || !strides)
-    return std::nullopt;
-  NdDmaPattern pattern;
-  pattern.offsets.assign(offsets->rbegin(), offsets->rend());
-  pattern.sizes.assign(sizes->rbegin(), sizes->rend());
-  pattern.strides.assign(strides->rbegin(), strides->rend());
-  return pattern;
-}
 
 // Whether one BD with a d3 holds constant, unpadded `op` as it is.
 // NdDmaPattern has no d3 slot, so decomposing would make d3 the iteration.
@@ -249,29 +230,6 @@ resolveTaskAndTile(AIE::DMABDOp op) {
                            allocOp.getChannelDir());
   }
   return std::nullopt;
-}
-
-static NpuDmaMemcpyNdOp createDecomposedOp(RewriterBase &rewriter,
-                                           NpuDmaMemcpyNdOp op,
-                                           const NdDmaPattern &pattern,
-                                           int64_t id, bool issueToken) {
-  if (pattern.baseOffset != 0)
-    llvm::reportFatalInternalError("a memcpy pattern has a peeled base offset");
-  auto newOp = NpuDmaMemcpyNdOp::create(
-      rewriter, op.getLoc(), op, toOuter(pattern.offsets),
-      toOuter(pattern.sizes), toOuter(pattern.strides));
-  newOp.setIdAttr(rewriter.getI64IntegerAttr(id));
-  newOp.setIssueTokenAttr(rewriter.getBoolAttr(issueToken));
-  return newOp;
-}
-
-static int64_t allocateNextId(NpuDmaMemcpyNdOp op, int64_t startId,
-                              llvm::DenseSet<int64_t> &usedIds) {
-  int64_t id = startId;
-  while (usedIds.contains(id))
-    ++id;
-  usedIds.insert(id);
-  return id;
 }
 
 // The starts splitIntoTasks emits, until orderSlices has placed them.
@@ -535,83 +493,6 @@ static void orderSlices(Block &block, Slices &state) {
     flush();
   }
   flush();
-}
-
-static void decomposeMemcpy(RewriterBase &rewriter, NpuDmaMemcpyNdOp op) {
-  std::optional<NdDmaPattern> constant = constantPattern(op);
-  if (!constant)
-    return;
-  // A runtime length stays whole; see DMABDOp::verify.
-  if (op.getLengthParameterAttr() || op.getLengthStateTableIdxAttr())
-    return;
-
-  const NdDmaPattern &pattern = *constant;
-  if (isContiguousTransfer(pattern.sizes, pattern.strides))
-    return;
-
-  AIE::DeviceOp dev = op->getParentOfType<AIE::DeviceOp>();
-  if (!dev)
-    return;
-
-  auto allocOp = AIE::ShimDMAAllocationOp::getForSymbol(
-      dev, op.getMetadata().getRootReference());
-  if (!allocOp)
-    return;
-
-  AIE::TileOp tile = allocOp.getTileOp();
-  if (!tile)
-    return;
-
-  int col = tile.getCol();
-  int row = tile.getRow();
-  const AIE::AIETargetModel &targetModel = AIE::getTargetModel(op);
-  auto bufferType = op.getMemref().getType();
-
-  if (patternPassesVerification(op, bufferType, targetModel, col, row, pattern))
-    return;
-
-  auto decomposed =
-      decomposeNdDmaPattern(op, bufferType, pattern, targetModel, col, row);
-  // failed() already guards both dereferences below via short-circuit /
-  // prior control flow; the checker just doesn't associate FailureOr's
-  // failed()/succeeded() idiom with the std::optional base it derives from.
-  if (failed(decomposed) ||
-      decomposed->empty()) // NOLINT(bugprone-unchecked-optional-access)
-    return;
-  // Bind a plain reference now that decomposed is known non-failed and
-  // non-empty, so nothing past this point looks like an optional access.
-  SmallVector<NdDmaPattern> &bds =
-      *decomposed; // NOLINT(bugprone-unchecked-optional-access)
-  if (bds.size() > targetModel.getNumBDs(col, row))
-    return;
-
-  rewriter.setInsertionPoint(op);
-  if (bds.size() == 1) {
-    rewriter.replaceOpWithNewOp<NpuDmaMemcpyNdOp>(
-        op, op, toOuter(bds.front().offsets), toOuter(bds.front().sizes),
-        toOuter(bds.front().strides));
-    return;
-  }
-
-  llvm::DenseSet<int64_t> usedIds;
-  if (auto seq = op->getParentOfType<AIE::RuntimeSequenceOp>()) {
-    seq.walk([&](NpuDmaMemcpyNdOp other) {
-      if (other == op)
-        return;
-      if (other.getMetadata() == op.getMetadata())
-        usedIds.insert(other.getId());
-    });
-  }
-
-  int64_t nextId = op.getId();
-  for (auto [idx, subPattern] : llvm::enumerate(bds)) {
-    bool last = idx + 1 == bds.size();
-    int64_t id = allocateNextId(op, nextId, usedIds);
-    nextId = id + 1;
-    createDecomposedOp(rewriter, op, subPattern, id,
-                       last && op.getIssueToken());
-  }
-  rewriter.eraseOp(op);
 }
 
 // Rewrites a task's descriptor into legal ones. Fails only after reporting why
@@ -883,16 +764,8 @@ struct AIEDecomposeLargeDmaBdPass
   void runOnOperation() override {
     AIE::DeviceOp device = getOperation();
     IRRewriter rewriter(&getContext());
-    SmallVector<NpuDmaMemcpyNdOp> memcpys;
     SmallVector<AIE::DMABDOp> bds;
-    device.walk([&](Operation *op) {
-      if (auto memcpy = dyn_cast<NpuDmaMemcpyNdOp>(op))
-        memcpys.push_back(memcpy);
-      else if (auto bd = dyn_cast<AIE::DMABDOp>(op))
-        bds.push_back(bd);
-    });
-    for (NpuDmaMemcpyNdOp memcpy : memcpys)
-      decomposeMemcpy(rewriter, memcpy);
+    device.walk([&](AIE::DMABDOp bd) { bds.push_back(bd); });
     Slices slices;
     bool failed = false;
     for (AIE::DMABDOp bd : bds)

@@ -118,7 +118,7 @@ bool getReachableConfigures(Value task,
 DMAConfigureTaskOp getUniqueReachableConfigure(Value task);
 
 // The tile a runtime-sequence DMA op programs: an aiex.dma_configure_task's
-// own, or for an aiex.dma_configure_task_for or aiex.npu.dma_memcpy_nd, the
+// own, or for an aiex.dma_configure_task_for, the
 // tile of the shim DMA allocation or route endpoint its symbol names, or the
 // shim end of the objectFIFO it names before allocation. Logical before
 // placement; null for any other op or symbol.

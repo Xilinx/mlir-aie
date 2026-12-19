@@ -196,8 +196,6 @@ private:
   mutable DeviceOp device;
   llvm::ArrayRef<RoutedStream> streams;
   std::map<TileDMAChannel, llvm::SmallVector<DmaChannelProgram, 1>> programs;
-  /// The npu.dma_memcpy_nd ops that run on each shim channel.
-  std::map<TileDMAChannel, llvm::SmallVector<mlir::Operation *>> memcpys;
   /// The channel program each use_lock in a BD chain belongs to.
   llvm::DenseMap<mlir::Operation *, const DmaChannelProgram *> lockUseProgram;
   mutable llvm::DenseSet<const DmaChannelProgram *> visiting;

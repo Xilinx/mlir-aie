@@ -81,28 +81,6 @@ aie.device(npu2) {
 
 // -----
 
-// The same strided pattern through npu.dma_memcpy_nd. BD 1 of tile (0, 0) is
-// at 0x1D020 = 118816.
-
-// CHECK-LABEL: module
-// CHECK: aiex.scratchpad_parameter @n : i32 {kind = 1 : i32, max_value = 62 : i32, min_value = 0 : i32, state_table_idx = 0 : ui8}
-// CHECK: dense<[64,
-// CHECK: aie.runtime_sequence @memcpy
-// CHECK: aiex.npu.blockwrite(%{{.*}}) {address = 118816 : ui32}
-// CHECK: aiex.npu.address_patch
-// CHECK: aiex.npu.update_from_scratchpad<mul> {address = 118816 : ui32, func_arg = 32 : ui32, state_table_idx = 0 : ui8}
-// CHECK: aiex.npu.write32
-aiex.scratchpad_parameter @n : i32
-aie.device(npu2) {
-  aie.runtime_sequence @memcpy(%arg0 : memref<4096xi32>) {
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 2, 4, 8][0, 64, 16, 1]) {id = 1 : i64, metadata = @dma, length_parameter = @n, length_unit = 32 : i64} : memref<4096xi32>
-  }
-  %tile = aie.tile(0, 0)
-  aie.shim_dma_allocation @dma(%tile, MM2S, 0)
-}
-
-// -----
-
 // A parameter a core also reads is core kind, so the length's func_arg counts
 // 16-byte blocks: 64 bf16 is 128 B, func_arg 8.
 
@@ -194,17 +172,13 @@ aie.device(npu2) {
 
 // A two-dimensional pattern steps its rows in the second dimension, so the
 // lowering moves them to the third, whose stride (16 i32, encoded 15) the
-// added rows follow, and leaves the second at size one. The memcpy encodes
-// the same pattern word for word, apart from its static length of 4 rows.
+// added rows follow, and leaves the second at size one.
 
 // CHECK-LABEL: module
-// CHECK: aiex.scratchpad_parameter @n : i32 {kind = 1 : i32, max_value = 252 : i32, min_value = 0 : i32, state_table_idx = 0 : ui8}
+// CHECK: aiex.scratchpad_parameter @n : i32 {kind = 1 : i32, max_value = 256 : i32, min_value = 0 : i32, state_table_idx = 0 : ui8}
 // CHECK: dense<[0, [[WORDS:.*]]]>
 // CHECK: aie.runtime_sequence @two_d
 // CHECK: aiex.npu.update_from_scratchpad<mul> {address = 118880 : ui32, func_arg = 8 : ui32, state_table_idx = 0 : ui8}
-// CHECK: dense<[32, [[WORDS]]]>
-// CHECK: aie.runtime_sequence @two_d_memcpy
-// CHECK: aiex.npu.update_from_scratchpad<mul> {address = 118816 : ui32, func_arg = 8 : ui32, state_table_idx = 0 : ui8}
 // WRITEBD-LABEL: aie.runtime_sequence @two_d
 // WRITEBD: aiex.npu.writebd
 // WRITEBD-SAME: d0_size = 8 : i32, d0_stride = 0 : i32
@@ -220,10 +194,6 @@ aie.device(npu2) {
     }
     aiex.dma_start_task(%task)
   }
-  aie.runtime_sequence @two_d_memcpy(%arg0 : memref<4096xi32>) {
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 4, 8][0, 0, 16, 1]) {id = 1 : i64, metadata = @dma, length_parameter = @n, length_unit = 8 : i64} : memref<4096xi32>
-  }
-  aie.shim_dma_allocation @dma(%t, MM2S, 0)
 }
 
 
@@ -232,22 +202,16 @@ aie.device(npu2) {
 // An iteration dimension repeats the whole lengthened pattern: word 6 holds
 // iteration wrap 1 and stride 1023 (1024 i32), untouched by the length update.
 // The second iteration ends n + 4 rows of 16 i32 after element 1024, so
-// 1024 + (n + 3) * 16 + 7 <= 4095 gives n <= 188. The task form encodes the
-// same BD.
+// 1024 + (n + 3) * 16 + 7 <= 4095 gives n <= 188.
 
 // CHECK-LABEL: module
 // CHECK: aiex.scratchpad_parameter @n : i32 {kind = 1 : i32, max_value = 188 : i32, min_value = 0 : i32, state_table_idx = 0 : ui8}
 // CHECK: dense<[32, 0, 0, {{.*}}, 1049599, {{.*}}]>
-// CHECK: aie.runtime_sequence @iteration_memcpy
-// CHECK: aiex.npu.update_from_scratchpad<mul> {address = 118816 : ui32, func_arg = 8 : ui32, state_table_idx = 0 : ui8}
 // CHECK: aie.runtime_sequence @iteration_task
 // CHECK: aiex.npu.update_from_scratchpad<mul> {address = 118880 : ui32, func_arg = 8 : ui32, state_table_idx = 0 : ui8}
 aiex.scratchpad_parameter @n : i32
 aie.device(npu2) {
   %t = aie.tile(0, 0)
-  aie.runtime_sequence @iteration_memcpy(%arg0 : memref<4096xi32>) {
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][2, 1, 4, 8][1024, 0, 16, 1]) {id = 1 : i64, metadata = @dma, length_parameter = @n, length_unit = 8 : i64} : memref<4096xi32>
-  }
   aie.runtime_sequence @iteration_task(%arg0 : memref<4096xi32>) {
     %task = aiex.dma_configure_task(%t, MM2S, 0) {
       aie.dma_bd(%arg0 : memref<4096xi32> offset = 0 len = 32 sizes = [2, 1, 4, 8] strides = [1024, 0, 16, 1]) {bd_id = 3 : i32, length_parameter = @n, length_unit = 8 : i32}
@@ -255,7 +219,6 @@ aie.device(npu2) {
     } {repeat_count = 1 : i32}
     aiex.dma_start_task(%task)
   }
-  aie.shim_dma_allocation @dma(%t, MM2S, 0)
 }
 
 // -----
@@ -265,16 +228,11 @@ aie.device(npu2) {
 
 // CHECK-LABEL: module
 // CHECK: aiex.scratchpad_parameter @n : i32 {kind = 1 : i32, max_value = 4194303 : i32, min_value = 0 : i32, state_table_idx = 0 : ui8}
-// CHECK: aie.runtime_sequence @dynamic_memcpy
-// CHECK: aiex.npu.update_from_scratchpad<mul> {address = 118816 : ui32, func_arg = 1024 : ui32, state_table_idx = 0 : ui8}
 // CHECK: aie.runtime_sequence @dynamic_task
 // CHECK: aiex.npu.update_from_scratchpad<mul> {address = 118880 : ui32, func_arg = 1024 : ui32, state_table_idx = 0 : ui8}
 aiex.scratchpad_parameter @n : i32
 aie.device(npu2) {
   %t = aie.tile(0, 0)
-  aie.runtime_sequence @dynamic_memcpy(%arg0 : memref<?xi32>) {
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 8][0, 0, 0, 1]) {id = 1 : i64, metadata = @dma, length_parameter = @n, length_unit = 1024 : i64} : memref<?xi32>
-  }
   aie.runtime_sequence @dynamic_task(%arg0 : memref<?xi32>) {
     %task = aiex.dma_configure_task(%t, MM2S, 0) {
       aie.dma_bd(%arg0 : memref<?xi32> offset = 0 len = 8) {bd_id = 3 : i32, length_parameter = @n, length_unit = 1024 : i32}
@@ -282,7 +240,6 @@ aie.device(npu2) {
     }
     aiex.dma_start_task(%task)
   }
-  aie.shim_dma_allocation @dma(%t, MM2S, 0)
 }
 
 // -----

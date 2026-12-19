@@ -393,9 +393,6 @@ public:
       // One entry per descriptor after the split: its pinned id, if any.
       llvm::SmallVector<std::optional<uint32_t>> bdIds;
       uint32_t headAlignment;
-      // An aiex.npu.dma_memcpy_nd: its one id stays held to the end of the
-      // sequence.
-      bool copy = false;
     };
     struct StaticBds {
       llvm::SmallVector<uint32_t> pinned;

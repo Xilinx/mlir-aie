@@ -11,20 +11,6 @@
 
 // RUN: aie-opt --split-input-file --verify-diagnostics --aie-lower-scratchpad-parameters %s
 
-aiex.scratchpad_parameter @off : i32
-aie.device(npu2) @empty { }
-aie.device(npu2) @dev {
-  aie.runtime_sequence @offset_before_pdi(%arg0 : memref<4096xi32>) {
-    // expected-error @+1 {{'aiex.npu.dma_memcpy_nd' op reads a scratchpad parameter before the last aiex.npu.load_pdi of its runtime sequence}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 1 : i64, metadata = @dma, offset_parameter = @off} : memref<4096xi32>
-    aiex.npu.load_pdi {device_ref = @dev}
-  }
-  %t = aie.tile(0, 0)
-  aie.shim_dma_allocation @dma(%t, MM2S, 0)
-}
-
-// -----
-
 aiex.scratchpad_parameter @n : i32
 aie.device(npu2) @empty { }
 aie.device(npu2) @dev {
@@ -74,11 +60,14 @@ aie.device(npu2) @dev {
 
 aiex.scratchpad_parameter @off : i32
 aie.device(npu2) @dev {
+  %t = aie.tile(0, 0)
   aie.runtime_sequence @placed_by_hand(%arg0 : memref<4096xi32>) {
     aiex.sync_scratchpad_parameters_from_host
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 1 : i64, metadata = @dma, offset_parameter = @off} : memref<4096xi32>
+    %task = aiex.dma_configure_task(%t, MM2S, 0) {
+      aie.dma_bd(%arg0 : memref<4096xi32> offset = 0 len = 64) {bd_id = 1 : i32, offset_parameter = @off}
+      aie.end
+    }
+    aiex.dma_start_task(%task)
     aiex.npu.load_pdi {device_ref = @dev}
   }
-  %t = aie.tile(0, 0)
-  aie.shim_dma_allocation @dma(%t, MM2S, 0)
 }

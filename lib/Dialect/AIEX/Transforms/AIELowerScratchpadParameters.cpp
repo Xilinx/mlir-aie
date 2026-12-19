@@ -102,24 +102,6 @@ getTransferExtent(Type bufType, int64_t offset, int64_t lenElems,
   return extent;
 }
 
-static std::optional<TransferExtent>
-getTransferExtent(NpuDmaMemcpyNdOp op, std::optional<int64_t> lengthUnit) {
-  std::optional<SmallVector<int64_t>> offsets =
-      getConstantIntValues(op.getMixedOffsets());
-  std::optional<SmallVector<int64_t>> sizes =
-      getConstantIntValues(op.getMixedSizes());
-  std::optional<SmallVector<int64_t>> strides =
-      getConstantIntValues(op.getMixedStrides());
-  int64_t elemBits = op.getElementTypeBitwidth();
-  if (!offsets || !sizes || !strides || elemBits % 8 != 0)
-    return std::nullopt;
-  std::reverse(sizes->begin(), sizes->end());
-  std::reverse(strides->begin(), strides->end());
-  return getTransferExtent(
-      op.getMemref().getType(), op.getOffsetInBytes() / (elemBits / 8),
-      (*sizes)[0] * (*sizes)[1] * (*sizes)[2], *sizes, *strides, lengthUnit);
-}
-
 /// The range of a BD's runtime offset, if it is known to stay within the
 /// buffer. An offset computed from a runtime-sequence loop's induction variable
 /// is only folded once the loop is unrolled, after this pass.
@@ -184,18 +166,6 @@ static int64_t getMaxLengthSteps(Operation *op, int64_t lenBytes,
   int64_t maxWords =
       getTargetModel(op).getDmaBdMaxLen(AIETileType::ShimNOCTile);
   return (maxWords - lenBytes / 4) / (unitBytes / 4);
-}
-
-static std::optional<int64_t> getMaxLengthSteps(NpuDmaMemcpyNdOp op) {
-  std::optional<SmallVector<int64_t>> sizes =
-      getConstantIntValues(op.getMixedSizes());
-  std::optional<int64_t> lengthUnit = op.getLengthUnit();
-  if (!sizes || !lengthUnit)
-    return std::nullopt;
-  int64_t elemBytes = op.getElementTypeBitwidth() / 8;
-  return getMaxLengthSteps(op,
-                           (*sizes)[1] * (*sizes)[2] * (*sizes)[3] * elemBytes,
-                           *lengthUnit * elemBytes);
 }
 
 static std::optional<int64_t> getMaxLengthSteps(AIE::DMABDOp op) {
@@ -598,13 +568,10 @@ struct AIELowerScratchpadParametersPass
       for (Operation &op :
            llvm::make_range(body.begin(), builder.getInsertionPoint())) {
         WalkResult early = op.walk([&](Operation *inner) {
-          auto dmaOp = dyn_cast<NpuDmaMemcpyNdOp>(inner);
           auto bdOp = dyn_cast<AIE::DMABDOp>(inner);
           auto startOp = dyn_cast<DMAStartTaskOp>(inner);
           auto pushOp = dyn_cast<NpuPushQueueOp>(inner);
-          if ((dmaOp && (dmaOp.getOffsetStateTableIdxAttr() ||
-                         dmaOp.getLengthStateTableIdxAttr())) ||
-              (bdOp && (bdOp.getOffsetStateTableIdxAttr() ||
+          if ((bdOp && (bdOp.getOffsetStateTableIdxAttr() ||
                         bdOp.getLengthStateTableIdxAttr())) ||
               (startOp && startOp.getRepeatStateTableIdxAttr()) ||
               (pushOp && pushOp.getRepeatStateTableIdxAttr())) {
@@ -759,9 +726,6 @@ struct AIELowerScratchpadParametersPass
       if (lengthRef)
         usedAsLength[lengthRef.getValue()] = true;
     };
-    moduleOp.walk([&](NpuDmaMemcpyNdOp op) {
-      markDmaUses(op.getOffsetParameterAttr(), op.getLengthParameterAttr());
-    });
     moduleOp.walk([&](AIE::DMABDOp op) {
       markDmaUses(op.getOffsetParameterAttr(), op.getLengthParameterAttr());
     });
@@ -953,8 +917,7 @@ struct AIELowerScratchpadParametersPass
         auto tile = device ? dyn_cast_or_null<TileLike>(getRuntimeDmaTile(
                                  task, symbolTables.getSymbolTable(device)))
                            : TileLike();
-        uint32_t step =
-            isa<NpuDmaMemcpyNdOp>(op) || (tile && !tile.isMemTile()) ? 4 : 16;
+        uint32_t step = (tile && !tile.isMemTile()) ? 4 : 16;
         if (elemBytes && elemBytes % step) {
           int64_t &multiple =
               offsetMultiples.try_emplace(offsetRef.getValue(), 1)
@@ -1007,18 +970,7 @@ struct AIELowerScratchpadParametersPass
       return success();
     };
     WalkResult rewriteResult = moduleOp.walk([&](Operation *op) {
-      if (auto dmaOp = dyn_cast<NpuDmaMemcpyNdOp>(op)) {
-        FlatSymbolRefAttr offsetRef = dmaOp.getOffsetParameterAttr();
-        FlatSymbolRefAttr lengthRef = dmaOp.getLengthParameterAttr();
-        if (!offsetRef && !lengthRef)
-          return WalkResult::advance();
-        if (failed(rewriteParams(
-                op, offsetRef, lengthRef, dmaOp.getMemref().getType(),
-                getTransferExtent(dmaOp, lengthRef ? dmaOp.getLengthUnit()
-                                                   : std::nullopt),
-                getMaxLengthSteps(dmaOp))))
-          return WalkResult::interrupt();
-      } else if (auto bdOp = dyn_cast<AIE::DMABDOp>(op)) {
+      if (auto bdOp = dyn_cast<AIE::DMABDOp>(op)) {
         FlatSymbolRefAttr offsetRef = bdOp.getOffsetParameterAttr();
         FlatSymbolRefAttr lengthRef = bdOp.getLengthParameterAttr();
         if (!offsetRef && !lengthRef)

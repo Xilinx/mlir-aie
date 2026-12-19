@@ -18,6 +18,7 @@ module {
   aie.device(npu2_1col) @synced {
     %shim = aie.tile(0, 0)
     %core = aie.tile(0, 2)
+    aie.shim_dma_allocation @ctrlpkt_col0_mm2s_chan0(%shim, MM2S, 0) {aie.is_ctrl_pkt_overlay}
     aie.objectfifo @a(%shim, {%core}, 1 : i32) : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo @b(%shim, {%core}, 1 : i32) : !aie.objectfifo<memref<16xi32>>
     aie.core(%core) {
@@ -28,12 +29,24 @@ module {
       aie.end
     }
     aie.runtime_sequence @run(%input : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @ctrlpkt_col0_mm2s_chan0, id = 2 : i64, issue_token = true} : memref<16xi32>
+      %t_ctrl = aiex.dma_configure_task_for @ctrlpkt_col0_mm2s_chan0 {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t_ctrl)
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
       aiex.npu.sync(%c0, %c0, %c1, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @a, id = 0 : i64} : memref<16xi32>
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @b, id = 1 : i64} : memref<16xi32>
+      %t_a = aiex.dma_configure_task_for @a {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t_a)
+      %t_b = aiex.dma_configure_task_for @b {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t_b)
     }
   } {overlay = @transport}
 }
@@ -49,6 +62,7 @@ module {
   aie.device(npu2_1col) @unsynced {
     %shim = aie.tile(0, 0)
     %core = aie.tile(0, 2)
+    aie.shim_dma_allocation @ctrlpkt_col0_mm2s_chan0(%shim, MM2S, 0) {aie.is_ctrl_pkt_overlay}
     aie.objectfifo @a(%shim, {%core}, 1 : i32) : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo @b(%shim, {%core}, 1 : i32) : !aie.objectfifo<memref<16xi32>>
     aie.core(%core) {
@@ -59,9 +73,21 @@ module {
       aie.end
     }
     aie.runtime_sequence @run(%input : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @ctrlpkt_col0_mm2s_chan0, id = 2 : i64, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @a, id = 0 : i64} : memref<16xi32>
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @b, id = 1 : i64} : memref<16xi32>
+      %t_ctrl = aiex.dma_configure_task_for @ctrlpkt_col0_mm2s_chan0 {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t_ctrl)
+      %t_a = aiex.dma_configure_task_for @a {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t_a)
+      %t_b = aiex.dma_configure_task_for @b {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t_b)
     }
   } {overlay = @transport}
 }
@@ -80,6 +106,7 @@ module {
   aie.device(npu2_1col) @partially_synced {
     %shim = aie.tile(0, 0)
     %core = aie.tile(0, 2)
+    aie.shim_dma_allocation @ctrlpkt_col0_mm2s_chan0(%shim, MM2S, 0) {aie.is_ctrl_pkt_overlay}
     aie.objectfifo @a(%shim, {%core}, 1 : i32) : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo @b(%shim, {%core}, 1 : i32) : !aie.objectfifo<memref<16xi32>>
     aie.core(%core) {
@@ -90,13 +117,29 @@ module {
       aie.end
     }
     aie.runtime_sequence @run(%input : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @ctrlpkt_col0_mm2s_chan0, id = 2 : i64, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @ctrlpkt_col0_mm2s_chan0, id = 3 : i64, issue_token = true} : memref<16xi32>
+      %t_ctrl0 = aiex.dma_configure_task_for @ctrlpkt_col0_mm2s_chan0 {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t_ctrl0)
+      %t_ctrl1 = aiex.dma_configure_task_for @ctrlpkt_col0_mm2s_chan0 {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t_ctrl1)
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
       aiex.npu.sync(%c0, %c0, %c1, %c0, %c1, %c1) : i32, i32, i32, i32, i32, i32
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @a, id = 0 : i64} : memref<16xi32>
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @b, id = 1 : i64} : memref<16xi32>
+      %t_a = aiex.dma_configure_task_for @a {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t_a)
+      %t_b = aiex.dma_configure_task_for @b {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%t_b)
     }
   } {overlay = @transport}
 }

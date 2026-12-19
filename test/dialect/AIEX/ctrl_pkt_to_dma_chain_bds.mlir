@@ -52,7 +52,6 @@
 // CHECK-NEXT:  } {alloc = @ctrlpkt_col0_mm2s_chan0, issue_token = true}
 // CHECK-NEXT:  aiex.dma_start_task(%[[U]])
 // CHECK-NEXT:  aiex.dma_await_task(%[[U]])
-// CHECK-NOT:   aiex.npu.dma_memcpy_nd
 
 // After lowering, each task gets one push and one sync, with its BDs linked.
 // NPU-LABEL: @one_run
