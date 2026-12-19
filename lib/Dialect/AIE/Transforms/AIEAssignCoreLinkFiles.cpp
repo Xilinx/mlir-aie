@@ -127,19 +127,19 @@ struct AIEAssignCoreLinkFilesPass
       if (!funcOp.isExternal())
         definedFuncs[funcOp.getName()] = funcOp;
     SmallVector<CoreLinkFiles> coreFiles;
+    SmallVector<CoreOp> deprecatedCores;
     device.walk([&](CoreOp core) {
       CoreLinkFiles files;
       files.core = core;
 
-      // Migrate deprecated core-level attr: warn and add to the ordinary set.
-      // The attribute itself is removed in the mutation phase below.  There is
-      // deliberately no core-level way to request merging.
+      // Migrate deprecated core-level attr: add it to the ordinary set (the
+      // warning follows the walk). The attribute itself is removed in the
+      // mutation phase below.  There is deliberately no core-level way to
+      // request merging.
       if (auto lw = core.getLinkWith()) {
-        core.emitWarning(
-            "link_with on aie.core is deprecated; attach link_with to "
-            "the func.func declaration instead");
         files.linkFiles.insert(lw.value());
         files.hadDeprecatedLinkWith = true;
+        deprecatedCores.push_back(core);
       }
 
       // Walk the core body, and the body of each defined function it
@@ -172,6 +172,18 @@ struct AIEAssignCoreLinkFilesPass
 
       coreFiles.push_back(std::move(files));
     });
+
+    // One warning per device: a diagnostic prints the whole core it is on,
+    // and a design may have hundreds of cores carrying the attribute.
+    if (!deprecatedCores.empty()) {
+      InFlightDiagnostic diag = deprecatedCores.front().emitWarning(
+          "link_with on aie.core is deprecated; attach link_with to "
+          "the func.func declaration instead");
+      if (size_t more = deprecatedCores.size() - 1)
+        diag.attachNote() << "so do " << more << " more "
+                          << (more == 1 ? "core" : "cores")
+                          << " of this device";
+    }
 
     // Device-scope consistency check.  aiecc has a "unified" mode in which all
     // cores of a device share one LLVM module that is llvm-linked once; if one
