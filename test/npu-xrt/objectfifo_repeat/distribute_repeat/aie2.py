@@ -97,12 +97,14 @@ def distribute_repeat():
             # To/from AIE-array data movement
             @runtime_sequence(in_ty, in_ty, out_ty)
             def sequence(A, B, C):
-                npu_dma_memcpy_nd(metadata=of_in, bd_id=1, mem=A, sizes=[1, 1, 1, N])
-                npu_dma_memcpy_nd(
-                    metadata=of_out, bd_id=0, mem=C, sizes=[1, 1, 1, out_size]
-                )
+                in_task = shim_dma_single_bd_task(of_in, A, sizes=[1, 1, 1, N])
                 # of_out will only complete after of_in completes, so we just wait on of_out instead of both
-                dma_wait(of_out)
+                out_task = shim_dma_single_bd_task(
+                    of_out, C, sizes=[1, 1, 1, out_size], issue_token=True
+                )
+                dma_start_task(in_task, out_task)
+                dma_free_task(in_task)
+                dma_await_task(out_task)
 
     print(ctx.module)
 

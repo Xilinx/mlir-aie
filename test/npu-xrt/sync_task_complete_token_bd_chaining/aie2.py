@@ -67,8 +67,8 @@ def design():
 
                     # Configure 16 BDs, each transferring the next contiguous input tile.
                     for j in range(16):
-                        # Configure BDs 1-16. The configuration is as generated from the following npu_dma_memcpy_nd instruction, except for the BD chaining.
-                        # npu_dma_memcpy_nd( metadata=fifo_input.sym_name.value, bd_id=j, mem=input, offsets=[0, 0, 0, i * 16 + j], sizes=[1, 1, 1, 1], strides=[0, 0, 0, 1], issue_token=True,)
+                        # Configure BDs 1-16, equivalent to one shim_dma_single_bd_task per j
+                        # with offset=i*16+j, sizes=[1,1,1,1], except each BD chains to the next.
                         use_next_bd = 1 if j < 15 else 0
                         next_bd = j + 1 if j < 15 else 0
                         buffer_offset = (i * 16 + j) * 4
@@ -129,15 +129,16 @@ def design():
 
                     # After transferring 16 input tiles, one output tile will be produced;
                     # issue a BD to transfer it back
-                    npu_dma_memcpy_nd(
-                        metadata=fifo_output,
-                        bd_id=0,
-                        mem=output,
-                        offsets=[0, 0, 0, i],
+                    out_task = shim_dma_single_bd_task(
+                        fifo_output,
+                        output,
+                        offset=i,
                         sizes=[1, 1, 1, 1],
                         strides=[0, 0, 0, 1],
+                        issue_token=True,
                     )
-                    dma_wait(fifo_output)
+                    dma_start_task(out_task)
+                    dma_await_task(out_task)
 
     print(ctx.module)
 
