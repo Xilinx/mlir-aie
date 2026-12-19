@@ -14,6 +14,7 @@
 #include "BFP16MatMulOperands.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIE/Transforms/AIECoreRounding.h"
 #include "aie/Dialect/AIE/Transforms/AIEFoldEvaluate.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecOps.h"
 #include "mlir/Analysis/AliasAnalysis/LocalAliasAnalysis.h"
@@ -2082,6 +2083,38 @@ struct StoreBFP16BlocksPattern : public OpRewritePattern<AIE::BufferOp> {
     bool transposed = transpose.value_or(false);
     if (transposed && elemTy.isF32())
       return rewriter.notifyMatchFailure(root, "f32 tiles read transposed");
+    // A core rounds with one mode (aie-standard-lowering's, AIE::
+    // scanCoreRounding), and the conversions move to the writes: every core
+    // that uses the tiles must round as the others do, and a conversion
+    // added to a core must not change the mode its own ops round with.
+    {
+      llvm::SetVector<AIE::CoreOp> cores;
+      auto addCore = [&](Operation *op) {
+        if (auto core = op->getParentOfType<AIE::CoreOp>())
+          cores.insert(core);
+      };
+      for (auto &[op, uses] : bufUses) {
+        for (auto read : uses.acc.reads)
+          addCore(read);
+        for (auto write : uses.acc.writes)
+          addCore(write);
+        for (auto [call, idx] : uses.calls)
+          addCore(call);
+      }
+      auto device = root->getParentOfType<AIE::DeviceOp>();
+      std::optional<int> mode;
+      for (AIE::CoreOp core : cores) {
+        AIE::CoreRounding before = AIE::scanCoreRounding(core, device);
+        AIE::CoreRounding after = before;
+        after.hasBF16Matmul = true;
+        if (before.conflict ||
+            (before.rounds() && before.mode() != after.mode()) ||
+            (mode && *mode != after.mode()))
+          return rewriter.notifyMatchFailure(root,
+                                             "cores that round differently");
+        mode = after.mode();
+      }
+    }
 
     int64_t tiles = bufTy.getNumElements() / kTile;
     // The blocks in the order the loops read them, in the core or in the
