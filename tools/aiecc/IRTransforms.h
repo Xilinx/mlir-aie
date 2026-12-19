@@ -2076,25 +2076,38 @@ inline mlir::LogicalResult appendLoweredCores(
     }
   });
 
+  // Each core's module is the lowered module without the other cores'
+  // functions. It clones only the top-level ops it keeps, so no core's module
+  // copies the other cores' bodies.
+  mlir::ModuleOp loweredMod = lowered.get().get();
   for (const auto &core : cores) {
     llvm::StringRef keep = core.first;
     std::pair<int, int> keepCoords = core.second;
-    mlir::OwningOpRef<mlir::ModuleOp> clone = lowered.get().get().clone();
-
-    llvm::SmallVector<mlir::Operation *> drop;
-    clone->walk([&](mlir::LLVM::LLVMFuncOp f) {
-      if (coreCoords(f.getSymName()) && f.getSymName() != keep) {
-        drop.push_back(f);
+    mlir::OwningOpRef<mlir::ModuleOp> clone(
+        mlir::cast<mlir::ModuleOp>(loweredMod->cloneWithoutRegions()));
+    clone->getBodyRegion().emplaceBlock();
+    mlir::OpBuilder builder = mlir::OpBuilder::atBlockEnd(clone->getBody());
+    mlir::IRMapping mapping;
+    for (mlir::Operation &op : *loweredMod.getBody()) {
+      auto f = mlir::dyn_cast<mlir::LLVM::LLVMFuncOp>(op);
+      if (!f || !coreCoords(f.getSymName()) || f.getSymName() == keep) {
+        builder.clone(op, mapping);
       }
-    });
-    for (mlir::Operation *op : drop) {
-      op->erase();
     }
 
-    clone->walk([&](mlir::LLVM::GlobalOp g) {
-      auto it = owner.find(g.getSymName());
-      if (it != owner.end() && it->second != keepCoords) {
-        g.removeValueAttr();
+    // The filter above reads only the top level, so the other cores'
+    // functions in nested modules are erased here, in the walk that strips
+    // the other cores' globals.
+    clone->walk([&](mlir::Operation *op) {
+      if (auto f = mlir::dyn_cast<mlir::LLVM::LLVMFuncOp>(op)) {
+        if (coreCoords(f.getSymName()) && f.getSymName() != keep) {
+          f.erase();
+        }
+      } else if (auto g = mlir::dyn_cast<mlir::LLVM::GlobalOp>(op)) {
+        auto it = owner.find(g.getSymName());
+        if (it != owner.end() && it->second != keepCoords) {
+          g.removeValueAttr();
+        }
       }
     });
 
