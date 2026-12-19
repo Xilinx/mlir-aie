@@ -108,7 +108,7 @@ struct AIEPathfinderPass
   AIEPathfinderPass() = default;
   explicit AIEPathfinderPass(const AIERoutePathfinderFlowsOptions &options)
       : Base(options) {}
-  std::vector<std::pair<TileID, Port>> avoidedPorts;
+  AvoidedRouting avoided;
   void runOnOperation() override;
   LogicalResult runOnFlow(DeviceOp d, DynamicTileAnalysis &analyzer);
   /// Lowers the packet flows as `plan` says, on the routing `analyzer` found,
@@ -272,39 +272,6 @@ LogicalResult AIEPathfinderPass::runOnFlow(DeviceOp d,
   if (failed(applyPartialConversion(d, target, std::move(patterns))))
     return failure();
   return success();
-}
-
-/// Whether the connection out of `out` at `tile` leads, through `settings`, to
-/// `finalPort` at `finalTile`. `visited` holds the outputs already followed: a
-/// width bridge leads back into the same tile, so the settings of a tile with
-/// two stream switches can loop.
-static bool findPathToDest(const SwitchSettings &settings, TileID tile,
-                           Port out, TileID finalTile, Port finalPort,
-                           std::set<std::pair<TileID, Port>> &visited) {
-  if (tile == finalTile && out == finalPort)
-    return true;
-  if (!visited.insert({tile, out}).second)
-    return false;
-  std::optional<std::pair<TileID, Port>> next = getLinkedInput(tile, out);
-  if (!next)
-    return false;
-  TileID neighbour = next->first;
-  Port in = next->second;
-  auto setting = settings.find(neighbour);
-  if (setting == settings.end())
-    return false;
-  return llvm::any_of(
-      llvm::zip(setting->second.srcs, setting->second.dsts), [&](auto link) {
-        auto [src, dest] = link;
-        return src == in && findPathToDest(settings, neighbour, dest, finalTile,
-                                           finalPort, visited);
-      });
-}
-
-static bool findPathToDest(const SwitchSettings &settings, TileID tile,
-                           Port out, TileID finalTile, Port finalPort) {
-  std::set<std::pair<TileID, Port>> visited;
-  return findPathToDest(settings, tile, out, finalTile, finalPort, visited);
 }
 
 /// Every node `successors` reaches from `start`, with the node a breadth-first
@@ -575,8 +542,8 @@ static uint64_t cubeIds(int mask, int value, int idBits) {
 // claim ids of another group that an earlier rule already takes.
 static std::optional<SmallVector<PortRule>>
 orderedRules(ArrayRef<GroupClaims> groups,
-             ArrayRef<std::pair<int, int>> existing, int idBits,
-             size_t budget) {
+             ArrayRef<std::pair<int, int>> existing, ArrayRef<int> foreignIds,
+             int idBits, size_t budget) {
   if (idBits > 6)
     return std::nullopt;
   const int idMask = (1 << idBits) - 1;
@@ -597,10 +564,13 @@ orderedRules(ArrayRef<GroupClaims> groups,
     taken |= cubeIds(mask, value, idBits);
   if (taken & claimed)
     return std::nullopt;
+  uint64_t foreign = 0;
+  for (int id : foreignIds)
+    foreign |= uint64_t(1) << id;
   SmallVector<uint64_t> cubes;
   for (int mask = 0; mask <= idMask; ++mask)
     for (int value = 0; value <= idMask; ++value)
-      if ((value & mask) == value)
+      if ((value & mask) == value && !(cubeIds(mask, value, idBits) & foreign))
         cubes.push_back(cubeIds(mask, value, idBits));
 
   // A rule is worth only the claimed ids it newly takes, all of one group, so
@@ -658,11 +628,14 @@ orderedRules(ArrayRef<GroupClaims> groups,
 // those outnumber the free slots and first-match order fits them.
 static SmallVector<PortRule> portRules(ArrayRef<GroupClaims> groups,
                                        ArrayRef<std::pair<int, int>> existing,
-                                       int idBits, size_t slots) {
+                                       ArrayRef<int> foreignIds, int idBits,
+                                       size_t slots) {
   const int idMask = (1 << idBits) - 1;
   SmallVector<PortRule> rules;
   for (auto [g, group] : llvm::enumerate(groups)) {
     SmallVector<std::pair<int, int>> avoid(existing);
+    for (int id : foreignIds)
+      avoid.push_back({idMask, id});
     for (auto [o, other] : llvm::enumerate(groups)) {
       if (o == g)
         continue;
@@ -676,16 +649,28 @@ static SmallVector<PortRule> portRules(ArrayRef<GroupClaims> groups,
   }
   if (existing.size() + rules.size() <= slots || existing.size() >= slots)
     return rules;
-  if (std::optional<SmallVector<PortRule>> ordered =
-          orderedRules(groups, existing, idBits, slots - existing.size()))
+  if (std::optional<SmallVector<PortRule>> ordered = orderedRules(
+          groups, existing, foreignIds, idBits, slots - existing.size()))
     return *ordered;
   return rules;
 }
 
 static SmallVector<PortRule>
 slavePortRules(ArrayRef<GroupClaims> groups,
-               ArrayRef<std::pair<int, int>> existing, int idBits,
-               size_t slots) {
+               ArrayRef<std::pair<int, int>> existing, ArrayRef<int> avoided,
+               int idBits, size_t slots) {
+  // A cover must match every id a group here sends (see computeSubcubeCover),
+  // so it avoids only the other routing's ids that no group here sends.
+  const int idMask = (1 << idBits) - 1;
+  SmallVector<int> foreign;
+  for (int id : avoided)
+    if (llvm::none_of(groups, [&](const GroupClaims &group) {
+          return llvm::is_contained(group.derived, id) ||
+                 llvm::any_of(group.stated, [&](std::pair<int, int> cube) {
+                   return cubesIntersect(cube, {idMask, id});
+                 });
+        }))
+      foreign.push_back(id);
   SmallVector<std::pair<int, int>> taken(existing);
   SmallVector<PortRule> rules;
   for (bool priority : {true, false}) {
@@ -698,7 +683,7 @@ slavePortRules(ArrayRef<GroupClaims> groups,
       }
     if (claims.empty())
       continue;
-    for (const PortRule &r : portRules(claims, taken, idBits, slots))
+    for (const PortRule &r : portRules(claims, taken, foreign, idBits, slots))
       rules.push_back({r.mask, r.value, members[r.group]});
     for (const PortRule &r : rules)
       if (groups[r.group].priority == priority)
@@ -1358,12 +1343,13 @@ struct PacketFlowRouting : PacketPlan {
   using FlowKey = std::pair<Port, int>;
 
   PacketFlowRouting(DeviceOp device, const Routing &routing,
+                    const AvoidedRouting &avoided,
                     const StreamConflicts &conflicts,
                     const PinnedRoutes &pinned, bool routeCircuit,
                     bool circuitSwitchHops, bool prioritize)
-      : device(device), routing(routing), conflicts(conflicts), pinned(pinned),
-        prioritize(prioritize), routeCircuit(routeCircuit),
-        circuitSwitchHops(circuitSwitchHops),
+      : device(device), routing(routing), avoided(avoided),
+        conflicts(conflicts), pinned(pinned), prioritize(prioritize),
+        routeCircuit(routeCircuit), circuitSwitchHops(circuitSwitchHops),
         targetModel(device.getTargetModel()),
         numArbiters(targetModel.getNumArbiters()),
         numMselsPerArbiter(targetModel.getNumMselsPerArbiter()),
@@ -1380,8 +1366,6 @@ struct PacketFlowRouting : PacketPlan {
   std::optional<std::string> breakHoldCycles();
   RoutingFaults faults() const;
 
-  const SwitchSettings &settingsOf(const PathEndPoint &src,
-                                   std::optional<int> id = std::nullopt);
   std::optional<std::pair<size_t, size_t>>
   conflictingStreams(TileID tileId, const SlaveFlow &a, const SlaveFlow &b);
   std::optional<ArbiterPlan>
@@ -1392,6 +1376,7 @@ struct PacketFlowRouting : PacketPlan {
 
   DeviceOp device;
   const Routing &routing;
+  const AvoidedRouting &avoided;
   const StreamConflicts &conflicts;
   const PinnedRoutes &pinned;
   // Whether prioritized flows not pinned are prioritized here.
@@ -1428,7 +1413,6 @@ struct PacketFlowRouting : PacketPlan {
   std::vector<SmallVector<StreamHop, 8>> routes;
   // Sources routed as circuits, which runOnFlow lowers.
   std::set<PathEndPoint> circuitSources;
-  const SwitchSettings noSettings;
 
   // The logical model of all the switchboxes.
   std::map<TileID, SmallVector<std::pair<Connect, int>, 8>> switchboxes;
@@ -1511,7 +1495,7 @@ void PacketFlowRouting::collectFlows() {
         PathEndPoint srcPoint = {srcSB, srcPort};
         if (circuitSources.count(srcPoint))
           continue;
-        const SwitchSettings &settings = settingsOf(srcPoint, flowID);
+        const SwitchSettings &settings = routing.settingsOf(srcPoint, flowID);
         // The requested streams this flow asks for here; with none, the
         // stream the design already routes.
         SmallVector<size_t, 1> flowStreams;
@@ -1641,16 +1625,6 @@ PacketPlan::statedCubes(const std::pair<PhysPort, int> &slaveFlow,
   return cubes;
 }
 
-const SwitchSettings &PacketFlowRouting::settingsOf(const PathEndPoint &src,
-                                                    std::optional<int> id) {
-  if (id)
-    if (auto own = routing.idSettings.find({src, *id});
-        own != routing.idSettings.end())
-      return own->second;
-  auto it = routing.settings.find(src);
-  return it == routing.settings.end() ? noSettings : it->second;
-}
-
 static AMSelOp findExclusiveAMSel(MasterSetOp master) {
   for (Value selection : master.getAmsels()) {
     auto candidate = cast<AMSelOp>(selection.getDefiningOp());
@@ -1700,7 +1674,7 @@ void PacketFlowRouting::findCircuitHops() {
   // Circuits not yet lowered claim their ports all the same.
   if (routeCircuit)
     for (FlowOp flow : device.getOps<FlowOp>())
-      for (const auto &[tileId, setting] : settingsOf(sourceOf(flow))) {
+      for (const auto &[tileId, setting] : routing.settingsOf(sourceOf(flow))) {
         for (Port p : setting.srcs)
           claimedSlaves.insert({tileId, p});
         for (Port p : setting.dsts)
@@ -2309,7 +2283,8 @@ void PacketFlowRouting::checkRules() {
             if (groupMasters)
               groupMasters->push_back(masters.second);
           }
-          return slavePortRules(claims, existingCubes[{tileId, slave}], idBits,
+          return slavePortRules(claims, existingCubes[{tileId, slave}],
+                                avoided.idsAt({tileId, slave}), idBits,
                                 targetModel.getNumSlaveSlots());
         };
     auto rulesNeeded =
@@ -2891,6 +2866,23 @@ LogicalResult PacketPlan::emit(DeviceOp device, OpBuilder &builder,
       for (PacketRuleOp rule : existingRules.lookup(slave))
         for (int id : matchIds)
           if ((id & rule.maskInt()) == rule.valueInt()) {
+            auto controlled =
+                llvm::find_if(device.getOps<TileOp>(), [&](TileOp tile) {
+                  auto ctrl =
+                      tile->getAttrOfType<PacketInfoAttr>("controller_id");
+                  return tile.getCol() == tileId.col && ctrl &&
+                         ctrl.getPktId() == id;
+                });
+            if (AIEDialect::IsCtrlPktOverlayAttrHelper(device.getContext())
+                    .isAttrPresent(rule) &&
+                controlled != device.getOps<TileOp>().end()) {
+              rule->emitOpError("packet id ")
+                  << id << " is the control overlay's controller id for tile ("
+                  << (*controlled).getCol() << ", " << (*controlled).getRow()
+                  << "); the design cannot send it through this port";
+              rule->emitRemark("use another packet id for the design's flow");
+              return failure();
+            }
             rule->emitOpError("can lead to false packet id match for id ")
                 << id << ", which is not supposed to pass through this port.";
             rule->emitRemark("Please consider changing all uses of packet id ")
@@ -2929,8 +2921,9 @@ LogicalResult PacketPlan::emit(DeviceOp device, OpBuilder &builder,
         SmallVector<std::pair<int, int>> existing;
         for (PacketRuleOp rule : existingRules.lookup(slave))
           existing.push_back({rule.maskInt(), rule.valueInt()});
-        plan.rules = slavePortRules(claims, existing, idBits,
-                                    targetModel.getNumSlaveSlots());
+        plan.rules =
+            slavePortRules(claims, existing, analyzer.avoided.idsAt(port),
+                           idBits, targetModel.getNumSlaveSlots());
         LLVM_DEBUG({
           llvm::dbgs() << "packet rules " << describePort(slave) << ":";
           for (const PortRule &r : plan.rules)
@@ -3145,8 +3138,8 @@ llvm::Expected<PacketPlan> AIEPathfinderPass::route(
       return false;
     };
     constraints.check = [&](const Routing &routing) -> llvm::Error {
-      PacketFlowRouting check(d, routing, conflicts, pinned, clRouteCircuit,
-                              circuitSwitchHops, prioritize);
+      PacketFlowRouting check(d, routing, analyzer.avoided, conflicts, pinned,
+                              clRouteCircuit, circuitSwitchHops, prioritize);
       llvm::Expected<PacketPlan> plan = check.plan();
       if (!plan)
         return plan.takeError();
@@ -3169,8 +3162,9 @@ llvm::Expected<PacketPlan> AIEPathfinderPass::route(
     return std::move(routed);
   if (!clRoutePacket)
     return PacketPlan();
-  PacketFlowRouting found(d, analyzer.routing, conflicts, pinned,
-                          clRouteCircuit, circuitSwitchHops, prioritize);
+  PacketFlowRouting found(d, analyzer.routing, analyzer.avoided, conflicts,
+                          pinned, clRouteCircuit, circuitSwitchHops,
+                          prioritize);
   llvm::Expected<PacketPlan> plan = found.plan();
   if (found.incomplete) {
     llvm::consumeError(plan.takeError());
@@ -3353,7 +3347,9 @@ void AIEPathfinderPass::runOnOperation() {
   // With no other flows to route, this routing is the route-alone one, so it
   // keeps off the avoided ports too.
   if (!othersToRoute)
-    analyzer.avoidedPorts = avoidedPorts;
+    analyzer.avoided.ports = avoided.ports;
+  // The packet rules of every routing keep off the avoided ids.
+  analyzer.avoided.ids = avoided.ids;
   if (clRoutePacket && !prioritized.empty() && othersToRoute) {
     OwningOpRef<ModuleOp> scratch;
     DeviceOp alone = cloneInScratch(d, scratch);
@@ -3375,7 +3371,7 @@ void AIEPathfinderPass::runOnOperation() {
             flow.IDInt());
       }
     DynamicTileAnalysis aloneAnalyzer;
-    aloneAnalyzer.avoidedPorts = avoidedPorts;
+    aloneAnalyzer.avoided = avoided;
     StreamConflicts aloneConflicts(alone);
     llvm::Expected<PacketPlan> alonePlan =
         route(alone, aloneAnalyzer, aloneConflicts, {},
@@ -3625,8 +3621,8 @@ AIE::createAIEPathfinderPass(const AIERoutePathfinderFlowsOptions &options) {
 
 std::unique_ptr<OperationPass<DeviceOp>>
 AIE::createAIEPathfinderPass(const AIERoutePathfinderFlowsOptions &options,
-                             ArrayRef<std::pair<TileID, Port>> avoidedPorts) {
+                             const AvoidedRouting &avoided) {
   auto pass = std::make_unique<AIEPathfinderPass>(options);
-  pass->avoidedPorts.assign(avoidedPorts.begin(), avoidedPorts.end());
+  pass->avoided = avoided;
   return pass;
 }

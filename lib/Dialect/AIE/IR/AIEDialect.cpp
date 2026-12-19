@@ -7775,13 +7775,14 @@ LogicalResult RuntimeSequenceOp::verifyBeforeMaterialization() {
               !llvm::isa<RuntimeSequenceOp>(symbolDefOp) &&
               !llvm::isa<BufferOp>(symbolDefOp) &&
               !llvm::isa<ObjectFifoRearmBindingOp>(symbolDefOp) &&
+              !llvm::isa<BDChainOp>(symbolDefOp) &&
               !llvm::isa<memref::GlobalOp>(symbolDefOp)) {
             op->emitOpError()
                 << "references symbol '"
                 << symbolRef.getRootReference().getValue()
                 << "' which must be either a ShimDMAAllocationOp, DeviceOp, "
-                   "RuntimeSequenceOp, BufferOp, ObjectFifoRearmBindingOp, or "
-                   "GlobalOp, but got: "
+                   "RuntimeSequenceOp, BufferOp, ObjectFifoRearmBindingOp, "
+                   "BDChainOp, or GlobalOp, but got: "
                 << symbolDefOp->getName().getStringRef();
             return WalkResult::interrupt();
           }

@@ -16,6 +16,7 @@
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <map>
 #include <optional>
 #include <tuple>
 
@@ -35,8 +36,50 @@ struct ShimMM2SUses {
       packetEnds;
   /// Packet flows per (tile, channel).
   llvm::DenseMap<std::pair<mlir::Operation *, int>, unsigned> packetFlows;
+  /// Circuit channels whose flows the overlay may merge into one packet flow.
+  struct PacketSwitchable {
+    llvm::SmallVector<ShimDMAAllocationOp> allocations;
+    unsigned flows = 0;
+  };
+  llvm::DenseMap<std::pair<mlir::Operation *, int>, PacketSwitchable>
+      packetSwitchable;
+  /// Allocations with a packet header whose channel nothing else starts and
+  /// whose transfers all send that header. `circuits` does not count them.
+  llvm::DenseMap<std::pair<mlir::Operation *, int>,
+                 llvm::SmallVector<ShimDMAAllocationOp>>
+      packetAllocations;
+
+  llvm::SmallVector<mlir::Operation *> tileOps() const;
 };
 ShimMM2SUses shimMM2SUses(DeviceOp device, bool packetSwitched);
+
+struct OverlayChannelUse {
+  bool circuit = false;
+  /// Something keeps the channel's flows from being merged.
+  bool pinned = false;
+  unsigned packetDemand = 0;
+  llvm::SmallVector<ShimDMAAllocationOp> packetAllocations;
+  ShimMM2SUses::PacketSwitchable switchable;
+};
+/// A circuit pins its channel unless `uses` finds the channel packet
+/// switchable.
+void addOverlayChannelUses(const ShimMM2SUses &uses, mlir::Operation *tile,
+                           llvm::MutableArrayRef<OverlayChannelUse> channels);
+/// A packet end starts its channel, so `device`'s flows there cannot be merged;
+/// another configuration's can. Add `device`'s circuits first.
+void addPacketEnds(OverlayChannelUse &use, DeviceOp device, unsigned count);
+
+struct OverlayChannelChoice {
+  int channel;
+  /// Whether makePacketSwitched rewrites the channel.
+  bool switched;
+};
+/// Prefers a channel no circuit or allocation holds; with `adaptive`, then a
+/// channel only packet-switched allocations hold, then a channel whose flows
+/// can be merged, each as `apart` allows.
+std::optional<OverlayChannelChoice> chooseOverlayChannel(
+    llvm::ArrayRef<OverlayChannelUse> channels, bool adaptive,
+    llvm::function_ref<bool(llvm::ArrayRef<ShimDMAAllocationOp>)> apart);
 
 /// Shim endpoint lifetimes, including calls to self-contained runtime
 /// sequences. MM2S transfers conservatively remain live until their sequence
@@ -214,6 +257,18 @@ private:
   mutable llvm::DenseMap<mlir::StringAttr, bool> namedCache;
   /// The columns with a planned overlay end, none without `plannedOverlay`.
   int overlayColumns = 0;
+};
+
+class PlannedOverlaySpans {
+public:
+  /// Call once per device; later calls for it are ignored.
+  void add(const ShimMM2SUses &uses);
+  /// Whether no transfer through `allocations` is in flight while the overlay
+  /// sends control packets in column `col`.
+  bool apart(llvm::ArrayRef<ShimDMAAllocationOp> allocations, int col) const;
+
+private:
+  std::map<mlir::Operation *, ShimTransferSpans> spans;
 };
 
 } // namespace xilinx::AIE
