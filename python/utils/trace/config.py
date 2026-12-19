@@ -26,6 +26,11 @@ class TraceConfig:
     ):
         if trace_size <= 0:
             raise ValueError(f"Invalid trace size: {trace_size}")
+        if enable_ctrl_pkts and reuse_output_buffer:
+            raise ValueError(
+                "enable_ctrl_pkts needs a dedicated trace buffer; "
+                "it cannot be combined with reuse_output_buffer."
+            )
         self.trace_size = trace_size
         self.trace_file = trace_file
         # When True, trace data is written into the tail of the last output
