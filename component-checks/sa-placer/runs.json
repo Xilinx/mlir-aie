@@ -2040,6 +2040,34 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer",
+   "id": "50455183757",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50455183757",
+   "date": "2026-12-19T06:35:48+00:00",
+   "commit": {
+    "id": "fef20449b336c197825208c01719c20c114041e9",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/fef20449b336c197825208c01719c20c114041e9",
+    "message": "[AIEVec] bfp16 blocks for shared L1 buffers; i8 to bf16 on AIE2P; SRS by 0 keeps the rounding mode (#4241)",
+    "timestamp": "2026-12-19T04:48:42Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "device_raw": null,
+   "provenance": {
+    "commit": "fef20449b3",
+    "fixtures": "9b6b41d42657",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 12,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
