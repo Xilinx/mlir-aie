@@ -465,6 +465,12 @@ def VectorShuffleAIE2pIntrOp
       Arguments<(ins VectorOfLengthAndType<[16], [I32]>:$lhs,
           VectorOfLengthAndType<[16], [I32]>:$rhs, I32:$mode)>;
 
+def VectorExtractBroadcast128I512AIE2pIntrOp
+    : AIEVec2p_IntrOp<
+          "vextract.broadcast128.I512",
+          [Pure, TypeIs<"res", VectorOfLengthAndType<[16], [I32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[16], [I32]>:$src, I32:$idx)>;
+
 // ----- UNDEF -----
 
 def UndefV16I32IntrOp
