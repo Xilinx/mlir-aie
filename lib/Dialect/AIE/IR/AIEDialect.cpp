@@ -817,6 +817,17 @@ ObjectFifoEndPortAttr::verify(function_ref<InFlightDiagnostic()> emitError,
 // ObjectFifoCreateOp
 //===----------------------------------------------------------------------===//
 
+/// The objectFIFO `name` names from `op`. A fifo is a symbol of the device
+/// that holds it and of no other symbol table, so only the device around `op`
+/// can define the name, and the symbol tables above it need no search.
+static ObjectFifoCreateOp lookupObjectFifo(Operation *op, StringAttr name) {
+  auto device = op->getParentOfType<DeviceOp>();
+  if (!device)
+    return {};
+  return dyn_cast_or_null<ObjectFifoCreateOp>(
+      SymbolTable::lookupSymbolIn(device, name));
+}
+
 // Each initial value is one object's dense contents, in the object's shape
 // and element type: that is all a buffer can be loaded with.
 static LogicalResult verifyInitValues(Operation *op, ArrayAttr initValues,
@@ -2364,8 +2375,9 @@ std::optional<StringRef> ObjectFifoCreateOp::pushQueueRefusal() {
   for (Operation *user : getProducerTile().getUsers())
     if (auto core = dyn_cast<CoreOp>(user))
       core.walk([&](ObjectFifoReleaseOp release) {
-        hasRelease |= release.getObjectFifo() == *this &&
-                      release.getPort() == ObjectFifoPort::Produce;
+        hasRelease |=
+            release.getObjFifoNameAttr().getAttr() == getSymNameAttr() &&
+            release.getPort() == ObjectFifoPort::Produce;
       });
   if (!hasRelease)
     return StringRef("push_queue requires producer releases in a local core "
@@ -2429,7 +2441,8 @@ int ObjectFifoCreateOp::dmaDepth(std::optional<unsigned> consumer) {
   for (Operation *user : tile.getUsers())
     if (auto core = dyn_cast<CoreOp>(user))
       core.walk([&](ObjectFifoAcquireOp acquire) {
-        if (acquire.getObjectFifo() == *this && acquire.getPort() == port)
+        if (acquire.getObjFifoNameAttr().getAttr() == getSymNameAttr() &&
+            acquire.getPort() == port)
           maxAcquire = std::max(maxAcquire, acquire.acqNumber());
       });
   if (maxAcquire == 0)
@@ -2712,15 +2725,7 @@ TileOp ObjectFifoAllocateOp::getDelegateTileOp() {
 }
 
 ObjectFifoCreateOp ObjectFifoAllocateOp::getObjectFifo() {
-  Operation *parent = getOperation();
-  while ((parent = parent->getParentOp())) {
-    if (parent->hasTrait<OpTrait::SymbolTable>()) {
-      if (auto *st = SymbolTable::lookupSymbolIn(parent, getObjFifoName());
-          isa_and_nonnull<ObjectFifoCreateOp>(st))
-        return cast<ObjectFifoCreateOp>(st);
-    }
-  }
-  return {};
+  return lookupObjectFifo(*this, getObjFifoNameAttr().getAttr());
 }
 
 //===----------------------------------------------------------------------===//
@@ -2802,22 +2807,30 @@ LogicalResult ObjectFifoLinkOp::verify() {
   // A fifo has one producer, so one link at most fills it; each link reading
   // it takes one of its consumer ends on the link's tile. A fifo out of one
   // link may go into the next, as a chain of mem tile holds does.
+  // The names of a link's fifos name them in the device, so the other links
+  // are matched by name, each without resolving its fifos.
+  std::vector<ObjectFifoCreateOp> outs = getOutputObjectFifos();
+  std::vector<ObjectFifoCreateOp> ins = getInputObjectFifos();
+  auto names = [](ArrayAttr refs, ObjectFifoCreateOp fifo) {
+    return llvm::is_contained(refs,
+                              FlatSymbolRefAttr::get(fifo.getSymNameAttr()));
+  };
   DenseMap<Operation *, size_t> reads;
   for (auto other :
        (*this)->getParentOfType<DeviceOp>().getOps<ObjectFifoLinkOp>()) {
     if (other == *this) {
       break;
     }
-    for (ObjectFifoCreateOp fifo : getOutputObjectFifos())
-      if (llvm::is_contained(other.getOutputObjectFifos(), fifo))
+    for (ObjectFifoCreateOp fifo : outs)
+      if (names(other.getFifoOuts(), fifo))
         return fifo.emitOpError(
             "objectfifo cannot be filled by more than one ObjectFifoLinkOp");
-    for (ObjectFifoCreateOp fifo : getInputObjectFifos())
-      if (llvm::is_contained(other.getInputObjectFifos(), fifo) &&
+    for (ObjectFifoCreateOp fifo : ins)
+      if (names(other.getFifoIns(), fifo) &&
           other.getOptionalSharedTile() == sharedTile)
         reads[fifo]++;
   }
-  for (ObjectFifoCreateOp fifo : getInputObjectFifos())
+  for (ObjectFifoCreateOp fifo : ins)
     if (reads.lookup(fifo) >=
         static_cast<size_t>(llvm::count(fifo.getConsumerTiles(), *sharedTile)))
       return fifo.emitOpError("objectfifo is read by more ObjectFifoLinkOps "
@@ -3255,37 +3268,19 @@ SmallVector<std::pair<int64_t, int64_t>> ObjectFifoLinkOp::getPoolSegments() {
 
 std::vector<ObjectFifoCreateOp> ObjectFifoLinkOp::getInputObjectFifos() {
   std::vector<ObjectFifoCreateOp> inputObjFifos;
-  Operation *parent = getOperation();
-  while ((parent = parent->getParentOp())) {
-    if (parent->hasTrait<OpTrait::SymbolTable>()) {
-      for (auto sym : getFifoIns()) {
-        auto name = dyn_cast<FlatSymbolRefAttr>(sym);
-        if (!name)
-          continue;
-        if (auto *st = SymbolTable::lookupSymbolIn(parent, name);
-            isa_and_nonnull<ObjectFifoCreateOp>(st))
-          inputObjFifos.push_back(cast<ObjectFifoCreateOp>(st));
-      }
-    }
-  }
+  for (auto sym : getFifoIns())
+    if (auto name = dyn_cast<FlatSymbolRefAttr>(sym))
+      if (ObjectFifoCreateOp fifo = lookupObjectFifo(*this, name.getAttr()))
+        inputObjFifos.push_back(fifo);
   return inputObjFifos;
 }
 
 std::vector<ObjectFifoCreateOp> ObjectFifoLinkOp::getOutputObjectFifos() {
   std::vector<ObjectFifoCreateOp> outputObjFifos;
-  Operation *parent = getOperation();
-  while ((parent = parent->getParentOp())) {
-    if (parent->hasTrait<OpTrait::SymbolTable>()) {
-      for (auto sym : getFifoOuts()) {
-        auto name = dyn_cast<FlatSymbolRefAttr>(sym);
-        if (!name)
-          continue;
-        if (auto *st = mlir::SymbolTable::lookupSymbolIn(parent, name);
-            isa_and_nonnull<ObjectFifoCreateOp>(st))
-          outputObjFifos.push_back(cast<ObjectFifoCreateOp>(st));
-      }
-    }
-  }
+  for (auto sym : getFifoOuts())
+    if (auto name = dyn_cast<FlatSymbolRefAttr>(sym))
+      if (ObjectFifoCreateOp fifo = lookupObjectFifo(*this, name.getAttr()))
+        outputObjFifos.push_back(fifo);
   return outputObjFifos;
 }
 
@@ -3361,15 +3356,7 @@ TileOp ObjectFifoRegisterExternalBuffersOp::getTileOp() {
 }
 
 ObjectFifoCreateOp ObjectFifoRegisterExternalBuffersOp::getObjectFifo() {
-  Operation *parent = getOperation();
-  while ((parent = parent->getParentOp())) {
-    if (parent->hasTrait<OpTrait::SymbolTable>()) {
-      if (auto *st = SymbolTable::lookupSymbolIn(parent, getObjFifoName());
-          isa_and_nonnull<ObjectFifoCreateOp>(st))
-        return cast<ObjectFifoCreateOp>(st);
-    }
-  }
-  return {};
+  return lookupObjectFifo(*this, getObjFifoNameAttr().getAttr());
 }
 
 //===----------------------------------------------------------------------===//
@@ -3515,15 +3502,7 @@ LogicalResult ObjectFifoAcquireOp::verify() {
 }
 
 ObjectFifoCreateOp ObjectFifoAcquireOp::getObjectFifo() {
-  Operation *parent = getOperation();
-  while ((parent = parent->getParentOp())) {
-    if (parent->hasTrait<OpTrait::SymbolTable>()) {
-      if (auto *st = SymbolTable::lookupSymbolIn(parent, getObjFifoName());
-          isa_and_nonnull<ObjectFifoCreateOp>(st))
-        return cast<ObjectFifoCreateOp>(st);
-    }
-  }
-  return {};
+  return lookupObjectFifo(*this, getObjFifoNameAttr().getAttr());
 }
 
 //===----------------------------------------------------------------------===//
@@ -3540,15 +3519,7 @@ LogicalResult ObjectFifoReleaseOp::verify() {
 }
 
 ObjectFifoCreateOp ObjectFifoReleaseOp::getObjectFifo() {
-  Operation *parent = getOperation();
-  while ((parent = parent->getParentOp())) {
-    if (parent->hasTrait<OpTrait::SymbolTable>()) {
-      if (auto *st = SymbolTable::lookupSymbolIn(parent, getObjFifoName());
-          isa_and_nonnull<ObjectFifoCreateOp>(st))
-        return cast<ObjectFifoCreateOp>(st);
-    }
-  }
-  return {};
+  return lookupObjectFifo(*this, getObjFifoNameAttr().getAttr());
 }
 
 //===----------------------------------------------------------------------===//
@@ -7817,6 +7788,11 @@ LogicalResult RuntimeSequenceOp::verifyBeforeMaterialization() {
 bool xilinx::AIE::hasCoreAccess(DeviceOp device, Value tile,
                                 ObjectFifoCreateOp objFifo,
                                 ObjectFifoPort port) {
+  // Names are unique in a device, so an access in it names the fifo of the
+  // device it resolves to.
+  if (objFifo->getParentOp() != device)
+    return false;
+  StringAttr name = objFifo.getSymNameAttr();
   for (auto coreOp : device.getOps<CoreOp>()) {
     if (coreOp.getTile() != tile) {
       continue;
@@ -7824,9 +7800,11 @@ bool xilinx::AIE::hasCoreAccess(DeviceOp device, Value tile,
     bool found = false;
     coreOp.walk([&](Operation *op) {
       if (auto acq = dyn_cast<ObjectFifoAcquireOp>(op)) {
-        found |= acq.getObjectFifo() == objFifo && acq.getPort() == port;
+        found |=
+            acq.getObjFifoNameAttr().getAttr() == name && acq.getPort() == port;
       } else if (auto rel = dyn_cast<ObjectFifoReleaseOp>(op)) {
-        found |= rel.getObjectFifo() == objFifo && rel.getPort() == port;
+        found |=
+            rel.getObjFifoNameAttr().getAttr() == name && rel.getPort() == port;
       }
     });
     if (found) {

@@ -213,14 +213,17 @@ struct AIEObjectFifoSplitPass
       if (coreOp.getTile() != tile) {
         continue;
       }
+      // The fifo is this device's, where its name names only it.
       coreOp.walk([&](Operation *op) {
         if (auto acq = dyn_cast<ObjectFifoAcquireOp>(op)) {
-          if (acq.getObjectFifo() == fifo && acq.getPort() == port) {
+          if (acq.getObjFifoNameAttr().getAttr() == fifo.getSymNameAttr() &&
+              acq.getPort() == port) {
             acq.setObjFifoNameAttr(name);
             acq.removePortAttr();
           }
         } else if (auto rel = dyn_cast<ObjectFifoReleaseOp>(op)) {
-          if (rel.getObjectFifo() == fifo && rel.getPort() == port) {
+          if (rel.getObjFifoNameAttr().getAttr() == fifo.getSymNameAttr() &&
+              rel.getPort() == port) {
             rel.setObjFifoNameAttr(name);
             rel.removePortAttr();
           }
@@ -363,13 +366,19 @@ struct AIEObjectFifoSplitPass
       return LogicalResult(op->emitOpError("cannot ")
                            << verb << " objectfifo stream port");
     };
+    // An access names a fifo of this device, as getObjectFifo would find it.
+    DenseMap<StringAttr, ObjectFifoCreateOp> fifos;
+    for (auto fifo : device.getOps<ObjectFifoCreateOp>())
+      fifos[fifo.getSymNameAttr()] = fifo;
     for (auto coreOp : device.getOps<CoreOp>()) {
       auto result = coreOp.walk([&](Operation *op) {
         LogicalResult ok = success();
         if (auto acq = dyn_cast<ObjectFifoAcquireOp>(op)) {
-          ok = check(op, acq.getObjectFifo(), acq.getPort(), "acquire from");
+          ok = check(op, fifos.lookup(acq.getObjFifoNameAttr().getAttr()),
+                     acq.getPort(), "acquire from");
         } else if (auto rel = dyn_cast<ObjectFifoReleaseOp>(op)) {
-          ok = check(op, rel.getObjectFifo(), rel.getPort(), "release from");
+          ok = check(op, fifos.lookup(rel.getObjFifoNameAttr().getAttr()),
+                     rel.getPort(), "release from");
         }
         return failed(ok) ? WalkResult::interrupt() : WalkResult::advance();
       });
