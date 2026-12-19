@@ -8,29 +8,38 @@
 // RUN: aie-opt --aie-find-flows aie4_trace_broadcast_routes/out.mlir | FileCheck %s --check-prefix=FLOW
 
 // Trace ID 3 crosses to the wide switch at the core, then branches at the
-// memtile: directly to DMA6, and through a wide shim loop to DMA3.
+// memtile: directly to DMA6, and down to the shim and back up its control
+// lane to DMA3. The shim's own trace (ID 12) crosses at the memtile, both
+// halves of the bridge on one index.
+// CHECK: aie.switchbox(%shim_noc_tile_0_0)
+// CHECK: aie.masterset(NorthControl : 0, %[[UP:[a-zA-Z0-9_]+]])
+// CHECK: aie.packet_rules(Switch512 : {{[0-9]+}}) {
+// CHECK: aie.packet_rules(North : [[LOOP:[0-9]+]]) {
+// CHECK-NEXT: aie.rule(31, 3, %[[UP]])
 // CHECK: aie.switchbox(%mem_tile_0_1)
 // CHECK: aie.masterset(DMA : 3, %[[DMA3:[a-zA-Z0-9_]+]])
-// CHECK: aie.masterset(DMA : 6, %{{[a-zA-Z0-9_]+}}, %[[FANOUT:[a-zA-Z0-9_]+]])
-// CHECK: aie.masterset(South : [[LOOP:[0-9]+]], %[[FANOUT]])
-// CHECK: aie.packet_rules(North : {{[0-9]+}}) {
-// CHECK-NEXT: aie.rule(31, 10, %{{[a-zA-Z0-9_]+}})
-// CHECK-NEXT: }
-// CHECK-NEXT: aie.packet_rules(North : [[WIDE:[0-9]+]]) {
+// CHECK: aie.masterset(DMA : 6, %[[FANOUT:[a-zA-Z0-9_]+]], %[[DMA6B:[a-zA-Z0-9_]+]])
+// CHECK: aie.masterset(South : [[LOOP]], %[[FANOUT]])
+// CHECK: aie.masterset(Switch512 : [[MBR:[0-9]+]], %[[MBRIDGE:[a-zA-Z0-9_]+]])
+// CHECK: aie.rule(31, 10, %{{[a-zA-Z0-9_]+}})
+// CHECK: aie.packet_rules(North : [[WIDE:[0-9]+]]) {
 // CHECK-NEXT: aie.rule(31, 3, %[[FANOUT]])
-// CHECK: aie.packet_rules(South : [[LOOP]]) {
+// CHECK: aie.packet_rules(SouthControl : 0) {
 // CHECK-NEXT: aie.rule(31, 3, %[[DMA3]])
+// CHECK: aie.packet_rules(South32 : {{[0-9]+}}) {
+// CHECK-NEXT: aie.rule(31, 12, %[[MBRIDGE]])
+// CHECK: aie.packet_rules(Switch32 : [[MBR]]) {
+// CHECK-NEXT: aie.rule(31, 12, %[[DMA6B]])
 // CHECK: aie.switchbox(%tile_0_2)
 // CHECK: aie.masterset(South : [[WIDE]], %[[CORE_WIDE:[a-zA-Z0-9_]+]])
 // CHECK: aie.masterset(Switch512 : [[BR:[0-9]+]], %[[BRIDGE:[a-zA-Z0-9_]+]])
-// CHECK: aie.packet_rules(Trace32 : 0) {
-// CHECK-NEXT: aie.rule(31, 3, %[[BRIDGE]])
 // CHECK: aie.packet_rules(Switch32 : [[BR]]) {
 // CHECK-NEXT: aie.rule(31, 3, %[[CORE_WIDE]])
+// CHECK: aie.packet_rules(Trace32 : 0) {
+// CHECK-NEXT: aie.rule(31, 3, %[[BRIDGE]])
 
-// No further narrow detour at the memtile.
+// No narrow detour at the memtile.
 // WIDTH-LABEL: aie.switchbox(%mem_tile_0_1)
-// WIDTH-NOT: aie.masterset(Switch
 // WIDTH-NOT: aie.masterset(North32
 // WIDTH-NOT: aie.masterset(South32
 // WIDTH: aie.switchbox(%tile_0_2)
