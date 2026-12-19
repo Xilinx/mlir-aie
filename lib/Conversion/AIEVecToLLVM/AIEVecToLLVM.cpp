@@ -1421,15 +1421,17 @@ public:
   // multiplication: an operand that is infinite, or rounds to infinity in
   // bf16, gives NaN, since its rest is inf - inf.
   //
-  // When y holds bf16 values (`yBF16`, or null where they are not at hand),
-  // e and f are zero, and six of the nine products are signed zeros. The three
-  // others, d c, d b and d a, are added in the same order after one of the
-  // zeros, e' a with e' the bf16 rounding of y's rest: zero with the sign of a,
-  // or NaN where y is infinite. The sum is the nine-product one, signed zeros
-  // included; of a NaN only the bits other than its being one may differ.
+  // When y holds bf16 values, e and f are zero, and six of the nine products
+  // are signed zeros. The three others, d c, d b and d a, are added in the same
+  // order after one of the zeros, e' a with e' the bf16 rounding of y's rest:
+  // zero with the sign of a, or NaN where y is infinite. The sum is the
+  // nine-product one, signed zeros included; of a NaN only the bits other than
+  // its being one may differ. d is y's bf16 rounding, as for any operand, not
+  // the bf16 value y was widened from: the bits are the same, and the multiply
+  // then reads nothing but its operands.
   static Value emulateFP32Mul(ConversionPatternRewriter &rewriter, Location loc,
                               int64_t lanes, Value x, Value y, Value conf,
-                              bool yHoldsBF16 = false, Value yBF16 = nullptr) {
+                              bool yHoldsBF16 = false) {
     auto bf16Ty = VectorType::get({32}, rewriter.getBF16Type());
     auto f32Ty = VectorType::get({lanes}, rewriter.getF32Type());
     auto oneCst = LLVM::ConstantOp::create(
@@ -1451,12 +1453,9 @@ public:
           rewriter, loc, bf16HalfTy, v);
       return LLVM::ShuffleVectorOp::create(rewriter, loc, half, padHalf, both);
     };
-    // the bf16 rounding of v (`hi` where given), and v less it
-    auto split = [&](Value v, Value hi = nullptr) -> std::pair<Value, Value> {
-      if (!hi)
-        hi = toBF16(v);
-      else if (lanes == 16)
-        hi = LLVM::ShuffleVectorOp::create(rewriter, loc, hi, padHalf, both);
+    // the bf16 rounding of v, and v less it
+    auto split = [&](Value v) -> std::pair<Value, Value> {
+      Value hi = toBF16(v);
       Value rest;
       if (lanes == 32)
         rest = xllvm::MscConfBF16I512ACC1024AIE2pIntrOp::create(
@@ -1493,8 +1492,7 @@ public:
     };
     auto [a, b, c] = parts(x);
     if (yHoldsBF16) {
-      auto [d, yRest] =
-          split(forceCastValueToType(rewriter, loc, y, f32Ty), yBF16);
+      auto [d, yRest] = split(forceCastValueToType(rewriter, loc, y, f32Ty));
       Value acc = mul(toBF16(yRest), a);
       for (Value l : {c, b, a})
         acc = add(acc, mul(d, l));
@@ -1591,21 +1589,13 @@ public:
       Value lhs = forceCastValueToType(rewriter, loc, adaptor.getLhs(), flatTy);
       Value rhs = forceCastValueToType(rewriter, loc, adaptor.getRhs(), flatTy);
       // the operand that holds bf16 values, if one does, as y
-      Value held;
-      if (holdsBF16(op.getLhs()) && !holdsBF16(op.getRhs())) {
+      bool held = holdsBF16(op.getRhs());
+      if (!held && holdsBF16(op.getLhs())) {
         std::swap(lhs, rhs);
-        held = op.getLhs();
-      } else if (holdsBF16(op.getRhs())) {
-        held = op.getRhs();
+        held = true;
       }
-      Value heldBF16;
-      if (held)
-        if (auto wideSrc = getSourceOfWideningOp(held))
-          heldBF16 = forceCastValueToType(
-              rewriter, loc, rewriter.getRemappedValue(*wideSrc),
-              VectorType::get(flatTy.getShape(), rewriter.getBF16Type()));
       mulElemOp = emulateFP32Mul(rewriter, loc, flatTy.getNumElements(), lhs,
-                                 rhs, confCst, bool(held), heldBF16);
+                                 rhs, confCst, held);
     } else if (decodedMulElemOp.kind ==
                DecodedMulElemOp::Kind::BF16_BF16_FP32_64x1x2x1) {
       // 64-lane bfloat16: <64 x bfloat> x <64 x bfloat> -> <64 x float>
