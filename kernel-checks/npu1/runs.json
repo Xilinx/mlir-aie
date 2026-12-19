@@ -5595,6 +5595,53 @@
     "offered": 100,
     "checked": 98
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu1",
+   "id": "50452659927",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50452659927",
+   "date": "2026-12-19T06:08:55+00:00",
+   "commit": {
+    "id": "fef20449b336c197825208c01719c20c114041e9",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/fef20449b336c197825208c01719c20c114041e9",
+    "message": "[AIEVec] bfp16 blocks for shared L1 buffers; i8 to bf16 on AIE2P; SRS by 0 keeps the rounding mode (#4241)",
+    "timestamp": "2026-12-19T04:48:42Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Phoenix",
+   "device_raw": "RyzenAI-npu1",
+   "provenance": {
+    "commit": "fef20449b3",
+    "peano": "22.0.0+ec00ccf6",
+    "kernels": "d34668260e93",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie2",
+    "device": "RyzenAI-npu1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2201,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 847,
+    "failed": 0,
+    "timed": 372,
+    "timing_failed": 0,
+    "untimed": 479,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 100,
+    "checked": 98
+   }
   }
  ]
 }
