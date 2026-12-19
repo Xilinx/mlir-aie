@@ -1754,6 +1754,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "50436811814",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50436811814",
+   "date": "2026-12-19T03:18:39+00:00",
+   "commit": {
+    "id": "fdd957840a82c2c2d6bfb83d2bc75c05f1dbe9f4",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/fdd957840a82c2c2d6bfb83d2bc75c05f1dbe9f4",
+    "message": "[AIE] Assign core link files through the functions a core calls (#4235)",
+    "timestamp": "2026-12-18T02:35:31Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+   "device_raw": null,
+   "provenance": {
+    "commit": "fdd957840a",
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }

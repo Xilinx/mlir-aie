@@ -1,22 +1,22 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "50216278558",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50216278558",
- "date": "2026-12-18T03:19:36+00:00",
+ "id": "50436811814",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50436811814",
+ "date": "2026-12-19T03:18:39+00:00",
  "commit": {
-  "id": "0771255bfa9ed426e3ccfa67c2d1d1d983383c27",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/0771255bfa9ed426e3ccfa67c2d1d1d983383c27",
-  "message": "[AIEX] Hoist the shim tile above the runtime sequence when lowering DMA tasks (#4222)",
-  "timestamp": "2026-12-17T23:22:03Z"
+  "id": "fdd957840a82c2c2d6bfb83d2bc75c05f1dbe9f4",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/fdd957840a82c2c2d6bfb83d2bc75c05f1dbe9f4",
+  "message": "[AIE] Assign core link files through the functions a core calls (#4235)",
+  "timestamp": "2026-12-18T02:35:31Z"
  },
  "event": "schedule",
  "pmode": null,
- "device": "AMD EPYC 9V45 96-Core Processor",
+ "device": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
  "device_raw": null,
  "provenance": {
-  "commit": "0771255bfa",
-  "cpu": "AMD EPYC 9V45 96-Core Processor"
+  "commit": "fdd957840a",
+  "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"
  },
  "sane": true,
  "published": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 229.7,
+    "value": 177.6,
     "unit": "s"
    }
   }
