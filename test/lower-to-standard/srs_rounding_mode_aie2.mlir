@@ -7,7 +7,7 @@
 // Verify that AIECoreToStandard sets the rounding mode conditionally:
 //  - conv_even (12) for cores with only float SRS (f32→bf16), as arith.truncf
 //    rounds to nearest even
-//  - positive_inf (9) for cores with integer SRS (i32→i8)
+//  - positive_inf (9) for cores with integer SRS (i32→i8) that rounds (shifts)
 //  - conv_even (12) for cores with bf16 matmul
 //  - conv_even (12) takes precedence when both bf16 matmul and integer SRS
 //===----------------------------------------------------------------------===//
@@ -62,9 +62,9 @@ module @test_srs_rounding {
 
     // Core with integer SRS (i32 -> i8): should get positive_inf rounding
     %core03 = aie.core(%t03) {
-      %c0 = arith.constant 0 : i32
+      %c3 = arith.constant 3 : i32
       %v = arith.constant dense<42> : vector<16xi32>
-      %srs = aievec.srs %v, %c0 : vector<16xi32>, i32, vector<16xi8>
+      %srs = aievec.srs %v, %c3 : vector<16xi32>, i32, vector<16xi8>
       aie.end
     }
 

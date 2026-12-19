@@ -24,6 +24,7 @@
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Tools/mlir-translate/MlirTranslateMain.h"
@@ -764,11 +765,14 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
         }
         // Check if this is an integer SRS (e.g., i32→i8) vs float SRS
         // (e.g., f32→bf16). Integer SRS needs positive_inf rounding to
-        // match C++ kernel behavior; float SRS works better with floor.
+        // match C++ kernel behavior; float SRS works better with floor. An
+        // integer SRS that shifts by 0 drops no bits and rounds nothing, so
+        // it leaves the choice to the core's other ops.
         if (childOp->getNumResults() > 0) {
           auto resultType = childOp->getResult(0).getType();
           if (auto vecType = dyn_cast<VectorType>(resultType)) {
-            if (vecType.getElementType().isInteger())
+            if (vecType.getElementType().isInteger() &&
+                !matchPattern(childOp->getOperand(1), m_Zero()))
               hasIntegerSRS = true;
           }
         }

@@ -4145,7 +4145,14 @@ struct LowerVectorIntToFPI16BF16AIE2pPattern : OpConversionPattern<SrcOpTy> {
     Location loc = op.getLoc();
     Value in = adaptor.getIn();
     bool fromSigned = isSigned;
-    if (!srcTy.getElementType().isInteger(16)) {
+    if (isSigned && srcTy.getElementType().isInteger(8)) {
+      // Signed bytes are sign-extended to 16 bits, which bf16 holds exactly
+      // too.
+      in = arith::ExtSIOp::create(
+               rewriter, loc, VectorType::get({lanes}, rewriter.getI16Type()),
+               in)
+               .getResult();
+    } else if (!srcTy.getElementType().isInteger(16)) {
       Value bytes = isSigned
                         ? nullptr
                         : getAIE2PZextBytes(loc, op.getIn(), in, &rewriter);
