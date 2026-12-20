@@ -5642,6 +5642,53 @@
     "offered": 100,
     "checked": 98
    }
+  },
+  {
+   "schema": 1,
+   "target": "npu1",
+   "id": "50589553212",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50589553212",
+   "date": "2026-12-20T06:09:10+00:00",
+   "commit": {
+    "id": "399549b774dffda57395da1583a6ef735efa2b5e",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/399549b774dffda57395da1583a6ef735efa2b5e",
+    "message": "[AIE] Warn once per device about core-level link_with (#4233)",
+    "timestamp": "2026-12-19T21:45:45Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Phoenix",
+   "device_raw": "RyzenAI-npu1",
+   "provenance": {
+    "commit": "399549b774",
+    "peano": "22.0.0+ec00ccf6",
+    "kernels": "d34668260e93",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie2",
+    "device": "RyzenAI-npu1",
+    "pmode": "turbo",
+    "measurement": "3"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 2201,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "cases": {
+    "passed": 847,
+    "failed": 0,
+    "timed": 372,
+    "timing_failed": 0,
+    "untimed": 479,
+    "flaky": 0
+   },
+   "kernels": {
+    "offered": 100,
+    "checked": 98
+   }
   }
  ]
 }
