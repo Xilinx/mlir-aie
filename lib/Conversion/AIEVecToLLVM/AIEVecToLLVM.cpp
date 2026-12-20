@@ -454,13 +454,75 @@ public:
   }
 };
 
-// AIE2p version of AddElemOp and SubElemOp conversion for f32.
+// Helper to pad a vector from N lanes to dstLanes using vector.shuffle
+// with poison (-1) for the upper portion.
+static Value padVectorWithPoison(ConversionPatternRewriter &rewriter,
+                                 Location loc, Value vec, int srcLanes,
+                                 int dstLanes) {
+  SmallVector<int64_t> padMask;
+  for (int i = 0; i < srcLanes; ++i)
+    padMask.push_back(i);
+  for (int i = srcLanes; i < dstLanes; ++i)
+    padMask.push_back(-1);
+  return vector::ShuffleOp::create(rewriter, loc, vec, vec, padMask);
+}
+
+// Helper to extract the first N lanes from a wider vector using
+// vector.shuffle.
+static Value extractLowerLanes(ConversionPatternRewriter &rewriter,
+                               Location loc, Value vec, int lanes) {
+  SmallVector<int64_t> extractMask;
+  for (int i = 0; i < lanes; ++i)
+    extractMask.push_back(i);
+  return vector::ShuffleOp::create(rewriter, loc, vec, vec, extractMask);
+}
+
+// f32 lhs + rhs (or -, by IntrOpTy) on AIE2p, at a lane count dividing 64.
 //
 // AIE2p adds and subtracts f32 only on the 2048-bit accumulator, which holds
-// 64 lanes: the ACC2048 accfloat intrinsic. An operand with fewer lanes that
-// divide 64 is padded with poison, and the low lanes of the result are kept.
-// The intrinsic is used even at 64 lanes, as Peano's generic fsub on
-// <64 x float> gives wrong results.
+// 64 lanes: the ACC2048 accfloat intrinsic. An operand with fewer lanes is
+// padded with poison, and the low lanes of the result are kept. The intrinsic
+// is used even at 64 lanes, as Peano's generic fsub on <64 x float> gives
+// wrong results.
+template <typename IntrOpTy>
+static Value addSubAccFloatAIE2p(OpBuilder &rewriter, Location loc, Value lhs,
+                                 Value rhs) {
+  constexpr int64_t accLanes = 64;
+  auto type = cast<VectorType>(lhs.getType());
+  int64_t lanes = type.getNumElements();
+  // The padding and the extraction shuffle pairs of lanes as i64, which
+  // Peano lowers to fewer register moves than f32 shuffles.
+  auto accType = VectorType::get({accLanes}, rewriter.getF32Type());
+  auto accI64Type = VectorType::get({accLanes / 2}, rewriter.getI64Type());
+  auto i64Type = VectorType::get({lanes / 2}, rewriter.getI64Type());
+  auto lowLanes = [](int64_t n, int64_t size) {
+    SmallVector<int64_t> mask(size, -1);
+    std::iota(mask.begin(), mask.begin() + std::min(n, size), 0);
+    return mask;
+  };
+  if (lanes != accLanes) {
+    lhs = LLVM::BitcastOp::create(rewriter, loc, i64Type, lhs);
+    rhs = LLVM::BitcastOp::create(rewriter, loc, i64Type, rhs);
+    SmallVector<int64_t> padMask = lowLanes(lanes / 2, accLanes / 2);
+    lhs = vector::ShuffleOp::create(rewriter, loc, lhs, lhs, padMask);
+    rhs = vector::ShuffleOp::create(rewriter, loc, rhs, rhs, padMask);
+    lhs = LLVM::BitcastOp::create(rewriter, loc, accType, lhs);
+    rhs = LLVM::BitcastOp::create(rewriter, loc, accType, rhs);
+  }
+  // conf 60 selects the fp32 accumulator datapath.
+  auto confCst = LLVM::ConstantOp::create(rewriter, loc, rewriter.getI32Type(),
+                                          rewriter.getI32IntegerAttr(60));
+  Value result = IntrOpTy::create(rewriter, loc, accType, lhs, rhs, confCst);
+  if (lanes != accLanes) {
+    result = LLVM::BitcastOp::create(rewriter, loc, accI64Type, result);
+    result = vector::ShuffleOp::create(rewriter, loc, result, result,
+                                       lowLanes(lanes / 2, lanes / 2));
+    result = LLVM::BitcastOp::create(rewriter, loc, type, result);
+  }
+  return result;
+}
+
+// AIE2p version of AddElemOp and SubElemOp conversion for f32.
 template <typename SrcOpTy, typename IntrOpTy>
 class AccFloatAddSubAIE2pConversion
     : public mlir::ConvertOpToLLVMPattern<SrcOpTy> {
@@ -471,47 +533,16 @@ public:
   LogicalResult
   matchAndRewrite(SrcOpTy op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    constexpr int64_t accLanes = 64;
-    Location loc = op.getLoc();
     auto type = cast<VectorType>(adaptor.getLhs().getType());
     int64_t lanes = type.getNumElements();
     if (!type.getElementType().isF32() || type.getRank() != 1 ||
-        accLanes % lanes != 0 || lanes % 2 != 0) {
+        64 % lanes != 0 || lanes % 2 != 0) {
       op.emitWarning() << op->getName() << " conversion is not supported.\n";
       return failure();
     }
-
-    // The padding and the extraction shuffle pairs of lanes as i64, which
-    // Peano lowers to fewer register moves than f32 shuffles.
-    auto accType = VectorType::get({accLanes}, rewriter.getF32Type());
-    auto accI64Type = VectorType::get({accLanes / 2}, rewriter.getI64Type());
-    auto i64Type = VectorType::get({lanes / 2}, rewriter.getI64Type());
-    auto lowLanes = [](int64_t n, int64_t size) {
-      SmallVector<int64_t> mask(size, -1);
-      std::iota(mask.begin(), mask.begin() + std::min(n, size), 0);
-      return mask;
-    };
-    Value lhs = adaptor.getLhs(), rhs = adaptor.getRhs();
-    if (lanes != accLanes) {
-      lhs = LLVM::BitcastOp::create(rewriter, loc, i64Type, lhs);
-      rhs = LLVM::BitcastOp::create(rewriter, loc, i64Type, rhs);
-      SmallVector<int64_t> padMask = lowLanes(lanes / 2, accLanes / 2);
-      lhs = vector::ShuffleOp::create(rewriter, loc, lhs, lhs, padMask);
-      rhs = vector::ShuffleOp::create(rewriter, loc, rhs, rhs, padMask);
-      lhs = LLVM::BitcastOp::create(rewriter, loc, accType, lhs);
-      rhs = LLVM::BitcastOp::create(rewriter, loc, accType, rhs);
-    }
-    // conf 60 selects the fp32 accumulator datapath.
-    auto confCst = LLVM::ConstantOp::create(
-        rewriter, loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(60));
-    Value result = IntrOpTy::create(rewriter, loc, accType, lhs, rhs, confCst);
-    if (lanes != accLanes) {
-      result = LLVM::BitcastOp::create(rewriter, loc, accI64Type, result);
-      result = vector::ShuffleOp::create(rewriter, loc, result, result,
-                                         lowLanes(lanes / 2, lanes / 2));
-      result = LLVM::BitcastOp::create(rewriter, loc, type, result);
-    }
-    rewriter.replaceOp(op, result);
+    rewriter.replaceOp(op, addSubAccFloatAIE2p<IntrOpTy>(rewriter, op.getLoc(),
+                                                         adaptor.getLhs(),
+                                                         adaptor.getRhs()));
     return success();
   }
 };
@@ -1421,17 +1452,16 @@ public:
   // multiplication: an operand that is infinite, or rounds to infinity in
   // bf16, gives NaN, since its rest is inf - inf.
   //
-  // When y holds bf16 values, e and f are zero, and six of the nine products
+  // When y holds bf16 values (`yBF16`, or null where they are not at hand),
+  // e and f are zero, and six of the nine products
   // are signed zeros. The three others, d c, d b and d a, are added in the same
   // order after one of the zeros, e' a with e' the bf16 rounding of y's rest:
   // zero with the sign of a, or NaN where y is infinite. The sum is the
   // nine-product one, signed zeros included; of a NaN only the bits other than
-  // its being one may differ. d is y's bf16 rounding, as for any operand, not
-  // the bf16 value y was widened from: the bits are the same, and the multiply
-  // then reads nothing but its operands.
+  // its being one may differ.
   static Value emulateFP32Mul(ConversionPatternRewriter &rewriter, Location loc,
                               int64_t lanes, Value x, Value y, Value conf,
-                              bool yHoldsBF16 = false) {
+                              bool yHoldsBF16 = false, Value yBF16 = nullptr) {
     auto bf16Ty = VectorType::get({32}, rewriter.getBF16Type());
     auto f32Ty = VectorType::get({lanes}, rewriter.getF32Type());
     auto oneCst = LLVM::ConstantOp::create(
@@ -1439,23 +1469,20 @@ public:
         DenseElementsAttr::get(bf16Ty,
                                rewriter.getOneAttr(rewriter.getBF16Type())));
     // The multiplier takes 32 bf16 lanes; at 16 the upper half is unused.
-    auto bf16HalfTy = VectorType::get({16}, rewriter.getBF16Type());
-    Value padHalf;
-    if (lanes == 16)
-      padHalf = LLVM::PoisonOp::create(rewriter, loc, bf16HalfTy);
-    SmallVector<int32_t> both(32);
-    std::iota(both.begin(), both.end(), 0);
     auto toBF16 = [&](Value v) -> Value {
       if (lanes == 32)
         return xllvm::Vector32AccFloatToV32BF16AIE2pIntrOp::create(
             rewriter, loc, bf16Ty, v);
       Value half = xllvm::Vector16AccFloatToV16BF16AIE2pIntrOp::create(
-          rewriter, loc, bf16HalfTy, v);
-      return LLVM::ShuffleVectorOp::create(rewriter, loc, half, padHalf, both);
+          rewriter, loc, VectorType::get({16}, rewriter.getBF16Type()), v);
+      return padVectorWithPoison(rewriter, loc, half, 16, 32);
     };
-    // the bf16 rounding of v, and v less it
-    auto split = [&](Value v) -> std::pair<Value, Value> {
-      Value hi = toBF16(v);
+    // the bf16 rounding of v (`hi` where given), and v less it
+    auto split = [&](Value v, Value hi = nullptr) -> std::pair<Value, Value> {
+      if (!hi)
+        hi = toBF16(v);
+      else if (lanes == 16)
+        hi = padVectorWithPoison(rewriter, loc, hi, 16, 32);
       Value rest;
       if (lanes == 32)
         rest = xllvm::MscConfBF16I512ACC1024AIE2pIntrOp::create(
@@ -1478,21 +1505,14 @@ public:
       return xllvm::MulConfBF16I512ACC512AIE2pIntrOp::create(rewriter, loc,
                                                              f32Ty, l, r, conf);
     };
-    // (the add takes 64 lanes: the upper ones are poison)
-    SmallVector<int32_t> wide(64, -1), low(lanes);
-    std::iota(wide.begin(), wide.begin() + lanes, 0);
-    std::iota(low.begin(), low.end(), 0);
-    auto f64Ty = VectorType::get({64}, rewriter.getF32Type());
     auto add = [&](Value x, Value y) -> Value {
-      Value wx = LLVM::ShuffleVectorOp::create(rewriter, loc, x, x, wide);
-      Value wy = LLVM::ShuffleVectorOp::create(rewriter, loc, y, y, wide);
-      Value s = xllvm::AddACC2048AccFloatAIE2pIntrOp::create(
-          rewriter, loc, f64Ty, wx, wy, conf);
-      return LLVM::ShuffleVectorOp::create(rewriter, loc, s, s, low);
+      return addSubAccFloatAIE2p<xllvm::AddACC2048AccFloatAIE2pIntrOp>(
+          rewriter, loc, x, y);
     };
     auto [a, b, c] = parts(x);
     if (yHoldsBF16) {
-      auto [d, yRest] = split(forceCastValueToType(rewriter, loc, y, f32Ty));
+      auto [d, yRest] =
+          split(forceCastValueToType(rewriter, loc, y, f32Ty), yBF16);
       Value acc = mul(toBF16(yRest), a);
       for (Value l : {c, b, a})
         acc = add(acc, mul(d, l));
@@ -1589,13 +1609,21 @@ public:
       Value lhs = forceCastValueToType(rewriter, loc, adaptor.getLhs(), flatTy);
       Value rhs = forceCastValueToType(rewriter, loc, adaptor.getRhs(), flatTy);
       // the operand that holds bf16 values, if one does, as y
-      bool held = holdsBF16(op.getRhs());
-      if (!held && holdsBF16(op.getLhs())) {
+      Value held;
+      if (holdsBF16(op.getLhs()) && !holdsBF16(op.getRhs())) {
         std::swap(lhs, rhs);
-        held = true;
+        held = op.getLhs();
+      } else if (holdsBF16(op.getRhs())) {
+        held = op.getRhs();
       }
+      Value heldBF16;
+      if (held)
+        if (auto wideSrc = getSourceOfWideningOp(held))
+          heldBF16 = forceCastValueToType(
+              rewriter, loc, rewriter.getRemappedValue(*wideSrc),
+              VectorType::get(flatTy.getShape(), rewriter.getBF16Type()));
       mulElemOp = emulateFP32Mul(rewriter, loc, flatTy.getNumElements(), lhs,
-                                 rhs, confCst, held);
+                                 rhs, confCst, bool(held), heldBF16);
     } else if (decodedMulElemOp.kind ==
                DecodedMulElemOp::Kind::BF16_BF16_FP32_64x1x2x1) {
       // 64-lane bfloat16: <64 x bfloat> x <64 x bfloat> -> <64 x float>
@@ -3200,29 +3228,6 @@ public:
     return failure();
   }
 };
-
-// Helper to pad a vector from N lanes to dstLanes using vector.shuffle
-// with poison (-1) for the upper portion.
-static Value padVectorWithPoison(ConversionPatternRewriter &rewriter,
-                                 Location loc, Value vec, int srcLanes,
-                                 int dstLanes) {
-  SmallVector<int64_t> padMask;
-  for (int i = 0; i < srcLanes; ++i)
-    padMask.push_back(i);
-  for (int i = srcLanes; i < dstLanes; ++i)
-    padMask.push_back(-1);
-  return vector::ShuffleOp::create(rewriter, loc, vec, vec, padMask);
-}
-
-// Helper to extract the first N lanes from a wider vector using
-// vector.shuffle.
-static Value extractLowerLanes(ConversionPatternRewriter &rewriter,
-                               Location loc, Value vec, int lanes) {
-  SmallVector<int64_t> extractMask;
-  for (int i = 0; i < lanes; ++i)
-    extractMask.push_back(i);
-  return vector::ShuffleOp::create(rewriter, loc, vec, vec, extractMask);
-}
 
 class MaxOpConversion : public mlir::ConvertOpToLLVMPattern<aievec::MaxOp> {
 public:
