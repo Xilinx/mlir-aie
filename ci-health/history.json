@@ -3370,21 +3370,21 @@
    },
    "critical": {
     "buildAndTestRyzenAI.yml": {
-     "main": 0.846,
+     "main": 0.857,
      "pull_requests": 0.939,
      "flaky": 0.115,
-     "minutes_median": 68.5,
-     "queued_median": 26.2
+     "minutes_median": 66.2,
+     "queued_median": 18.2
     },
     "buildAndTestRyzenAIWindows.yml": {
      "main": 1.0,
      "pull_requests": 0.901,
      "flaky": 0.106,
      "minutes_median": 57.9,
-     "queued_median": 0.4
+     "queued_median": 0.3
     },
     "buildAndTestMulti.yml": {
-     "main": 0.692,
+     "main": 0.714,
      "pull_requests": 0.886,
      "flaky": 0.115,
      "minutes_median": 33.9,
