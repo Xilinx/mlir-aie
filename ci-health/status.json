@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "generated_at": "2026-12-20T12:51:06+00:00",
+ "generated_at": "2026-12-20T18:52:53+00:00",
  "repo": "Xilinx/mlir-aie",
  "window_days": 14,
  "critical": [
@@ -10,7 +10,7 @@
    "every": 24,
    "legs": true,
    "why": "lit and IRON tests on npu1 and npu2; the only hardware test of main",
-   "runs": 330,
+   "runs": 332,
    "main": {
     "passed": 12,
     "failed": 2,
@@ -752,7 +752,7 @@
     "rate": 0.966
    },
    "flaky": {
-    "commits": 316,
+    "commits": 317,
     "flaky": 37,
     "rate": 0.117
    },
@@ -766,7 +766,7 @@
    "every": 24,
    "legs": true,
    "why": "the same on a Windows Strix Halo machine",
-   "runs": 330,
+   "runs": 332,
    "main": {
     "passed": 14,
     "failed": 0,
@@ -1149,8 +1149,8 @@
    ],
    "pull_requests": {
     "passed": 149,
-    "failed": 17,
-    "rate": 0.898
+    "failed": 18,
+    "rate": 0.892
    },
    "merge_queue": {
     "passed": 82,
@@ -1158,9 +1158,9 @@
     "rate": 0.932
    },
    "flaky": {
-    "commits": 316,
+    "commits": 317,
     "flaky": 34,
-    "rate": 0.108
+    "rate": 0.107
    },
    "minutes_median": 57.9,
    "minutes_p90": 58.5,
@@ -1172,7 +1172,7 @@
    "every": 24,
    "legs": false,
    "why": "compilers, assertions and RTTI on Linux and Windows",
-   "runs": 330,
+   "runs": 332,
    "main": {
     "passed": 10,
     "failed": 4,
@@ -1463,7 +1463,7 @@
     "rate": 0.898
    },
    "flaky": {
-    "commits": 316,
+    "commits": 317,
     "flaky": 37,
     "rate": 0.117
    },
@@ -1477,7 +1477,7 @@
    "every": 24,
    "legs": false,
    "why": "the tests on each supported Python",
-   "runs": 330,
+   "runs": 332,
    "main": {
     "passed": 14,
     "failed": 0,
@@ -1768,7 +1768,7 @@
     "rate": 0.989
    },
    "flaky": {
-    "commits": 316,
+    "commits": 317,
     "flaky": 36,
     "rate": 0.114
    },
@@ -1782,7 +1782,7 @@
    "every": 24,
    "legs": false,
    "why": "clang-tidy, pyright and the docs checks",
-   "runs": 330,
+   "runs": 332,
    "main": {
     "passed": 13,
     "failed": 1,
@@ -2063,9 +2063,9 @@
     }
    ],
    "pull_requests": {
-    "passed": 181,
+    "passed": 183,
     "failed": 34,
-    "rate": 0.842
+    "rate": 0.843
    },
    "merge_queue": {
     "passed": 88,
@@ -2073,9 +2073,9 @@
     "rate": 1.0
    },
    "flaky": {
-    "commits": 316,
+    "commits": 318,
     "flaky": 37,
-    "rate": 0.117
+    "rate": 0.116
    },
    "minutes_median": 2.5,
    "minutes_p90": 2.9,
@@ -2086,7 +2086,7 @@
   "merged": 82,
   "hours_median": 17.5,
   "hours_p90": 54.7,
-  "open": 43,
+  "open": 44,
   "open_drafts": 18,
   "open_over_30_days": 28
  },
@@ -3128,6 +3128,18 @@
    "why": "early warning that upstream LLVM broke the build",
    "runs": [
     {
+     "id": 50648803516,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50648803516",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-20T16:13:50Z",
+     "run_started_at": "2026-12-20T16:13:50Z",
+     "updated_at": "2026-12-20T16:41:39Z",
+     "head_sha": "399549b774dffda57395da1583a6ef735efa2b5e",
+     "title": "MLIR Distro",
+     "attempt": 1
+    },
+    {
      "id": 50623384439,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50623384439",
      "status": "completed",
@@ -3255,18 +3267,6 @@
      "created_at": "2026-12-18T20:08:12Z",
      "run_started_at": "2026-12-18T20:08:12Z",
      "updated_at": "2026-12-18T20:48:45Z",
-     "head_sha": "fdd957840a82c2c2d6bfb83d2bc75c05f1dbe9f4",
-     "title": "MLIR Distro",
-     "attempt": 1
-    },
-    {
-     "id": 50334632937,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50334632937",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-18T16:09:25Z",
-     "run_started_at": "2026-12-18T16:09:25Z",
-     "updated_at": "2026-12-18T17:00:13Z",
      "head_sha": "fdd957840a82c2c2d6bfb83d2bc75c05f1dbe9f4",
      "title": "MLIR Distro",
      "attempt": 1
@@ -4071,7 +4071,7 @@
      "conclusion": "success",
      "created_at": "2026-09-07T05:54:37Z",
      "run_started_at": "2026-09-07T05:54:37Z",
-     "updated_at": "2026-09-07T05:55:00Z",
+     "updated_at": "2026-12-20T15:04:29Z",
      "head_sha": "c80b88c39cb94939002d4e5e48df76b655e84481",
      "title": "Update Peano Version",
      "attempt": 1
