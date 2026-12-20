@@ -2052,6 +2052,40 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "llama-chain-hw",
+   "id": "50592073432",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50592073432",
+   "date": "2026-12-20T06:37:22+00:00",
+   "commit": {
+    "id": "399549b774dffda57395da1583a6ef735efa2b5e",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/399549b774dffda57395da1583a6ef735efa2b5e",
+    "message": "[AIE] Warn once per device about core-level link_with (#4233)",
+    "timestamp": "2026-12-19T21:45:45Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "399549b774",
+    "peano": "22.0.0+ec00ccf6",
+    "kernels": "d34668260e93",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 71,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
