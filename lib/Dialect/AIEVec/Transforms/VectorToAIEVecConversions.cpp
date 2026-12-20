@@ -2038,8 +2038,11 @@ struct LowerVectorMulIOpToAIEVecMulOp : OpConversionPattern<arith::MulIOp> {
 template <typename SrcOpTy, typename DstOpTy>
 struct LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp
     : OpConversionPattern<SrcOpTy> {
-  using OpConversionPattern<SrcOpTy>::OpConversionPattern;
   using OpAdaptor = typename SrcOpTy::Adaptor;
+
+  explicit LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp(
+      MLIRContext *context, bool aie2p = false, PatternBenefit benefit = 1)
+      : OpConversionPattern<SrcOpTy>(context, benefit), aie2p(aie2p) {}
 
   LogicalResult
   matchAndRewrite(SrcOpTy srcOp, OpAdaptor adaptor,
@@ -2201,8 +2204,9 @@ struct LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp
     }
     // Float types
     else {
-      // f32 at 64 lanes, the width of the accumulator, as one op.
-      if (laneSize == 64 && scalarType.isF32())
+      // f32 as one op: 64 lanes fill the accumulator, and AIE2P pads 32 to
+      // it.
+      if (scalarType.isF32() && (laneSize == 64 || (aie2p && laneSize == 32)))
         return genAddElemAIE2<SrcOpTy, DstOpTy>(rewriter, lhs, rhs, resultType,
                                                 srcOp);
       if (laneSize != 16 && laneSize != 32)
@@ -2357,6 +2361,8 @@ struct LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp
 
     return failure();
   }
+
+  bool aie2p;
 };
 
 using LowerVectorAddIOpToAIEVecAddElemOp =
@@ -8227,6 +8233,10 @@ static void populateAIEVecV2PConversionPatterns(
   // (before the common one, which does not take AIE2P's 64-lane i16 multiply)
   patterns.add<ConvertMulIToAIEVecMulElemOpPattern>(
       patterns.getContext(), /*shiftParam=*/0, /*aie2p=*/true, /*benefit=*/3);
+  // (before the common ones, which split a 32-lane f32 add or sub in two)
+  patterns.add<LowerVectorAddFOpToAIEVecAddElemOp,
+               LowerVectorSubFOpToAIEVecSubElemOp>(
+      patterns.getContext(), /*aie2p=*/true, /*benefit=*/2);
   patterns.add<LowerVectorSIToFPI16BF16AIE2pPattern,
                LowerVectorUIToFPI16BF16AIE2pPattern>(
       patterns.getContext(), /*accumulatorAdd=*/true, /*benefit=*/4);
