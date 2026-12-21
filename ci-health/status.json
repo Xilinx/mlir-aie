@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "generated_at": "2026-12-21T12:51:14+00:00",
+ "generated_at": "2026-12-21T18:50:45+00:00",
  "repo": "Xilinx/mlir-aie",
  "window_days": 14,
  "critical": [
@@ -3128,13 +3128,25 @@
    "why": "early warning that upstream LLVM broke the build",
    "runs": [
     {
+     "id": 50842552822,
+     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50842552822",
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-21T16:09:57Z",
+     "run_started_at": "2026-12-21T16:09:57Z",
+     "updated_at": "2026-12-21T18:34:24Z",
+     "head_sha": "b538a69a1f19e313ee2a762ead4a0a73cf1e0268",
+     "title": "MLIR Distro",
+     "attempt": 1
+    },
+    {
      "id": 50798055272,
      "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50798055272",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "created_at": "2026-12-21T12:13:17Z",
      "run_started_at": "2026-12-21T12:13:17Z",
-     "updated_at": "2026-12-21T12:13:56Z",
+     "updated_at": "2026-12-21T12:55:04Z",
      "head_sha": "b538a69a1f19e313ee2a762ead4a0a73cf1e0268",
      "title": "MLIR Distro",
      "attempt": 1
@@ -3256,18 +3268,6 @@
      "run_started_at": "2026-12-19T20:07:52Z",
      "updated_at": "2026-12-19T21:09:03Z",
      "head_sha": "cd9e5be3d99e38840c5f87285d8b83ebd63a9777",
-     "title": "MLIR Distro",
-     "attempt": 1
-    },
-    {
-     "id": 50509081816,
-     "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50509081816",
-     "status": "completed",
-     "conclusion": "success",
-     "created_at": "2026-12-19T16:08:26Z",
-     "run_started_at": "2026-12-19T16:08:26Z",
-     "updated_at": "2026-12-19T18:45:01Z",
-     "head_sha": "fef20449b336c197825208c01719c20c114041e9",
      "title": "MLIR Distro",
      "attempt": 1
     }
