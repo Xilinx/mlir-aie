@@ -3409,10 +3409,10 @@
   {
    "date": "2026-12-21",
    "merge": {
-    "merged": 79,
+    "merged": 80,
     "hours_median": 17.0,
     "hours_p90": 54.7,
-    "open": 44
+    "open": 43
    },
    "critical": {
     "buildAndTestRyzenAI.yml": {
@@ -3424,8 +3424,8 @@
     },
     "buildAndTestRyzenAIWindows.yml": {
      "main": 1.0,
-     "pull_requests": 0.892,
-     "flaky": 0.106,
+     "pull_requests": 0.898,
+     "flaky": 0.11,
      "minutes_median": 57.9,
      "queued_median": 0.3
     },
