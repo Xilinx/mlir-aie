@@ -1,7 +1,0 @@
-<map id="IntMacMatch" name="IntMacMatch">
-<area shape="rect" id="Node000001" title=" " alt="" coords="30,151,136,178"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,73,33"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="34,45,34,86,37,106,43,125,52,138,64,150,59,151,48,141,38,128,32,108,29,86,33,51"/>
-<area shape="rect" id="Node000003" title=" " alt="" coords="98,5,156,33"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="123,47,100,128,91,152,87,149,95,126,118,49"/>
-</map>
