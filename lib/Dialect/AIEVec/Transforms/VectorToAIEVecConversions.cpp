@@ -28,6 +28,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
+#include "mlir/Dialect/Vector/Transforms/LoweringPatterns.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/TypeUtilities.h"
@@ -1095,6 +1096,9 @@ struct ConvertSplatToAIEBroadcast : OpConversionPattern<vector::BroadcastOp> {
     auto resultType = bcastOp.getResult().getType();
     auto flatResultType = getFlattenedVectorType(resultType);
     Type scalarType = resultType.getElementType();
+    // (an index vector is left to the LLVM lowering, which gives index a width)
+    if (!scalarType.isIntOrFloat())
+      return failure();
     unsigned elWidth = scalarType.getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(resultType);
     auto src = bcastOp.getSource();
@@ -5835,6 +5839,9 @@ struct ConvertSplatToAIEBroadcastAIE2p
     auto resultType = bcastOp.getResult().getType();
     auto flatResultType = getFlattenedVectorType(resultType);
     Type scalarType = resultType.getElementType();
+    // (an index vector is left to the LLVM lowering, which gives index a width)
+    if (!scalarType.isIntOrFloat())
+      return failure();
     unsigned elWidth = scalarType.getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(resultType);
     auto src = bcastOp.getSource();
@@ -9423,6 +9430,11 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
         populateAIEVecV2PConversionPatterns(patterns, planner);
         configureAIEVecV2Legalizations(target);
         configureAIEVecV2PLegalizations(target, planner);
+        // A fixed-length vector.step becomes a constant: lowered on its own,
+        // it is llvm.stepvector, which Peano does not legalize.
+        vector::populateVectorStepLoweringPatterns(patterns);
+        target.addDynamicallyLegalOp<vector::StepOp>(
+            [](vector::StepOp op) { return op.getType().isScalable(); });
         // Last, as it overrides the predicates above for the ops it rewrites.
         AIE2PElementwise::markIllegal(target, &getContext());
         target.addDynamicallyLegalOp<vector::ReductionOp>(

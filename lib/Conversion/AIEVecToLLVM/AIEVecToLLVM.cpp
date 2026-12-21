@@ -3859,15 +3859,22 @@ public:
       return success();
     }
 
-    // Handle i32 vectors (16 lanes)
-    if (elWidth == 32 && isa<IntegerType>(elTy) && lanes == 16) {
+    // Handle i32 and f32 vectors (16 lanes), f32 via bitcast to i32
+    if (elWidth == 32 && lanes == 16) {
       auto v16i32Ty = VectorType::get({16}, rewriter.getI32Type());
-      auto selResult = Sel32IntrOp::create(
-          rewriter, loc, v16i32Ty,
-          forceCastOperandsToSignature(
-              rewriter, loc, {adaptor.getLhs(), adaptor.getRhs(), selMask},
-              {v16i32Ty, v16i32Ty, i32Ty}));
-      rewriter.replaceOp(op, selResult->getResult(0));
+      Value lhs = adaptor.getLhs(), rhs = adaptor.getRhs();
+      if (isa<FloatType>(elTy)) {
+        lhs = LLVM::BitcastOp::create(rewriter, loc, v16i32Ty, lhs);
+        rhs = LLVM::BitcastOp::create(rewriter, loc, v16i32Ty, rhs);
+      }
+      Value result = Sel32IntrOp::create(rewriter, loc, v16i32Ty,
+                                         forceCastOperandsToSignature(
+                                             rewriter, loc, {lhs, rhs, selMask},
+                                             {v16i32Ty, v16i32Ty, i32Ty}))
+                         ->getResult(0);
+      if (isa<FloatType>(elTy))
+        result = LLVM::BitcastOp::create(rewriter, loc, resultType, result);
+      rewriter.replaceOp(op, result);
       return success();
     }
 
@@ -5515,34 +5522,37 @@ public:
   }
 };
 
-// Convert math.rsqrt (scalar f32 or vector f32) to xllvm.intr.aie2p.invsqrt
-// Scalar f32: direct conversion to xllvm.intr.aie2p.invsqrt
-// Vector f32: unroll into scalar xllvm.intr.aie2p.invsqrt operations
-class RsqrtOpAIE2pConversion
-    : public mlir::ConvertOpToLLVMPattern<math::RsqrtOp> {
+// Convert math.rsqrt or math.sqrt (scalar f32 or vector f32) to the AIE2P
+// scalar intrinsic of the same function (xllvm.intr.aie2p.invsqrt, sqrtf).
+// Scalar f32: direct conversion to the intrinsic
+// Vector f32: unroll into scalar intrinsic operations
+template <typename MathOpTy, typename IntrOpTy>
+class ScalarNLFOpAIE2pConversion
+    : public mlir::ConvertOpToLLVMPattern<MathOpTy> {
 public:
-  using ConvertOpToLLVMPattern<math::RsqrtOp>::ConvertOpToLLVMPattern;
+  using ConvertOpToLLVMPattern<MathOpTy>::ConvertOpToLLVMPattern;
+  using OpAdaptor = typename MathOpTy::Adaptor;
 
   LogicalResult
-  matchAndRewrite(math::RsqrtOp rsqrtOp, OpAdaptor adaptor,
+  matchAndRewrite(MathOpTy op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto loc = rsqrtOp.getLoc();
+    auto loc = op.getLoc();
     auto operandType = adaptor.getOperand().getType();
 
-    // Handle scalar f32 rsqrt
+    // Handle scalar f32
     if (operandType.isF32()) {
-      auto rsqrtResult = xllvm::InvsqrtAIE2pIntrOp::create(
-          rewriter, loc, rewriter.getF32Type(), adaptor.getOperand());
-      rewriter.replaceOp(rsqrtOp, rsqrtResult);
+      auto result = IntrOpTy::create(rewriter, loc, rewriter.getF32Type(),
+                                     adaptor.getOperand());
+      rewriter.replaceOp(op, result);
       return success();
     }
 
-    // Handle vector<N x f32> rsqrt
+    // Handle vector<N x f32>
     auto vecType = dyn_cast<VectorType>(operandType);
     if (!vecType || !vecType.getElementType().isF32())
       return failure();
 
-    // Unroll vector rsqrt into scalar operations
+    // Unroll the vector op into scalar operations
     int numElements = getVectorLaneSize(vecType);
     Value result = LLVM::PoisonOp::create(rewriter, loc, vecType);
 
@@ -5553,19 +5563,24 @@ public:
       auto extractedElem = LLVM::ExtractElementOp::create(
           rewriter, loc, adaptor.getOperand(), indexCst);
 
-      // Call xllvm.intr.aie2p.invsqrt on the scalar
-      auto rsqrtResult = xllvm::InvsqrtAIE2pIntrOp::create(
-          rewriter, loc, rewriter.getF32Type(), extractedElem);
+      // Call the intrinsic on the scalar
+      auto scalarResult =
+          IntrOpTy::create(rewriter, loc, rewriter.getF32Type(), extractedElem);
 
       // Insert result back into vector
       result = LLVM::InsertElementOp::create(rewriter, loc, vecType, result,
-                                             rsqrtResult, indexCst);
+                                             scalarResult, indexCst);
     }
 
-    rewriter.replaceOp(rsqrtOp, result);
+    rewriter.replaceOp(op, result);
     return success();
   }
 };
+
+using RsqrtOpAIE2pConversion =
+    ScalarNLFOpAIE2pConversion<math::RsqrtOp, xllvm::InvsqrtAIE2pIntrOp>;
+using SqrtOpAIE2pConversion =
+    ScalarNLFOpAIE2pConversion<math::SqrtOp, xllvm::SqrtfAIE2pIntrOp>;
 
 // A one-element vector built from a scalar is lowered to llvm.bitcast. As an
 // insertelement, LLVM folds it with the extract of a lane into a shufflevector
@@ -6019,7 +6034,7 @@ void populateAIEVecToLLVMAIE2pConversionPatterns(
   patterns.add<InvOpAIE2pConversion>(converter);
   patterns.add<LinearApproxOpAIE2pConversion>(converter);
   patterns.add<BroadcastScalarOpAIE2pConversion>(converter);
-  patterns.add<RsqrtOpAIE2pConversion>(converter);
+  patterns.add<RsqrtOpAIE2pConversion, SqrtOpAIE2pConversion>(converter);
   patterns.add<FdivOpConversion>(converter, "aie2p");
   patterns.add<FoldAIECastOpsAIE2p>(converter);
   patterns.add<OneLaneBroadcastOpConversion, OneLaneInsertOpConversion>(

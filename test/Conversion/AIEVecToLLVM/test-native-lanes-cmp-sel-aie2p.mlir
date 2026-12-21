@@ -129,3 +129,22 @@ func.func @addf_subf_v48f32(%a: vector<48xf32>, %b: vector<48xf32>)
   %1 = arith.subf %a, %b : vector<48xf32>
   return %0, %1 : vector<48xf32>, vector<48xf32>
 }
+
+// -----
+
+// An f32 select runs as the i32 one on its bits.
+
+// CHECK-LABEL: func.func @cmpi_v16i32_select_v16f32
+// CHECK-SAME: (%[[A:.*]]: vector<16xi32>, %[[B:.*]]: vector<16xi32>, %[[X:.*]]: vector<16xf32>, %[[Y:.*]]: vector<16xf32>)
+// CHECK-NOT: aievec
+// CHECK-DAG: %[[YI:.*]] = llvm.bitcast %[[Y]] : vector<16xf32> to vector<16xi32>
+// CHECK-DAG: %[[XI:.*]] = llvm.bitcast %[[X]] : vector<16xf32> to vector<16xi32>
+// CHECK: %[[S:.*]] = "xllvm.intr.aie2p.vsel32"(%[[YI]], %[[XI]], %{{.*}}) : (vector<16xi32>, vector<16xi32>, i32) -> vector<16xi32>
+// CHECK: %[[R:.*]] = llvm.bitcast %[[S]] : vector<16xi32> to vector<16xf32>
+// CHECK: return %[[R]]
+func.func @cmpi_v16i32_select_v16f32(%a: vector<16xi32>, %b: vector<16xi32>,
+                                     %x: vector<16xf32>, %y: vector<16xf32>) -> vector<16xf32> {
+  %c = arith.cmpi slt, %a, %b : vector<16xi32>
+  %0 = arith.select %c, %x, %y : vector<16xi1>, vector<16xf32>
+  return %0 : vector<16xf32>
+}
