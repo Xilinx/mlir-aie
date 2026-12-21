@@ -47,3 +47,18 @@ func.func @scalar_f64_sqrt(%arg0 : f64) -> f64 {
   %0 = math.sqrt %arg0 : f64
   return %0 : f64
 }
+
+// -----
+
+// Only fixed rank-1 vectors are taken element by element.
+
+// CHECK-LABEL: @vector_2x2xf32_sqrt
+func.func @vector_2x2xf32_sqrt(%arg0 : vector<2x2xf32>, %arg1 : vector<[4]xf32>)
+    -> (vector<2x2xf32>, vector<[4]xf32>) {
+  // CHECK-NOT: xllvm.intr.aie2p.sqrtf
+  // CHECK: math.sqrt %{{.*}} : vector<2x2xf32>
+  // CHECK: math.sqrt %{{.*}} : vector<[4]xf32>
+  %0 = math.sqrt %arg0 : vector<2x2xf32>
+  %1 = math.sqrt %arg1 : vector<[4]xf32>
+  return %0, %1 : vector<2x2xf32>, vector<[4]xf32>
+}

@@ -3862,10 +3862,16 @@ public:
     // Handle i32 and f32 vectors (16 lanes), f32 via bitcast to i32
     if (elWidth == 32 && lanes == 16) {
       auto v16i32Ty = VectorType::get({16}, rewriter.getI32Type());
+      auto v16f32Ty = VectorType::get({16}, rewriter.getF32Type());
       Value lhs = adaptor.getLhs(), rhs = adaptor.getRhs();
+      // (flat first: an LLVM bitcast takes rank-1 vectors only)
       if (isa<FloatType>(elTy)) {
-        lhs = LLVM::BitcastOp::create(rewriter, loc, v16i32Ty, lhs);
-        rhs = LLVM::BitcastOp::create(rewriter, loc, v16i32Ty, rhs);
+        lhs = LLVM::BitcastOp::create(
+            rewriter, loc, v16i32Ty,
+            forceCastValueToType(rewriter, loc, lhs, v16f32Ty));
+        rhs = LLVM::BitcastOp::create(
+            rewriter, loc, v16i32Ty,
+            forceCastValueToType(rewriter, loc, rhs, v16f32Ty));
       }
       Value result = Sel32IntrOp::create(rewriter, loc, v16i32Ty,
                                          forceCastOperandsToSignature(
@@ -3873,7 +3879,10 @@ public:
                                              {v16i32Ty, v16i32Ty, i32Ty}))
                          ->getResult(0);
       if (isa<FloatType>(elTy))
-        result = LLVM::BitcastOp::create(rewriter, loc, resultType, result);
+        result = forceCastValueToType(
+            rewriter, loc,
+            LLVM::BitcastOp::create(rewriter, loc, v16f32Ty, result),
+            resultType);
       rewriter.replaceOp(op, result);
       return success();
     }
@@ -5547,9 +5556,10 @@ public:
       return success();
     }
 
-    // Handle vector<N x f32>
+    // Handle vector<N x f32>, fixed and rank 1
     auto vecType = dyn_cast<VectorType>(operandType);
-    if (!vecType || !vecType.getElementType().isF32())
+    if (!vecType || !vecType.getElementType().isF32() ||
+        vecType.isScalable() || vecType.getRank() != 1)
       return failure();
 
     // Unroll the vector op into scalar operations
