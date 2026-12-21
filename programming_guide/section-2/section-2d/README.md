@@ -28,7 +28,10 @@ In high-performance computing applications, efficiently managing data movement a
 
 For IRON constructs like `RuntimeTasks`, please continue with this [reading](./RuntimeTasks.md).
 
-For the AIE dialect functions like `npu_dma_memcpy_nd` and `dma_wait` please continue reading [here](./DMATasks.md).
+For the AIE dialect DMA task API (`shim_dma_single_bd_task`, `dma_start_task`,
+`dma_await_task`, `dma_free_task`) please continue reading [here](./DMATasks.md).
+The older `npu_dma_memcpy_nd` / `dma_wait` interface is deprecated; the same page
+has a [migration guide](./DMATasks.md#migrating-from-npu_dma_memcpy_nd).
 
 Under the hood, producer-handle `fill()` and consumer-handle `drain()` lower through the DMA-task API: each becomes an `aiex.dma_configure_task_for` (configuring a single-BD chain on the shim channel named by the ObjectFifo's `aie.shim_dma_allocation`) followed by `aiex.dma_start_task`. For managed transfers (the default), task-group finish emits `aiex.dma_await_task` for transfers marked `wait=True`, then `aiex.dma_free_task` for every transfer in the group. The full catalog of runtime-sequence ops is in the [AIEX dialect reference](../../../docs/AIEXDialect.md).
 

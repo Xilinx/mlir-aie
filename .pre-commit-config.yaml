@@ -310,3 +310,14 @@ repos:
       pass_filenames: false
       stages: [pre-commit, pre-push]
       always_run: true
+
+    # Ratchet: reject commits that add new uses of the deprecated
+    # aiex.npu.dma_memcpy_nd / aiex.npu.dma_wait ops. Run --update to lower
+    # the budget after migrating existing uses.
+    - id: check-npu-dma-memcpy-budget
+      name: Check no new aiex.npu.dma_memcpy_nd uses (ratchet)
+      language: python
+      entry: python utils/check_npu_dma_memcpy_budget.py
+      pass_filenames: false
+      stages: [pre-commit, pre-push]
+      always_run: true

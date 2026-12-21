@@ -67,9 +67,13 @@ def my_vector_scalar_tasks(module):
         @runtime_sequence(N_ty, N_ty, N_ty)
         def sequence(A, B, C):
             # CHECK: burst_length = 64 : i32
-            shim_dma_single_bd_task(of_in, A, burst_length=64)
+            in_task = shim_dma_single_bd_task(of_in, A, burst_length=64)
             # CHECK: burst_length = 256 : i32
-            shim_dma_single_bd_task(of_out, B, burst_length=256)
-            dma_wait(of_out)
+            out_task = shim_dma_single_bd_task(
+                of_out, B, burst_length=256, issue_token=True
+            )
+            dma_start_task(in_task, out_task)
+            dma_free_task(in_task)
+            dma_await_task(out_task)
 
     return module

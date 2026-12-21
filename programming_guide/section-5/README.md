@@ -32,7 +32,7 @@ The [passthrough DMAs](../../programming_examples/basic/passthrough_dmas/) examp
 | [Vector Reduce Max](../../programming_examples/basic/vector_reduce_max/) | bfloat16 | Returns the maximum of all elements in a vector |
 | [Vector Reduce Min](../../programming_examples/basic/vector_reduce_min/) | bfloat16 | Returns the minimum of all elements in a vector |
 | [Vector Exp](../../programming_examples/basic/vector_exp/) | bfloat16 | Returns a vector representing e<sup>x</sup> of the inputs |
-| [DMA Transpose](../../programming_examples/basic/transposes/) (using `--strategy=dma`) | i32 | Transposes a matrix with the Shim DMA using `npu_dma_memcpy_nd` |
+| [DMA Transpose](../../programming_examples/basic/transposes/) (using `--strategy=dma`) | i32 | Transposes a matrix with the Shim DMA using `shim_dma_single_bd_task` |
 | [Matrix Scalar Add](../../programming_examples/basic/matrix_scalar_add/) | i32 | Returns a matrix with a scalar added to each element |
 | [Single core GEMM](../../programming_examples/basic/matrix_multiplication/single_core/) | i16 | A single core matrix-matrix multiply |
 | [Multi core GEMM](../../programming_examples/basic/matrix_multiplication/whole_array/) | i16 | A matrix-matrix multiply using 16 AIEs with operand broadcast.  Uses a simple "accumulate in place" strategy |
