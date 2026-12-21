@@ -1688,6 +1688,67 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#migrating-from-npu_dma_memcpy_nd" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Migrating from npu_dma_memcpy_nd
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Migrating from npu_dma_memcpy_nd">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mapping-table" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mapping table
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#wait--await--free-rule" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wait → await / free rule
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#complete-example" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Complete example
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#note-on-issue_token" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Note on issue_token
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -4013,6 +4074,67 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#migrating-from-npu_dma_memcpy_nd" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Migrating from npu_dma_memcpy_nd
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Migrating from npu_dma_memcpy_nd">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mapping-table" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mapping table
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#wait--await--free-rule" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wait → await / free rule
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#complete-example" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Complete example
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#note-on-issue_token" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Note on issue_token
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -4370,7 +4492,96 @@
 <a id="__codelineno-17-9" name="__codelineno-17-9" href="#__codelineno-17-9"></a>    <span class="n">load</span><span class="o">.</span><span class="n">free</span><span class="p">()</span>
 </code></pre></div>
 <p>With <code>wait=True</code>, a mem or compute tile reports completion over a route back to the shim that the compiler adds, so <code>await_()</code> works on any tile. A tile's DMA can only address buffers on that tile; only a Shim Tile reaches host memory, which is what <code>fill</code> / <code>drain</code> are for. <a href="https://github.com/Xilinx/mlir-aie/blob/main/test/npu-xrt/flow_endpoints/flow_endpoints.py"><code>test/npu-xrt/flow_endpoints</code></a> and <a href="https://github.com/Xilinx/mlir-aie/blob/main/test/python/npu-xrt/test_tile_dma_task_dispatch.py"><code>test/python/npu-xrt/test_tile_dma_task_dispatch.py</code></a> are hardware-tested designs that use them.</p>
-<p>Both the <code>npu_dma_memcpy_nd</code>/<code>dma_wait</code> interface and the <code>shim_dma_single_bd_task</code>/<code>dma_await_task</code>/<code>dma_free_task</code> interface are powerful tools for managing data transfers and synchronization with AI Engines in the Ryzen™ AI NPU. By understanding and effectively implementing applications leveraging these functions, developers can enhance the performance, efficiency, and accuracy of their high-performance computing applications.</p>
+<p>Use <code>shim_dma_single_bd_task</code>/<code>dma_start_task</code>/<code>dma_await_task</code>/<code>dma_free_task</code> for all new designs. The older <code>npu_dma_memcpy_nd</code>/<code>dma_wait</code> interface is deprecated; see the migration guide below.</p>
+<hr />
+<h2 id="migrating-from-npu_dma_memcpy_nd">Migrating from <code>npu_dma_memcpy_nd</code><a class="headerlink" href="#migrating-from-npu_dma_memcpy_nd" title="Permanent link">&para;</a></h2>
+<p><code>npu_dma_memcpy_nd</code> and <code>dma_wait</code> are deprecated in favour of the DMA task API.
+Run <code>python python/utils/migrate_npu_memcpy.py &lt;file.mlir&gt;</code> to auto-migrate an MLIR file,
+or use <code>--check</code> / <code>--diff</code> / <code>--in-place</code> / <code>--drop-bd-ids</code> for different modes.
+Any call the tool refuses (noted as <code>REFUSE:</code> in output) requires manual attention —
+typically a pinned <code>bd_id</code> inside an <code>scf.for</code> loop that the tool cannot safely handle.</p>
+<h3 id="mapping-table">Mapping table<a class="headerlink" href="#mapping-table" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th><code>npu_dma_memcpy_nd</code> field</th>
+<th>Task-API equivalent</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>metadata</code></td>
+<td>first argument to <code>shim_dma_single_bd_task(alloc, ...)</code></td>
+</tr>
+<tr>
+<td><code>mem</code></td>
+<td>second argument to <code>shim_dma_single_bd_task</code></td>
+</tr>
+<tr>
+<td><code>bd_id</code></td>
+<td>dropped — BD IDs are assigned dynamically by the compiler</td>
+</tr>
+<tr>
+<td><code>offsets=[0,0,0,off]</code></td>
+<td><code>offset=off</code> (linear element offset; <code>sum(off_i * stride_i)</code>)</td>
+</tr>
+<tr>
+<td><code>sizes=[s3,s2,s1,s0]</code></td>
+<td><code>sizes=[s3,s2,s1,s0]</code>; outer dims become <code>repeat_count</code></td>
+</tr>
+<tr>
+<td><code>strides=[st3,st2,st1,st0]</code></td>
+<td><code>strides=[st3,st2,st1,st0]</code></td>
+</tr>
+<tr>
+<td><code>tap=tap</code></td>
+<td><code>tap=tap</code> (unchanged)</td>
+</tr>
+<tr>
+<td><code>issue_token=True</code></td>
+<td><code>issue_token=True</code> on <code>shim_dma_single_bd_task</code></td>
+</tr>
+<tr>
+<td><code>issue_token=False</code> (default)</td>
+<td>omit or <code>issue_token=False</code></td>
+</tr>
+<tr>
+<td><code>burst_length=N</code></td>
+<td><code>burst_length=N</code></td>
+</tr>
+<tr>
+<td><code>axcache=N</code></td>
+<td><code>axcache=N</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="wait--await--free-rule">Wait → await / free rule<a class="headerlink" href="#wait--await--free-rule" title="Permanent link">&para;</a></h3>
+<p>A <code>dma_wait(fifo)</code> covering one or more memcpy ops must be replaced:</p>
+<ul>
+<li>If the <strong>memcpy had <code>issue_token=True</code></strong> or was <strong>covered by <code>dma_wait</code></strong> (either condition):
+  set <code>issue_token=True</code> on the task; replace <code>dma_wait</code> with <code>dma_await_task(task)</code>.</li>
+<li>If the <strong>memcpy was never waited</strong> (no <code>dma_wait</code>):
+  defer <code>dma_free_task(task)</code> until after a synchronization point proves the task has completed (e.g., right after the next <code>dma_await_task</code> or <code>aiex.npu.sync</code> in the same block, or after the last DMA start in the block if there is no later synchronization point) — never immediately after <code>dma_start_task</code> while the transfer is still in flight.</li>
+<li>If <strong><code>dma_wait</code> covers several memcpys on one symbol</strong>:
+  await the last one, and emit <code>dma_free_task</code> for the earlier ones right after that <code>dma_await_task</code>.</li>
+</ul>
+<h3 id="complete-example">Complete example<a class="headerlink" href="#complete-example" title="Permanent link">&para;</a></h3>
+<p>Before:
+<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="n">npu_dma_memcpy_nd</span><span class="p">(</span><span class="n">metadata</span><span class="o">=</span><span class="n">of_in</span><span class="p">,</span>  <span class="n">bd_id</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">mem</span><span class="o">=</span><span class="n">A</span><span class="p">,</span> <span class="n">sizes</span><span class="o">=</span><span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">N</span><span class="p">])</span>
+<a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="n">npu_dma_memcpy_nd</span><span class="p">(</span><span class="n">metadata</span><span class="o">=</span><span class="n">of_out</span><span class="p">,</span> <span class="n">bd_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">mem</span><span class="o">=</span><span class="n">C</span><span class="p">,</span> <span class="n">sizes</span><span class="o">=</span><span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">N</span><span class="p">])</span>
+<a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a><span class="n">dma_wait</span><span class="p">(</span><span class="n">of_out</span><span class="p">)</span>
+</code></pre></div></p>
+<p>After:
+<div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="n">in_task</span>  <span class="o">=</span> <span class="n">shim_dma_single_bd_task</span><span class="p">(</span><span class="n">of_in</span><span class="p">,</span>  <span class="n">A</span><span class="p">,</span> <span class="n">sizes</span><span class="o">=</span><span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">N</span><span class="p">])</span>
+<a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="n">out_task</span> <span class="o">=</span> <span class="n">shim_dma_single_bd_task</span><span class="p">(</span><span class="n">of_out</span><span class="p">,</span> <span class="n">C</span><span class="p">,</span> <span class="n">sizes</span><span class="o">=</span><span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">N</span><span class="p">],</span> <span class="n">issue_token</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a><span class="n">dma_start_task</span><span class="p">(</span><span class="n">in_task</span><span class="p">,</span> <span class="n">out_task</span><span class="p">)</span>
+<a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a><span class="n">dma_await_task</span><span class="p">(</span><span class="n">out_task</span><span class="p">)</span>
+<a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a><span class="n">dma_free_task</span><span class="p">(</span><span class="n">in_task</span><span class="p">)</span>
+</code></pre></div></p>
+<h3 id="note-on-issue_token">Note on <code>issue_token</code><a class="headerlink" href="#note-on-issue_token" title="Permanent link">&para;</a></h3>
+<p><code>issue_token</code> is <code>False</code> by default on <code>shim_dma_single_bd_task</code> (unlike <code>S2MM</code>
+channels in <code>npu_dma_memcpy_nd</code>, which always issued a token). Set it explicitly
+whenever you intend to call <code>dma_await_task</code> on the returned task.</p>
 <hr />
 <p><a href="../">Up</a></p>
 

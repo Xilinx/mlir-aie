@@ -14061,6 +14061,9 @@ An example can be found in <code>test/npu-xrt/scratchpad_regwrite</code>.</p>
 <a id="__codelineno-84-5" name="__codelineno-84-5" href="#__codelineno-84-5"></a>              (`,` `packet` `=` $packet^)? `)`
 <a id="__codelineno-84-6" name="__codelineno-84-6" href="#__codelineno-84-6"></a>              attr-dict `:` type($memref)
 </code></pre></div>
+<p><strong>Deprecated.</strong> Use <code>aiex.dma_configure_task_for</code> with <code>aie.dma_bd</code> / <code>aiex.dma_start_task</code> /
+<code>aiex.dma_await_task</code> instead.  See the migration guide in
+<code>programming_guide/section-2/section-2d/DMATasks.md</code>.</p>
 <p>An n-dimensional half DMA operator.</p>
 <p>Programs a DMA to access a memory <code>memref</code> with an access pattern specified by <code>offsets</code>,
 <code>sizes</code> and <code>strides</code> or <code>static_offsets</code>, <code>static_sizes</code> and <code>static_strides</code>. The operator
@@ -14102,11 +14105,9 @@ These transformations are described in more depth in the documentation for the
 Note that the syntax here differs from that of the <code>dma_bd</code> operation:
 offsets and strides are given as separate arrays instead of tuples.</p>
 <p>The <code>offsets</code> array is used to calculate a static offset into the memref.
-Each offset in the array is understood in relation to the shape of the memref;
-the lowest-dimension <code>offset</code> is a direct offset in units of memref element type, and the higher dimensions are multiplied by the size of the memref in those dimensions.
-Note that this is for convenience of the user only.
-The hardware only supports a single static offset, and this offset is calculated at compile time.
-Thus, all offsets can be equivalently expressed with the lowest dimension only.</p>
+The hardware offset is computed as <code>sum(offsets[i] * strides[i])</code> elements, then
+multiplied by the element byte width.  All offsets can equivalently be expressed
+with the lowest-dimension offset alone (combined into a single linear element offset).</p>
 <h4 id="automatic-linearization-of-contiguous-accesses">Automatic Linearization of Contiguous Accesses<a class="headerlink" href="#automatic-linearization-of-contiguous-accesses" title="Permanent link">&para;</a></h4>
 <p>A canonicalization pattern automatically folds a contiguous row-major access pattern into
 the canonical linear form <code>[s3, 1, 1, N][st3, 0, 0, 1]</code>, where N is the product of the

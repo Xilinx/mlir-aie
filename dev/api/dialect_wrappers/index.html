@@ -3885,7 +3885,9 @@ authoritative, op-by-op reference, use the dialect pages under
 </table>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># Op-by-op construction with the wrappers (rarely needed directly):</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">aie.dialects.aie</span><span class="w"> </span><span class="kn">import</span> <span class="n">tile</span><span class="p">,</span> <span class="n">core</span><span class="p">,</span> <span class="n">object_fifo</span><span class="p">,</span> <span class="n">end</span>
-<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">aie.dialects.aiex</span><span class="w"> </span><span class="kn">import</span> <span class="n">runtime_sequence</span><span class="p">,</span> <span class="n">npu_dma_memcpy_nd</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">aie.dialects.aiex</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span><span class="n">runtime_sequence</span><span class="p">,</span> <span class="n">shim_dma_single_bd_task</span><span class="p">,</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>                                <span class="n">dma_start_task</span><span class="p">,</span> <span class="n">dma_await_task</span><span class="p">,</span> <span class="n">dma_free_task</span><span class="p">)</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="c1"># npu_dma_memcpy_nd is deprecated; use shim_dma_single_bd_task instead.</span>
 </code></pre></div>
 <h2 id="reference">Reference<a class="headerlink" href="#reference" title="Permanent link">&para;</a></h2>
 <p>The op wrappers are a Python surface over the dialects. For the definitive
