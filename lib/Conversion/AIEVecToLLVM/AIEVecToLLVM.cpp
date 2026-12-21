@@ -5558,8 +5558,8 @@ public:
 
     // Handle vector<N x f32>, fixed and rank 1
     auto vecType = dyn_cast<VectorType>(operandType);
-    if (!vecType || !vecType.getElementType().isF32() ||
-        vecType.isScalable() || vecType.getRank() != 1)
+    if (!vecType || !vecType.getElementType().isF32() || vecType.isScalable() ||
+        vecType.getRank() != 1)
       return failure();
 
     // Unroll the vector op into scalar operations
