@@ -7912,8 +7912,8 @@ static SmallVector<int64_t, 5> getAIE2PNativeLanes(Operation *op) {
   }
   // The tanh and exp2 intrinsics take 16 lanes of accfloat, which f32 maps
   // onto as well as bf16; 32 lanes are taken as two halves. erf is computed
-  // with tanh.
-  if (isa<math::TanhOp, math::ErfOp, math::Exp2Op>(op)) {
+  // with tanh, exp with exp2 on 16 or 32 lanes of bf16 (f32 rounded to it).
+  if (isa<math::TanhOp, math::ErfOp, math::Exp2Op, math::ExpOp>(op)) {
     if (elemType.isF32() || elemType.isBF16())
       return {16, 32};
     return {};
