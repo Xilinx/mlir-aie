@@ -1808,6 +1808,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "50720627092",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50720627092",
+   "date": "2026-12-21T03:21:46+00:00",
+   "commit": {
+    "id": "399549b774dffda57395da1583a6ef735efa2b5e",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/399549b774dffda57395da1583a6ef735efa2b5e",
+    "message": "[AIE] Warn once per device about core-level link_with (#4233)",
+    "timestamp": "2026-12-19T21:45:45Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 7763 64-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "399549b774",
+    "cpu": "AMD EPYC 7763 64-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
