@@ -313,9 +313,9 @@ static bool canFlattenTransfer(TransferOpTy op,
   int64_t rank = vecTy.getRank();
   if (rank < 2 || vecTy.isScalable())
     return false;
-  if (maxBits &&
-      vecTy.getNumElements() * vecTy.getElementType().getIntOrFloatBitWidth() >
-          *maxBits)
+  Type elemTy = vecTy.getElementType();
+  if (maxBits && elemTy.isIntOrFloat() &&
+      vecTy.getNumElements() * elemTy.getIntOrFloatBitWidth() > *maxBits)
     return false;
   auto memRefTy = dyn_cast<MemRefType>(op.getBase().getType());
   if (!memRefTy || !hasContiguousRowMajorStrides(memRefTy))

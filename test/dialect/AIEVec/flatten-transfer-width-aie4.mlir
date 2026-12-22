@@ -46,3 +46,17 @@ func.func @write_mmac_acc_tile(%m: memref<8x64xf32>, %v: vector<8x64xf32>) {
   vector.transfer_write %v, %m[%c0, %c0] {in_bounds = [true, true]} : vector<8x64xf32>, memref<8x64xf32>
   return
 }
+
+// -----
+
+// An index vector has no fixed width. A 2x4 tile of an 8x16 memref is not
+// contiguous, so it stays as it is.
+// CHECK-LABEL: func.func @read_index_partial_rows
+// CHECK-NOT: memref.collapse_shape
+// CHECK: vector.transfer_read {{.*}} : memref<8x16xindex>, vector<2x4xindex>
+func.func @read_index_partial_rows(%m: memref<8x16xindex>) -> vector<2x4xindex> {
+  %c0 = arith.constant 0 : index
+  %p = arith.constant 0 : index
+  %v = vector.transfer_read %m[%c0, %c0], %p {in_bounds = [true, true]} : memref<8x16xindex>, vector<2x4xindex>
+  return %v : vector<2x4xindex>
+}

@@ -1592,18 +1592,20 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
                       loadPdiToCtrlPkt, skipObjectFifoVerify, coverColumns,
                       adaptiveOverlay, checkQueueSpace, multicastSpan);
 
+  // AIE4 keeps transfers wider than a vector register n-D (see
+  // canonicalize-vector-for-aievec); split them into one per row. Over the
+  // whole module, since code outside the devices was vectorized too.
+  if (isAie4) {
+    mlir::VectorTransferToSCFOptions toScf;
+    toScf.enableFullUnroll().setTargetRank(1);
+    pm->addPass(mlir::createConvertVectorToSCFPass(toScf));
+  }
+
   mlir::OpPassManager &dpm2 = pm->nest<DeviceOp>();
   if (assignAddresses) {
     dpm2.addPass(createAIEAssignBufferAddressesPass());
   }
   dpm2.addPass(createAIEAssignCoreLinkFilesPass());
-  // AIE4 keeps transfers wider than a vector register n-D (see
-  // canonicalize-vector-for-aievec); split them into one per row first.
-  if (isAie4) {
-    mlir::VectorTransferToSCFOptions toScf;
-    toScf.enableFullUnroll().setTargetRank(1);
-    dpm2.addPass(mlir::createConvertVectorToSCFPass(toScf));
-  }
   dpm2.addPass(createAIEVectorTransferLoweringPass());
   // Consumes the vector.load/store produced by the transfer lowering above,
   // and needs scf.for loops.
