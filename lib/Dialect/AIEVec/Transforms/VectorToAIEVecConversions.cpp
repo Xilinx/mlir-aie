@@ -2711,8 +2711,13 @@ struct LowerVectorReductionMinOp : OpConversionPattern<vector::ReductionOp> {
         // back
         performBF16BinaryOpInF32(reduceResult, acc, srcOp, srcOp.getLoc(),
                                  rewriter, minOpBuilder);
+      } else if (isa<IntegerType>(acc.getType())) {
+        // Integer: the scalar op of the reduction's kind (signed or unsigned)
+        rewriter.replaceOp(srcOp, vector::makeArithReduction(
+                                      rewriter, srcOp.getLoc(), srcOp.getKind(),
+                                      reduceResult, acc));
       } else {
-        // Non-bf16 path: perform min using cmpf and select
+        // Other floats: min using cmpf and select
         auto cmpOp =
             arith::CmpFOp::create(rewriter, srcOp.getLoc(),
                                   arith::CmpFPredicate::OLT, reduceResult, acc);
@@ -2780,8 +2785,13 @@ struct LowerVectorReductionMaxOp : OpConversionPattern<vector::ReductionOp> {
         // back
         performBF16BinaryOpInF32(reduceResult, acc, srcOp, srcOp.getLoc(),
                                  rewriter, maxOpBuilder);
+      } else if (isa<IntegerType>(acc.getType())) {
+        // Integer: the scalar op of the reduction's kind (signed or unsigned)
+        rewriter.replaceOp(srcOp, vector::makeArithReduction(
+                                      rewriter, srcOp.getLoc(), srcOp.getKind(),
+                                      reduceResult, acc));
       } else {
-        // Non-bf16 path: perform max directly
+        // Other floats: max using cmpf and select
         auto cmpOp =
             arith::CmpFOp::create(rewriter, srcOp.getLoc(),
                                   arith::CmpFPredicate::OGT, reduceResult, acc);
