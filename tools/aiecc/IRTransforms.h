@@ -35,6 +35,7 @@
 #include "mlir/Conversion/Passes.h"
 #include "mlir/Conversion/UBToLLVM/UBToLLVM.h"
 #include "mlir/Conversion/VectorToLLVM/ConvertVectorToLLVMPass.h"
+#include "mlir/Conversion/VectorToSCF/VectorToSCF.h"
 #include "mlir/Dialect/Arith/Transforms/Passes.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -1606,6 +1607,13 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
     dpm2.addPass(createAIEAssignBufferAddressesPass());
   }
   dpm2.addPass(createAIEAssignCoreLinkFilesPass());
+  // AIE4 keeps transfers wider than a vector register n-D (see
+  // canonicalize-vector-for-aievec); split them into one per row first.
+  if (isAie4) {
+    mlir::VectorTransferToSCFOptions toScf;
+    toScf.enableFullUnroll().setTargetRank(1);
+    dpm2.addPass(mlir::createConvertVectorToSCFPass(toScf));
+  }
   dpm2.addPass(createAIEVectorTransferLoweringPass());
   // Consumes the vector.load/store produced by the transfer lowering above,
   // and needs scf.for loops.

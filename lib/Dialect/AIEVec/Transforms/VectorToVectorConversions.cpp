@@ -305,12 +305,17 @@ static bool hasContiguousRowMajorStrides(MemRefType memRefTy) {
 /// collapsed dim, which the collapsed dim then also runs past. Masked
 /// transfers and other permutation maps stay as they are.
 template <typename TransferOpTy>
-static bool canFlattenTransfer(TransferOpTy op) {
+static bool canFlattenTransfer(TransferOpTy op,
+                               std::optional<int64_t> maxBits = std::nullopt) {
   if (op.getMask() || !op.getPermutationMap().isMinorIdentity())
     return false;
   VectorType vecTy = op.getVectorType();
   int64_t rank = vecTy.getRank();
   if (rank < 2 || vecTy.isScalable())
+    return false;
+  if (maxBits &&
+      vecTy.getNumElements() * vecTy.getElementType().getIntOrFloatBitWidth() >
+          *maxBits)
     return false;
   auto memRefTy = dyn_cast<MemRefType>(op.getBase().getType());
   if (!memRefTy || !hasContiguousRowMajorStrides(memRefTy))
@@ -340,12 +345,16 @@ static bool canFlattenTransfer(TransferOpTy op) {
 // and a `vector.shape_cast`.
 struct FlattenMultDimTransferReadPattern
     : public OpConversionPattern<vector::TransferReadOp> {
-  using OpConversionPattern<vector::TransferReadOp>::OpConversionPattern;
+  FlattenMultDimTransferReadPattern(MLIRContext *context,
+                                    std::optional<int64_t> maxBits)
+      : OpConversionPattern(context), maxBits(maxBits) {}
+
+  std::optional<int64_t> maxBits;
 
   LogicalResult
   matchAndRewrite(vector::TransferReadOp readOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (!canFlattenTransfer(readOp))
+    if (!canFlattenTransfer(readOp, maxBits))
       return failure();
     VectorType vectorTy = readOp.getVector().getType();
     auto memRefTy = cast<MemRefType>(adaptor.getBase().getType());
@@ -388,12 +397,16 @@ struct FlattenMultDimTransferReadPattern
 // 1D `vector.transfer_write`,
 struct FlattenMultDimTransferWritePattern
     : public OpConversionPattern<vector::TransferWriteOp> {
-  using OpConversionPattern<vector::TransferWriteOp>::OpConversionPattern;
+  FlattenMultDimTransferWritePattern(MLIRContext *context,
+                                     std::optional<int64_t> maxBits)
+      : OpConversionPattern(context), maxBits(maxBits) {}
+
+  std::optional<int64_t> maxBits;
 
   LogicalResult
   matchAndRewrite(vector::TransferWriteOp writeOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (!canFlattenTransfer(writeOp))
+    if (!canFlattenTransfer(writeOp, maxBits))
       return failure();
     VectorType vectorTy = cast<VectorType>(adaptor.getValueToStore().getType());
     auto memRefTy = cast<MemRefType>(adaptor.getBase().getType());
@@ -670,29 +683,32 @@ populateAIEv1CanonicalizeConversionPatterns(RewritePatternSet &patterns) {
 //============================================================================//
 
 // Multi-dimensional transfers that cannot be flattened stay as they are.
-static void configureAIE2CanonicalizeLegalizations(ConversionTarget &target) {
+static void
+configureAIE2CanonicalizeLegalizations(ConversionTarget &target,
+                                       std::optional<int64_t> maxFlattenBits) {
   target.addDynamicallyLegalOp<vector::TransferReadOp>(
-      [](vector::TransferReadOp op) {
+      [=](vector::TransferReadOp op) {
         if (op.getPermutationMap().isConstant())
           return false;
         if (op.getVector().getType().getRank() >= 2)
-          return !canFlattenTransfer(op);
+          return !canFlattenTransfer(op, maxFlattenBits);
         return getTransferReadAlignmentOffset(op, op.getVectorType(), 256)
                    .value_or(0) == 0;
       });
   target.addDynamicallyLegalOp<vector::TransferWriteOp>(
-      [](vector::TransferWriteOp op) {
+      [=](vector::TransferWriteOp op) {
         return cast<VectorType>(op.getVector().getType()).getRank() < 2 ||
-               !canFlattenTransfer(op);
+               !canFlattenTransfer(op, maxFlattenBits);
       });
 }
 
-static void
-populateAIE2CanonicalizeConversionPatterns(RewritePatternSet &patterns) {
+static void populateAIE2CanonicalizeConversionPatterns(
+    RewritePatternSet &patterns, std::optional<int64_t> maxFlattenBits) {
   patterns.add<SplitUnalignedTransferReadPattern>(patterns.getContext(), 1024,
                                                   256);
   patterns.add<FlattenMultDimTransferReadPattern,
-               FlattenMultDimTransferWritePattern>(patterns.getContext());
+               FlattenMultDimTransferWritePattern>(patterns.getContext(),
+                                                   maxFlattenBits);
 }
 
 //============================================================================//
@@ -1162,8 +1178,14 @@ struct CanonicalizeVectorForAIEVecPass
       configureAIEv1CanonicalizeLegalizations(target);
     } else if (targetInfo->isAIE2() || targetInfo->isAIE2P() ||
                targetInfo->isAIE4()) {
-      populateAIE2CanonicalizeConversionPatterns(patterns);
-      configureAIE2CanonicalizeLegalizations(target);
+      // AIE4 keeps a transfer wider than a vector register n-D, so that it
+      // lowers to one access per row rather than one access to the whole
+      // tile.
+      std::optional<int64_t> maxFlattenBits;
+      if (targetInfo->isAIE4())
+        maxFlattenBits = 1024;
+      populateAIE2CanonicalizeConversionPatterns(patterns, maxFlattenBits);
+      configureAIE2CanonicalizeLegalizations(target, maxFlattenBits);
     } else {
       llvm_unreachable("AIE version is misconfigured");
     }
