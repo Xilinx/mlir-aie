@@ -5406,6 +5406,15 @@ struct LowerScalarShRSIToAIEVecUPSSRS : OpConversionPattern<arith::ShRSIOp> {
   }
 };
 
+// `v` shape_cast to `shape`, or `v` itself if it already has that shape.
+static Value reshape(OpBuilder &b, Value v, ArrayRef<int64_t> shape) {
+  auto vecTy = cast<VectorType>(v.getType());
+  auto newTy = VectorType::get(shape, vecTy.getElementType());
+  if (newTy == vecTy)
+    return v;
+  return vector::ShapeCastOp::create(b, v.getLoc(), newTy, v).getResult();
+}
+
 // A `vector.contract` read as one matmul tile: the sizes of its m, n and k
 // dims, and the order each operand stores them in once its unit dims are
 // dropped. An m (n) dim indexes lhs (rhs) and acc, a k dim indexes lhs and
@@ -5506,14 +5515,6 @@ struct LowerVectorContractionOpToAIEVecMatMulPattern
 
   static constexpr bool isAIE2P =
       std::is_same_v<MatMulOpTy, aievec::MatMulOp_AIE2P>;
-
-  static Value reshape(OpBuilder &b, Value v, ArrayRef<int64_t> shape) {
-    auto vecTy = cast<VectorType>(v.getType());
-    auto newTy = VectorType::get(shape, vecTy.getElementType());
-    if (newTy == vecTy)
-      return v;
-    return vector::ShapeCastOp::create(b, v.getLoc(), newTy, v).getResult();
-  }
 
   LogicalResult
   matchAndRewrite(vector::ContractionOp contractOp, OpAdaptor adaptor,
@@ -7549,9 +7550,9 @@ struct LowerAIE4ReciprocalOp : AIE4FloatPattern<arith::DivFOp> {
 
 /// A vector.contract that computes exactly one aievec.aie4.matmul.
 struct AIE4MatMulContractMatch {
-  Value lhs;          // narrow A, vector<M x K x elem>
-  Value rhs;          // narrow B tile, vector<K x 64 x elem>, or its transpose
-  bool rhsTransposed; // rhs is stored N x K (the contraction reads B^T)
+  Value lhs; // narrow A, M x K once its unit dims are dropped
+  Value rhs; // narrow B tile, K x 64 (or its transpose) likewise
+  ContractionTile tile;
   std::optional<bool> lhsSigned, rhsSigned; // set for integer formats only
 };
 
@@ -7583,42 +7584,30 @@ peelAIE4MatMulWidening(Value wide) {
   return std::nullopt;
 }
 
-/// Match an unmasked MxK * Kx64 contraction over directly widened native
-/// operands, with B row-major (k, n) or column-major (n, k). Float formats
-/// need `afn` for hardware rounding and subnormal flushing. Contractions in a
-/// matrix_region or a scope with flat matrix state stay generic: a matmul
-/// stages its own B tile and would replace their active matrix.
+/// Match an unmasked M x K * K x 64 contraction over directly widened native
+/// operands, with A stored (m, k), B stored (k, n) or (n, k), and the
+/// accumulator stored (m, n). Unit dims may sit anywhere, as
+/// `analyzeContraction` allows. Float formats need `afn` for hardware
+/// rounding and subnormal flushing. Contractions in a matrix_region or a
+/// scope with flat matrix state stay generic: a matmul stages its own B tile
+/// and would replace their active matrix.
 static std::optional<AIE4MatMulContractMatch>
 matchAIE4MatMulContract(vector::ContractionOp op, bool flushSubnormals) {
   if (op->getParentOfType<aievec::AIE4MatrixRegionOp>() ||
       aievec::hasAIE4FlatMatrixState(op))
-    return std::nullopt;
-  if (op.getKind() != vector::CombiningKind::ADD)
     return std::nullopt;
   if (cast<vector::MaskableOpInterface>(op.getOperation()).isMasked())
     return std::nullopt;
 
   auto accTy = dyn_cast<VectorType>(op.getAccType());
   VectorType lhsTy = op.getLhsType(), rhsTy = op.getRhsType();
-  if (!accTy || lhsTy.isScalable() || rhsTy.isScalable() ||
-      accTy.isScalable() || lhsTy.getRank() != 2 || rhsTy.getRank() != 2 ||
-      accTy.getRank() != 2)
+  if (!accTy || lhsTy.isScalable() || rhsTy.isScalable() || accTy.isScalable())
     return std::nullopt;
 
-  // With these maps the contraction verifier ties the M, K and N sizes.
-  MLIRContext *ctx = op.getContext();
-  AffineExpr m, n, k;
-  bindDims(ctx, m, n, k);
-  using MapList = ArrayRef<ArrayRef<AffineExpr>>;
-  SmallVector<AffineMap> maps = op.getIndexingMapsArray();
-  bool rhsTransposed;
-  if (maps ==
-      AffineMap::inferFromExprList(MapList{{m, k}, {k, n}, {m, n}}, ctx))
-    rhsTransposed = false;
-  else if (maps ==
-           AffineMap::inferFromExprList(MapList{{m, k}, {n, k}, {m, n}}, ctx))
-    rhsTransposed = true;
-  else
+  ContractionTile tile;
+  std::string why;
+  if (failed(analyzeContraction(op, tile, why)) || tile.lhsTransposed ||
+      tile.accTransposed)
     return std::nullopt;
 
   auto lhsPeel = peelAIE4MatMulWidening(op.getLhs());
@@ -7640,8 +7629,7 @@ matchAIE4MatMulContract(vector::ContractionOp op, bool flushSubnormals) {
     return std::nullopt;
   bool isInteger = isa<IntegerType>(narrowTy);
 
-  if (lhsTy.getDimSize(1) != kDim || accTy.getDimSize(1) != 64 ||
-      lhsTy.getDimSize(0) > aievec::kAIE4MatMulMaxRows)
+  if (tile.k != kDim || tile.n != 64 || tile.m > aievec::kAIE4MatMulMaxRows)
     return std::nullopt;
 
   if (!isInteger &&
@@ -7649,7 +7637,7 @@ matchAIE4MatMulContract(vector::ContractionOp op, bool flushSubnormals) {
        !arith::bitEnumContainsAll(op.getFastmath(), arith::FastMathFlags::afn)))
     return std::nullopt;
 
-  return AIE4MatMulContractMatch{lhs, rhs, rhsTransposed, lhsSigned, rhsSigned};
+  return AIE4MatMulContractMatch{lhs, rhs, tile, lhsSigned, rhsSigned};
 }
 
 // A column-major B becomes an explicit transpose of the narrow tile, which
@@ -7671,13 +7659,22 @@ struct LowerAIE4ContractToMatMulPattern
     auto boolAttr = [&](std::optional<bool> v) -> BoolAttr {
       return v ? rewriter.getBoolAttr(*v) : BoolAttr();
     };
+    const ContractionTile &t = match->tile;
+    Value lhs =
+        reshape(rewriter, rewriter.getRemappedValue(match->lhs), {t.m, t.k});
     Value rhs = rewriter.getRemappedValue(match->rhs);
-    if (match->rhsTransposed)
-      rhs = vector::TransposeOp::create(rewriter, op.getLoc(), rhs, {1, 0});
-    rewriter.replaceOpWithNewOp<aievec::AIE4MatMulOp>(
-        op, adaptor.getAcc().getType(), rewriter.getRemappedValue(match->lhs),
-        rhs, adaptor.getAcc(), boolAttr(match->lhsSigned),
-        boolAttr(match->rhsSigned));
+    if (t.rhsTransposed)
+      rhs = vector::TransposeOp::create(
+          rewriter, op.getLoc(), reshape(rewriter, rhs, {t.n, t.k}), {1, 0});
+    else
+      rhs = reshape(rewriter, rhs, {t.k, t.n});
+    Value acc = reshape(rewriter, adaptor.getAcc(), {t.m, t.n});
+    Value product = aievec::AIE4MatMulOp::create(
+        rewriter, op.getLoc(), acc.getType(), lhs, rhs, acc,
+        boolAttr(match->lhsSigned), boolAttr(match->rhsSigned));
+    rewriter.replaceOp(op,
+                       reshape(rewriter, product,
+                               cast<VectorType>(op.getAccType()).getShape()));
     return success();
   }
 };

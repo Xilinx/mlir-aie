@@ -91,6 +91,14 @@ An AIE4 design has no xclbin, PDI, CDO or instruction stream, so
 `--get-xclbin`, `--get-pdi`, `--get-cdo`, `--get-npu-insts` and `--get-elf`
 are refused.
 
+An AIE4 core's vector code is converted to AIEVec only with
+`--enable-aie4-vectorization`. Two options choose the hardware numerics the
+conversion may use, as the `convert-vector-to-aievec` options of the same
+names do: `--aie4-flush-subnormals` lets native float operations flush
+subnormals, and `--aie4-contract-afn` lets every bf16 and fp8
+`vector.contract` use the matrix MAC (it needs the other two). All three are
+off by default and refused for a design with no AIE4 device.
+
 ### Full-ELF entries of a reconfiguring design
 
 Each runtime sequence is a full-ELF entry named `<device>:<sequence>`, e.g.
