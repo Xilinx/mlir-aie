@@ -437,6 +437,36 @@ inline int64_t bufferAlignBytes(BufferOp buffer, uint32_t tileAlignBitWidth,
                            sectionAlign);
 }
 
+/// The alignment of `buffer` the cores' code can rely on, in bytes.
+/// vector.load and vector.store are lowered with the element's alignment
+/// only; LLVM raises it for the accesses it can prove aligned, but only from a
+/// known base alignment.
+///
+/// A buffer without an address gets one from assign-buffer-addresses aligned
+/// to bufferAlignBytes. A pinned address need only meet the bus width, or not
+/// even that when the buffer is not `aligned`, so it promises what it is
+/// divisible by, capped at the vector rule so that the code does not depend on
+/// where a buffer happens to land.
+inline uint64_t bufferBaseAlignBytes(BufferOp buffer) {
+  TileOp tile = buffer.getTileOp();
+  TileMemoryLimits limits =
+      tileMemoryLimits(getTargetModel(tile), tile.getTileType());
+  if (std::optional<uint32_t> address = buffer.getAddress()) {
+    uint64_t align =
+        std::max<uint64_t>(requiredBufferAlignBits(limits.tileAlignBitWidth,
+                                                   limits.maxVecAlignBits,
+                                                   buffer.getAllocationSize()) /
+                               8,
+                           buffer.getSectionAlignment());
+    if (*address != 0)
+      align =
+          std::min<uint64_t>(align, uint64_t(1) << llvm::countr_zero(*address));
+    return align;
+  }
+  return bufferAlignBytes(buffer, limits.tileAlignBitWidth,
+                          limits.maxVecAlignBits);
+}
+
 /// One buffer of a tile, as assign-buffer-addresses lays it out.
 struct TileLayoutBuffer {
   int64_t size = 0;

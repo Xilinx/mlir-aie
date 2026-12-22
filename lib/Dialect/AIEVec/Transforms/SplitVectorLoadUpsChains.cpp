@@ -25,11 +25,48 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/ADT/Sequence.h"
+#include "llvm/ADT/SetVector.h"
 
 #define DEBUG_TYPE "aievec-split-load-ups-chains"
 
 using namespace mlir;
 using namespace xilinx::aievec;
+
+// Give `part`, a piece of a split access aligned to `align`, the alignment
+// that survives `offsets` (in elements, per dimension of `type` from `first`)
+// from the access's start. Without static strides, or an alignment to keep,
+// the part gets none, as before.
+static void setPartAlignment(Operation *part, std::optional<uint64_t> align,
+                             MemRefType type, int64_t first,
+                             ArrayRef<int64_t> offsets) {
+  if (!align)
+    return;
+  int64_t base;
+  SmallVector<int64_t> strides;
+  // A part of sub-byte elements can start inside a byte.
+  if (failed(type.getStridesAndOffset(strides, base)) ||
+      !type.getElementType().isIntOrFloat() ||
+      type.getElementTypeBitWidth() % 8 != 0)
+    return;
+  int64_t elements = 0;
+  for (auto [k, offset] : llvm::enumerate(offsets)) {
+    if (offset == 0)
+      continue;
+    int64_t stride = strides[first + k];
+    if (ShapedType::isDynamic(stride))
+      return;
+    elements += offset * stride;
+  }
+  uint64_t bytes =
+      static_cast<uint64_t>(elements) * type.getElementTypeBitWidth() / 8;
+  uint64_t kept =
+      bytes == 0
+          ? *align
+          : std::min<uint64_t>(*align, uint64_t(1) << llvm::countr_zero(bytes));
+  part->setAttr(
+      "alignment",
+      IntegerAttr::get(IntegerType::get(part->getContext(), 64), kept));
+}
 
 namespace {
 
@@ -136,6 +173,13 @@ struct SplitVectorLoadUpsChainPattern : public OpRewritePattern<UPSOp> {
     // Create second half load
     auto loadHalf1 = vector::LoadOp::create(rewriter, loc, halfSrcVecTy, memRef,
                                             secondHalfIndices);
+    if (!indices.empty()) {
+      MemRefType memRefType = loadOp.getMemRefType();
+      int64_t last = memRefType.getRank() - 1;
+      setPartAlignment(loadHalf0, loadOp.getAlignment(), memRefType, last, {0});
+      setPartAlignment(loadHalf1, loadOp.getAlignment(), memRefType, last,
+                       {elementOffset});
+    }
 
     // Create UPS for first half
     auto upsHalf0 = UPSOp::create(rewriter, loc, halfResultVecTy,
@@ -286,12 +330,20 @@ struct SplitVectorSrsStoreChainPattern
     }
 
     // Create first half store
-    vector::StoreOp::create(rewriter, loc, srsHalf0.getResult(), memRef,
-                            firstHalfIndices);
+    auto storeHalf0 = vector::StoreOp::create(
+        rewriter, loc, srsHalf0.getResult(), memRef, firstHalfIndices);
 
     // Create second half store
-    vector::StoreOp::create(rewriter, loc, srsHalf1.getResult(), memRef,
-                            secondHalfIndices);
+    auto storeHalf1 = vector::StoreOp::create(
+        rewriter, loc, srsHalf1.getResult(), memRef, secondHalfIndices);
+    if (!indices.empty()) {
+      MemRefType memRefType = storeOp.getMemRefType();
+      int64_t last = memRefType.getRank() - 1;
+      setPartAlignment(storeHalf0, storeOp.getAlignment(), memRefType, last,
+                       {0});
+      setPartAlignment(storeHalf1, storeOp.getAlignment(), memRefType, last,
+                       {elementOffset});
+    }
 
     // Erase the original store operation
     rewriter.eraseOp(storeOp);
@@ -351,10 +403,14 @@ struct SplitVectorLoadMatMulLhsPattern
     Value c32 = arith::ConstantIndexOp::create(rewriter, loc, 32);
     hiIndices.back() =
         arith::AddIOp::create(rewriter, loc, hiIndices.back(), c32);
-    Value lo = vector::LoadOp::create(rewriter, loc, halfTy, loadOp.getBase(),
-                                      loadOp.getIndices());
-    Value hi = vector::LoadOp::create(rewriter, loc, halfTy, loadOp.getBase(),
-                                      hiIndices);
+    auto lo = vector::LoadOp::create(rewriter, loc, halfTy, loadOp.getBase(),
+                                     loadOp.getIndices());
+    auto hi = vector::LoadOp::create(rewriter, loc, halfTy, loadOp.getBase(),
+                                     hiIndices);
+    MemRefType memRefType = loadOp.getMemRefType();
+    int64_t last = memRefType.getRank() - 1;
+    setPartAlignment(lo, loadOp.getAlignment(), memRefType, last, {0});
+    setPartAlignment(hi, loadOp.getAlignment(), memRefType, last, {32});
     SmallVector<int64_t> concatMask =
         llvm::to_vector(llvm::seq<int64_t>(0, 64));
     rewriter.replaceOpWithNewOp<vector::ShuffleOp>(loadOp, lo, hi, concatMask);
@@ -447,10 +503,14 @@ struct SplitWideLoadPattern : public OpRewritePattern<vector::LoadOp> {
       return failure();
     Location loc = op.getLoc();
     SmallVector<Value> parts;
-    for (ArrayRef<int64_t> at : split->offsets)
-      parts.push_back(vector::LoadOp::create(rewriter, loc, split->partType,
-                                             op.getBase(),
-                                             partIndices(rewriter, op, at)));
+    int64_t first = op.getMemRefType().getRank() - type.getRank();
+    for (ArrayRef<int64_t> at : split->offsets) {
+      auto part =
+          vector::LoadOp::create(rewriter, loc, split->partType, op.getBase(),
+                                 partIndices(rewriter, op, at));
+      setPartAlignment(part, op.getAlignment(), op.getMemRefType(), first, at);
+      parts.push_back(part);
+    }
     if (type.getRank() == 1) {
       // Concatenate pairwise until one vector is left.
       while (parts.size() > 1) {
@@ -503,6 +563,44 @@ static bool isRoundTripStore(Operation *op) {
 }
 
 static LogicalResult splitRoundTripStores(Operation *root) {
+  // The unrolled parts do not keep the alignment of the store they come from.
+  // Record it by the value stored and the memref, and give it back to each
+  // part the unrolling creates, a store of a slice of that value. A store
+  // without an alignment is recorded too (as 0), so that its parts get none.
+  struct Whole {
+    Value base;
+    uint64_t align;
+    MemRefType type;
+    int64_t first;
+  };
+  DenseMap<Value, SmallVector<Whole>> wholes;
+  root->walk([&](vector::StoreOp store) {
+    if (isRoundTripStore(store))
+      wholes[store.getValueToStore()].push_back(
+          {store.getBase(), store.getAlignment().value_or(0),
+           store.getMemRefType(),
+           store.getMemRefType().getRank() - store.getVectorType().getRank()});
+  });
+
+  // The stores the unrolling creates, and no others; and no recorded value
+  // that the rewrite erases.
+  struct Tracker : RewriterBase::Listener {
+    DenseMap<Value, SmallVector<Whole>> &wholes;
+    SetVector<Operation *> created;
+    explicit Tracker(DenseMap<Value, SmallVector<Whole>> &wholes)
+        : wholes(wholes) {}
+    void notifyOperationInserted(Operation *op,
+                                 OpBuilder::InsertPoint) override {
+      if (isa<vector::StoreOp>(op))
+        created.insert(op);
+    }
+    void notifyOperationErased(Operation *op) override {
+      created.remove(op);
+      for (Value result : op->getResults())
+        wholes.erase(result);
+    }
+  } tracker(wholes);
+
   auto options =
       vector::UnrollVectorOptions()
           .setFilterConstraint(
@@ -515,7 +613,33 @@ static LogicalResult splitRoundTripStores(Operation *root) {
               });
   RewritePatternSet patterns(root->getContext());
   vector::populateVectorUnrollPatterns(patterns, options);
-  return applyPatternsGreedily(root, std::move(patterns));
+  GreedyRewriteConfig config;
+  config.setListener(&tracker);
+  if (failed(applyPatternsGreedily(root, std::move(patterns), config)))
+    return failure();
+  for (Operation *op : tracker.created) {
+    auto store = cast<vector::StoreOp>(op);
+    auto slice =
+        store.getValueToStore().getDefiningOp<vector::ExtractStridedSliceOp>();
+    if (!slice || store.getAlignment())
+      continue;
+    auto it = wholes.find(slice.getSource());
+    if (it == wholes.end())
+      continue;
+    // The same value stored whole into the same memref more than once: keep
+    // the smallest alignment.
+    const Whole *whole = nullptr;
+    for (const Whole &w : it->second)
+      if (w.base == store.getBase() && (!whole || w.align < whole->align))
+        whole = &w;
+    if (!whole || whole->align == 0)
+      continue;
+    SmallVector<int64_t> offsets = llvm::to_vector(
+        llvm::map_range(slice.getOffsets().getAsRange<IntegerAttr>(),
+                        [](IntegerAttr a) { return a.getInt(); }));
+    setPartAlignment(store, whole->align, whole->type, whole->first, offsets);
+  }
+  return success();
 }
 
 /// Pass to split vector.load + aievec.ups chains for better performance

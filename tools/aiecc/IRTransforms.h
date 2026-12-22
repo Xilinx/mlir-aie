@@ -1563,6 +1563,12 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
   }
   dpm2.addPass(createAIEAssignCoreLinkFilesPass());
   dpm2.addPass(createAIEVectorTransferLoweringPass());
+  // Needs scf.for loops, and the index math of the vector.load/store from the
+  // transfer lowering, before the pointer loops below replace it. A buffer
+  // need not have its address yet: one without is taken at bufferAlignBytes,
+  // which assign-buffer-addresses checks every address it chooses against
+  // (checkAndPrintBufferOverlap).
+  dpm2.addPass(createAIEAlignVectorAccessesPass());
   // Consumes the vector.load/store produced by the transfer lowering above,
   // and needs scf.for loops.
   if (optLevel >= 3) {

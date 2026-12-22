@@ -120,6 +120,8 @@ std::unique_ptr<mlir::OperationPass<mlir::ModuleOp>>
 createAIEHoistVectorTransferPointersPass();
 std::unique_ptr<mlir::OperationPass<DeviceOp>>
 createAIECoreIntRangeNarrowingPass();
+std::unique_ptr<mlir::OperationPass<DeviceOp>>
+createAIEAlignVectorAccessesPass();
 std::unique_ptr<mlir::OperationPass<DeviceOp>> createAIEPathfinderPass();
 std::unique_ptr<mlir::OperationPass<DeviceOp>>
 createAIEPathfinderPass(const AIERoutePathfinderFlowsOptions &options);

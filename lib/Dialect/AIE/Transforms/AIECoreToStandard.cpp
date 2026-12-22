@@ -758,38 +758,11 @@ struct AIEUseLockToStdLowering : OpConversionPattern<UseLockOp> {
   }
 };
 
-// The alignment a buffer's global can promise. vector.load and vector.store
-// are lowered with the element's alignment only; LLVM raises it for the
-// accesses it can prove aligned, but only from a known base alignment.
-//
-// A buffer without an address gets one from assign-buffer-addresses, after
-// the cores are lowered, aligned to bufferAlignBytes. A pinned address need
-// only meet the bus width, or not even that when the buffer is not `aligned`,
-// so it promises what it is divisible by, capped at the vector rule so that
-// the IR does not depend on where a buffer happens to land.
+// The alignment a buffer's global can promise, as bufferBaseAlignBytes.
 static IntegerAttr bufferGlobalAlignment(OpBuilder &builder, BufferOp buffer) {
-  TileOp tile = buffer.getTileOp();
-  TileMemoryLimits limits =
-      tileMemoryLimits(getTargetModel(tile), tile.getTileType());
-  uint64_t align;
-  if (std::optional<uint32_t> address = buffer.getAddress()) {
-    align =
-        std::max<uint64_t>(requiredBufferAlignBits(limits.tileAlignBitWidth,
-                                                   limits.maxVecAlignBits,
-                                                   buffer.getAllocationSize()) /
-                               8,
-                           buffer.getSectionAlignment());
-    if (*address != 0) {
-      align =
-          std::min<uint64_t>(align, uint64_t(1) << llvm::countr_zero(*address));
-    }
-  } else {
-    align = bufferAlignBytes(buffer, limits.tileAlignBitWidth,
-                             limits.maxVecAlignBits);
-  }
-  if (align <= 1) {
+  uint64_t align = bufferBaseAlignBytes(buffer);
+  if (align <= 1)
     return nullptr;
-  }
   return builder.getI64IntegerAttr(align);
 }
 

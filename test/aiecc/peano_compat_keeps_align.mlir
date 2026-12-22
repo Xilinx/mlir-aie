@@ -9,10 +9,10 @@
 // a load gets its type's ABI alignment, and llc reads a vector at an offset
 // that is not a multiple of the vector size from the aligned address below it.
 //
-// vector.load and vector.store are lowered with the element's alignment. The
-// buffers' globals carry the alignment of their addresses, from which Peano's
-// opt raises it where the access is aligned: the loop's accesses stay full
-// vectors, and only the load at element offset 3 keeps `align 2`.
+// The buffers' globals carry the alignment of their addresses.
+// `aie-align-vector-accesses` gives each vector access what that alignment and
+// its offset prove: the loop's accesses are full vectors, and only the load at
+// element offset 3 keeps the element's `align 2`. Peano's opt keeps them.
 
 // REQUIRES: peano
 
@@ -25,10 +25,10 @@
 // COMPAT-DAG: @buf_c = external global [256 x bfloat], align 64
 // COMPAT-DAG: @buf_d = external global [16 x bfloat], align 32
 // COMPAT: define void @core_0_2()
-// COMPAT-COUNT-2: load <16 x bfloat>, ptr {{.*}}, align 2
-// COMPAT: store <16 x bfloat> {{.*}}, align 2
-// COMPAT: load <16 x bfloat>, ptr {{.*}}, align 2
-// COMPAT: store <16 x bfloat> {{.*}}, align 2
+// COMPAT-COUNT-2: load <16 x bfloat>, ptr {{.*}}, align 32
+// COMPAT: store <16 x bfloat> {{.*}}, align 32
+// COMPAT: load <16 x bfloat>, ptr getelementptr {{.*}}(i8, ptr @buf_a, {{.*}} 6), align 2
+// COMPAT: store <16 x bfloat> {{.*}} @buf_d, align 32
 
 // OPTED: define void @core_0_2()
 // OPTED-COUNT-2: load <16 x bfloat>, ptr {{.*}}, align 32

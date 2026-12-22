@@ -597,6 +597,39 @@ def AIEHoistVectorTransferPointers
   let constructor = "xilinx::AIE::createAIEHoistVectorTransferPointersPass()";
 }
 
+def AIEAlignVectorAccesses : Pass<"aie-align-vector-accesses", "DeviceOp"> {
+  let summary = "State the alignment of core vector accesses that the IR "
+                "proves";
+  let description = [{
+    `vector.load` and `vector.store` are lowered with the element's alignment
+    only, and Peano's `opt` cannot prove more in patterns common in core code,
+    so llc splits the access into narrower ones. For each `vector.load` and
+    `vector.store`, this pass sets the access's `alignment` to what the
+    memref's base alignment and the offset prove, if that is more than it has.
+
+    The base alignment of a buffer is what its pinned address is divisible
+    by, or, without one, the alignment that `assign-buffer-addresses` places
+    it at (`bufferAlignBytes`) and checks each address it chooses against, so
+    the pass can run before the addresses are assigned. It is followed through
+    views that keep the aligned pointer (`memref.reinterpret_cast`,
+    `memref.subview` and the like), through memrefs carried by `scf.for`,
+    `scf.if` and `arith.select`, and through the stack slots in which the
+    object FIFO lowering keeps an object FIFO's objects and rotates them (a
+    rank-0 `memref.alloca` of a memref): a slot holds the smallest alignment
+    of what is stored in it, unless it escapes.
+
+    The offset, in elements, is known modulo a power of two from the
+    constants, `arith` additions, subtractions, multiplications and casts,
+    `scf.for` induction variables (such as `i - 1` for `i` from 1) and
+    loop-carried values it is computed from, and from the static or dynamic
+    offset of the view.
+
+    Run it before `scf.for` is lowered.
+  }];
+
+  let constructor = "xilinx::AIE::createAIEAlignVectorAccessesPass()";
+}
+
 def AIECoreIntRangeNarrowing
     : Pass<"aie-core-int-range-narrowing", "DeviceOp"> {
   let summary = "Narrow index loops and arithmetic in core code to 32 bits "
