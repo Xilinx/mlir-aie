@@ -737,20 +737,20 @@ static aievec::CmpOp createCmpOpAIE2(ConversionPatternRewriter &rewriter,
   return nullptr;
 }
 
+// Folds `curValue` in halves with DstOpTy until lane 0 holds the result of
+// the whole vector. A min/max compares integers as signed unless `isSigned`
+// is false.
 template <typename DstOpTy>
-static aievec::ExtElemOp
-generateAIEVecOpsForReductionOp(ConversionPatternRewriter &rewriter,
-                                vector::ReductionOp srcOp, int shiftIndex,
-                                Value curValue) {
+static Value reduceToLaneZero(ConversionPatternRewriter &rewriter,
+                              vector::ReductionOp srcOp, int shiftIndex,
+                              Value curValue, bool isSigned = true) {
   if (shiftIndex <= 0 || (shiftIndex & (shiftIndex - 1)) != 0)
     llvm::reportFatalInternalError("shiftIndex must be power of 2");
 
   Location loc = srcOp.getLoc();
   auto vType = cast<VectorType>(curValue.getType());
-  Type scalarType = vType.getElementType();
   Type vecType = curValue.getType();
-  DstOpTy curOp = nullptr;
-  unsigned elWidth = scalarType.getIntOrFloatBitWidth();
+  unsigned elWidth = vType.getElementType().getIntOrFloatBitWidth();
 
   for (int id = shiftIndex; id > 0; id /= 2) {
     auto constOp = arith::ConstantOp::create(
@@ -759,16 +759,33 @@ generateAIEVecOpsForReductionOp(ConversionPatternRewriter &rewriter,
     auto shiftBytesOp = aievec::ShiftOp::create(
         rewriter, loc, vecType, curValue, curValue, constOp.getResult());
 
-    curOp = DstOpTy::create(rewriter, loc, vecType, curValue,
-                            shiftBytesOp.getResult());
+    auto curOp = DstOpTy::create(rewriter, loc, vecType, curValue,
+                                 shiftBytesOp.getResult());
+    if constexpr (std::is_same_v<DstOpTy, aievec::MinOp> ||
+                  std::is_same_v<DstOpTy, aievec::MaxOp>)
+      curOp.setIsSigned(isSigned);
 
     curValue = curOp.getResult();
   }
+  return curValue;
+}
 
-  auto zeroConstOp =
-      arith::ConstantOp::create(rewriter, loc, rewriter.getI32IntegerAttr(0));
-  return aievec::ExtElemOp::create(rewriter, loc, scalarType, curOp,
-                                   zeroConstOp.getResult());
+static aievec::ExtElemOp extractLaneZero(OpBuilder &b, Location loc,
+                                         Value vec) {
+  auto zero = arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(0));
+  return aievec::ExtElemOp::create(
+      b, loc, cast<VectorType>(vec.getType()).getElementType(), vec,
+      zero.getResult());
+}
+
+template <typename DstOpTy>
+static aievec::ExtElemOp
+generateAIEVecOpsForReductionOp(ConversionPatternRewriter &rewriter,
+                                vector::ReductionOp srcOp, int shiftIndex,
+                                Value curValue) {
+  return extractLaneZero(
+      rewriter, srcOp.getLoc(),
+      reduceToLaneZero<DstOpTy>(rewriter, srcOp, shiftIndex, curValue));
 }
 
 // Helper to pad a v16bf16 vector to v32bf16 by concatenating with a splat of
@@ -2382,7 +2399,7 @@ using LowerVectorSubFOpToAIEVecSubElemOp =
     LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp<arith::SubFOp,
                                                     aievec::SubElemOp>;
 
-template <typename SrcOpTy, typename DstOpTy>
+template <typename SrcOpTy, typename DstOpTy, bool IsSigned = true>
 struct LowerVectorMinMaxOpToAIEVecMinMaxOp : OpConversionPattern<SrcOpTy> {
   using OpConversionPattern<SrcOpTy>::OpConversionPattern;
   using OpAdaptor = typename SrcOpTy::Adaptor;
@@ -2418,13 +2435,15 @@ struct LowerVectorMinMaxOpToAIEVecMinMaxOp : OpConversionPattern<SrcOpTy> {
       Value rhsPad =
           padV16ToV32WithZeros(rewriter, loc, adaptor.getRhs(), scalarType);
       auto wideOp = DstOpTy::create(rewriter, loc, wideType, lhsPad, rhsPad);
+      wideOp.setIsSigned(IsSigned);
       rewriter.replaceOpWithNewOp<aievec::ExtOp>(srcOp, resultType,
                                                  wideOp.getResult(), 0);
       return success();
     }
 
-    rewriter.replaceOpWithNewOp<DstOpTy>(srcOp, srcOp.getType(),
-                                         adaptor.getLhs(), adaptor.getRhs());
+    auto newOp = rewriter.replaceOpWithNewOp<DstOpTy>(
+        srcOp, srcOp.getType(), adaptor.getLhs(), adaptor.getRhs());
+    newOp.setIsSigned(IsSigned);
     return success();
   }
 };
@@ -2434,32 +2453,12 @@ using LowerVectorMinSIOpToAIEVecMinOp =
 using LowerVectorMaxSIOpToAIEVecMaxOp =
     LowerVectorMinMaxOpToAIEVecMinMaxOp<arith::MaxSIOp, aievec::MaxOp>;
 
-// aievec.min/aievec.max are signed-only, so unsigned integer min/max have no
-// direct AIE intrinsic. Re-expand them into cmp+select, which the aievec
-// cmp/sel lowerings turn into aievec.cmp/aievec.sel.
-template <typename SrcOpTy, arith::CmpIPredicate Pred>
-struct LowerVectorUMinMaxOpToCmpSelOp : OpConversionPattern<SrcOpTy> {
-  using OpConversionPattern<SrcOpTy>::OpConversionPattern;
-  using OpAdaptor = typename SrcOpTy::Adaptor;
-
-  LogicalResult
-  matchAndRewrite(SrcOpTy srcOp, OpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const override {
-    if (!isa<VectorType>(srcOp.getType()))
-      return failure();
-    Value lhs = adaptor.getLhs();
-    Value rhs = adaptor.getRhs();
-    auto cmpOp =
-        arith::CmpIOp::create(rewriter, srcOp.getLoc(), Pred, lhs, rhs);
-    rewriter.replaceOpWithNewOp<arith::SelectOp>(srcOp, cmpOp, lhs, rhs);
-    return success();
-  }
-};
-
-using LowerVectorMinUIOpToCmpSelOp =
-    LowerVectorUMinMaxOpToCmpSelOp<arith::MinUIOp, arith::CmpIPredicate::ult>;
-using LowerVectorMaxUIOpToCmpSelOp =
-    LowerVectorUMinMaxOpToCmpSelOp<arith::MaxUIOp, arith::CmpIPredicate::ugt>;
+using LowerVectorMinUIOpToAIEVecMinOp =
+    LowerVectorMinMaxOpToAIEVecMinMaxOp<arith::MinUIOp, aievec::MinOp,
+                                        /*IsSigned=*/false>;
+using LowerVectorMaxUIOpToAIEVecMaxOp =
+    LowerVectorMinMaxOpToAIEVecMinMaxOp<arith::MaxUIOp, aievec::MaxOp,
+                                        /*IsSigned=*/false>;
 
 // Promote scalar arith.maxsi/arith.minsi to vector aievec.max/aievec.min
 // to avoid the AIE2 G_SELECT legalizer crash on scalar i32 select.
@@ -2689,13 +2688,25 @@ struct LowerVectorReductionMinOp : OpConversionPattern<vector::ReductionOp> {
           rewriter, loc, srcOp.getVector(), scalarType, /*negativeInf=*/false);
     }
 
+    bool isSigned = srcOp.getKind() != vector::CombiningKind::MINUI;
     int shiftIndex = laneSize / 2;
-    auto reduceResultOp = generateAIEVecOpsForReductionOp<aievec::MinOp>(
-        rewriter, srcOp, shiftIndex, inputVec);
+    Value reduced = reduceToLaneZero<aievec::MinOp>(rewriter, srcOp, shiftIndex,
+                                                    inputVec, isSigned);
+    // An integer accumulator joins in the vector unit too, broadcast and
+    // folded into lane 0 before it is extracted.
+    Value acc = srcOp.getAcc();
+    if (acc && isa<IntegerType>(acc.getType())) {
+      auto accVec = aievec::BroadcastScalarOp::create(rewriter, loc,
+                                                      reduced.getType(), acc);
+      auto combined = aievec::MinOp::create(rewriter, loc, reduced.getType(),
+                                            reduced, accVec);
+      combined.setIsSigned(isSigned);
+      reduced = combined.getResult();
+      acc = nullptr;
+    }
+    Value reduceResult = extractLaneZero(rewriter, loc, reduced).getResult();
 
-    if (srcOp.getAcc()) {
-      Value reduceResult = reduceResultOp.getResult();
-      Value acc = srcOp.getAcc();
+    if (acc) {
 
       // If accumulator is bf16, use the high-level helper for bf16->f32->bf16
       if (acc.getType().isBF16()) {
@@ -2712,7 +2723,7 @@ struct LowerVectorReductionMinOp : OpConversionPattern<vector::ReductionOp> {
         performBF16BinaryOpInF32(reduceResult, acc, srcOp, srcOp.getLoc(),
                                  rewriter, minOpBuilder);
       } else {
-        // Non-bf16 path: perform min using cmpf and select
+        // Other floats: min using cmpf and select
         auto cmpOp =
             arith::CmpFOp::create(rewriter, srcOp.getLoc(),
                                   arith::CmpFPredicate::OLT, reduceResult, acc);
@@ -2720,7 +2731,7 @@ struct LowerVectorReductionMinOp : OpConversionPattern<vector::ReductionOp> {
                                                      acc);
       }
     } else {
-      rewriter.replaceOp(srcOp, reduceResultOp);
+      rewriter.replaceOp(srcOp, reduceResult);
     }
     return success();
   }
@@ -2758,13 +2769,25 @@ struct LowerVectorReductionMaxOp : OpConversionPattern<vector::ReductionOp> {
           rewriter, loc, srcOp.getVector(), scalarType, /*negativeInf=*/true);
     }
 
+    bool isSigned = srcOp.getKind() != vector::CombiningKind::MAXUI;
     int shiftIndex = laneSize / 2;
-    auto reduceResultOp = generateAIEVecOpsForReductionOp<aievec::MaxOp>(
-        rewriter, srcOp, shiftIndex, inputVec);
+    Value reduced = reduceToLaneZero<aievec::MaxOp>(rewriter, srcOp, shiftIndex,
+                                                    inputVec, isSigned);
+    // An integer accumulator joins in the vector unit too, broadcast and
+    // folded into lane 0 before it is extracted.
+    Value acc = srcOp.getAcc();
+    if (acc && isa<IntegerType>(acc.getType())) {
+      auto accVec = aievec::BroadcastScalarOp::create(rewriter, loc,
+                                                      reduced.getType(), acc);
+      auto combined = aievec::MaxOp::create(rewriter, loc, reduced.getType(),
+                                            reduced, accVec);
+      combined.setIsSigned(isSigned);
+      reduced = combined.getResult();
+      acc = nullptr;
+    }
+    Value reduceResult = extractLaneZero(rewriter, loc, reduced).getResult();
 
-    if (srcOp.getAcc()) {
-      Value reduceResult = reduceResultOp.getResult();
-      Value acc = srcOp.getAcc();
+    if (acc) {
 
       // If accumulator is bf16, use the high-level helper for bf16->f32->bf16
       if (acc.getType().isBF16()) {
@@ -2781,7 +2804,7 @@ struct LowerVectorReductionMaxOp : OpConversionPattern<vector::ReductionOp> {
         performBF16BinaryOpInF32(reduceResult, acc, srcOp, srcOp.getLoc(),
                                  rewriter, maxOpBuilder);
       } else {
-        // Non-bf16 path: perform max directly
+        // Other floats: max using cmpf and select
         auto cmpOp =
             arith::CmpFOp::create(rewriter, srcOp.getLoc(),
                                   arith::CmpFPredicate::OGT, reduceResult, acc);
@@ -2789,7 +2812,7 @@ struct LowerVectorReductionMaxOp : OpConversionPattern<vector::ReductionOp> {
                                                      acc);
       }
     } else {
-      rewriter.replaceOp(srcOp, reduceResultOp);
+      rewriter.replaceOp(srcOp, reduceResult);
     }
     return success();
   }
@@ -5793,8 +5816,8 @@ populateAIEVecV2CommonConversionPatterns(RewritePatternSet &patterns) {
       LowerScalarMaxSIOpToAIEVecMaxOp,
       LowerVectorMaximumFOpToAIEVecMaxOp,
       LowerVectorMaxNumFFOpToAIEVecMaxOp,
-      LowerVectorMinUIOpToCmpSelOp,
-      LowerVectorMaxUIOpToCmpSelOp,
+      LowerVectorMinUIOpToAIEVecMinOp,
+      LowerVectorMaxUIOpToAIEVecMaxOp,
       LowerVectorCmpIOpToAIEVecCmpOp,
       LowerVectorCmpFOpToAIEVecCmpOp,
       LowerVectorSelectOpToAIEVecSelOp,

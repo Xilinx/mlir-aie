@@ -3246,7 +3246,8 @@ public:
       // create constant for third operand `cmp`
       // Note: `cmp` is implicitly treated as `sign` to the vmax intrinsic
       auto cmpCst = LLVM::ConstantOp::create(
-          rewriter, loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(1));
+          rewriter, loc, rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(op.getIsSigned() ? 1 : 0));
       SmallVector<Value> operands{adaptor.getLhs(), adaptor.getRhs(), cmpCst};
       if (resultBitWidth == 8) {
         maxOp = xllvm::VectorMaxLt8IntrOp::create(
@@ -3352,7 +3353,8 @@ public:
       // create constant for third operand `cmp`
       // Note: `cmp` is implicitly treated as `sign` to the vmin intrinsic
       auto cmpCst = LLVM::ConstantOp::create(
-          rewriter, loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(1));
+          rewriter, loc, rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(op.getIsSigned() ? 1 : 0));
       SmallVector<Value> operands{adaptor.getLhs(), adaptor.getRhs(), cmpCst};
       if (resultBitWidth == 8) {
         minOp = xllvm::VectorMinGe8IntrOp::create(
@@ -3460,7 +3462,8 @@ public:
       // create constant for third operand `cmp`
       // Note: `cmp` is implicitly treated as `sign` to the vmax intrinsic
       auto cmpCst = LLVM::ConstantOp::create(
-          rewriter, loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(1));
+          rewriter, loc, rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(op.getIsSigned() ? 1 : 0));
       SmallVector<Value> operands{adaptor.getLhs(), adaptor.getRhs(), cmpCst};
       if (resultBitWidth == 8) {
         maxOp = xllvm::VectorMaxLt8AIE2pIntrOp::create(
@@ -3565,7 +3568,8 @@ public:
       // create constant for third operand `cmp`
       // Note: `cmp` is implicitly treated as `sign` to the vmin intrinsic
       auto cmpCst = LLVM::ConstantOp::create(
-          rewriter, loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(1));
+          rewriter, loc, rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(op.getIsSigned() ? 1 : 0));
       SmallVector<Value> operands{adaptor.getLhs(), adaptor.getRhs(), cmpCst};
       if (resultBitWidth == 8) {
         minOp = xllvm::VectorMinGe8AIE2pIntrOp::create(
