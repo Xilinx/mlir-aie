@@ -13,7 +13,7 @@
 
 // REQUIRES: peano
 // RUN: rm -rf %t && mkdir -p %t
-// RUN: %aiecc --enable-aie4-vectorization --aie4-flush-subnormals --get-core-elfs --tmpdir=%t/prj --output-dir=%t/out %s
+// RUN: %aiecc --enable-aie4-vectorization --get-core-elfs --tmpdir=%t/prj --output-dir=%t/out %s
 // RUN: FileCheck %s --check-prefix=BF16 --input-file=%t/prj/peano-compat_main_core_0_2.ll
 // RUN: FileCheck %s --check-prefix=STAGE --input-file=%t/prj/peano-compat_main_core_0_2.ll
 // RUN: FileCheck %s --check-prefix=MMAC --input-file=%t/prj/peano-compat_main_core_0_2.ll
