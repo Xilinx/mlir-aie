@@ -1155,12 +1155,14 @@ def AIEVec_FMAConvOp
 
 def AIEVec_MinOp
     : AIEVec_Op<"min", [Pure, AllTypesMatch<["lhs", "rhs", "result"]>]>,
-      Arguments<(ins AnyVectorOfNonZeroRank:$lhs, AnyVectorOfNonZeroRank:$rhs)>,
+      Arguments<(ins AnyVectorOfNonZeroRank:$lhs, AnyVectorOfNonZeroRank:$rhs,
+          DefaultValuedAttr<BoolAttr, "true">:$isSigned)>,
       Results<(outs AnyVectorOfNonZeroRank:$result)> {
   let summary = "AIE vector minimum";
   let description = [{
     AMD-specific intrinsic that calculates the minimum between two input vectors.
-    `$result = min(`$lhs, $rhs`).
+    `$result = min(`$lhs, $rhs`). Integer lanes compare as signed unless
+    `$isSigned` is false.
   }];
   let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($result)";
   let hasVerifier = 0;
@@ -1168,12 +1170,14 @@ def AIEVec_MinOp
 
 def AIEVec_MaxOp
     : AIEVec_Op<"max", [Pure, AllTypesMatch<["lhs", "rhs", "result"]>]>,
-      Arguments<(ins AnyVectorOfNonZeroRank:$lhs, AnyVectorOfNonZeroRank:$rhs)>,
+      Arguments<(ins AnyVectorOfNonZeroRank:$lhs, AnyVectorOfNonZeroRank:$rhs,
+          DefaultValuedAttr<BoolAttr, "true">:$isSigned)>,
       Results<(outs AnyVectorOfNonZeroRank:$result)> {
   let summary = "AIE vector maximum";
   let description = [{
     AMD-specific intrinsic that calculates the maximum between two input vectors.
-    `$result = max(`$lhs, $rhs`).
+    `$result = max(`$lhs, $rhs`). Integer lanes compare as signed unless
+    `$isSigned` is false.
   }];
   let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($result)";
   let hasVerifier = 0;
