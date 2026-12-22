@@ -20,7 +20,9 @@ MODE_LABELS = {
     "load-pdi": "single-dispatch load_pdi",
     "expand-load-pdis": "single-dispatch write32s",
     "expand-load-pdis-teardown": "single-dispatch write32s + teardown",
-    "control-packets": "single-dispatch ctrlpackets",
+    "control-packets-serial": "control packets, serial unicast",
+    "control-packets-unicast": "control packets, parallel unicast",
+    "control-packets": "control packets, parallel multicast",
 }
 SEABORN_MAKO = (
     "#382a54",
@@ -28,6 +30,8 @@ SEABORN_MAKO = (
     "#3497a9",
     "#60ceac",
     "#def5e5",
+    "#C1A968",
+    "#00C2DE",
 )
 
 
@@ -56,11 +60,11 @@ def main():
     if args.x == "nops":
         case = "progmem"
         xlabel = "event(0) padding instructions per core"
-        title = "Reconfiguration time vs core program-memory padding"
+        title = "Dispatch time vs core program-memory padding"
     else:
         case = "switchboxes"
-        xlabel = "configured switchboxes"
-        title = "Reconfiguration time vs switchbox configuration"
+        xlabel = "padding switchboxes"
+        title = "Dispatch time vs switchbox configuration"
     runtimes = load(args.csv, case, args.x)
 
     plt.style.use("dark_background")
@@ -81,7 +85,7 @@ def main():
         )
 
     ax.set_xlabel(xlabel)
-    ax.set_ylabel("reconfiguration time (us)")
+    ax.set_ylabel("dispatch time (us)")
     ax.set_title(title)
     ax.legend(facecolor="black", edgecolor="0.5", labelcolor="white")
     ax.grid(linestyle=":", alpha=0.4)
