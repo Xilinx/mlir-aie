@@ -103,14 +103,14 @@ jobs:
       # nothing, so the traced leg builds from cold.
       - name: Ccache for C++ compilation
         if: ${{ !matrix.codeql }}
-        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168  # v1.2.26
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af  # v1.2.28
         with:
           key: ${{ runner.os }}-${{ matrix.name }}
           max-size: 2G
 
       - name: Initialize CodeQL
         if: ${{ matrix.codeql }}
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           languages: c-cpp
           build-mode: manual
@@ -156,7 +156,7 @@ jobs:
 
       - name: Perform CodeQL analysis
         if: ${{ matrix.codeql }}
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           category: "/language:c-cpp"
 
