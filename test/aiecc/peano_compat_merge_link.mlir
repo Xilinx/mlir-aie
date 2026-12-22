@@ -33,8 +33,8 @@
 // LINKED-DAG: declare void @llvm.lifetime.start.p0(i64 immarg,
 // LINKED-DAG: declare void @llvm.lifetime.end.p0(i64 immarg,
 
-// The merged module keeps its `align`, unlike the pre-link downgrade (see
-// peano_compat_align_strip.mlir). Stripping it here demotes the kernel's
+// The merged module keeps its `align` (see peano_compat_keeps_align.mlir for
+// the core's own IR). Stripping it here demotes the kernel's
 // over-aligned scratch buffer to the type's ABI alignment (64 -> 4) and drops
 // the load/store alignment the kernel was compiled against, which miscompiles
 // the core: an inline attention kernel built that way hangs its tile. Both

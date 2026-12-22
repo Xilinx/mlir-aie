@@ -527,8 +527,7 @@ buildObjectSubgraph(EdgeWithTypedOutput<ModRef> &lowered,
   // Peano wheel does not ship -- a bare-name lookup silently lands on whatever
   // other LLVM is on PATH. A linker reprints the merged module in its own IR
   // dialect, so downgradeIRForPeano runs again on the result: the pre-link pass
-  // above cannot see the newer spellings the reprint introduces, and the
-  // reprint also restores the `align` attributes it had stripped.
+  // above cannot see the newer spellings the reprint introduces.
   //
   // The result stays in memory until `opt` materializes it as its input, so
   // the core IR is written to disk once per core (peano-compat's file when
@@ -578,7 +577,7 @@ buildObjectSubgraph(EdgeWithTypedOutput<ModRef> &lowered,
                                   "the core module\n";
                   return mlir::failure();
                 }
-                out.value = downgradeIRForPeano(merged, /*stripAlign=*/false);
+                out.value = downgradeIRForPeano(merged);
                 return mlir::success();
               })
           .threadSafe();
