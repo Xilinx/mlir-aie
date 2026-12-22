@@ -889,11 +889,117 @@ inline std::string upgradeIRFromPeano(llvm::StringRef ir) {
   return result;
 }
 
+// LLVM 23 prints a special float literal with its sign and kind: '+inf',
+// '-qnan', '+snan(0x1)', '+nan(0x123)' (a quiet NaN with that payload).
+// Peano's opt reads none of these, only hex: a float or a double as the
+// double's bits, a half as 0xH and a bfloat as 0xR, each followed by its own
+// bits. The literal's type is the nearest float type keyword before it on its
+// line, as in 'store float +inf', 'fcmp oeq float %x, +inf',
+// '<2 x float> <float +inf, float -qnan>' and 'phi float [ -inf, %bb ]'. A
+// literal with no such keyword before it is left as it is.
+inline std::string rewriteSpecialFloatLiterals(llvm::StringRef ir) {
+  auto isIdentChar = [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.';
+  };
+  // The float type keyword nearest the end of `line`, or "".
+  auto lastFloatType = [&](llvm::StringRef line) -> llvm::StringRef {
+    size_t best = llvm::StringRef::npos;
+    llvm::StringRef type;
+    for (llvm::StringRef kw : {"half", "bfloat", "float", "double"}) {
+      for (size_t p = line.find(kw); p != llvm::StringRef::npos;
+           p = line.find(kw, p + 1)) {
+        size_t end = p + kw.size();
+        bool word = (p == 0 || !isIdentChar(line[p - 1])) &&
+                    (end == line.size() || !isIdentChar(line[end]));
+        if (word && (best == llvm::StringRef::npos || p > best)) {
+          best = p;
+          type = kw;
+        }
+      }
+    }
+    return type;
+  };
+  std::string out;
+  out.reserve(ir.size());
+  size_t lineStart = 0;
+  for (size_t i = 0; i < ir.size();) {
+    char c = ir[i];
+    if (c == '\n') {
+      out += c;
+      ++i;
+      lineStart = out.size();
+      continue;
+    }
+    if ((c == '+' || c == '-') && (i == 0 || !isIdentChar(ir[i - 1]))) {
+      llvm::StringRef rest = ir.substr(i + 1);
+      auto endsAt = [&](size_t at) {
+        return at >= rest.size() || !isIdentChar(rest[at]);
+      };
+      // 0: inf, 1: a quiet NaN, 2: a signaling NaN; with its payload.
+      int kind = -1;
+      size_t len = 0;
+      uint64_t payload = 0;
+      if (rest.starts_with("inf") && endsAt(3)) {
+        kind = 0;
+        len = 3;
+      } else if (rest.starts_with("qnan") && endsAt(4)) {
+        kind = 1;
+        len = 4;
+      } else if (rest.starts_with("nan(0x") || rest.starts_with("snan(0x")) {
+        size_t open = rest.find('(');
+        size_t close = rest.find(')', open);
+        if (close != llvm::StringRef::npos &&
+            !rest.slice(open + 3, close).getAsInteger(16, payload)) {
+          kind = rest[0] == 's' ? 2 : 1;
+          len = close + 1;
+        }
+      }
+      llvm::StringRef type =
+          kind < 0 ? llvm::StringRef()
+                   : lastFloatType(llvm::StringRef(out).substr(lineStart));
+      if (!type.empty()) {
+        bool neg = c == '-';
+        std::string hex;
+        if (type == "half" || type == "bfloat") {
+          // exponent, then quiet bit, of the 16-bit formats
+          bool half = type == "half";
+          uint32_t exp = half ? 0x7C00 : 0x7F80;
+          uint32_t quiet = half ? 0x0200 : 0x0040;
+          uint32_t bits = exp | (kind == 1 ? quiet : 0) | payload;
+          if (neg)
+            bits |= 0x8000;
+          hex = (half ? "0xH" : "0xR") +
+                llvm::utohexstr(bits, /*LowerCase=*/false, /*Width=*/4);
+        } else {
+          uint64_t bits;
+          if (type == "double") {
+            bits =
+                0x7FF0000000000000ull | (kind == 1 ? 1ull << 51 : 0) | payload;
+          } else {
+            // a float's significand, widened to the double's
+            uint64_t frac = (kind == 1 ? 1ull << 22 : 0) | payload;
+            bits = 0x7FF0000000000000ull | (frac << 29);
+          }
+          if (neg)
+            bits |= 1ull << 63;
+          hex = "0x" + llvm::utohexstr(bits, /*LowerCase=*/false, /*Width=*/16);
+        }
+        out += hex;
+        i += 1 + len;
+        continue;
+      }
+    }
+    out += c;
+    ++i;
+  }
+  return out;
+}
+
 // Strip newer-LLVM features Peano's older opt/llc can't parse. aiecc's LLVM is
 // 24; Peano's is 21, so the text handed between them needs the gap patched.
 inline std::string downgradeIRForPeano(llvm::StringRef ir,
                                        bool stripAlign = true) {
-  std::string result = ir.str();
+  std::string result = rewriteSpecialFloatLiterals(ir);
   auto erasePattern = [&](llvm::StringRef pat, auto trail) {
     for (size_t p = 0; (p = result.find(pat.str(), p)) != std::string::npos;) {
       size_t end = p + pat.size();
