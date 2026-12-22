@@ -1161,19 +1161,12 @@ static mlir::LogicalResult verifyAie4Module(mlir::ModuleOp module,
   };
   auto devices = module.getOps<DeviceOp>();
   auto aie4 = llvm::find_if(devices, isAie4);
-  bool aie4VectorOptions =
-      enableAIE4Vectorization || aie4FlushSubnormals || aie4ContractAfn;
   if (aie4 == devices.end()) {
-    if (aie4VectorOptions)
+    if (enableAIE4Vectorization)
       return module.emitError(
-          "--enable-aie4-vectorization, --aie4-flush-subnormals and "
-          "--aie4-contract-afn apply to AIE4 devices only");
+          "--enable-aie4-vectorization applies to AIE4 devices only");
     return mlir::success();
   }
-  if (aie4ContractAfn && !(enableAIE4Vectorization && aie4FlushSubnormals))
-    return (*aie4).emitOpError(
-        "cannot take --aie4-contract-afn without --enable-aie4-vectorization "
-        "and --aie4-flush-subnormals: the matrix MAC flushes subnormals");
   if (auto other = llvm::find_if_not(devices, isAie4); other != devices.end())
     return (*other).emitOpError("cannot be compiled with the AIE4 device '")
            << (*aie4).getSymName() << "'";
@@ -1367,9 +1360,7 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
        queueSpace = checkQueueSpace.getValue(),
        adaptiveOverlay = ctrlpktAdaptiveOverlay.getValue(),
        span = ctrlpktMulticastSpan.getValue(),
-       aie4 = AIE4VectorOptions{enableAIE4Vectorization.getValue(),
-                                aie4FlushSubnormals.getValue(),
-                                aie4ContractAfn.getValue()}](
+       aie4 = enableAIE4Vectorization.getValue()](
           mlir::MLIRContext *ctx, mlir::ModuleOp mod,
           llvm::ArrayRef<int> coverColumns) {
         return getInputWithAddressesPipeline(
@@ -1571,7 +1562,7 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
   auto &unifiedPerCoreLowered = compileInput.split<ModRef>(
       "lowered_{0}.mlir",
       [matchesDeviceFilter, compilesCore, opt = optLevel.getValue(),
-       flush = aie4FlushSubnormals.getValue()](const Item<ModRef> &mod) {
+       flush = enableAIE4Vectorization.getValue()](const Item<ModRef> &mod) {
         return splitLoweredCores(mod.get().get(), matchesDeviceFilter,
                                  compilesCore, opt, flush);
       });
@@ -1579,7 +1570,7 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
   // Per-core strategy
   auto &perCoreLowered = perCore.map<ModRef>(
       "lowered_{0}.mlir",
-      [opt = optLevel.getValue(), flush = aie4FlushSubnormals.getValue()](
+      [opt = optLevel.getValue(), flush = enableAIE4Vectorization.getValue()](
           const Item<OpInModule<CoreOp>> &item, Item<ModRef> &out) {
         CoreOp core = item.get().op;
         auto tile = mlir::cast<TileOp>(core.getTile().getDefiningOp());

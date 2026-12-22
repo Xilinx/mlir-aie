@@ -1540,15 +1540,6 @@ getTracePipeline(mlir::MLIRContext *ctx) {
   return pm;
 }
 
-// How an AIE4 device's vector code is lowered: whether it is converted to
-// AIEVec at all, and which hardware numerics the conversion may use. See the
-// aiecc options of the same names.
-struct AIE4VectorOptions {
-  bool vectorize = false;
-  bool flushSubnormals = false;
-  bool contractAfn = false;
-};
-
 // Vector → AIEVec → buffer/lock/DMA setup → control-overlay → SCF lowering.
 // Operates on the whole module; the inner pipeline nests under DeviceOp.
 // Inspects `mod` for target arch (drives `convert-vector-to-aievec` opts).
@@ -1560,14 +1551,14 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
     bool skipObjectFifoVerify = false, bool assignAddresses = true,
     llvm::ArrayRef<int> coverColumns = {}, bool adaptiveOverlay = true,
     bool checkQueueSpace = true, unsigned multicastSpan = 0,
-    AIE4VectorOptions aie4 = {}) {
+    bool aie4Vectorization = false) {
   using namespace xilinx::AIE;
   namespace X = xilinx::AIEX;
   auto pm = std::make_unique<mlir::PassManager>(ctx);
   std::string target = detectAIETarget(mod);
   bool isAie4 = target == "aie4";
   if (target == "aie2" || target == "aieml" || target == "aie2p" ||
-      (isAie4 && aie4.vectorize)) {
+      (isAie4 && aie4Vectorization)) {
     // Operates on scf.for loops inside aie.core, so it must run before
     // SCF-to-CF lowering.
     if (optLevel >= 3 && !isAie4) {
@@ -1584,8 +1575,7 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
         });
     std::string options;
     if (isAie4)
-      options = llvm::formatv(" aie4-flush-subnormals={0} contract-afn={1}",
-                              aie4.flushSubnormals, aie4.contractAfn);
+      options = " aie4-flush-subnormals=true";
     else if (bf16Emulation)
       options = " bf16-emulation=true";
     if (mlir::failed(mlir::parsePassPipeline(

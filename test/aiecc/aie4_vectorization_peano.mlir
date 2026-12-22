@@ -5,13 +5,13 @@
 //
 //===----------------------------------------------------------------------===//
 
-// With --enable-aie4-vectorization --aie4-flush-subnormals, an AIE4 core that
-// multiplies f32 vectors compiles with Peano. Without them, Peano cannot
-// select the generic vector multiply.
+// With --enable-aie4-vectorization, an AIE4 core that multiplies f32 vectors
+// compiles with Peano. Without it, Peano cannot select the generic vector
+// multiply.
 
 // REQUIRES: peano
 // RUN: rm -rf %t && mkdir -p %t
-// RUN: %aiecc --enable-aie4-vectorization --aie4-flush-subnormals --get-core-elfs --tmpdir=%t/prj --output-dir=%t/out %s
+// RUN: %aiecc --enable-aie4-vectorization --get-core-elfs --tmpdir=%t/prj --output-dir=%t/out %s
 // RUN: FileCheck %s --check-prefix=LLVM --input-file=%t/prj/peano-compat_main_core_0_2.ll
 // RUN: %PEANO_INSTALL_DIR/bin/llvm-readelf -h %t/out/elfs_main_core_0_2/elfs_main_core_0_2.elf | FileCheck %s --check-prefix=ELF
 // RUN: not %aiecc --get-core-elfs --tmpdir=%t/off --output-dir=%t/off %s 2>&1 | FileCheck %s --check-prefix=OFF

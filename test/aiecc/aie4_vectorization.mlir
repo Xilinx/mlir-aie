@@ -6,40 +6,26 @@
 //===----------------------------------------------------------------------===//
 
 // An AIE4 core's vector code is converted to AIEVec only with
-// --enable-aie4-vectorization. --aie4-flush-subnormals lets float
-// multiplies use the native unit, and --aie4-contract-afn lets a bf16
-// contraction without `afn` use the matrix MAC.
+// --enable-aie4-vectorization. A float multiply then uses the native unit, and
+// a bf16 contraction uses the matrix MAC if it carries `afn`.
 
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: %aiecc --get=input_with_symbols.mlir --tmpdir=%t/off --output-dir=%t/off %s
 // RUN: FileCheck %s --check-prefix=OFF --input-file=%t/off/input_with_symbols.mlir
 // RUN: %aiecc --enable-aie4-vectorization --get=input_with_symbols.mlir --tmpdir=%t/on --output-dir=%t/on %s
 // RUN: FileCheck %s --check-prefix=ON --input-file=%t/on/input_with_symbols.mlir
-// RUN: %aiecc --enable-aie4-vectorization --aie4-flush-subnormals --get=input_with_symbols.mlir --tmpdir=%t/flush --output-dir=%t/flush %s
-// RUN: FileCheck %s --check-prefix=FLUSH --input-file=%t/flush/input_with_symbols.mlir
-// RUN: %aiecc --enable-aie4-vectorization --aie4-flush-subnormals --aie4-contract-afn --get=input_with_symbols.mlir --tmpdir=%t/afn --output-dir=%t/afn %s
-// RUN: FileCheck %s --check-prefix=AFN --input-file=%t/afn/input_with_symbols.mlir
 
 // OFF-LABEL: aie.core
 // OFF-NOT:     aievec.
 // OFF:         arith.mulf {{.*}} : vector<32xf32>
 // OFF:         vector.contract
+// OFF:         vector.contract
 
-// Without flushing, neither the multiply nor the contraction is native.
-// ON-LABEL:  aie.core
-// ON-NOT:      aievec.aie4.mul_ewise_f32
-// ON-NOT:      aievec.aie4.matmul
-// ON:          vector.contract
-
-// FLUSH-LABEL: aie.core
-// FLUSH:         aievec.aie4.mul_ewise_f32
-// FLUSH-NOT:     aievec.aie4.matmul
-// FLUSH:         vector.contract
-
-// AFN-LABEL: aie.core
-// AFN:         aievec.aie4.mul_ewise_f32
-// AFN:         aievec.aie4.matmul
-// AFN-NOT:     vector.contract
+// ON-LABEL: aie.core
+// ON:         aievec.aie4.mul_ewise_f32
+// ON:         aievec.aie4.matmul
+// ON:         vector.contract
+// ON-NOT:     vector.contract
 
 module {
   aie.device(npu3) {
@@ -63,9 +49,14 @@ module {
       %r = vector.contract {indexing_maps = [
                               affine_map<(m, n, k) -> (m, k)>, affine_map<(m, n, k) -> (k, n)>, affine_map<(m, n, k) -> (m, n)>],
                             iterator_types = ["parallel", "parallel", "reduction"],
-                            kind = #vector.kind<add>}
+                            kind = #vector.kind<add>, fastmath = #arith.fastmath<afn>}
            %aw, %bw, %vc : vector<4x32xf32>, vector<32x64xf32> into vector<4x64xf32>
-      vector.transfer_write %r, %c[%c0, %c0] {in_bounds = [true, true]} : vector<4x64xf32>, memref<4x64xf32>
+      %s = vector.contract {indexing_maps = [
+                              affine_map<(m, n, k) -> (m, k)>, affine_map<(m, n, k) -> (k, n)>, affine_map<(m, n, k) -> (m, n)>],
+                            iterator_types = ["parallel", "parallel", "reduction"],
+                            kind = #vector.kind<add>}
+           %aw, %bw, %r : vector<4x32xf32>, vector<32x64xf32> into vector<4x64xf32>
+      vector.transfer_write %s, %c[%c0, %c0] {in_bounds = [true, true]} : vector<4x64xf32>, memref<4x64xf32>
       aie.end
     }
   }
