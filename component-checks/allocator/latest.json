@@ -1,22 +1,22 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "50720627092",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50720627092",
- "date": "2026-12-21T03:21:46+00:00",
+ "id": "50962067413",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50962067413",
+ "date": "2026-12-22T03:19:44+00:00",
  "commit": {
-  "id": "399549b774dffda57395da1583a6ef735efa2b5e",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/399549b774dffda57395da1583a6ef735efa2b5e",
-  "message": "[AIE] Warn once per device about core-level link_with (#4233)",
-  "timestamp": "2026-12-19T21:45:45Z"
+  "id": "1ef28df5114266c39c61a0d9de3f49af9bb8af65",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/1ef28df5114266c39c61a0d9de3f49af9bb8af65",
+  "message": "[AIEVec] AIE2P: index vectors, f32 select, f32 sqrt (#4247)",
+  "timestamp": "2026-12-21T23:41:41Z"
  },
  "event": "schedule",
  "pmode": null,
- "device": "AMD EPYC 7763 64-Core Processor",
+ "device": "AMD EPYC 9V74 80-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "399549b774",
-  "cpu": "AMD EPYC 7763 64-Core Processor"
+  "commit": "1ef28df511",
+  "cpu": "AMD EPYC 9V74 80-Core Processor"
  },
  "sane": true,
  "published": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 229.0,
+    "value": 152.8,
     "unit": "s"
    }
   }
@@ -102,7 +102,7 @@
   {
    "name": "stress",
    "ok": true,
-   "detail": "300/300 placed in 0.1s (max 30s)"
+   "detail": "300/300 placed in 0.0s (max 30s)"
   }
  ]
 }
