@@ -2124,6 +2124,34 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer",
+   "id": "50992415697",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50992415697",
+   "date": "2026-12-22T06:39:56+00:00",
+   "commit": {
+    "id": "1ef28df5114266c39c61a0d9de3f49af9bb8af65",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/1ef28df5114266c39c61a0d9de3f49af9bb8af65",
+    "message": "[AIEVec] AIE2P: index vectors, f32 select, f32 sqrt (#4247)",
+    "timestamp": "2026-12-21T23:41:41Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V45 96-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "1ef28df511",
+    "fixtures": "9b6b41d42657",
+    "cpu": "AMD EPYC 9V45 96-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 12,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }

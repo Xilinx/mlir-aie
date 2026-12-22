@@ -2120,6 +2120,40 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "llama-chain-hw",
+   "id": "50992415697",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50992415697",
+   "date": "2026-12-22T06:39:56+00:00",
+   "commit": {
+    "id": "1ef28df5114266c39c61a0d9de3f49af9bb8af65",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/1ef28df5114266c39c61a0d9de3f49af9bb8af65",
+    "message": "[AIEVec] AIE2P: index vectors, f32 select, f32 sqrt (#4247)",
+    "timestamp": "2026-12-21T23:41:41Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "1ef28df511",
+    "peano": "22.0.0+ec00ccf6",
+    "kernels": "d34668260e93",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 71,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
