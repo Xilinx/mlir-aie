@@ -737,6 +737,21 @@ static aievec::CmpOp createCmpOpAIE2(ConversionPatternRewriter &rewriter,
   return nullptr;
 }
 
+// Flips the sign bit of an integer or integer vector. aievec.min and
+// aievec.max compare signed, and on flipped operands signed order is the
+// unsigned order of the originals.
+static Value flipSignBit(OpBuilder &b, Location loc, Value v) {
+  Type t = v.getType();
+  APInt mask =
+      APInt::getSignMask(getElementTypeOrSelf(t).getIntOrFloatBitWidth());
+  TypedAttr attr =
+      isa<VectorType>(t)
+          ? TypedAttr(DenseElementsAttr::get(cast<VectorType>(t), mask))
+          : TypedAttr(b.getIntegerAttr(t, mask));
+  return arith::XOrIOp::create(b, loc, v,
+                               arith::ConstantOp::create(b, loc, t, attr));
+}
+
 template <typename DstOpTy>
 static aievec::ExtElemOp
 generateAIEVecOpsForReductionOp(ConversionPatternRewriter &rewriter,
@@ -2689,12 +2704,18 @@ struct LowerVectorReductionMinOp : OpConversionPattern<vector::ReductionOp> {
           rewriter, loc, srcOp.getVector(), scalarType, /*negativeInf=*/false);
     }
 
+    // Unsigned: see flipSignBit.
+    bool isUnsigned = srcOp.getKind() == vector::CombiningKind::MINUI;
+    if (isUnsigned)
+      inputVec = flipSignBit(rewriter, loc, inputVec);
     int shiftIndex = laneSize / 2;
-    auto reduceResultOp = generateAIEVecOpsForReductionOp<aievec::MinOp>(
-        rewriter, srcOp, shiftIndex, inputVec);
+    Value reduceResult = generateAIEVecOpsForReductionOp<aievec::MinOp>(
+                             rewriter, srcOp, shiftIndex, inputVec)
+                             .getResult();
+    if (isUnsigned)
+      reduceResult = flipSignBit(rewriter, loc, reduceResult);
 
     if (srcOp.getAcc()) {
-      Value reduceResult = reduceResultOp.getResult();
       Value acc = srcOp.getAcc();
 
       // If accumulator is bf16, use the high-level helper for bf16->f32->bf16
@@ -2725,7 +2746,7 @@ struct LowerVectorReductionMinOp : OpConversionPattern<vector::ReductionOp> {
                                                      acc);
       }
     } else {
-      rewriter.replaceOp(srcOp, reduceResultOp);
+      rewriter.replaceOp(srcOp, reduceResult);
     }
     return success();
   }
@@ -2763,12 +2784,18 @@ struct LowerVectorReductionMaxOp : OpConversionPattern<vector::ReductionOp> {
           rewriter, loc, srcOp.getVector(), scalarType, /*negativeInf=*/true);
     }
 
+    // Unsigned: see flipSignBit.
+    bool isUnsigned = srcOp.getKind() == vector::CombiningKind::MAXUI;
+    if (isUnsigned)
+      inputVec = flipSignBit(rewriter, loc, inputVec);
     int shiftIndex = laneSize / 2;
-    auto reduceResultOp = generateAIEVecOpsForReductionOp<aievec::MaxOp>(
-        rewriter, srcOp, shiftIndex, inputVec);
+    Value reduceResult = generateAIEVecOpsForReductionOp<aievec::MaxOp>(
+                             rewriter, srcOp, shiftIndex, inputVec)
+                             .getResult();
+    if (isUnsigned)
+      reduceResult = flipSignBit(rewriter, loc, reduceResult);
 
     if (srcOp.getAcc()) {
-      Value reduceResult = reduceResultOp.getResult();
       Value acc = srcOp.getAcc();
 
       // If accumulator is bf16, use the high-level helper for bf16->f32->bf16
@@ -2799,7 +2826,7 @@ struct LowerVectorReductionMaxOp : OpConversionPattern<vector::ReductionOp> {
                                                      acc);
       }
     } else {
-      rewriter.replaceOp(srcOp, reduceResultOp);
+      rewriter.replaceOp(srcOp, reduceResult);
     }
     return success();
   }
