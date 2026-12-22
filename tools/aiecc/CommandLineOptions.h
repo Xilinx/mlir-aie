@@ -204,16 +204,8 @@ inline cl::opt<bool>
 inline cl::opt<bool> bf16Emulation("bf16-emulation", cl::desc("Emulate bf16"));
 inline cl::opt<bool> enableAIE4Vectorization(
     "enable-aie4-vectorization",
-    cl::desc("Lower an AIE4 device's vector code to AIEVec"));
-inline cl::opt<bool> aie4FlushSubnormals(
-    "aie4-flush-subnormals",
-    cl::desc("AIE4: let native float operations flush subnormal inputs and "
-             "results to zero"));
-inline cl::opt<bool> aie4ContractAfn(
-    "aie4-contract-afn",
-    cl::desc("AIE4: let every bf16 and fp8 vector.contract use the matrix "
-             "MAC, which accumulates in hardware order; needs "
-             "--enable-aie4-vectorization and --aie4-flush-subnormals"));
+    cl::desc("Lower an AIE4 device's vector code to AIEVec, letting native "
+             "float operations flush subnormals"));
 inline cl::opt<std::string> peanoInstallDir("peano",
                                             cl::desc("Peano install dir"));
 // Optimization level (0-3), default 2. The peano compile flow caps the
