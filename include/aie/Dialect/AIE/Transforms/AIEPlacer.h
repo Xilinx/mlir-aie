@@ -475,10 +475,7 @@ protected:
     return controlOverlay && targetModel->isShimNOCTile(tile.col, tile.row);
   }
   // The control overlay's MM2S channel on shim tile `at`, as
-  // aie-generate-column-control-overlay picks it: channel 0, or, with
-  // `adaptiveOverlay`, whichever channel no circuit-switched end pins and
-  // overlayUses finds no circuit on for the tile ops at `at` (`tilesHere`),
-  // preferring the one with fewest packet-switched ends. Pinned ends on that
+  // chooseOverlayChannel picks it from what is there. Pinned ends on that
   // channel share it with the overlay when ShimTransferSpans proves each is
   // apart from it; otherwise allocation refuses those pins, and the overlay
   // does not `fit`. `extra` is a tile op's pinned ends about to join `pins`.
@@ -497,8 +494,8 @@ protected:
   // weighs them: `device`'s, and those of the other devices the overlay
   // serves (its target's), at the tiles they sit on now.
   ShimMM2SUses overlayUses;
+  PlannedOverlaySpans overlaySpans;
   void collectOverlayUses(DeviceOp device);
-  llvm::SmallVector<mlir::Operation *> overlayTileOps() const;
 
   // North/South streams of each tile's ObjectFifos: a memtile has 6
   // DMA inputs but only 4 streams from the core above, and no East/West.

@@ -4,10 +4,11 @@
 // RUN: rm -rf %t && mkdir -p %t/adaptive %t/fixed
 // RUN: cd %t/adaptive && %aiecc --load-pdi-to-ctrl-pkt --get=input_physical.mlir %s
 // RUN: FileCheck %s < %t/adaptive/input_physical.mlir
-// RUN: cd %t/fixed && not %aiecc --load-pdi-to-ctrl-pkt --ctrlpkt-adaptive-overlay=false --get=input_physical.mlir %s 2>&1 | FileCheck %s --check-prefix=FIXED
+// RUN: cd %t/fixed && %aiecc --load-pdi-to-ctrl-pkt --ctrlpkt-adaptive-overlay=false --get=input_physical.mlir %s
+// RUN: FileCheck %s --check-prefix=FIXED < %t/fixed/input_physical.mlir
 
 // CHECK: aie.shim_dma_allocation @ctrlpkt_col0_mm2s_chan1
-// FIXED: Unable to find a legal routing
+// FIXED: aie.shim_dma_allocation @ctrlpkt_col0_mm2s_chan0
 
 module {
   aie.device(npu2_1col) {

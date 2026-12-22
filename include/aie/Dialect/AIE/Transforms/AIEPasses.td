@@ -146,7 +146,8 @@ def AIEPlaceTiles : Pass<"aie-place-tiles", "mlir::ModuleOp"> {
               /*default=*/"true",
               "With ctrl-pkt-overlay, where the overlay's MM2S channel goes, "
               "as aie-generate-column-control-overlay's adaptive option "
-              "says: on, any channel no circuit holds; off, channel 0">,
+              "says: on, a channel no reservation holds, else a channel only "
+              "allocations drive; off, channel 0">,
        Option<"clPacketSwObjectFifos", "packet-sw-objFifos", "bool",
               /*default=*/"false",
               "Count every route that asks for no packet header as packet "
@@ -958,8 +959,13 @@ def AIEGenerateColumnControlOverlay
     Completion-token flows are imported and routed with each application.
     With configuration enabled, also creates shim-to-controller flows and
     routes the overlay once, before importing its fixed resources.
-    Adaptive placement avoids application reservations; fixed placement uses
-    shim MM2S channel zero. Supplied overlays must be explicitly referenced.
+    The overlay's packet rules avoid the application's packet ids. Adaptive
+    placement also avoids application reservations; fixed placement uses shim
+    MM2S channel zero. Where every MM2S channel in a column is reserved,
+    adaptive placement may share a channel that only shim DMA allocations
+    drive, if their transfers are not in flight while the overlay sends, and
+    packet-switches its circuit flows. Supplied overlays must be explicitly
+    referenced.
 
     With configuration and `multicast-span=w` for `w > 0`, the pass groups core
     tiles into spans of `w` consecutive columns. The first span begins at the
