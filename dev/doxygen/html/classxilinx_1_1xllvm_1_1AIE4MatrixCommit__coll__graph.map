@@ -1,5 +1,0 @@
-<map id="xilinx::xllvm::AIE4MatrixCommit&lt; ConcreteType &gt;" name="xilinx::xllvm::AIE4MatrixCommit&lt; ConcreteType &gt;">
-<area shape="rect" id="Node000001" title="Marks an operation that copies staging to the active matrix." alt="" coords="45,98,236,143"/>
-<area shape="rect" id="Node000002" href="$classmlir_1_1OpTrait_1_1TraitBase.html" title=" " alt="" coords="5,5,276,50"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="142,64,143,99,138,97,139,68"/>
-</map>
