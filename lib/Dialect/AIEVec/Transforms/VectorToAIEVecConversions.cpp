@@ -8759,8 +8759,6 @@ static void configureAIEVecCommonLegalizations(ConversionTarget &target) {
     return laneSize != 16;
   });
 
-  target.addDynamicallyLegalOp<arith::ShRUIOp>(
-      [](arith::ShRUIOp op) { return !isLoweredShRUI(op); });
   target.addDynamicallyLegalOp<arith::ShRSIOp>([](arith::ShRSIOp rsOp) {
     auto srcType = dyn_cast<VectorType>(rsOp.getLhs().getType());
     if (!srcType) {
@@ -9156,6 +9154,9 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
 static void configureAIEVecV2Legalizations(ConversionTarget &target) {
   target.addLegalOp<UnrealizedConversionCastOp>();
   target.addLegalOp<vector::ShapeCastOp>();
+  // Only AIE2 and AIE2P register ComputeUnsignedIntRightShiftOpPattern.
+  target.addDynamicallyLegalOp<arith::ShRUIOp>(
+      [](arith::ShRUIOp op) { return !isLoweredShRUI(op); });
 
   // A set recording the vector lane size and element width supported
   llvm::SmallSet<std::pair<unsigned, unsigned>, 16> laneSizeElWidthPairSet;
