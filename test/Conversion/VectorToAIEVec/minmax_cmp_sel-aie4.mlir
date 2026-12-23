@@ -149,8 +149,13 @@ func.func @maximumf_fp32x32(%a: vector<32xf32>, %b: vector<32xf32>) -> vector<32
   return %0 : vector<32xf32>
 }
 
+// Eight lanes, below every native shape, are computed on 32.
 // CHECK-LABEL: @minimumf_out_of_scope
-// CHECK: arith.minimumf
+// CHECK: vector.shuffle %{{.*}}, %{{.*}} [0, 1, {{.*}}, 14, 15, 0, 1, {{.*}}, 14, 15] : vector<8xf32>, vector<8xf32>
+// CHECK: aievec.aie4.cmp {{.*}} : vector<32xi32>, ui32
+// CHECK: aievec.aie4.sel {{.*}} : vector<32xi32>, ui32, vector<32xi32>
+// CHECK: vector.extract_strided_slice %{{.*}} offsets = [0], sizes = [8], strides = [1] : vector<32xf32> to vector<8xf32>
+// CHECK-NOT: arith.minimumf
 func.func @minimumf_out_of_scope(%a: vector<8xf32>, %b: vector<8xf32>) -> vector<8xf32> {
   %0 = arith.minimumf %a, %b : vector<8xf32>
   return %0 : vector<8xf32>
@@ -217,7 +222,9 @@ func.func @cmpf_ult_fp16x64(%a: vector<64xf16>, %b: vector<64xf16>) -> vector<64
 }
 
 // CHECK-LABEL: @cmpf_out_of_scope
-// CHECK: arith.cmpf
+// CHECK: aievec.aie4.cmp {{.*}} : vector<32xi32>, ui32
+// CHECK: vector.extract_strided_slice %{{.*}} offsets = [0], sizes = [8], strides = [1] : vector<32xi1> to vector<8xi1>
+// CHECK-NOT: arith.cmpf
 func.func @cmpf_out_of_scope(%a: vector<8xf32>, %b: vector<8xf32>) -> vector<8xi1> {
   %0 = arith.cmpf olt, %a, %b : vector<8xf32>
   return %0 : vector<8xi1>
@@ -281,7 +288,9 @@ func.func @maxnumf_general(%a: vector<32xf32>, %b: vector<32xf32>) -> vector<32x
 }
 
 // CHECK-LABEL: @minnumf_out_of_scope
-// CHECK: arith.minnumf
+// CHECK: aievec.aie4.sel {{.*}} : vector<32xi32>, ui32, vector<32xi32>
+// CHECK: vector.extract_strided_slice %{{.*}} offsets = [0], sizes = [8], strides = [1] : vector<32xf32> to vector<8xf32>
+// CHECK-NOT: arith.minnumf
 func.func @minnumf_out_of_scope(%a: vector<8xf32>, %b: vector<8xf32>) -> vector<8xf32> {
   %0 = arith.minnumf %a, %b : vector<8xf32>
   return %0 : vector<8xf32>

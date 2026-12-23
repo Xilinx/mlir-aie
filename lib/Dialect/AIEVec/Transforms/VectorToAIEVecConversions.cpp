@@ -34,6 +34,7 @@
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 #include "llvm/ADT/SmallSet.h"
 #include <bitset>
@@ -7222,7 +7223,7 @@ struct LowerVectorShuffleOpToAIE4ShuffleOpPattern
 };
 
 //===----------------------------------------------------------------------===//
-// AIE4 bf16 add, subtract and fma through f32
+// AIE4 bf16 add, subtract, multiply and fma through f32
 //===----------------------------------------------------------------------===//
 
 static bool isAIE4BF16x32(VectorType vecTy) {
@@ -7230,9 +7231,10 @@ static bool isAIE4BF16x32(VectorType vecTy) {
          vecTy.getShape()[0] == 32 && vecTy.getElementType().isBF16();
 }
 
-// No bf16 vector add/sub: widen (exact), operate in f32, narrow. f32 has more
-// than twice bf16's precision, so with round-to-nearest-even f32 ops (the
-// default crVecRnd, see aie.core) the result is correctly rounded.
+// No bf16 vector add/sub/mul: widen (exact), operate in f32, narrow. f32 has
+// more than twice bf16's precision, so with round-to-nearest-even f32 ops (the
+// default crVecRnd, see aie.core) the result is correctly rounded; a product of
+// two bf16 values is exact in f32.
 template <typename SrcOpTy>
 struct ConvertBF16ArithToAIE4F32Pattern : OpConversionPattern<SrcOpTy> {
   using OpConversionPattern<SrcOpTy>::OpConversionPattern;
@@ -7265,6 +7267,8 @@ using ConvertBF16AddFToAIE4F32Pattern =
     ConvertBF16ArithToAIE4F32Pattern<arith::AddFOp>;
 using ConvertBF16SubFToAIE4F32Pattern =
     ConvertBF16ArithToAIE4F32Pattern<arith::SubFOp>;
+using ConvertBF16MulFToAIE4F32Pattern =
+    ConvertBF16ArithToAIE4F32Pattern<arith::MulFOp>;
 
 // A bf16 fma rounds once; a * b + c in f32 then narrowed would round twice.
 // So the f32 sum is rounded to odd, which narrows to nearest even correctly
@@ -7721,7 +7725,7 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
       LowerAIE4VectorReductionOp, LowerVectorTransposeOpToAIE4ShuffleOpPattern,
       LowerVectorShuffleOpToAIE4ShuffleOpPattern, LowerAIE4ExpOp,
       LowerAIE4Exp2Op, LowerAIE4TanhOp, ConvertBF16AddFToAIE4F32Pattern,
-      ConvertBF16SubFToAIE4F32Pattern,
+      ConvertBF16SubFToAIE4F32Pattern, ConvertBF16MulFToAIE4F32Pattern,
       // AIE4 has no vector int <-> float conversion other than the native
       // shape below, and Peano legalizes only the scalar forms (libcalls).
       ScalarizeVectorSIToFPOpPattern, ScalarizeVectorUIToFPOpPattern,
@@ -7741,6 +7745,8 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
   target.addLegalOp<scf::IfOp, scf::YieldOp>();
 
   target.addDynamicallyLegalOp<arith::MulFOp>([=](arith::MulFOp mulOp) {
+    if (ConvertBF16MulFToAIE4F32Pattern::matches(mulOp))
+      return false;
     if (!isVecF32x32(mulOp.getType()) ||
         !allowsNativeFloat(mulOp, flushSubnormals))
       return true;
@@ -9369,6 +9375,147 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
 /// Lower incoming vector operations into their corresponding AIE vector
 /// intrinsics.
+//===----------------------------------------------------------------------===//
+// AIE4 elementwise ops on fewer lanes than the native 32
+//===----------------------------------------------------------------------===//
+
+static constexpr int64_t kAIE4FloatLanes = 32;
+
+// `v` repeated to kAIE4FloatLanes lanes. The mask names lanes of both operands
+// (lane j of the concatenation is lane j % lanes of `v`), so that neither
+// operand is unused.
+static Value repeatToAIE4Lanes(OpBuilder &b, Location loc, Value v,
+                               int64_t lanes) {
+  SmallVector<int64_t> mask(kAIE4FloatLanes);
+  for (int64_t i = 0; i < kAIE4FloatLanes; ++i)
+    mask[i] = i % (2 * lanes);
+  return vector::ShuffleOp::create(b, loc, v, v, mask);
+}
+
+// Whether `shuffle` repeats one `lanes`-lane value as repeatToAIE4Lanes does.
+static bool isAIE4Repeat(vector::ShuffleOp shuffle, int64_t lanes) {
+  if (shuffle.getV1() != shuffle.getV2() ||
+      shuffle.getV1VectorType().getNumElements() != lanes)
+    return false;
+  return llvm::all_of(llvm::enumerate(shuffle.getMask()), [&](auto it) {
+    return it.value() % lanes == static_cast<int64_t>(it.index()) % lanes;
+  });
+}
+
+// Whether every lane i of `v` equals lane i % `lanes`: a repeat, a splat, or
+// an elementwise op of such values.
+static bool isPeriodic(Value v, int64_t lanes, unsigned depth = 0) {
+  if (depth > 8)
+    return false;
+  Operation *def = v.getDefiningOp();
+  if (!def)
+    return false;
+  if (auto shuffle = dyn_cast<vector::ShuffleOp>(def))
+    return isAIE4Repeat(shuffle, lanes);
+  if (auto constant = dyn_cast<arith::ConstantOp>(def))
+    if (auto dense = dyn_cast<DenseElementsAttr>(constant.getValue()))
+      return dense.isSplat();
+  if (OpTrait::hasElementwiseMappableTraits(def) && def->getNumResults() == 1)
+    return llvm::all_of(def->getOperands(), [&](Value operand) {
+      return isPeriodic(operand, lanes, depth + 1);
+    });
+  return false;
+}
+
+// The lane count of an elementwise op that could be computed on 32 lanes
+// instead: a rank-1 floating-point op (or a compare of floats) on fewer
+// lanes, a divisor of 32, with vector operands of its result's shape. One lane
+// is left alone: designs use it to stay off the vector datapath. Divisions,
+// rsqrt and absf are computed one lane at a time, so more lanes cost more.
+static std::optional<int64_t> getWidenableAIE4Lanes(Operation *op) {
+  if (!OpTrait::hasElementwiseMappableTraits(op) || op->getNumResults() != 1 ||
+      op->getNumRegions() != 0)
+    return std::nullopt;
+  if (isa<arith::DivFOp, math::RsqrtOp, math::AbsFOp>(op))
+    return std::nullopt;
+  auto resTy = dyn_cast<VectorType>(op->getResult(0).getType());
+  if (!resTy || resTy.getRank() != 1 || resTy.isScalable())
+    return std::nullopt;
+  int64_t lanes = resTy.getNumElements();
+  if (lanes < 2 || lanes >= kAIE4FloatLanes || kAIE4FloatLanes % lanes != 0)
+    return std::nullopt;
+  auto isFloatVector = [](Type type) {
+    auto vecTy = dyn_cast<VectorType>(type);
+    return vecTy && isa<FloatType>(vecTy.getElementType());
+  };
+  if (!isFloatVector(resTy) &&
+      llvm::none_of(op->getOperandTypes(), isFloatVector))
+    return std::nullopt;
+  if (!llvm::all_of(op->getOperandTypes(), [&](Type type) {
+        auto vecTy = dyn_cast<VectorType>(type);
+        return vecTy && vecTy.getShape() == resTy.getShape();
+      }))
+    return std::nullopt;
+  return lanes;
+}
+
+// A repeat of the first lanes of a value whose lanes already repeat with that
+// period is the value itself: folds the narrowing and repeat between two ops
+// computed on 32 lanes.
+struct FoldAIE4PeriodicRepeatPattern : OpRewritePattern<vector::ShuffleOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(vector::ShuffleOp repeat,
+                                PatternRewriter &rewriter) const override {
+    int64_t lanes = repeat.getV1VectorType().getNumElements();
+    if (!isAIE4Repeat(repeat, lanes))
+      return failure();
+    auto prefix = repeat.getV1().getDefiningOp<vector::ExtractStridedSliceOp>();
+    if (!prefix || prefix.getSourceVectorType() != repeat.getResultVectorType())
+      return failure();
+    auto offset = cast<IntegerAttr>(prefix.getOffsets()[0]).getInt();
+    if (offset != 0 || !isPeriodic(prefix.getSource(), lanes))
+      return failure();
+    rewriter.replaceOp(repeat, prefix.getSource());
+    return success();
+  }
+};
+
+// Compute on 32 lanes each elementwise op that no AIE4 rule claims at its own
+// width: its operands repeated to 32 lanes, the first lanes of the result
+// kept. Peano has no float vector instructions at those widths, so such an op
+// could not compile as it was; at 32 lanes an AIE4 rule or Peano's native
+// 1024-bit vector ops can take it. The extra lanes hold copies of real lanes,
+// so they raise nothing the real ones do not. Between two such ops the
+// narrowing and repeat fold away.
+static void widenAIE4ElementwiseOps(Operation *root,
+                                    const ConversionTarget &target) {
+  SmallVector<Operation *> candidates;
+  root->walk([&](Operation *op) {
+    if (getWidenableAIE4Lanes(op) && !target.isIllegal(op))
+      candidates.push_back(op);
+  });
+  IRRewriter rewriter(root->getContext());
+  for (Operation *op : candidates) {
+    int64_t lanes = *getWidenableAIE4Lanes(op);
+    Location loc = op->getLoc();
+    rewriter.setInsertionPoint(op);
+    SmallVector<Value> operands;
+    for (Value operand : op->getOperands())
+      operands.push_back(repeatToAIE4Lanes(rewriter, loc, operand, lanes));
+    auto resTy = cast<VectorType>(op->getResult(0).getType());
+    OperationState state(
+        loc, op->getName().getStringRef(), operands,
+        VectorType::get({kAIE4FloatLanes}, resTy.getElementType()),
+        op->getAttrs());
+    Operation *wide = rewriter.create(state);
+    rewriter.replaceOpWithNewOp<vector::ExtractStridedSliceOp>(
+        op, wide->getResult(0), ArrayRef<int64_t>{0}, ArrayRef<int64_t>{lanes},
+        ArrayRef<int64_t>{1});
+  }
+
+  RewritePatternSet patterns(root->getContext());
+  patterns.add<FoldAIE4PeriodicRepeatPattern>(root->getContext());
+  GreedyRewriteConfig config;
+  config.enableFolding(false);
+  (void)applyPatternsGreedily(root, std::move(patterns), config);
+}
+
 struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LowerVectorToAIEVec)
 
@@ -9436,6 +9583,7 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
       lowerAIE4Masks(op);
       populateAIEVecV4ConversionPatterns(patterns, aie4FlushSubnormals);
       configureAIEVecV4Legalizations(target, aie4FlushSubnormals);
+      widenAIE4ElementwiseOps(op, target);
     } else {
       populateAIEVecCommonConversionPatterns(patterns);
       configureAIEVecCommonLegalizations(target);

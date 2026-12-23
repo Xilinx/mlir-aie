@@ -111,10 +111,11 @@ func.func @msc_bf16_contract_on_sub_only(%a: vector<32xbf16>, %b: vector<32xbf16
 
 // -----
 
-// A width the MSC form does not cover stays legal.
-// CHECK-LABEL: @msc_wrong_width
-// CHECK: arith.subf {{.*}} : vector<16xf32>
-func.func @msc_wrong_width(%a: vector<16xf32>, %b: vector<16xf32>,
+// 16 lanes are computed on 32, where the MSC form applies.
+// CHECK-LABEL: @msc_16_lanes
+// CHECK: %[[M:.*]] = aievec.aie4.msc_ewise_f32 {{.*}} : vector<32xf32>
+// CHECK: vector.extract_strided_slice %[[M]] offsets = [0], sizes = [16], strides = [1] : vector<32xf32> to vector<16xf32>
+func.func @msc_16_lanes(%a: vector<16xf32>, %b: vector<16xf32>,
                            %c: vector<16xf32>) -> vector<16xf32> {
   %m = arith.mulf %a, %b fastmath<contract> : vector<16xf32>
   %s = arith.subf %c, %m fastmath<contract> : vector<16xf32>
