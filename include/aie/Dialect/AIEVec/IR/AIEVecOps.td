@@ -1327,6 +1327,35 @@ def AIEVec_LinearApproxOp
   let hasVerifier = 1;
 }
 
+def AIEVec_ParallelLookupOp
+    : AIEVec_Op<"parallel_lookup">,
+      Arguments<(ins VectorOfLengthAndType<[16], [BF16]>:$source,
+          Arg<MemRefRankOf<[BF16], [1]>, "", [MemRead]>:$lut_ab,
+          Arg<MemRefRankOf<[BF16], [1]>, "", [MemRead]>:$lut_cd,
+          I32Attr:$fixed_bits, I32Attr:$step_bits)>,
+      Results<(outs VectorOfLengthAndType<[16], [BF16]>:$result)> {
+  let summary = "AIE2P table lookup by an integer index";
+  let description = [{
+    AMD AIEv2P-specific table lookup, the computation of
+    `aie::parallel_lookup<uint16, aie::lut<4, bfloat16, bfloat16>,
+    aie::lut_oor_policy::truncate>` on `bfloat16_to_int(x, fixed_bits)`:
+    each lane's `x` scaled by `2^fixed_bits` to an integer (rounded as the
+    core's rounding mode sets), its low 16 bits shifted right by
+    `step_bits`, and the table's entry at that index, which wraps to the
+    table's size.
+
+    The table is `lut_ab` and `lut_cd`, the two copies `aie::lut` takes, each
+    in `aie::lut<4>`'s parallel-lookup layout for 16-bit entries: every 16
+    entries followed by a copy of them, so a table of `n` bf16 has `n / 2`
+    entries, a power of two. The lookup reads both at once: they must be
+    aligned to a vector register and in different memory banks.
+  }];
+  let assemblyFormat = [{$source `,` $lut_ab `,` $lut_cd attr-dict `:`
+                         type($source) `,` type($lut_ab) `,` type($lut_cd)
+                         `->` type($result)}];
+  let hasVerifier = 1;
+}
+
 def AIEVec_InvOp
     : AIEVec_Op<"inv", [Pure, AllTypesMatch<["source", "result"]>]>,
       Arguments<(

@@ -17,6 +17,7 @@
 #include "mlir/Transforms/FoldUtils.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/CheckedArithmetic.h"
+#include "llvm/Support/MathExtras.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIEVec/AIEVecUtils.h"
@@ -2022,6 +2023,22 @@ LogicalResult LinearApproxOp::verify() {
   if (getBias() < 0 || getBias() >= segments)
     return emitOpError("bias must be a segment of the table, in [0, ")
            << segments << ")";
+  return success();
+}
+
+LogicalResult ParallelLookupOp::verify() {
+  MemRefType ab = getLutAb().getType();
+  if (ab != getLutCd().getType())
+    return emitOpError("lut_ab and lut_cd must have the same type");
+  // Each 16 entries are stored twice; the index wraps to the entries.
+  int64_t words = ab.hasStaticShape() ? ab.getNumElements() : 0;
+  if (words < 32 || words % 32 != 0 || !llvm::isPowerOf2_64(words / 2))
+    return emitOpError("tables must have a static number of bf16 that is "
+                       "twice a power of two, at least 32");
+  if (!ab.isLastDimUnitStride())
+    return emitOpError("tables must be contiguous");
+  if (getStepBits() < 0 || getStepBits() > 15)
+    return emitOpError("step_bits must be in [0, 16)");
   return success();
 }
 
