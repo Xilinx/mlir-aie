@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// afn exp, exp2 and tanh compile with Peano to native VEXP2 and VTANH.
+// afn exp, exp2, tanh and erf compile with Peano to native VEXP2 and VTANH.
 // Peano's LLVM cannot parse the f0x literals aie-translate prints, so the
 // sed rewrites them in the double-widened hex form, as aiecc does.
 // REQUIRES: peano
@@ -13,6 +13,8 @@
 // RUN:   | sed -e 's/f0x3FB8AA3B/0x3FF7154760000000/g' \
 // RUN:         -e 's/f0x445FC004/0x408BF80080000000/g' \
 // RUN:         -e 's/f0x445FC010/0x408BF80200000000/g' \
+// RUN:         -e 's/f0x3DCEAA63/0x3FB9D54C60000000/g' \
+// RUN:         -e 's/f0x3F906EBB/0x3FF20DD760000000/g' \
 // RUN:   > math_approx_aie4_peano/in.ll
 // RUN: %PEANO_INSTALL_DIR/bin/opt -S -O2 -mtriple=aie4 math_approx_aie4_peano/in.ll -o math_approx_aie4_peano/opt.ll
 // RUN: FileCheck %s --check-prefix=IR --input-file=math_approx_aie4_peano/opt.ll \
@@ -21,7 +23,7 @@
 // RUN: %PEANO_INSTALL_DIR/bin/llvm-objdump -dr --no-show-raw-insn math_approx_aie4_peano/out.o \
 // RUN:   | FileCheck %s --implicit-check-not=R_AIE
 
-// No generic exp, exp2 or tanh and no relocation (library call) is left.
+// No generic exp, exp2, tanh or erf and no relocation (library call) is left.
 
 // IR-LABEL: @exp_f32(
 // IR: %[[T0:.*]] = {{.*}}call <32 x float> @llvm.aie4.I1024.I1024.ACC1024.fp.mul.ewise.conf(<32 x float> %{{.*}}, <32 x float> splat (float 0x3FF7154760000000), i32 27)
@@ -88,4 +90,14 @@ func.func @tanh_f32(%x: vector<32xf32>) -> vector<32xf32> {
 func.func @tanh_bf16(%x: vector<32xbf16>) -> vector<32xbf16> {
   %0 = math.tanh %x fastmath<afn> : vector<32xbf16>
   return %0 : vector<32xbf16>
+}
+
+// CHECK-LABEL: <erf_f32>:
+// CHECK: vmul.f
+// CHECK: vmac.f
+// CHECK: vmul.f
+// CHECK: vtanh
+func.func @erf_f32(%x: vector<32xf32>) -> vector<32xf32> {
+  %0 = math.erf %x fastmath<afn> : vector<32xf32>
+  return %0 : vector<32xf32>
 }

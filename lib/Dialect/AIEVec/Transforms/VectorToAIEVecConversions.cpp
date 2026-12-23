@@ -7429,7 +7429,7 @@ struct ConvertBF16FMAToAIE4F32Pattern : AIE4FloatPattern<vector::FMAOp> {
 };
 
 //===----------------------------------------------------------------------===//
-// AIE4 approximate exp, exp2 and tanh
+// AIE4 approximate exp, exp2, tanh and erf
 //===----------------------------------------------------------------------===//
 
 // VEXP2 and VTANH are approximations, so only afn ops use them. VTANH has up
@@ -7453,6 +7453,9 @@ struct LowerAIE4ApproxMathOp : OpConversionPattern<MathOpTy> {
   // exp has no instruction of its own: exp(x) = exp2(x * log2(e)), with the
   // product formed in f32 so that a bf16 input does not also round log2(e).
   static constexpr bool isExp = std::is_same_v<MathOpTy, math::ExpOp>;
+  // erf(x) ~= tanh(x * (a + b * x^2)), a = 2/sqrt(pi), b = 2 * a * 0.044715
+  // (the constants of the tanh form of GELU), with the argument in f32.
+  static constexpr bool isErf = std::is_same_v<MathOpTy, math::ErfOp>;
 
   static bool matches(MathOpTy op) {
     if (!arith::bitEnumContainsAll(op.getFastmath(), arith::FastMathFlags::afn))
@@ -7485,7 +7488,7 @@ struct LowerAIE4ApproxMathOp : OpConversionPattern<MathOpTy> {
     };
 
     Value bias;
-    if constexpr (!isTanh)
+    if constexpr (!isTanh && !isErf)
       bias = f32Splat(elemTy.isF32() ? kAIE4Exp2BiasF32 : kAIE4Exp2BiasBF16);
 
     auto lowerChunk = [&](Value chunk) -> Value {
@@ -7493,7 +7496,16 @@ struct LowerAIE4ApproxMathOp : OpConversionPattern<MathOpTy> {
       if (elemTy.isBF16())
         x = arith::ExtFOp::create(rewriter, loc, f32ChunkTy, x,
                                   /*fastmath=*/nullptr);
-      if constexpr (isTanh) {
+      if constexpr (isTanh || isErf) {
+        if constexpr (isErf) {
+          Value x2 = aievec::AIE4MulEwiseF32Op::create(rewriter, loc,
+                                                       f32ChunkTy, x, x);
+          Value poly = aievec::AIE4MacEwiseF32Op::create(
+              rewriter, loc, f32ChunkTy, x2, f32Splat(0.10091092485409293f),
+              f32Splat(1.1283791670955126f));
+          x = aievec::AIE4MulEwiseF32Op::create(rewriter, loc, f32ChunkTy, x,
+                                                poly);
+        }
         Value r = aievec::AIE4TanhOp::create(rewriter, loc, bf16ChunkTy, x);
         if (elemTy.isF32())
           r = arith::ExtFOp::create(rewriter, loc, f32ChunkTy, r,
@@ -7534,6 +7546,7 @@ struct LowerAIE4ApproxMathOp : OpConversionPattern<MathOpTy> {
 using LowerAIE4ExpOp = LowerAIE4ApproxMathOp<math::ExpOp>;
 using LowerAIE4Exp2Op = LowerAIE4ApproxMathOp<math::Exp2Op>;
 using LowerAIE4TanhOp = LowerAIE4ApproxMathOp<math::TanhOp>;
+using LowerAIE4ErfOp = LowerAIE4ApproxMathOp<math::ErfOp>;
 
 //===----------------------------------------------------------------------===//
 // AIE4 approximate scalar reciprocal
@@ -7720,8 +7733,8 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
       LowerAIE4MaxNumFOp, LowerAIE4CmpFOp, LowerAIE4MaskExtractOp,
       LowerAIE4VectorReductionOp, LowerVectorTransposeOpToAIE4ShuffleOpPattern,
       LowerVectorShuffleOpToAIE4ShuffleOpPattern, LowerAIE4ExpOp,
-      LowerAIE4Exp2Op, LowerAIE4TanhOp, ConvertBF16AddFToAIE4F32Pattern,
-      ConvertBF16SubFToAIE4F32Pattern,
+      LowerAIE4Exp2Op, LowerAIE4TanhOp, LowerAIE4ErfOp,
+      ConvertBF16AddFToAIE4F32Pattern, ConvertBF16SubFToAIE4F32Pattern,
       // AIE4 has no vector int <-> float conversion other than the native
       // shape below, and Peano legalizes only the scalar forms (libcalls).
       ScalarizeVectorSIToFPOpPattern, ScalarizeVectorUIToFPOpPattern,
@@ -7851,6 +7864,8 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
       [](math::Exp2Op op) { return !LowerAIE4Exp2Op::matches(op); });
   target.addDynamicallyLegalOp<math::TanhOp>(
       [](math::TanhOp op) { return !LowerAIE4TanhOp::matches(op); });
+  target.addDynamicallyLegalOp<math::ErfOp>(
+      [](math::ErfOp op) { return !LowerAIE4ErfOp::matches(op); });
   target.addLegalOp<vector::ExtractStridedSliceOp, vector::InsertStridedSliceOp,
                     ub::PoisonOp>();
 
