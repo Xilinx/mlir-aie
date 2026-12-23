@@ -34,7 +34,10 @@
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
 #include <bitset>
 #include <optional>
@@ -7221,7 +7224,7 @@ struct LowerVectorShuffleOpToAIE4ShuffleOpPattern
 };
 
 //===----------------------------------------------------------------------===//
-// AIE4 bf16 add, subtract and fma through f32
+// AIE4 bf16 add, subtract, multiply and fma through f32
 //===----------------------------------------------------------------------===//
 
 static bool isAIE4BF16x32(VectorType vecTy) {
@@ -7229,9 +7232,10 @@ static bool isAIE4BF16x32(VectorType vecTy) {
          vecTy.getShape()[0] == 32 && vecTy.getElementType().isBF16();
 }
 
-// No bf16 vector add/sub: widen (exact), operate in f32, narrow. f32 has more
-// than twice bf16's precision, so with round-to-nearest-even f32 ops (the
-// default crVecRnd, see aie.core) the result is correctly rounded.
+// No bf16 vector add/sub/mul: widen (exact), operate in f32, narrow. f32 has
+// more than twice bf16's precision, so with round-to-nearest-even f32 ops (the
+// default crVecRnd, see aie.core) the result is correctly rounded; a product of
+// two bf16 values is exact in f32.
 template <typename SrcOpTy>
 struct ConvertBF16ArithToAIE4F32Pattern : OpConversionPattern<SrcOpTy> {
   using OpConversionPattern<SrcOpTy>::OpConversionPattern;
@@ -7264,6 +7268,8 @@ using ConvertBF16AddFToAIE4F32Pattern =
     ConvertBF16ArithToAIE4F32Pattern<arith::AddFOp>;
 using ConvertBF16SubFToAIE4F32Pattern =
     ConvertBF16ArithToAIE4F32Pattern<arith::SubFOp>;
+using ConvertBF16MulFToAIE4F32Pattern =
+    ConvertBF16ArithToAIE4F32Pattern<arith::MulFOp>;
 
 // A bf16 fma rounds once; a * b + c in f32 then narrowed would round twice.
 // So the f32 sum is rounded to odd, which narrows to nearest even correctly
@@ -7735,7 +7741,7 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
       LowerAIE4VectorReductionOp, LowerVectorTransposeOpToAIE4ShuffleOpPattern,
       LowerVectorShuffleOpToAIE4ShuffleOpPattern, LowerAIE4ExpOp,
       LowerAIE4Exp2Op, LowerAIE4TanhOp, ConvertBF16AddFToAIE4F32Pattern,
-      ConvertBF16SubFToAIE4F32Pattern,
+      ConvertBF16SubFToAIE4F32Pattern, ConvertBF16MulFToAIE4F32Pattern,
       // AIE4 has no vector int <-> float conversion other than the native
       // shape below, and Peano legalizes only the scalar forms (libcalls).
       ScalarizeVectorSIToFPOpPattern, ScalarizeVectorUIToFPOpPattern,
@@ -7757,6 +7763,8 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
   target.addLegalOp<scf::IfOp, scf::YieldOp>();
 
   target.addDynamicallyLegalOp<arith::MulFOp>([=](arith::MulFOp mulOp) {
+    if (ConvertBF16MulFToAIE4F32Pattern::matches(mulOp))
+      return false;
     if (!isVecF32x32(mulOp.getType()) ||
         !allowsNativeFloat(mulOp, flushSubnormals))
       return true;
@@ -8011,18 +8019,21 @@ static Operation *getSelectCompare(arith::SelectOp op) {
 }
 
 // aievec.ext numbers the parts of its source with an i8.
-constexpr int64_t kAIE2PMaxParts = 128;
+constexpr int64_t kMaxLaneParts = 128;
 
-// The lanes of each part an elementwise op is rewritten into when the AIE2P
-// lowering does not take its lane count, or none. Lanes are counted over all
-// dimensions. A vector is split into parts of the widest native width that
-// divides it or, if none does, repeated to the narrowest native width that
-// holds a whole number of copies.
+using NativeLanesFn = SmallVector<int64_t, 5> (*)(Operation *);
+
+// The lanes of each part an elementwise op is rewritten into when the
+// target's lowering, whose lane counts `nativeLanes` gives, does not take its
+// lane count, or none. Lanes are counted over all dimensions. A vector is split
+// into parts of the widest native width that divides it or, if none does,
+// repeated to the narrowest native width that holds a whole number of copies.
 //
 // A compare is split together with the select that uses it, as the parts of
 // its mask cannot be put back together; the parts are as wide as both the
 // compare and the select take.
-static std::optional<int64_t> getAIE2PPartLanes(Operation *op) {
+static std::optional<int64_t> getPartLanes(Operation *op,
+                                           NativeLanesFn nativeLanes) {
   if (op->getNumResults() != 1 || isa<arith::CmpIOp, arith::CmpFOp>(op))
     return std::nullopt;
   auto type = dyn_cast<VectorType>(op->getResult(0).getType());
@@ -8037,12 +8048,12 @@ static std::optional<int64_t> getAIE2PPartLanes(Operation *op) {
                        }))
     return std::nullopt;
 
-  SmallVector<int64_t, 5> native = getAIE2PNativeLanes(op);
+  SmallVector<int64_t, 5> native = nativeLanes(op);
   if (auto selOp = dyn_cast<arith::SelectOp>(op)) {
     Operation *cmp = getSelectCompare(selOp);
     if (!cmp)
       return std::nullopt;
-    SmallVector<int64_t, 5> cmpNative = getAIE2PNativeLanes(cmp);
+    SmallVector<int64_t, 5> cmpNative = nativeLanes(cmp);
     llvm::erase_if(
         native, [&](int64_t n) { return !llvm::is_contained(cmpNative, n); });
   }
@@ -8053,10 +8064,10 @@ static std::optional<int64_t> getAIE2PPartLanes(Operation *op) {
     return std::nullopt;
 
   for (int64_t part : llvm::reverse(native))
-    if (part < lanes && lanes % part == 0 && lanes / part <= kAIE2PMaxParts)
+    if (part < lanes && lanes % part == 0 && lanes / part <= kMaxLaneParts)
       return part;
   // LLVM cannot lower a select narrower than its native widths: it is repeated
-  // to the smallest native width it divides, and getAIE2PMaskPart builds its
+  // to the smallest native width it divides, and getMaskPart builds its
   // compare on the repeated operands.
   for (int64_t part : native)
     if (part > lanes && part % lanes == 0)
@@ -8064,12 +8075,130 @@ static std::optional<int64_t> getAIE2PPartLanes(Operation *op) {
   return std::nullopt;
 }
 
+// AIE2P builds parts with aievec.ext and aievec.concat. The part of a
+// concatenation of such parts is taken from it directly.
+struct AIE2PLaneParts {
+  static SmallVector<int64_t, 5> nativeLanes(Operation *op) {
+    return getAIE2PNativeLanes(op);
+  }
+  static Value extract(RewriterBase &rewriter, Location loc,
+                       VectorType partType, Value v, int64_t index) {
+    if (auto concatOp = v.getDefiningOp<aievec::ConcatOp>())
+      if (concatOp.getSources().front().getType() == partType)
+        return concatOp.getSources()[index];
+    return aievec::ExtOp::create(rewriter, loc, partType, v, index);
+  }
+  static Value repeat(RewriterBase &rewriter, Location loc, VectorType partType,
+                      Value v) {
+    int64_t lanes = cast<VectorType>(v.getType()).getNumElements();
+    SmallVector<Value> copies(partType.getNumElements() / lanes, v);
+    return aievec::ConcatOp::create(rewriter, loc, partType, copies);
+  }
+  static Value join(RewriterBase &rewriter, Location loc, VectorType type,
+                    ValueRange parts) {
+    return aievec::ConcatOp::create(rewriter, loc, type, parts);
+  }
+};
+
+// Whether `shuffle` repeats one `lanes`-lane value, as AIE4LaneParts::repeat
+// builds.
+static bool isAIE4Repeat(vector::ShuffleOp shuffle, int64_t lanes) {
+  if (shuffle.getV1() != shuffle.getV2() ||
+      shuffle.getV1VectorType().getNumElements() != lanes)
+    return false;
+  return llvm::all_of(llvm::enumerate(shuffle.getMask()), [&](auto it) {
+    return it.value() % lanes == static_cast<int64_t>(it.index()) % lanes;
+  });
+}
+
+// Whether every lane i of `v` equals lane i % `lanes`: a repeat, a splat, or
+// an elementwise op of such values.
+static bool isPeriodic(Value v, int64_t lanes, unsigned depth = 0) {
+  if (depth > 8)
+    return false;
+  Operation *def = v.getDefiningOp();
+  if (!def)
+    return false;
+  if (auto shuffle = dyn_cast<vector::ShuffleOp>(def))
+    return isAIE4Repeat(shuffle, lanes);
+  if (auto constant = dyn_cast<arith::ConstantOp>(def))
+    if (auto dense = dyn_cast<DenseElementsAttr>(constant.getValue()))
+      return dense.isSplat();
+  if (OpTrait::hasElementwiseMappableTraits(def) && def->getNumResults() == 1)
+    return llvm::all_of(def->getOperands(), [&](Value operand) {
+      return isPeriodic(operand, lanes, depth + 1);
+    });
+  return false;
+}
+
+// AIE4 takes a floating-point elementwise op at 32 lanes, and an f32 compare,
+// select, minimum or maximum also at 16. An op on fewer lanes is repeated to
+// one of those; wider ones are left to the AIE4 rules, and n-D ones, which
+// AIE4 does not flatten, stay generic. For a compare the lanes are those of its
+// operands.
+static SmallVector<int64_t, 5> getAIE4NativeLanes(Operation *op) {
+  Value v = isa<arith::CmpFOp>(op) ? op->getOperand(0) : op->getResult(0);
+  auto type = dyn_cast<VectorType>(v.getType());
+  if (!type || type.isScalable() || type.getRank() != 1 ||
+      !isa<FloatType>(type.getElementType()) ||
+      type.getNumElements() >= kAIE4NlfLanes)
+    return {};
+  if (type.getElementType().isF32() &&
+      isa<arith::CmpFOp, arith::SelectOp, arith::MinimumFOp, arith::MaximumFOp,
+          arith::MinNumFOp, arith::MaxNumFOp>(op))
+    return {16, kAIE4NlfLanes};
+  return {kAIE4NlfLanes};
+}
+
+// AIE4 builds parts with vector shuffles and slices. A repeat is one shuffle
+// whose mask names lanes of both operands, so that neither is unused. Between
+// two repeated ops the slice and repeat cancel: the first op's result already
+// repeats.
+struct AIE4LaneParts {
+  static SmallVector<int64_t, 5> nativeLanes(Operation *op) {
+    return getAIE4NativeLanes(op);
+  }
+  static Value extract(RewriterBase &rewriter, Location loc,
+                       VectorType partType, Value v, int64_t index) {
+    int64_t partLanes = partType.getNumElements();
+    return vector::ExtractStridedSliceOp::create(
+        rewriter, loc, v, ArrayRef<int64_t>{index * partLanes},
+        ArrayRef<int64_t>{partLanes}, ArrayRef<int64_t>{1});
+  }
+  static Value repeat(RewriterBase &rewriter, Location loc, VectorType partType,
+                      Value v) {
+    int64_t lanes = cast<VectorType>(v.getType()).getNumElements();
+    if (auto slice = v.getDefiningOp<vector::ExtractStridedSliceOp>())
+      if (slice.getSourceVectorType() == partType &&
+          cast<IntegerAttr>(slice.getOffsets()[0]).getInt() == 0 &&
+          isPeriodic(slice.getSource(), lanes))
+        return slice.getSource();
+    SmallVector<int64_t> mask(partType.getNumElements());
+    for (auto [i, lane] : llvm::enumerate(mask))
+      lane = static_cast<int64_t>(i) % (2 * lanes);
+    return vector::ShuffleOp::create(rewriter, loc, v, v, mask);
+  }
+  static Value join(RewriterBase &rewriter, Location loc, VectorType type,
+                    ValueRange parts) {
+    Value result = parts.front();
+    for (Value part : parts.drop_front()) {
+      auto resultType = cast<VectorType>(result.getType());
+      int64_t n = resultType.getNumElements() +
+                  cast<VectorType>(part.getType()).getNumElements();
+      SmallVector<int64_t> mask(n);
+      std::iota(mask.begin(), mask.end(), 0);
+      result = vector::ShuffleOp::create(rewriter, loc, result, part, mask);
+    }
+    return result;
+  }
+};
+
 // Part `index` of `partLanes` lanes of `v`, or `v` repeated to `partLanes`
 // lanes when it has fewer. A splat is built again at the width of the part,
-// which keeps the parts of a splat equal, and the part of a concatenation of
-// such parts is taken from it directly.
-static Value getAIE2PPart(ConversionPatternRewriter &rewriter, Location loc,
-                          Value v, int64_t partLanes, int64_t index) {
+// which keeps the parts of a splat equal.
+template <typename Parts>
+static Value getLanePart(ConversionPatternRewriter &rewriter, Location loc,
+                         Value v, int64_t partLanes, int64_t index) {
   auto type = cast<VectorType>(v.getType());
   auto partType = VectorType::get({partLanes}, type.getElementType());
   int64_t lanes = type.getNumElements();
@@ -8083,39 +8212,34 @@ static Value getAIE2PPart(ConversionPatternRewriter &rewriter, Location loc,
     if (!isa<VectorType>(bcastOp.getSourceType()))
       return vector::BroadcastOp::create(rewriter, loc, partType,
                                          bcastOp.getSource());
-  if (partLanes < lanes) {
-    if (auto concatOp = v.getDefiningOp<aievec::ConcatOp>())
-      if (concatOp.getSources().front().getType() == partType)
-        return concatOp.getSources()[index];
-    return aievec::ExtOp::create(rewriter, loc, partType, v, index);
-  }
-  SmallVector<Value> copies(partLanes / lanes, v);
-  return aievec::ConcatOp::create(rewriter, loc, partType, copies);
+  if (partLanes < lanes)
+    return Parts::extract(rewriter, loc, partType, v, index);
+  return Parts::repeat(rewriter, loc, partType, v);
 }
 
 // Part `index` of the mask of `selOp`. The mask is not cut apart: its compare
 // is built again on the parts of the compare's operands. The compare is taken
 // from `selOp` itself, as the mask it is converted to may not be a vector.
-static Value getAIE2PMaskPart(ConversionPatternRewriter &rewriter, Location loc,
-                              arith::SelectOp selOp, int64_t partLanes,
-                              int64_t index) {
+template <typename Parts>
+static Value getMaskPart(ConversionPatternRewriter &rewriter, Location loc,
+                         arith::SelectOp selOp, int64_t partLanes,
+                         int64_t index) {
   Operation *cmp = getSelectCompare(selOp);
   OperationState state(loc, cmp->getName());
   for (Value operand : cmp->getOperands())
-    state.addOperands(getAIE2PPart(
+    state.addOperands(getLanePart<Parts>(
         rewriter, loc, rewriter.getRemappedValue(operand), partLanes, index));
   state.addTypes(VectorType::get({partLanes}, rewriter.getI1Type()));
   state.addAttributes(cmp->getAttrs());
   return rewriter.create(state)->getResult(0);
 }
 
-// Rewrite a rank-1 elementwise op whose lane count the AIE2P lowering does
+// Rewrite a rank-1 elementwise op whose lane count the target's lowering does
 // not take into the same op on parts of a lane count it does take (see
-// getAIE2PPartLanes): ops on the parts joined by aievec.concat, or one op on
-// the repeated operands followed by aievec.ext of the lanes wanted. A select
-// takes its compare along.
-template <typename OpTy>
-struct NormalizeLanesAIE2PPattern : OpConversionPattern<OpTy> {
+// getPartLanes): ops on the parts joined, or one op on the repeated operands
+// followed by a slice of the lanes wanted. A select takes its compare along.
+template <typename OpTy, typename Parts>
+struct NormalizeLanesPattern : OpConversionPattern<OpTy> {
   using OpConversionPattern<OpTy>::OpConversionPattern;
   using OpAdaptor = typename OpTy::Adaptor;
 
@@ -8125,7 +8249,7 @@ struct NormalizeLanesAIE2PPattern : OpConversionPattern<OpTy> {
     auto type = dyn_cast<VectorType>(op->getResult(0).getType());
     if (!type || type.getRank() != 1)
       return failure();
-    std::optional<int64_t> partLanes = getAIE2PPartLanes(op);
+    std::optional<int64_t> partLanes = getPartLanes(op, Parts::nativeLanes);
     if (!partLanes)
       return failure();
     int64_t lanes = type.getNumElements();
@@ -8137,12 +8261,12 @@ struct NormalizeLanesAIE2PPattern : OpConversionPattern<OpTy> {
         if constexpr (std::is_same_v<OpTy, arith::SelectOp>) {
           if (operands.empty()) {
             operands.push_back(
-                getAIE2PMaskPart(rewriter, loc, op, *partLanes, index));
+                getMaskPart<Parts>(rewriter, loc, op, *partLanes, index));
             continue;
           }
         }
         operands.push_back(
-            getAIE2PPart(rewriter, loc, operand, *partLanes, index));
+            getLanePart<Parts>(rewriter, loc, operand, *partLanes, index));
       }
       return OpTy::create(rewriter, loc, TypeRange{partType}, operands,
                           op.getProperties(),
@@ -8151,13 +8275,14 @@ struct NormalizeLanesAIE2PPattern : OpConversionPattern<OpTy> {
     };
 
     if (*partLanes > lanes) {
-      rewriter.replaceOpWithNewOp<aievec::ExtOp>(op, type, createPart(0), 0);
+      rewriter.replaceOp(op, Parts::extract(rewriter, loc, type, createPart(0),
+                                            /*index=*/0));
       return success();
     }
     SmallVector<Value> parts;
     for (int64_t i = 0; i < lanes / *partLanes; ++i)
       parts.push_back(createPart(i));
-    rewriter.replaceOpWithNewOp<aievec::ConcatOp>(op, type, parts);
+    rewriter.replaceOp(op, Parts::join(rewriter, loc, type, parts));
     return success();
   }
 };
@@ -8226,46 +8351,58 @@ struct NormalizeReductionLanesAIE2PPattern
   }
 };
 
-// The elementwise ops AIE2P flattens to rank 1 and, for those with an entry
-// in getAIE2PNativeLanes, brings to a lane count its lowering takes. An n-D
-// op the rank-1 patterns would leave alone is flattened all the same: the
-// LLVM lowering cannot take an n-D vector either.
-template <typename... OpTys>
-struct AIE2PElementwiseOps {
+// Elementwise ops a target brings to a lane count its lowering takes (see
+// getPartLanes) and, with `flatten`, first flattens to rank 1. AIE2P flattens
+// an n-D op the rank-1 patterns would leave alone all the same: its LLVM
+// lowering cannot take an n-D vector either.
+template <typename Parts, bool flatten, typename... OpTys>
+struct ElementwiseLaneOps {
   static void addPatterns(RewritePatternSet &patterns, PatternBenefit benefit) {
-    patterns.add<FlattenElementwiseVectorToRank1Pattern<OpTys>...,
-                 NormalizeLanesAIE2PPattern<OpTys>...>(patterns.getContext(),
-                                                       benefit);
+    if constexpr (flatten)
+      patterns.add<FlattenElementwiseVectorToRank1Pattern<OpTys>...>(
+          patterns.getContext(), benefit);
+    patterns.add<NormalizeLanesPattern<OpTys, Parts>...>(patterns.getContext(),
+                                                         benefit);
   }
   static void markIllegal(ConversionTarget &target, MLIRContext *ctx) {
     (markIllegal<OpTys>(target, ctx), ...);
   }
-  // An n-D op to flatten, or one to bring to another lane count, is illegal.
-  // An op that is already illegal stays so; a dynamically legal one keeps its
-  // predicate for the rest.
+  static bool needsRewrite(Operation *op) {
+    return (flatten && isFlattenableElementwise(op)) ||
+           getPartLanes(op, Parts::nativeLanes);
+  }
+  // An op to rewrite is illegal. An op that is already illegal stays so; a
+  // dynamically legal one keeps its predicate for the rest.
   template <typename OpTy>
   static void markIllegal(ConversionTarget &target, MLIRContext *ctx) {
     std::optional<ConversionTarget::LegalizationAction> action =
         target.getOpAction(OperationName(OpTy::getOperationName(), ctx));
     if (action == ConversionTarget::LegalizationAction::Legal)
-      target.addDynamicallyLegalOp<OpTy>([](Operation *op) {
-        return !isFlattenableElementwise(op) && !getAIE2PPartLanes(op);
-      });
+      target.addDynamicallyLegalOp<OpTy>(
+          [](Operation *op) { return !needsRewrite(op); });
     else if (action == ConversionTarget::LegalizationAction::Dynamic)
       target.addDynamicallyLegalOp<OpTy>(
           [](Operation *op) -> std::optional<bool> {
-            if (isFlattenableElementwise(op) || getAIE2PPartLanes(op))
+            if (needsRewrite(op))
               return false;
             return std::nullopt;
           });
   }
 };
-using AIE2PElementwise = AIE2PElementwiseOps<
-    arith::MulFOp, arith::DivFOp, arith::AddFOp, arith::SubFOp, arith::NegFOp,
-    arith::TruncFOp, arith::ExtFOp, math::ExpOp, math::TanhOp, math::ErfOp,
-    math::Exp2Op, arith::MaximumFOp, arith::MaxNumFOp, arith::MinimumFOp,
-    arith::CmpFOp, arith::CmpIOp, arith::SelectOp, arith::AddIOp, arith::SubIOp,
-    arith::MulIOp, arith::IndexCastOp, arith::MaxSIOp, arith::MinSIOp>;
+using AIE2PElementwise = ElementwiseLaneOps<
+    AIE2PLaneParts, /*flatten=*/true, arith::MulFOp, arith::DivFOp,
+    arith::AddFOp, arith::SubFOp, arith::NegFOp, arith::TruncFOp, arith::ExtFOp,
+    math::ExpOp, math::TanhOp, math::ErfOp, math::Exp2Op, arith::MaximumFOp,
+    arith::MaxNumFOp, arith::MinimumFOp, arith::CmpFOp, arith::CmpIOp,
+    arith::SelectOp, arith::AddIOp, arith::SubIOp, arith::MulIOp,
+    arith::IndexCastOp, arith::MaxSIOp, arith::MinSIOp>;
+// Divisions, rsqrt and absf are not here: AIE4 computes them one lane at a
+// time, so more lanes cost more.
+using AIE4Elementwise = ElementwiseLaneOps<
+    AIE4LaneParts, /*flatten=*/false, arith::MulFOp, arith::AddFOp,
+    arith::SubFOp, arith::NegFOp, arith::TruncFOp, arith::ExtFOp, vector::FMAOp,
+    math::ExpOp, math::TanhOp, math::ErfOp, math::Exp2Op, arith::MaximumFOp,
+    arith::MaxNumFOp, arith::MinimumFOp, arith::MinNumFOp, arith::SelectOp>;
 
 static void populateAIEVecV2PConversionPatterns(
     RewritePatternSet &patterns, std::shared_ptr<AIE2PShufflePlanner> planner) {
@@ -9455,6 +9592,9 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
       lowerAIE4Masks(op);
       populateAIEVecV4ConversionPatterns(patterns, aie4FlushSubnormals);
       configureAIEVecV4Legalizations(target, aie4FlushSubnormals);
+      AIE4Elementwise::addPatterns(patterns, /*benefit=*/3);
+      // Last, as it overrides the predicates above for the ops it rewrites.
+      AIE4Elementwise::markIllegal(target, &getContext());
     } else {
       populateAIEVecCommonConversionPatterns(patterns);
       configureAIEVecCommonLegalizations(target);

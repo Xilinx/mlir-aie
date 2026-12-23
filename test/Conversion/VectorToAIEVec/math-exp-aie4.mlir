@@ -67,9 +67,13 @@ func.func @exp_strict(%x: vector<32xf32>) -> vector<32xf32> {
 
 // -----
 
+// 16 lanes are computed on 32, repeated, and the first 16 kept.
 // CHECK-LABEL: @exp_16_lanes
-// CHECK: math.exp %{{.*}} fastmath<afn> : vector<16xbf16>
-// CHECK-NOT: aievec
+// CHECK: %[[W:.*]] = vector.shuffle %{{.*}}, %{{.*}} [0, 1, {{.*}}, 30, 31] : vector<16xbf16>, vector<16xbf16>
+// CHECK: aievec.aie4.conv_bf16_f32 %[[W]] : vector<32xbf16>, vector<32xf32>
+// CHECK: %[[E:.*]] = aievec.aie4.biased_exp2 %{{.*}} : vector<32xf32>, vector<32xbf16>
+// CHECK: vector.extract_strided_slice %[[E]] offsets = [0], sizes = [16], strides = [1] : vector<32xbf16> to vector<16xbf16>
+// CHECK-NOT: math.exp
 func.func @exp_16_lanes(%x: vector<16xbf16>) -> vector<16xbf16> {
   %0 = math.exp %x fastmath<afn> : vector<16xbf16>
   return %0 : vector<16xbf16>
