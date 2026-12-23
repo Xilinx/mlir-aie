@@ -1,7 +1,0 @@
-<map id="include/aie/Dialect/AIE/Transforms/AIEFoldEvaluate.h" name="include/aie/Dialect/AIE/Transforms/AIEFoldEvaluate.h">
-<area shape="rect" id="Node000001" title=" " alt="" coords="107,5,350,50"/>
-<area shape="rect" id="Node000002" href="$AIEChannelTurns_8cpp.html" title=" " alt="" coords="5,98,194,143"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="189,58,132,100,129,95,184,60"/>
-<area shape="rect" id="Node000003" href="$BFP16MatMulOperands_8cpp.html" title=" " alt="" coords="218,98,498,143"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="272,56,330,98,325,97,271,61"/>
-</map>
