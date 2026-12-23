@@ -4,7 +4,7 @@
 // RUN: aie-opt %s --canonicalize-vector-for-aievec="aie-target=aie4" --convert-vector-to-aievec="aie-target=aie4" | FileCheck %s
 // RUN: aie-opt %s --canonicalize-vector-for-aievec="aie-target=aie4" --convert-vector-to-aievec="aie-target=aie4" | FileCheck %s --check-prefix=NONE
 
-// exp2, tanh and erf without afn, or with a shape the 32-lane instructions do not
+// exp2 and tanh without afn, or with a shape the 32-lane instructions do not
 // cover, are not claimed and stay generic.
 // NONE-NOT: aievec
 
@@ -19,13 +19,6 @@ func.func @exp2_strict(%x: vector<32xf32>) -> vector<32xf32> {
 // CHECK: math.tanh %{{.*}} : vector<32xf32>
 func.func @tanh_strict(%x: vector<32xf32>) -> vector<32xf32> {
   %0 = math.tanh %x : vector<32xf32>
-  return %0 : vector<32xf32>
-}
-
-// CHECK-LABEL: @erf_strict
-// CHECK: math.erf %{{.*}} : vector<32xf32>
-func.func @erf_strict(%x: vector<32xf32>) -> vector<32xf32> {
-  %0 = math.erf %x : vector<32xf32>
   return %0 : vector<32xf32>
 }
 

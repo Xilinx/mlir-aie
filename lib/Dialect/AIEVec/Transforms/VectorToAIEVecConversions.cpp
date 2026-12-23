@@ -7454,7 +7454,9 @@ struct LowerAIE4ApproxMathOp : OpConversionPattern<MathOpTy> {
   // product formed in f32 so that a bf16 input does not also round log2(e).
   static constexpr bool isExp = std::is_same_v<MathOpTy, math::ExpOp>;
   // erf(x) ~= tanh(x * (a + b * x^2)), a = 2/sqrt(pi), b = 2 * a * 0.044715
-  // (the constants of the tanh form of GELU), with the argument in f32.
+  // (the constants of the tanh form of GELU), with the argument in f32. The
+  // native multiplies read a subnormal x as zero, which for erf, unlike exp,
+  // loses the whole result, so erf needs aie4-flush-subnormals.
   static constexpr bool isErf = std::is_same_v<MathOpTy, math::ErfOp>;
 
   static bool matches(MathOpTy op) {
@@ -7733,13 +7735,15 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
       LowerAIE4MaxNumFOp, LowerAIE4CmpFOp, LowerAIE4MaskExtractOp,
       LowerAIE4VectorReductionOp, LowerVectorTransposeOpToAIE4ShuffleOpPattern,
       LowerVectorShuffleOpToAIE4ShuffleOpPattern, LowerAIE4ExpOp,
-      LowerAIE4Exp2Op, LowerAIE4TanhOp, LowerAIE4ErfOp,
-      ConvertBF16AddFToAIE4F32Pattern, ConvertBF16SubFToAIE4F32Pattern,
+      LowerAIE4Exp2Op, LowerAIE4TanhOp, ConvertBF16AddFToAIE4F32Pattern,
+      ConvertBF16SubFToAIE4F32Pattern,
       // AIE4 has no vector int <-> float conversion other than the native
       // shape below, and Peano legalizes only the scalar forms (libcalls).
       ScalarizeVectorSIToFPOpPattern, ScalarizeVectorUIToFPOpPattern,
       ScalarizeVectorFPToSIOpPattern, ScalarizeVectorFPToUIOpPattern>(
       patterns.getContext());
+  if (flushSubnormals)
+    patterns.add<LowerAIE4ErfOp>(patterns.getContext());
   // Ahead of the scalarize patterns, which also match this shape.
   patterns.add<ConvertFPToSIToAIE4ConvPattern, ConvertFPToUIToAIE4ConvPattern>(
       patterns.getContext(), /*benefit=*/2);
@@ -7864,8 +7868,9 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
       [](math::Exp2Op op) { return !LowerAIE4Exp2Op::matches(op); });
   target.addDynamicallyLegalOp<math::TanhOp>(
       [](math::TanhOp op) { return !LowerAIE4TanhOp::matches(op); });
-  target.addDynamicallyLegalOp<math::ErfOp>(
-      [](math::ErfOp op) { return !LowerAIE4ErfOp::matches(op); });
+  target.addDynamicallyLegalOp<math::ErfOp>([=](math::ErfOp op) {
+    return !flushSubnormals || !LowerAIE4ErfOp::matches(op);
+  });
   target.addLegalOp<vector::ExtractStridedSliceOp, vector::InsertStridedSliceOp,
                     ub::PoisonOp>();
 
