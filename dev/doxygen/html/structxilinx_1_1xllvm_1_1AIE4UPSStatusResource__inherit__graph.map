@@ -1,0 +1,5 @@
+<map id="xilinx::xllvm::AIE4UPSStatusResource" name="xilinx::xllvm::AIE4UPSStatusResource">
+<area shape="rect" id="Node000001" title="srUPS_of – UPS overflow status." alt="" coords="18,115,225,160"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,238,67"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="123,81,124,116,119,113,120,85"/>
+</map>
