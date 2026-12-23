@@ -5016,6 +5016,49 @@ static std::optional<int64_t> getConstantSplatValue(Value val) {
   return denseAttr.getSplatValue<APInt>().getSExtValue();
 }
 
+// Whether `op` is a vector arith.shrui ComputeUnsignedIntRightShiftOpPattern
+// lowers: of a 512-bit vector, by a constant splat shift less than the
+// element width.
+static bool isLoweredShRUI(arith::ShRUIOp op) {
+  auto type = dyn_cast<VectorType>(op.getLhs().getType());
+  if (!type || !type.getElementType().isInteger())
+    return false;
+  unsigned width = type.getElementTypeBitWidth();
+  if (getVectorLaneSize(type) * width != 512)
+    return false;
+  std::optional<int64_t> shift = getConstantSplatValue(op.getRhs());
+  return shift && *shift > 0 && *shift < static_cast<int64_t>(width);
+}
+
+// Convert a vector arith.shrui by a constant to the arith.shrsi
+// ComputeSignedIntRightShiftOpPattern lowers, with the bits it copies from the
+// sign cleared: of a shift by s of w-bit lanes, the low w - s bits of the
+// arithmetic shift are the logical shift's (an exponent taken from a float's
+// bits, say, which AIE2P has no vector logical shift for).
+struct ComputeUnsignedIntRightShiftOpPattern
+    : OpConversionPattern<arith::ShRUIOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::ShRUIOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!isLoweredShRUI(op))
+      return failure();
+    auto type = cast<VectorType>(op.getLhs().getType());
+    unsigned width = type.getElementTypeBitWidth();
+    int64_t shift = *getConstantSplatValue(op.getRhs());
+    Location loc = op.getLoc();
+    Value shifted = arith::ShRSIOp::create(rewriter, loc, adaptor.getLhs(),
+                                           adaptor.getRhs());
+    Value mask = arith::ConstantOp::create(
+        rewriter, loc,
+        DenseElementsAttr::get(type,
+                               APInt::getLowBitsSet(width, width - shift)));
+    rewriter.replaceOpWithNewOp<arith::AndIOp>(op, shifted, mask);
+    return success();
+  }
+};
+
 // What matchShiftClampTrunc finds (the clamp ops are both set or both null).
 // Under a clamp the shift may instead be a left one of a value widened from
 // the destination type (`shliOp`, by `leftShift`), or there may be none; then
@@ -5809,6 +5852,7 @@ populateAIEVecV2CommonConversionPatterns(RewritePatternSet &patterns) {
       ComputeFloorOpPattern,
       ComputeNegOpPattern,
       ComputeSignedIntRightShiftOpPattern,
+      ComputeUnsignedIntRightShiftOpPattern,
       LowerScalarShRSIToAIEVecUPSSRS,
       ConvertMulIToAIEVecMulElemOpPattern,
       ConvertMulFToAIEVecMulElemOpPattern,
@@ -8715,6 +8759,8 @@ static void configureAIEVecCommonLegalizations(ConversionTarget &target) {
     return laneSize != 16;
   });
 
+  target.addDynamicallyLegalOp<arith::ShRUIOp>(
+      [](arith::ShRUIOp op) { return !isLoweredShRUI(op); });
   target.addDynamicallyLegalOp<arith::ShRSIOp>([](arith::ShRSIOp rsOp) {
     auto srcType = dyn_cast<VectorType>(rsOp.getLhs().getType());
     if (!srcType) {
