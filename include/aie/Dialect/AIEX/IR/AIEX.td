@@ -539,7 +539,7 @@ def AIE_RunOp : AIEX_Op<"run", [HasParent<"ConfigureOp">]> {
       Variadic<AnyType>:$args);
 
   let assemblyFormat = [{
-     $runtime_sequence_symbol `(` $args `)` `:` `(` type($args) `)` attr-dict
+     $runtime_sequence_symbol `(` $args `)` `:` custom<RunArgTypes>(type($args)) attr-dict
   }];
 
   let extraClassDeclaration = [{
