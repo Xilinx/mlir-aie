@@ -1812,6 +1812,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "allocator",
+   "id": "51236606044",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/51236606044",
+   "date": "2026-12-23T03:20:07+00:00",
+   "commit": {
+    "id": "242d498a2076706bb8cae1096a291185229df486",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/242d498a2076706bb8cae1096a291185229df486",
+    "message": "[AIEVec][aiecc] AIE4: access tiles wider than a vector register one row at a time (#4260)",
+    "timestamp": "2026-12-23T00:48:57Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V45 96-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "242d498a20",
+    "cpu": "AMD EPYC 9V45 96-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 6,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }

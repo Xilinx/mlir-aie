@@ -1,22 +1,22 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "50962067413",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/50962067413",
- "date": "2026-12-22T03:19:44+00:00",
+ "id": "51236606044",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/51236606044",
+ "date": "2026-12-23T03:20:07+00:00",
  "commit": {
-  "id": "1ef28df5114266c39c61a0d9de3f49af9bb8af65",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/1ef28df5114266c39c61a0d9de3f49af9bb8af65",
-  "message": "[AIEVec] AIE2P: index vectors, f32 select, f32 sqrt (#4247)",
-  "timestamp": "2026-12-21T23:41:41Z"
+  "id": "242d498a2076706bb8cae1096a291185229df486",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/242d498a2076706bb8cae1096a291185229df486",
+  "message": "[AIEVec][aiecc] AIE4: access tiles wider than a vector register one row at a time (#4260)",
+  "timestamp": "2026-12-23T00:48:57Z"
  },
  "event": "schedule",
  "pmode": null,
- "device": "AMD EPYC 9V74 80-Core Processor",
+ "device": "AMD EPYC 9V45 96-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "1ef28df511",
-  "cpu": "AMD EPYC 9V74 80-Core Processor"
+  "commit": "242d498a20",
+  "cpu": "AMD EPYC 9V45 96-Core Processor"
  },
  "sane": true,
  "published": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 152.8,
+    "value": 223.2,
     "unit": "s"
    }
   }
@@ -102,7 +102,7 @@
   {
    "name": "stress",
    "ok": true,
-   "detail": "300/300 placed in 0.0s (max 30s)"
+   "detail": "300/300 placed in 0.1s (max 30s)"
   }
  ]
 }
