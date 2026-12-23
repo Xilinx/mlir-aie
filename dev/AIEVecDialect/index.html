@@ -16243,8 +16243,9 @@ as 2, <code>to_nearest_away</code> as 11 and <code>to_nearest_even</code> as 12.
 </code></pre></div>
 <p>Shuffles fixed, one-dimensional 512-bit vectors using <code>llvm.aie4.vshuffle</code>.</p>
 <p><code>t32_4x4</code> and <code>t8_8x8</code> transpose a row-major square matrix in <code>lhs</code>
-and forbid <code>rhs</code>. <code>t32_2x16_lo</code> and <code>t32_2x16_hi</code> require <code>rhs</code> and interleave
-lanes 0-7 or 8-15, respectively, with <code>lhs</code> supplying the even lanes.
+and forbid <code>rhs</code>. <code>t&lt;w&gt;_2x&lt;n&gt;_lo</code> and <code>t&lt;w&gt;_2x&lt;n&gt;_hi</code> require <code>rhs</code> and
+interleave the lower or upper n/2 lanes of <code>lhs</code> and <code>rhs</code>, with <code>lhs</code>
+supplying the even lanes: <code>t32_2x16_lo</code> gives lanes 0-7 of each.
 All operands and the result must have the same type, and the element
 width must match the mode's <code>T&lt;w&gt;_</code> prefix.</p>
 <p>Traits: <code>AlwaysSpeculatableImplTrait</code></p>
@@ -19156,7 +19157,7 @@ the shift parameter.
 <p><em>AIE4 vector shuffle/transpose mode</em></p>
 <p>Syntax:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-85-1" name="__codelineno-85-1" href="#__codelineno-85-1"></a>#aievec.aie4_shuffle_mode&lt;
-<a id="__codelineno-85-2" name="__codelineno-85-2" href="#__codelineno-85-2"></a>  `t32_4x4` | `t8_8x8` | `t32_2x16_lo` | `t32_2x16_hi`   # value
+<a id="__codelineno-85-2" name="__codelineno-85-2" href="#__codelineno-85-2"></a>  `t32_4x4` | `t8_8x8` | `t32_2x16_lo` | `t32_2x16_hi` | `t16_2x32_lo` | `t16_2x32_hi` | `t8_2x64_lo` | `t8_2x64_hi`   # value
 <a id="__codelineno-85-3" name="__codelineno-85-3" href="#__codelineno-85-3"></a>&gt;
 </code></pre></div>
 <h4 id="parameters_7">Parameters:<a class="headerlink" href="#parameters_7" title="Permanent link">&para;</a></h4>
@@ -19480,6 +19481,26 @@ the shift parameter.
 <td style="text-align: center;">T32_2X16_HI</td>
 <td style="text-align: center;"><code>67</code></td>
 <td>t32_2x16_hi</td>
+</tr>
+<tr>
+<td style="text-align: center;">T16_2X32_LO</td>
+<td style="text-align: center;"><code>82</code></td>
+<td>t16_2x32_lo</td>
+</tr>
+<tr>
+<td style="text-align: center;">T16_2X32_HI</td>
+<td style="text-align: center;"><code>83</code></td>
+<td>t16_2x32_hi</td>
+</tr>
+<tr>
+<td style="text-align: center;">T8_2X64_LO</td>
+<td style="text-align: center;"><code>98</code></td>
+<td>t8_2x64_lo</td>
+</tr>
+<tr>
+<td style="text-align: center;">T8_2X64_HI</td>
+<td style="text-align: center;"><code>99</code></td>
+<td>t8_2x64_hi</td>
 </tr>
 </tbody>
 </table>

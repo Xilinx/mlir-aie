@@ -3879,9 +3879,10 @@ any op is expanded.</p>
 <p>Rewrites each <code>aievec.aie4.matrix_region</code> into 32 <code>aievec.aie4.stage</code>
 ops that stage its B tile column pair by column pair, an
 <code>aievec.aie4.commit</code>, and its body inlined at the region's position with
-every <code>aievec.aie4.mmac</code> replaced by <code>aievec.aie4.mmac_active</code>. Warns
-when B is not supplied column-major, because staging then transposes it
-element by element. It runs on the module so that matrix-state
+every <code>aievec.aie4.mmac</code> replaced by <code>aievec.aie4.mmac_active</code>. A B
+supplied row-major is transposed in registers by zip shuffles for 8- and
+16-bit formats; for int4 it is transposed element by element, with a
+warning. It runs on the module so that matrix-state
 coexistence is checked across functions before any op is expanded.</p>
 <p><code>convert-aievec-to-llvm</code> runs the same expansion for AIE4 after
 <code>aievec-aie4-expand-matmul</code>.</p>
