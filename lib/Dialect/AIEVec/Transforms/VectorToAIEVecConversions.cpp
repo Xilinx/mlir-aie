@@ -36,6 +36,8 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
 #include <bitset>
 #include <optional>
@@ -9482,22 +9484,49 @@ struct FoldAIE4PeriodicRepeatPattern : OpRewritePattern<vector::ShuffleOp> {
 // could not compile as it was; at 32 lanes an AIE4 rule or Peano's native
 // 1024-bit vector ops can take it. The extra lanes hold copies of real lanes,
 // so they raise nothing the real ones do not. Between two such ops the
-// narrowing and repeat fold away.
+// narrowing and repeat fold away. An i1 vector cannot be repeated (Peano
+// builds no i1 shuffle), so an op taking a mask is widened only with the op
+// producing it. Runtime sequences are host code and are left alone.
 static void widenAIE4ElementwiseOps(Operation *root,
                                     const ConversionTarget &target) {
-  SmallVector<Operation *> candidates;
-  root->walk([&](Operation *op) {
-    if (getWidenableAIE4Lanes(op) && !target.isIllegal(op))
-      candidates.push_back(op);
+  llvm::MapVector<Operation *, int64_t> candidates;
+  root->walk<WalkOrder::PreOrder>([&](Operation *op) {
+    if (isa<xilinx::AIE::RuntimeSequenceOp>(op))
+      return WalkResult::skip();
+    if (std::optional<int64_t> lanes = getWidenableAIE4Lanes(op))
+      if (!target.isIllegal(op))
+        candidates.insert({op, *lanes});
+    return WalkResult::advance();
   });
+  // A mask is produced before it is used, so one pass in order sees each
+  // producer's decision first.
+  auto isMask = [](Value v) {
+    auto vecTy = dyn_cast<VectorType>(v.getType());
+    return vecTy && vecTy.getElementType().isInteger(1);
+  };
+  SmallVector<std::pair<Operation *, int64_t>> widened;
+  llvm::SmallPtrSet<Operation *, 16> widenedOps;
+  for (auto [op, lanes] : candidates) {
+    if (llvm::any_of(op->getOperands(), [&](Value operand) {
+          return isMask(operand) &&
+                 !widenedOps.contains(operand.getDefiningOp());
+        }))
+      continue;
+    widened.push_back({op, lanes});
+    widenedOps.insert(op);
+  }
+
   IRRewriter rewriter(root->getContext());
-  for (Operation *op : candidates) {
-    int64_t lanes = *getWidenableAIE4Lanes(op);
+  SmallVector<Operation *> repeats;
+  for (auto [op, lanes] : widened) {
     Location loc = op->getLoc();
     rewriter.setInsertionPoint(op);
     SmallVector<Value> operands;
-    for (Value operand : op->getOperands())
-      operands.push_back(repeatToAIE4Lanes(rewriter, loc, operand, lanes));
+    for (Value operand : op->getOperands()) {
+      Value repeat = repeatToAIE4Lanes(rewriter, loc, operand, lanes);
+      repeats.push_back(repeat.getDefiningOp());
+      operands.push_back(repeat);
+    }
     auto resTy = cast<VectorType>(op->getResult(0).getType());
     OperationState state(
         loc, op->getName().getStringRef(), operands,
@@ -9513,7 +9542,8 @@ static void widenAIE4ElementwiseOps(Operation *root,
   patterns.add<FoldAIE4PeriodicRepeatPattern>(root->getContext());
   GreedyRewriteConfig config;
   config.enableFolding(false);
-  (void)applyPatternsGreedily(root, std::move(patterns), config);
+  config.setStrictness(GreedyRewriteStrictness::ExistingOps);
+  (void)applyOpPatternsGreedily(repeats, std::move(patterns), config);
 }
 
 struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {

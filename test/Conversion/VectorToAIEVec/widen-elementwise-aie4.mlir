@@ -60,6 +60,45 @@ func.func @select_bf16_16(%x: vector<16xbf16>, %y: vector<16xbf16>) -> vector<16
 
 // -----
 
+// A mask from an op that stays at 16 lanes cannot be repeated, so its select
+// stays too: a function argument, a combination of compares, and a 16-lane
+// f32 compare that AIE4 takes natively.
+// CHECK-LABEL: func.func @select_mask_not_widened(
+// CHECK: arith.select %{{.*}}, %{{.*}}, %{{.*}} : vector<16xi1>, vector<16xbf16>
+// CHECK: arith.select %{{.*}}, %{{.*}}, %{{.*}} : vector<16xi1>, vector<16xbf16>
+// CHECK: arith.select %{{.*}}, %{{.*}}, %{{.*}} : vector<16xi1>, vector<16xbf16>
+// NOI1-LABEL: func.func @select_mask_not_widened(
+// NOI1-NOT: vector.shuffle {{.*}}xi1>
+func.func @select_mask_not_widened(%m: vector<16xi1>, %x: vector<16xbf16>, %y: vector<16xbf16>, %a: vector<16xf32>, %b: vector<16xf32>) -> (vector<16xbf16>, vector<16xbf16>, vector<16xbf16>) {
+  %0 = arith.select %m, %x, %y : vector<16xi1>, vector<16xbf16>
+  %c0 = arith.cmpf oge, %x, %y : vector<16xbf16>
+  %c1 = arith.cmpf olt, %y, %x : vector<16xbf16>
+  %c = arith.andi %c0, %c1 : vector<16xi1>
+  %1 = arith.select %c, %x, %y : vector<16xi1>, vector<16xbf16>
+  %f = arith.cmpf oge, %a, %b : vector<16xf32>
+  %2 = arith.select %f, %x, %y : vector<16xi1>, vector<16xbf16>
+  return %0, %1, %2 : vector<16xbf16>, vector<16xbf16>, vector<16xbf16>
+}
+
+// -----
+
+// Runtime sequences are host code.
+// CHECK-LABEL: aie.runtime_sequence @seq(
+// CHECK-NOT: vector.shuffle
+// CHECK: arith.mulf %{{.*}}, %{{.*}} : vector<16xf32>
+module {
+  aie.device(npu3) {
+    aie.runtime_sequence @seq(%a: memref<16xf32>) {
+      %c0 = arith.constant 0 : index
+      %v = vector.load %a[%c0] : memref<16xf32>, vector<16xf32>
+      %m = arith.mulf %v, %v : vector<16xf32>
+      vector.store %m, %a[%c0] : memref<16xf32>, vector<16xf32>
+    }
+  }
+}
+
+// -----
+
 // Eight lanes repeat four times; a splat constant becomes a 32-lane splat.
 // CHECK-LABEL: func.func @splat_f32_8(
 // CHECK: %[[C:.*]] = arith.constant dense<2.000000e+00> : vector<32xf32>
