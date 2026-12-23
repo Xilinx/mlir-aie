@@ -5017,14 +5017,14 @@ static std::optional<int64_t> getConstantSplatValue(Value val) {
 }
 
 // Whether `op` is a vector arith.shrui ComputeUnsignedIntRightShiftOpPattern
-// lowers: of a 512-bit vector, by a constant splat shift less than the
-// element width.
+// lowers: of a 512-bit vector of lanes up to 32 bits (UPS has no accumulator
+// wider than i64 lanes), by a constant splat shift less than the lane width.
 static bool isLoweredShRUI(arith::ShRUIOp op) {
   auto type = dyn_cast<VectorType>(op.getLhs().getType());
   if (!type || !type.getElementType().isInteger())
     return false;
   unsigned width = type.getElementTypeBitWidth();
-  if (getVectorLaneSize(type) * width != 512)
+  if (width > 32 || getVectorLaneSize(type) * width != 512)
     return false;
   std::optional<int64_t> shift = getConstantSplatValue(op.getRhs());
   return shift && *shift > 0 && *shift < static_cast<int64_t>(width);

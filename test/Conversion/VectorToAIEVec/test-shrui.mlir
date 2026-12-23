@@ -43,3 +43,16 @@ func.func @shift_not_constant(%a: vector<16xi32>, %s: vector<16xi32>) -> vector<
   %0 = arith.shrui %a, %s : vector<16xi32>
   return %0 : vector<16xi32>
 }
+
+// -----
+
+// Nor is a shift of i64 lanes: UPS has no accumulator to widen them into.
+
+// CHECK-LABEL: func.func @lanes_i64
+// CHECK: arith.shrui
+// LLVM-LABEL: func.func @lanes_i64
+func.func @lanes_i64(%a: vector<8xi64>) -> vector<8xi64> {
+  %c = arith.constant dense<40> : vector<8xi64>
+  %0 = arith.shrui %a, %c : vector<8xi64>
+  return %0 : vector<8xi64>
+}
