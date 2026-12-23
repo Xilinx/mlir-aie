@@ -1549,15 +1549,18 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
     unsigned optLevel, bool loadPdiToCtrlPkt = false,
     bool skipObjectFifoVerify = false, bool assignAddresses = true,
     llvm::ArrayRef<int> coverColumns = {}, bool adaptiveOverlay = true,
-    bool checkQueueSpace = true, unsigned multicastSpan = 0) {
+    bool checkQueueSpace = true, unsigned multicastSpan = 0,
+    bool aie4Vectorization = false) {
   using namespace xilinx::AIE;
   namespace X = xilinx::AIEX;
   auto pm = std::make_unique<mlir::PassManager>(ctx);
   std::string target = detectAIETarget(mod);
-  if (target == "aie2" || target == "aieml" || target == "aie2p") {
+  bool isAie4 = target == "aie4";
+  if (target == "aie2" || target == "aieml" || target == "aie2p" ||
+      (isAie4 && aie4Vectorization)) {
     // Operates on scf.for loops inside aie.core, so it must run before
     // SCF-to-CF lowering.
-    if (optLevel >= 3) {
+    if (optLevel >= 3 && !isAie4) {
       pm->addPass(createAIEHoistVectorTransferPointersPass());
     }
     // Nested under DeviceOp, where every core is, so that the devices convert
@@ -1569,9 +1572,14 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
                  llvm::any_of(op.getRegions(),
                               [](mlir::Region &r) { return !r.empty(); });
         });
+    std::string options;
+    if (isAie4)
+      options = " aie4-flush-subnormals=true";
+    else if (bf16Emulation)
+      options = " bf16-emulation=true";
     if (mlir::failed(mlir::parsePassPipeline(
             llvm::formatv("convert-vector-to-aievec{{aie-target={0}{1}}",
-                          target, bf16Emulation ? " bf16-emulation=true" : "")
+                          target, options)
                 .str(),
             codeOutsideDevices ? *pm : pm->nest<DeviceOp>()))) {
       return nullptr;
@@ -1849,7 +1857,7 @@ struct SplitConcatStoresPass
 inline std::unique_ptr<mlir::PassManager>
 getCoreLLVMLoweringPipeline(mlir::MLIRContext *ctx, llvm::StringRef deviceName,
                             int col, int row, llvm::StringRef aieTarget,
-                            unsigned optLevel) {
+                            unsigned optLevel, bool aie4FlushSubnormals) {
   auto pm = std::make_unique<mlir::PassManager>(ctx);
   mlir::OpPassManager &devicePm = pm->nest<xilinx::AIE::DeviceOp>();
   devicePm.addPass(xilinx::AIE::createAIELocalizeLocksPass());
@@ -1874,6 +1882,7 @@ getCoreLLVMLoweringPipeline(mlir::MLIRContext *ctx, llvm::StringRef deviceName,
 
   xilinx::ConvertAIEVecToLLVMOptions aievecOpts;
   aievecOpts.aieTarget = llvm::StringRef(aieTarget).lower();
+  aievecOpts.aie4FlushSubnormals = aie4FlushSubnormals;
   pm->addPass(xilinx::aievec::createConvertAIEVecToLLVMPass(aievecOpts));
 
   pm->addPass(mlir::createCanonicalizerPass());
@@ -1992,12 +2001,12 @@ cloneWithOnlyDevice(mlir::ModuleOp src, llvm::StringRef devName) {
 // "all cores" (unified mode); otherwise the named core's body.
 inline mlir::LogicalResult
 loweringPipeline(mlir::ModuleOp src, llvm::StringRef devName, int col, int row,
-                 unsigned optLevel,
+                 unsigned optLevel, bool aie4FlushSubnormals,
                  Item<mlir::OwningOpRef<mlir::ModuleOp>> &out) {
   mlir::OwningOpRef<mlir::ModuleOp> clone = cloneWithOnlyDevice(src, devName);
-  auto pm =
-      getCoreLLVMLoweringPipeline(clone->getContext(), devName, col, row,
-                                  detectAIETarget(src, devName), optLevel);
+  auto pm = getCoreLLVMLoweringPipeline(clone->getContext(), devName, col, row,
+                                        detectAIETarget(src, devName), optLevel,
+                                        aie4FlushSubnormals);
   if (mlir::failed(runPasses(*pm, *clone))) {
     return mlir::failure();
   }
@@ -2019,7 +2028,7 @@ loweringPipeline(mlir::ModuleOp src, llvm::StringRef devName, int col, int row,
 inline mlir::LogicalResult appendLoweredCores(
     mlir::ModuleOp mod, xilinx::AIE::DeviceOp dev,
     llvm::function_ref<bool(xilinx::AIE::CoreOp)> shouldCompile,
-    unsigned optLevel,
+    unsigned optLevel, bool aie4FlushSubnormals,
     std::vector<std::pair<std::string, mlir::OwningOpRef<mlir::ModuleOp>>>
         &out) {
   std::string devName = dev.getSymName().str();
@@ -2045,7 +2054,8 @@ inline mlir::LogicalResult appendLoweredCores(
   });
 
   Item<mlir::OwningOpRef<mlir::ModuleOp>> lowered;
-  if (mlir::failed(loweringPipeline(mod, devName, -1, -1, optLevel, lowered))) {
+  if (mlir::failed(loweringPipeline(mod, devName, -1, -1, optLevel,
+                                    aie4FlushSubnormals, lowered))) {
     return mlir::failure();
   }
 
@@ -2115,7 +2125,7 @@ inline mlir::FailureOr<
 splitLoweredCores(mlir::ModuleOp mod,
                   llvm::function_ref<bool(xilinx::AIE::DeviceOp)> lowerDevice,
                   llvm::function_ref<bool(xilinx::AIE::CoreOp)> shouldCompile,
-                  unsigned optLevel) {
+                  unsigned optLevel, bool aie4FlushSubnormals) {
   using Lowered =
       std::vector<std::pair<std::string, mlir::OwningOpRef<mlir::ModuleOp>>>;
   llvm::SmallVector<xilinx::AIE::DeviceOp> devices;
@@ -2133,7 +2143,7 @@ splitLoweredCores(mlir::ModuleOp mod,
   std::vector<Lowered> perDevice(devices.size());
   auto lower = [&](size_t i) {
     return appendLoweredCores(mod, devices[i], shouldCompile, optLevel,
-                              perDevice[i]);
+                              aie4FlushSubnormals, perDevice[i]);
   };
   size_t next = 0;
   do {

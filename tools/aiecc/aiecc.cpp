@@ -1161,8 +1161,12 @@ static mlir::LogicalResult verifyAie4Module(mlir::ModuleOp module,
   };
   auto devices = module.getOps<DeviceOp>();
   auto aie4 = llvm::find_if(devices, isAie4);
-  if (aie4 == devices.end())
+  if (aie4 == devices.end()) {
+    if (enableAIE4Vectorization)
+      return module.emitError(
+          "--enable-aie4-vectorization applies to AIE4 devices only");
     return mlir::success();
+  }
   if (auto other = llvm::find_if_not(devices, isAie4); other != devices.end())
     return (*other).emitOpError("cannot be compiled with the AIE4 device '")
            << (*aie4).getSymName() << "'";
@@ -1355,13 +1359,14 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
        skipVerify = skipObjectFifoVerify.getValue(), opt = optLevel.getValue(),
        queueSpace = checkQueueSpace.getValue(),
        adaptiveOverlay = ctrlpktAdaptiveOverlay.getValue(),
-       span = ctrlpktMulticastSpan.getValue()](
+       span = ctrlpktMulticastSpan.getValue(),
+       aie4 = enableAIE4Vectorization.getValue()](
           mlir::MLIRContext *ctx, mlir::ModuleOp mod,
           llvm::ArrayRef<int> coverColumns) {
         return getInputWithAddressesPipeline(
             ctx, mod, dyn, pkt, ctrl, bf16, opt, ldpdi, skipVerify,
             /*assignAddresses=*/false, coverColumns, adaptiveOverlay,
-            queueSpace, span);
+            queueSpace, span, aie4);
       };
   auto routedCache = std::make_shared<RoutedCache>();
   using ModEdge = EdgeWithTypedOutput<ModRef>;
@@ -1555,22 +1560,23 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
   // carved set to match or the object subgraph joins on a key its other inputs
   // do not have.
   auto &unifiedPerCoreLowered = compileInput.split<ModRef>(
-      "lowered_{0}.mlir", [matchesDeviceFilter, compilesCore,
-                           opt = optLevel.getValue()](const Item<ModRef> &mod) {
+      "lowered_{0}.mlir",
+      [matchesDeviceFilter, compilesCore, opt = optLevel.getValue(),
+       flush = enableAIE4Vectorization.getValue()](const Item<ModRef> &mod) {
         return splitLoweredCores(mod.get().get(), matchesDeviceFilter,
-                                 compilesCore, opt);
+                                 compilesCore, opt, flush);
       });
 
   // Per-core strategy
   auto &perCoreLowered = perCore.map<ModRef>(
       "lowered_{0}.mlir",
-      [opt = optLevel.getValue()](const Item<OpInModule<CoreOp>> &item,
-                                  Item<ModRef> &out) {
+      [opt = optLevel.getValue(), flush = enableAIE4Vectorization.getValue()](
+          const Item<OpInModule<CoreOp>> &item, Item<ModRef> &out) {
         CoreOp core = item.get().op;
         auto tile = mlir::cast<TileOp>(core.getTile().getDefiningOp());
         return loweringPipeline(item.get().module.get(),
                                 core->getParentOfType<DeviceOp>().getSymName(),
-                                tile.getCol(), tile.getRow(), opt, out);
+                                tile.getCol(), tile.getRow(), opt, flush, out);
       });
   // Merge-mode link artifacts for this core, llvm-linked into its own module.
   auto &perCoreIRLinkFiles = perCore.map<std::vector<std::string>>(
