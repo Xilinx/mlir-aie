@@ -6007,6 +6007,100 @@ class LinearApproxOpAIE2pConversion
   }
 };
 
+// Lowers aievec.parallel_lookup to the integer conversion and parallel lookup
+// that aie::parallel_lookup<uint16, aie::lut<4, bfloat16, bfloat16>> does on
+// bfloat16_to_int(x, fixed_bits).
+class ParallelLookupOpAIE2pConversion
+    : public mlir::ConvertOpToLLVMPattern<aievec::ParallelLookupOp> {
+  using ConvertOpToLLVMPattern<
+      aievec::ParallelLookupOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::ParallelLookupOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    Type i32 = rewriter.getI32Type();
+    auto v8i32 = VectorType::get({8}, i32);
+    auto v16i32 = VectorType::get({16}, i32);
+    auto v16bf16 = VectorType::get({16}, rewriter.getBF16Type());
+    auto v16i16 = VectorType::get({16}, rewriter.getI16Type());
+    auto v16i64 = VectorType::get({16}, rewriter.getI64Type());
+    auto constant = [&](int32_t v) -> Value {
+      return LLVM::ConstantOp::create(rewriter, loc, i32,
+                                      rewriter.getI32IntegerAttr(v));
+    };
+    auto lanes = [](int64_t from, int64_t n) {
+      return llvm::to_vector(llvm::seq<int64_t>(from, from + n));
+    };
+
+    // An entry and its copy take four bytes; indices are byte offsets of
+    // the low 16 bits of the integer, shifted, wrapped to the table.
+    int64_t entries = op.getLutAb().getType().getNumElements() / 2;
+    int32_t step = op.getStepBits();
+    // Ops are created one statement at a time: argument evaluation order is
+    // unspecified, and the IR's order should not depend on the compiler.
+    Value fixed = xllvm::Vector16BF16ToV16I32AIE2pIntrOp::create(
+        rewriter, loc, v16i32, adaptor.getSource(),
+        constant(op.getFixedBits()));
+    // The low 16 bits of each lane.
+    Value low = xllvm::VectorShuffleAIE2pIntrOp::create(
+        rewriter, loc, v16i32, fixed, fixed,
+        constant(static_cast<int32_t>(aievec::ShuffleMode::T16_32X2_LO)));
+    low = vector::ShuffleOp::create(rewriter, loc, low, low, lanes(0, 8));
+    low = vector::BitCastOp::create(rewriter, loc, v16i16, low);
+    // Only the bits that make the index, so that the shift below drops none
+    // and the rounding mode cannot move it.
+    auto bits = static_cast<int16_t>(((entries - 1) << step) & 0xFFFF);
+    Value index = LLVM::AndOp::create(
+        rewriter, loc, low,
+        LLVM::ConstantOp::create(rewriter, loc, v16i16,
+                                 DenseElementsAttr::get(v16i16, bits)));
+    Value unsignedArg = constant(0);
+    Value acc = xllvm::Acc64V16I256UpsAIE2pIntrOp::create(
+        rewriter, loc, v16i64, index, constant(0), unsignedArg);
+    index = xllvm::I512V16Acc64SrsAIE2pIntrOp::create(
+        rewriter, loc, v16i32, acc, constant(step - 2), unsignedArg);
+
+    // The address of a table's first entry, in every lane.
+    auto origin = [&](Value desc) -> Value {
+      MemRefDescriptor d(desc);
+      Value base = d.alignedPtr(rewriter, loc), off = d.offset(rewriter, loc);
+      Value ptr = LLVM::GEPOp::create(rewriter, loc, base.getType(),
+                                      rewriter.getBF16Type(), base, off,
+                                      LLVM::GEPNoWrapFlags::inbounds);
+      Value addr = LLVM::PtrToIntOp::create(rewriter, loc, i32, ptr);
+      return vector::BroadcastOp::create(rewriter, loc, v16i32, addr);
+    };
+    // Lanes take the two copies of the table in alternating pairs.
+    Value ab = origin(adaptor.getLutAb());
+    Value cd = origin(adaptor.getLutCd());
+    Value pairs = constant(0xCCCC);
+    Value address =
+        LLVM::AddOp::create(rewriter, loc,
+                            xllvm::VectorSel32AIE2pIntrOp::create(
+                                rewriter, loc, v16i32, ab, cd, pairs),
+                            index);
+    auto lookup = [&](int64_t half) -> Value {
+      Value ptrs = vector::ShuffleOp::create(rewriter, loc, address, address,
+                                             lanes(half * 8, 8));
+      Value lo =
+          xllvm::Load4x16LoAIE2pIntrOp::create(rewriter, loc, v8i32, ptrs);
+      Value hi =
+          xllvm::Load4x16HiAIE2pIntrOp::create(rewriter, loc, v8i32, ptrs);
+      return vector::ShuffleOp::create(rewriter, loc, lo, hi, lanes(0, 16));
+    };
+    Value first = lookup(0);
+    Value second = lookup(1);
+    Value m = constant(static_cast<int32_t>(aievec::ShuffleMode::T16_16X4_LO));
+    Value values = xllvm::VectorShuffleAIE2pIntrOp::create(
+        rewriter, loc, v16i32, first, second, m);
+    values =
+        vector::ShuffleOp::create(rewriter, loc, values, values, lanes(0, 8));
+    rewriter.replaceOpWithNewOp<vector::BitCastOp>(op, v16bf16, values);
+    return success();
+  }
+};
+
 void populateAIEVecToLLVMAIE2pConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns) {
   // Take precedence over the common patterns.
@@ -6047,6 +6141,7 @@ void populateAIEVecToLLVMAIE2pConversionPatterns(
       converter);
   patterns.add<InvOpAIE2pConversion>(converter);
   patterns.add<LinearApproxOpAIE2pConversion>(converter);
+  patterns.add<ParallelLookupOpAIE2pConversion>(converter);
   patterns.add<BroadcastScalarOpAIE2pConversion>(converter);
   patterns.add<RsqrtOpAIE2pConversion, SqrtOpAIE2pConversion>(converter);
   patterns.add<FdivOpConversion>(converter, "aie2p");
