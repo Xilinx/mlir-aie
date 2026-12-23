@@ -47,3 +47,15 @@ func.func @math_fma_16(%a: vector<16xf32>, %b: vector<16xf32>, %c: vector<16xf32
   %0 = math.fma %a, %b, %c : vector<16xf32>
   return %0 : vector<16xf32>
 }
+
+// -----
+
+// Nor a math.fma of a type the FMA lowerings do not take: it is left as it is.
+
+// CHECK-LABEL: func @math_fma_8x8
+// CHECK: math.fma {{.*}} : vector<8x8xf32>
+// CHECK-NOT: vector.fma
+func.func @math_fma_8x8(%a: vector<8x8xf32>, %b: vector<8x8xf32>, %c: vector<8x8xf32>) -> vector<8x8xf32> {
+  %0 = math.fma %a, %b, %c : vector<8x8xf32>
+  return %0 : vector<8x8xf32>
+}
