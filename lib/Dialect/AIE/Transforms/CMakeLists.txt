@@ -22,6 +22,7 @@ add_mlir_dialect_library(
   AIERoutingDiagnostics.cpp
   AIECreatePathFindFlows.cpp
   AIECoreToStandard.cpp
+  AIEAlignVectorAccesses.cpp
   AIECoreIntRangeNarrowing.cpp
   AIECanonicalizeDevice.cpp
   AIELocalizeLocks.cpp

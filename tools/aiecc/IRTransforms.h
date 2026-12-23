@@ -891,8 +891,7 @@ inline std::string upgradeIRFromPeano(llvm::StringRef ir) {
 
 // Strip newer-LLVM features Peano's older opt/llc can't parse. aiecc's LLVM is
 // 24; Peano's is 21, so the text handed between them needs the gap patched.
-inline std::string downgradeIRForPeano(llvm::StringRef ir,
-                                       bool stripAlign = true) {
+inline std::string downgradeIRForPeano(llvm::StringRef ir) {
   std::string result = ir.str();
   auto erasePattern = [&](llvm::StringRef pat, auto trail) {
     for (size_t p = 0; (p = result.find(pat.str(), p)) != std::string::npos;) {
@@ -1020,31 +1019,6 @@ inline std::string downgradeIRForPeano(llvm::StringRef ir,
     rewriteBareLiteral("-inf", "0xFFF0000000000000");
     rewriteBareLiteral("inf", "0x7FF0000000000000");
     rewriteBareLiteral("nan", "0x7FF8000000000000");
-  }
-  // Strip ', align <N>' attributes. Retaining them causes Peano's capped-O1 opt
-  // to skip vectorizing the matmul K-loop, scalarizing it into ~10x more
-  // program memory and overflowing AIE core memory. Do not remove without
-  // confirming the i8 matmul still fits program memory.
-  //
-  // Pre-link only. The merged module keeps its `align`: the kernel arrives
-  // already annotated by its own clang, and re-stripping demotes an
-  // over-aligned alloca to the type's ABI alignment (an `aie::linear_approx`
-  // LUT falls from 64 to 4) and drops the load/store alignment the kernel was
-  // compiled against, which miscompiles the core.
-  if (stripAlign) {
-    const std::string alignPat = ", align ";
-    size_t pos = 0;
-    while ((pos = result.find(alignPat, pos)) != std::string::npos) {
-      size_t end = pos + alignPat.size();
-      while (end < result.size() && result[end] >= '0' && result[end] <= '9') {
-        ++end;
-      }
-      if (end > pos + alignPat.size()) {
-        result.erase(pos, end - pos);
-      } else {
-        pos = end;
-      }
-    }
   }
   // Rewrite 'f0x<8hex>' typed float literals (an LLVM 23 printing form) to the
   // double-widened '0x<16hex>' form Peano's older LLVM only accepts. Match only
@@ -1496,7 +1470,7 @@ inline std::optional<CanonicalCoreIR> canonicalizeCoreIR(llvm::StringRef ir) {
   std::string text;
   llvm::raw_string_ostream os(text);
   module->print(os, nullptr);
-  canonical.text = downgradeIRForPeano(text, /*stripAlign=*/false);
+  canonical.text = downgradeIRForPeano(text);
   return canonical;
 }
 
@@ -1607,6 +1581,12 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
   }
   dpm2.addPass(createAIEAssignCoreLinkFilesPass());
   dpm2.addPass(createAIEVectorTransferLoweringPass());
+  // Needs scf.for loops, and the index math of the vector.load/store from the
+  // transfer lowering, before the pointer loops below replace it. A buffer
+  // need not have its address yet: one without is taken at bufferAlignBytes,
+  // which assign-buffer-addresses checks every address it chooses against
+  // (checkAndPrintBufferOverlap).
+  dpm2.addPass(createAIEAlignVectorAccessesPass());
   // Consumes the vector.load/store produced by the transfer lowering above,
   // and needs scf.for loops.
   if (optLevel >= 3) {

@@ -364,3 +364,24 @@ aie.device(npu2) @unsigned_compare_kept {
     aie.end
   }
 }
+
+// The loads and stores through the pointer keep their alignment.
+// CHECK-LABEL: @keeps_alignment
+// CHECK: vector.load %{{.*}}[%c0] alignment = 64 : memref<1024xi32, #ptr.generic_space>, vector<16xi32>
+// CHECK: vector.store %{{.*}}, %{{.*}}[%c0] alignment = 64 : memref<1024xi32, #ptr.generic_space>, vector<16xi32>
+aie.device(npu2) @keeps_alignment {
+  %tile = aie.tile(0, 2)
+  %buf = aie.buffer(%tile) : memref<1024xi32>
+  %core = aie.core(%tile) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c16 = arith.constant 16 : index
+    %result = scf.for %i = %c0 to %c16 step %c1 iter_args(%idx = %c0) -> (index) {
+      %vec = vector.load %buf[%idx] alignment = 64 : memref<1024xi32>, vector<16xi32>
+      vector.store %vec, %buf[%idx] alignment = 64 : memref<1024xi32>, vector<16xi32>
+      %next_idx = arith.addi %idx, %c16 : index
+      scf.yield %next_idx : index
+    }
+    aie.end
+  }
+}

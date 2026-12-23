@@ -8,6 +8,7 @@
 
 #include "aie/Dialect/AIE/IR/AIECoreSymbols.h"
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIE/Transforms/AIEBufferAllocation.h"
 #include "aie/Dialect/AIE/Transforms/AIECoreRounding.h"
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecDialect.h"
@@ -757,6 +758,47 @@ struct AIEUseLockToStdLowering : OpConversionPattern<UseLockOp> {
   }
 };
 
+// The alignment a buffer's global can promise, as bufferBaseAlignBytes.
+static IntegerAttr bufferGlobalAlignment(OpBuilder &builder, BufferOp buffer) {
+  uint64_t align = bufferBaseAlignBytes(buffer);
+  if (align <= 1)
+    return nullptr;
+  return builder.getI64IntegerAttr(align);
+}
+
+// A memref.alloca without an alignment gets that of its element type, so the
+// vector accesses to it are split like those to an unaligned buffer. Give a
+// stack array that holds a full vector the vector alignment, as a buffer gets:
+// it is no stricter than the stack alignment of any AIE target, so the frame
+// needs no realignment.
+static void alignStackArrays(DeviceOp device) {
+  TileMemoryLimits limits =
+      tileMemoryLimits(device.getTargetModel(), AIETileType::CoreTile);
+  uint64_t vecAlign = limits.maxVecAlignBits / 8;
+  device.walk([&](memref::AllocaOp alloca) {
+    MemRefType type = alloca.getType();
+    Type elt = type.getElementType();
+    uint64_t eltBits = 0;
+    if (auto vec = dyn_cast<VectorType>(elt)) {
+      if (vec.getElementType().isIntOrFloat())
+        eltBits = vec.getNumElements() *
+                  static_cast<uint64_t>(vec.getElementTypeBitWidth());
+    } else if (elt.isIntOrFloat()) {
+      eltBits = elt.getIntOrFloatBitWidth();
+    } else if (elt.isIndex()) {
+      eltBits = 32;
+    }
+    // An array smaller than a vector, or of an unknown size, keeps its
+    // alignment.
+    if (eltBits == 0 || !type.hasStaticShape() ||
+        type.getNumElements() * eltBits < limits.maxVecAlignBits)
+      return;
+    if (alloca.getAlignment().value_or(0) >= vecAlign)
+      return;
+    alloca.setAlignment(vecAlign);
+  });
+}
+
 struct AIEBufferToStandard : OpConversionPattern<BufferOp> {
   using OpConversionPattern::OpConversionPattern;
   ModuleOp &module;
@@ -784,7 +826,7 @@ struct AIEBufferToStandard : OpConversionPattern<BufferOp> {
     memref::GlobalOp::create(rewriter, buffer.getLoc(), symName,
                              rewriter.getStringAttr("public"), buffer.getType(),
                              /*initial_value=*/nullptr, /*constant*/ false,
-                             /*alignment*/ nullptr);
+                             bufferGlobalAlignment(rewriter, buffer));
 
     for (auto &use : make_early_inc_range(buffer.getResult().getUses())) {
       Operation *user = use.getOwner();
@@ -1127,6 +1169,8 @@ struct AIECoreToStandardPass
     if (targetModel.getTargetArch() == AIEArch::AIE4 &&
         failed(prepareAIE4SetCtrlReg(m, deviceOp)))
       return signalPassFailure();
+
+    alignStackArrays(deviceOp);
 
     IRMapping mapper;
     ConversionTarget target(getContext());

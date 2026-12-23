@@ -206,3 +206,42 @@ module {
     return
   }
 }
+
+// The parts keep what alignment their offset leaves of the access's.
+
+// CHECK-LABEL: func.func @aligned_load_store_1024
+// CHECK: vector.load {{.*}} alignment = 128 : memref<64xf32>, vector<16xf32>
+// CHECK: vector.load {{.*}} alignment = 64 : memref<64xf32>, vector<16xf32>
+// CHECK: vector.store {{.*}} alignment = 128 : memref<64xf32>, vector<16xf32>
+// CHECK: vector.store {{.*}} alignment = 64 : memref<64xf32>, vector<16xf32>
+func.func @aligned_load_store_1024(%a: memref<64xf32>, %i: index) {
+  %v = vector.load %a[%i] alignment = 128 : memref<64xf32>, vector<32xf32>
+  %w = arith.addf %v, %v : vector<32xf32>
+  vector.store %w, %a[%i] alignment = 128 : memref<64xf32>, vector<32xf32>
+  return
+}
+
+// The second half of an access aligned to 32 bytes is 64 bytes on.
+// CHECK-LABEL: func.func @aligned_load_32
+// CHECK: vector.load {{.*}} alignment = 32 : memref<64xf32>, vector<16xf32>
+// CHECK: vector.load {{.*}} alignment = 32 : memref<64xf32>, vector<16xf32>
+func.func @aligned_load_32(%a: memref<64xf32>, %i: index) -> vector<32xf32> {
+  %v = vector.load %a[%i] alignment = 32 : memref<64xf32>, vector<32xf32>
+  return %v : vector<32xf32>
+}
+
+// Only the parts the split creates get the alignment of the store they come
+// from: stores of slices of the same value at another index keep theirs.
+// CHECK-LABEL: func.func @other_slice_stores
+// CHECK: vector.store {{.*}}[%[[J:.*]]] : memref<128xf32>, vector<16xf32>
+// CHECK: vector.store {{.*}}[%[[J]]] : memref<128xf32>, vector<16xf32>
+func.func @other_slice_stores(%a: memref<128xf32>, %i: index, %j: index) {
+  %v = vector.load %a[%i] alignment = 128 : memref<128xf32>, vector<32xf32>
+  %w = arith.addf %v, %v : vector<32xf32>
+  vector.store %w, %a[%i] alignment = 128 : memref<128xf32>, vector<32xf32>
+  %s = vector.extract_strided_slice %w offsets = [16], sizes = [16], strides = [1] : vector<32xf32> to vector<16xf32>
+  vector.store %s, %a[%j] : memref<128xf32>, vector<16xf32>
+  %s0 = vector.extract_strided_slice %w offsets = [0], sizes = [16], strides = [1] : vector<32xf32> to vector<16xf32>
+  vector.store %s0, %a[%j] : memref<128xf32>, vector<16xf32>
+  return
+}

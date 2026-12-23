@@ -15,8 +15,8 @@
 // CHECK: %[[A:.*]] = call <16 x bfloat> @llvm.aie2p.v16accfloat.to.v16bf16
 // CHECK: %[[B:.*]] = call <16 x bfloat> @llvm.aie2p.v16accfloat.to.v16bf16
 // CHECK-NOT: shufflevector
-// CHECK: store <16 x bfloat> %[[A]], ptr @out, align 2
-// CHECK: store <16 x bfloat> %[[B]], ptr getelementptr inbounds{{.*}}(i8, ptr @out, i64 32), align 2
+// CHECK: store <16 x bfloat> %[[A]], ptr @out, align 32
+// CHECK: store <16 x bfloat> %[[B]], ptr getelementptr inbounds{{.*}}(i8, ptr @out, i64 32), align 32
 
 module {
   aie.device(npu2) {
