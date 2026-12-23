@@ -5,10 +5,11 @@
 // RUN: aie-opt %s -split-input-file --convert-vector-to-aievec="aie-target=aie4 aie4-flush-subnormals" | FileCheck %s --check-prefix=NOI1
 // RUN: aie-opt %s -split-input-file --convert-vector-to-aievec="aie-target=aie2p" | FileCheck %s --check-prefix=AIE2P
 
-// On AIE4 a floating-point elementwise op on fewer than 32 lanes (a divisor of
-// 32, more than one) that no AIE4 rule claims at its width is computed on 32
-// lanes: its operands repeated, its result's first lanes kept. Between two
-// such ops nothing is narrowed and repeated again.
+// On AIE4 a floating-point elementwise op on fewer lanes than it is native at
+// (32, or 16 for an f32 compare, select, minimum or maximum) is computed at a
+// native width that is a multiple of its lanes: its operands repeated, its
+// result's first lanes kept, as AIE2P does. Between two such ops nothing is
+// narrowed and repeated again.
 
 // CHECK-LABEL: func.func @mulf_f32_16(
 // CHECK-SAME: %[[A:.*]]: vector<16xf32>, %[[B:.*]]: vector<16xf32>)
@@ -60,16 +61,20 @@ func.func @select_bf16_16(%x: vector<16xbf16>, %y: vector<16xbf16>) -> vector<16
 
 // -----
 
-// A mask from an op that stays at 16 lanes cannot be repeated, so its select
-// stays too: a function argument, a combination of compares, and a 16-lane
-// f32 compare that AIE4 takes natively.
-// CHECK-LABEL: func.func @select_mask_not_widened(
+// A select is computed on 32 lanes only with the compare that makes its mask,
+// which is built again on 32 lanes, even where the compare alone is native
+// at 16 (f32). A mask from anything else (an argument, a combination of
+// compares) is not repeated, and its select keeps its width.
+// CHECK-LABEL: func.func @select_masks(
 // CHECK: arith.select %{{.*}}, %{{.*}}, %{{.*}} : vector<16xi1>, vector<16xbf16>
 // CHECK: arith.select %{{.*}}, %{{.*}}, %{{.*}} : vector<16xi1>, vector<16xbf16>
-// CHECK: arith.select %{{.*}}, %{{.*}}, %{{.*}} : vector<16xi1>, vector<16xbf16>
-// NOI1-LABEL: func.func @select_mask_not_widened(
+// CHECK: vector.shuffle %{{.*}}, %{{.*}} [0, 1, {{.*}}, 30, 31] : vector<16xf32>, vector<16xf32>
+// CHECK: aievec.aie4.cmp {{.*}} : vector<32xi32>, ui32
+// CHECK: aievec.aie4.sel {{.*}} : vector<32xi16>, ui32, vector<32xi16>
+// CHECK: vector.extract_strided_slice %{{.*}} offsets = [0], sizes = [16], strides = [1] : vector<32xbf16> to vector<16xbf16>
+// NOI1-LABEL: func.func @select_masks(
 // NOI1-NOT: vector.shuffle {{.*}}xi1>
-func.func @select_mask_not_widened(%m: vector<16xi1>, %x: vector<16xbf16>, %y: vector<16xbf16>, %a: vector<16xf32>, %b: vector<16xf32>) -> (vector<16xbf16>, vector<16xbf16>, vector<16xbf16>) {
+func.func @select_masks(%m: vector<16xi1>, %x: vector<16xbf16>, %y: vector<16xbf16>, %a: vector<16xf32>, %b: vector<16xf32>) -> (vector<16xbf16>, vector<16xbf16>, vector<16xbf16>) {
   %0 = arith.select %m, %x, %y : vector<16xi1>, vector<16xbf16>
   %c0 = arith.cmpf oge, %x, %y : vector<16xbf16>
   %c1 = arith.cmpf olt, %y, %x : vector<16xbf16>
