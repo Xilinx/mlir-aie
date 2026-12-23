@@ -993,6 +993,26 @@ struct EmulateFMAF32InBF16Pattern : public OpRewritePattern<vector::FMAOp> {
   }
 };
 
+/// EmulateFMAF32InBF16Pattern for math.fma, the same operation, which the
+/// polynomial approximations of math (a log's, say) emit: a vector.fma with
+/// bf16 inputs and the f32 accumulator.
+struct EmulateMathFMAF32InBF16Pattern : public OpRewritePattern<math::FmaOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(math::FmaOp op,
+                                PatternRewriter &rewriter) const override {
+    if (!isF32Vector(op.getType()))
+      return failure();
+    Location loc = op.getLoc();
+    Value lhs = holdsBF16(op.getA()) ? op.getA()
+                                     : roundToBF16(rewriter, loc, op.getA());
+    Value rhs = holdsBF16(op.getB()) ? op.getB()
+                                     : roundToBF16(rewriter, loc, op.getB());
+    rewriter.replaceOpWithNewOp<vector::FMAOp>(op, lhs, rhs, op.getC());
+    return success();
+  }
+};
+
 /// Pattern to emulate f32 unary vector ops in bf16.
 template <typename OpTy>
 struct EmulateUnaryF32InBF16Pattern : public OpRewritePattern<OpTy> {
@@ -1030,7 +1050,8 @@ struct BF16EmulationPass
     // Multiplies take bf16 inputs; sums stay f32, which the accumulator
     // adds natively.
     patterns.add<FuseMulAddFInBF16Pattern>(context, /*benefit=*/2);
-    patterns.add<EmulateMulFInBF16Pattern, EmulateFMAF32InBF16Pattern>(context);
+    patterns.add<EmulateMulFInBF16Pattern, EmulateFMAF32InBF16Pattern,
+                 EmulateMathFMAF32InBF16Pattern>(context);
     patterns.add<EmulateBinaryF32InBF16Pattern<arith::MaximumFOp>,
                  EmulateBinaryF32InBF16Pattern<arith::MinimumFOp>>(context);
 
