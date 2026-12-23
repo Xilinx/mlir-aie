@@ -15,9 +15,10 @@
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: %aiecc --enable-aie4-vectorization --get-core-elfs --tmpdir=%t/prj --output-dir=%t/out %s
 // RUN: FileCheck %s --input-file=%t/prj/peano-compat_main_core_0_2.ll
+// RUN: FileCheck %s --check-prefix=NOEXT --input-file=%t/prj/peano-compat_main_core_0_2.ll
 // RUN: %PEANO_INSTALL_DIR/bin/llvm-readelf -h %t/out/elfs_main_core_0_2/elfs_main_core_0_2.elf | FileCheck %s --check-prefix=ELF
 
-// CHECK-NOT: extractelement
+// NOEXT-NOT: extractelement
 // CHECK-COUNT-320: call <16 x i32> @llvm.aie4.vshuffle(<16 x i32> %{{.*}}, <16 x i32> %{{.*}}, i32 {{82|83}})
 // CHECK-NOT: call <16 x i32> @llvm.aie4.vshuffle
 // CHECK-COUNT-32: call void @llvm.aie4.insert.staging.bf16.I1024
