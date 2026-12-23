@@ -92,9 +92,10 @@ def AIEVecAIE4ExpandMatrixRegion
     Rewrites each `aievec.aie4.matrix_region` into 32 `aievec.aie4.stage`
     ops that stage its B tile column pair by column pair, an
     `aievec.aie4.commit`, and its body inlined at the region's position with
-    every `aievec.aie4.mmac` replaced by `aievec.aie4.mmac_active`. Warns
-    when B is not supplied column-major, because staging then transposes it
-    element by element. It runs on the module so that matrix-state
+    every `aievec.aie4.mmac` replaced by `aievec.aie4.mmac_active`. A B
+    supplied row-major is transposed in registers by zip shuffles for 8- and
+    16-bit formats; for int4 it is transposed element by element, with a
+    warning. It runs on the module so that matrix-state
     coexistence is checked across functions before any op is expanded.
 
     `convert-aievec-to-llvm` runs the same expansion for AIE4 after

@@ -11,20 +11,17 @@
 
 // CHECK-LABEL: func.func @bf16
 // CHECK-SAME: (%[[A:.*]]: vector<32xbf16>, %[[B:.*]]: vector<32x64xbf16>, %[[C:.*]]: vector<64xf32>)
-// B^T rows are the B columns (column-major staging layout).
-// CHECK: %[[BT:.*]] = vector.transpose %[[B]], [1, 0] : vector<32x64xbf16> to vector<64x32xbf16>
-// CHECK: %[[L0:.*]] = vector.extract %[[BT]][0] : vector<32xbf16> from vector<64x32xbf16>
-// CHECK: %[[H0:.*]] = vector.extract %[[BT]][1] : vector<32xbf16> from vector<64x32xbf16>
-// CHECK: %[[K0:.*]] = vector.shuffle %[[L0]], %[[H0]] [0, 1, 2, {{.*}}, 62, 63] : vector<32xbf16>, vector<32xbf16>
+// A row-major B is transposed by 320 vshuffle zips (t16_2x32_lo/hi, modes
+// 82 and 83) into its columns, which are staged two per insert.
+// CHECK-NOT: vector.transpose
+// CHECK-COUNT-320: "xllvm.intr.aie4.vshuffle"(%{{.*}}, %{{.*}}) <{mode = {{82|83}} : i32}> : (vector<16xi32>, vector<16xi32>) -> vector<16xi32>
+// CHECK-NOT: vshuffle
+// CHECK: %[[K0:.*]] = vector.shuffle %{{.*}}, %{{.*}} [0, 1, 2, {{.*}}, 62, 63] : vector<32xbf16>, vector<32xbf16>
 // CHECK: %[[I0:.*]] = arith.constant 0 : i32
 // CHECK: "xllvm.intr.aie4.insert.staging.bf16.I1024"(%[[K0]], %[[I0]]) : (vector<64xbf16>, i32) -> ()
-// CHECK: vector.extract %[[BT]][2]
-// CHECK: vector.extract %[[BT]][3]
 // CHECK: %[[I1:.*]] = arith.constant 1 : i32
 // CHECK: "xllvm.intr.aie4.insert.staging.bf16.I1024"(%{{.*}}, %[[I1]])
 // CHECK-COUNT-29: "xllvm.intr.aie4.insert.staging.bf16.I1024"
-// CHECK: vector.extract %[[BT]][62]
-// CHECK: vector.extract %[[BT]][63]
 // CHECK: %[[I31:.*]] = arith.constant 31 : i32
 // CHECK: "xllvm.intr.aie4.insert.staging.bf16.I1024"(%{{.*}}, %[[I31]])
 // CHECK-NOT: insert.staging
@@ -34,9 +31,10 @@
 // CHECK: return %[[R]]
 // CHECK-NOT: aievec.
 
-// A row-major B keeps the transpose.
+// A row-major B is transposed by vshuffles.
 // CANON-LABEL: func.func @bf16
-// CANON: vector.transpose %arg1, [1, 0] : vector<32x64xbf16> to vector<64x32xbf16>
+// CANON-NOT: vector.transpose
+// CANON: "xllvm.intr.aie4.vshuffle"
 
 // A transposed producer (B stored column-major) cancels the transpose.
 func.func @bf16(%a: vector<32xbf16>, %b: vector<32x64xbf16>, %c: vector<64xf32>) -> vector<64xf32> {
@@ -85,9 +83,8 @@ func.func @bf16_zero_acc(%a: vector<32xbf16>, %b: vector<32x64xbf16>) -> vector<
 // int8: crIntMMode int8 (3) for signed B, uint8 (2) for unsigned B; bmode
 // int8x8 (1); X and Z signedness from the op.
 // CHECK-LABEL: func.func @int8_signed_b
-// CHECK: %[[L0:.*]] = vector.extract %{{.*}}[0] : vector<64xi8> from vector<64x64xi8>
-// CHECK: %[[H0:.*]] = vector.extract %{{.*}}[1] : vector<64xi8> from vector<64x64xi8>
-// CHECK: %[[K0:.*]] = vector.shuffle %[[L0]], %[[H0]] [0, 1, {{.*}}, 126, 127] : vector<64xi8>, vector<64xi8>
+// CHECK-COUNT-384: "xllvm.intr.aie4.vshuffle"(%{{.*}}, %{{.*}}) <{mode = {{98|99}} : i32}>
+// CHECK: %[[K0:.*]] = vector.shuffle %{{.*}}, %{{.*}} [0, 1, {{.*}}, 126, 127] : vector<64xi8>, vector<64xi8>
 // CHECK: "xllvm.intr.aie4.insert.staging.int.I1024"(%[[K0]], %{{.*}}) <{mode = 3 : i32}> : (vector<128xi8>, i32) -> ()
 // CHECK-COUNT-31: "xllvm.intr.aie4.insert.staging.int.I1024"(%{{.*}}, %{{.*}}) <{mode = 3 : i32}> : (vector<128xi8>, i32) -> ()
 // CHECK-NEXT: "xllvm.intr.aie4.staging.to.matrix.I32768"
@@ -157,10 +154,9 @@ func.func @int4_unsigned(%a: vector<128xi4>, %b: vector<128x64xi4>) -> vector<64
 // CHECK-LABEL: func.func @fp8
 // CHECK-SAME: (%[[A:.*]]: vector<64xf8E4M3FN>,
 // CHECK: %[[L0:.*]] = vector.extract %{{.*}}[0] : vector<64xf8E4M3FN> from vector<64x64xf8E4M3FN>
-// CHECK: %[[L0B:.*]] = vector.bitcast %[[L0]] : vector<64xf8E4M3FN> to vector<64xi8>
-// CHECK: %[[H0:.*]] = vector.extract %{{.*}}[1] : vector<64xf8E4M3FN> from vector<64x64xf8E4M3FN>
-// CHECK: %[[H0B:.*]] = vector.bitcast %[[H0]] : vector<64xf8E4M3FN> to vector<64xi8>
-// CHECK: %[[K0:.*]] = vector.shuffle %[[L0B]], %[[H0B]] [0, 1, {{.*}}, 126, 127] : vector<64xi8>, vector<64xi8>
+// CHECK: vector.bitcast %[[L0]] : vector<64xf8E4M3FN> to vector<64xi8>
+// CHECK-COUNT-384: "xllvm.intr.aie4.vshuffle"(%{{.*}}, %{{.*}}) <{mode = {{98|99}} : i32}>
+// CHECK: %[[K0:.*]] = vector.shuffle %{{.*}}, %{{.*}} [0, 1, {{.*}}, 126, 127] : vector<64xi8>, vector<64xi8>
 // CHECK: "xllvm.intr.aie4.insert.staging.fp8.I1024"(%[[K0]], %{{.*}}) : (vector<128xi8>, i32) -> ()
 // CHECK-COUNT-31: "xllvm.intr.aie4.insert.staging.fp8.I1024"(%{{.*}}, %{{.*}}) : (vector<128xi8>, i32) -> ()
 // CHECK-NEXT: "xllvm.intr.aie4.staging.to.matrix.FP32768"
