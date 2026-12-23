@@ -2027,6 +2027,9 @@ LogicalResult LinearApproxOp::verify() {
 }
 
 LogicalResult ParallelLookupOp::verify() {
+  if (getSource().getType().getRank() != 1 ||
+      getResult().getType().getRank() != 1)
+    return emitOpError("source and result must be 1-D vectors");
   MemRefType ab = getLutAb().getType();
   if (ab != getLutCd().getType())
     return emitOpError("lut_ab and lut_cd must have the same type");
