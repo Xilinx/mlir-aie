@@ -55,6 +55,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
@@ -919,73 +920,80 @@ inline std::string rewriteSpecialFloatLiterals(llvm::StringRef ir) {
     }
     return type;
   };
+  // The literal at the start of `text` (its sign included), its length, and
+  // the string LLVM's lexer hands APFloat::convertFromString for it.
+  auto lexLiteral = [&](llvm::StringRef text)
+      -> std::optional<std::pair<size_t, std::string>> {
+    llvm::StringRef sign = text.take_front(1);
+    llvm::StringRef rest = text.drop_front();
+    size_t len = 0;
+    while (len < rest.size() && isIdentChar(rest[len]))
+      ++len;
+    llvm::StringRef label = rest.take_front(len);
+    if (label == "inf")
+      return std::make_pair(1 + len, (sign + label).str());
+    if (label == "qnan")
+      return std::make_pair(1 + len, (sign == "-" ? "-nan(0)" : "nan(0)"));
+    if ((label == "nan" || label == "snan") &&
+        rest.drop_front(len).starts_with("(0x")) {
+      size_t close = rest.find(')', len);
+      if (close == llvm::StringRef::npos)
+        return std::nullopt;
+      std::string lit = rest.take_front(close + 1).str();
+      return std::make_pair(2 + close, sign == "-" ? "-" + lit : lit);
+    }
+    return std::nullopt;
+  };
   std::string out;
   out.reserve(ir.size());
   size_t lineStart = 0;
   for (size_t i = 0; i < ir.size();) {
     char c = ir[i];
-    if (c == '\n') {
-      out += c;
-      ++i;
-      lineStart = out.size();
-      continue;
-    }
+    if (c == '\n')
+      lineStart = out.size() + 1;
     if ((c == '+' || c == '-') && (i == 0 || !isIdentChar(ir[i - 1]))) {
-      llvm::StringRef rest = ir.substr(i + 1);
-      auto endsAt = [&](size_t at) {
-        return at >= rest.size() || !isIdentChar(rest[at]);
-      };
-      // 0: inf, 1: a quiet NaN, 2: a signaling NaN; with its payload.
-      int kind = -1;
-      size_t len = 0;
-      uint64_t payload = 0;
-      if (rest.starts_with("inf") && endsAt(3)) {
-        kind = 0;
-        len = 3;
-      } else if (rest.starts_with("qnan") && endsAt(4)) {
-        kind = 1;
-        len = 4;
-      } else if (rest.starts_with("nan(0x") || rest.starts_with("snan(0x")) {
-        size_t open = rest.find('(');
-        size_t close = rest.find(')', open);
-        if (close != llvm::StringRef::npos &&
-            !rest.slice(open + 3, close).getAsInteger(16, payload)) {
-          kind = rest[0] == 's' ? 2 : 1;
-          len = close + 1;
-        }
-      }
+      auto lexed = lexLiteral(ir.substr(i));
       llvm::StringRef type =
-          kind < 0 ? llvm::StringRef()
-                   : lastFloatType(llvm::StringRef(out).substr(lineStart));
-      if (!type.empty()) {
-        bool neg = c == '-';
-        std::string hex;
+          lexed ? lastFloatType(llvm::StringRef(out).substr(lineStart))
+                : llvm::StringRef();
+      const llvm::fltSemantics *sem =
+          llvm::StringSwitch<const llvm::fltSemantics *>(type)
+              .Case("half", &llvm::APFloat::IEEEhalf())
+              .Case("bfloat", &llvm::APFloat::BFloat())
+              .Case("float", &llvm::APFloat::IEEEsingle())
+              .Case("double", &llvm::APFloat::IEEEdouble())
+              .Default(nullptr);
+      llvm::APFloat value(llvm::APFloat::IEEEdouble());
+      if (sem) {
+        value = llvm::APFloat(*sem);
+        if (!value.convertFromString(lexed->second,
+                                     llvm::APFloat::rmNearestTiesToEven))
+          sem = nullptr;
+      }
+      if (sem) {
+        // As LLVM printed every literal before: a float widened to a double
+        // (a signaling NaN kept signaling), a half or bfloat as its own bits.
         if (type == "half" || type == "bfloat") {
-          // exponent, then quiet bit, of the 16-bit formats
-          bool half = type == "half";
-          uint32_t exp = half ? 0x7C00 : 0x7F80;
-          uint32_t quiet = half ? 0x0200 : 0x0040;
-          uint32_t bits = exp | (kind == 1 ? quiet : 0) | payload;
-          if (neg)
-            bits |= 0x8000;
-          hex = (half ? "0xH" : "0xR") +
-                llvm::utohexstr(bits, /*LowerCase=*/false, /*Width=*/4);
+          out += type == "half" ? "0xH" : "0xR";
+          out += llvm::utohexstr(value.bitcastToAPInt().getZExtValue(),
+                                 /*LowerCase=*/false, /*Width=*/4);
         } else {
-          uint64_t bits;
-          if (type == "double") {
-            bits =
-                0x7FF0000000000000ull | (kind == 1 ? 1ull << 51 : 0) | payload;
-          } else {
-            // a float's significand, widened to the double's
-            uint64_t frac = (kind == 1 ? 1ull << 22 : 0) | payload;
-            bits = 0x7FF0000000000000ull | (frac << 29);
+          if (type == "float") {
+            bool snan = value.isSignaling();
+            bool losesInfo;
+            value.convert(llvm::APFloat::IEEEdouble(),
+                          llvm::APFloat::rmNearestTiesToEven, &losesInfo);
+            if (snan) {
+              llvm::APInt payload = value.bitcastToAPInt();
+              value = llvm::APFloat::getSNaN(llvm::APFloat::IEEEdouble(),
+                                             value.isNegative(), &payload);
+            }
           }
-          if (neg)
-            bits |= 1ull << 63;
-          hex = "0x" + llvm::utohexstr(bits, /*LowerCase=*/false, /*Width=*/16);
+          out += "0x";
+          out += llvm::utohexstr(value.bitcastToAPInt().getZExtValue(),
+                                 /*LowerCase=*/false, /*Width=*/16);
         }
-        out += hex;
-        i += 1 + len;
+        i += lexed->first;
         continue;
       }
     }
