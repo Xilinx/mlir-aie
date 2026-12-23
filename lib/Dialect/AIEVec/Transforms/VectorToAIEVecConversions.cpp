@@ -3361,13 +3361,15 @@ struct ConvertMathToAIEVecAccFloatUnaryOpPattern
   }
 };
 
-// Convert math.erf to aievec.tanh for AIE2P, using
-//
-//   erf(x) ~= tanh(a * x + b * x^3),  a = 2/sqrt(pi),  b = 2 * a * 0.044715
-//
-// (the constants of the tanh form of GELU). The tanh argument is accumulated
-// in f32 from bf16 multiplies. `a` is split into bf16 high and low parts so
-// the linear term keeps f32 precision; x^2, x^3 and `b` are rounded to bf16.
+// erf(x) ~= tanh(a * x + b * x^3), with the constants of the tanh form of
+// GELU: a = 2/sqrt(pi), b = 2 * a * 0.044715.
+static constexpr double kErfTanhA = 1.1283791670955126;
+static constexpr double kErfTanhB = 0.10091092485409293;
+
+// Convert math.erf to aievec.tanh for AIE2P (see kErfTanhA). The tanh argument
+// is accumulated in f32 from bf16 multiplies. `a` is split into bf16 high and
+// low parts so the linear term keeps f32 precision; x^2, x^3 and `b` are
+// rounded to bf16.
 struct ComputeErfOpAIE2PPattern : OpConversionPattern<math::ErfOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -3378,9 +3380,6 @@ struct ComputeErfOpAIE2PPattern : OpConversionPattern<math::ErfOp> {
     if (!srcType || srcType.getRank() != 1 ||
         !isAIE2PAccFloatUnaryType(srcType))
       return failure();
-
-    constexpr double a = 1.1283791670955126;  // 2/sqrt(pi)
-    constexpr double b = 0.10091092485409293; // 2 * a * 0.044715
 
     Location loc = erfOp.getLoc();
     auto bf16Type = VectorType::get(srcType.getShape(), rewriter.getBF16Type());
@@ -3402,9 +3401,9 @@ struct ComputeErfOpAIE2PPattern : OpConversionPattern<math::ErfOp> {
     if (srcType.getElementType().isF32())
       x = toBF16(x);
 
-    auto [aHi, aHiValue] = splatBF16(a);
-    Value aLo = splatBF16(a - aHiValue).first;
-    Value bSplat = splatBF16(b).first;
+    auto [aHi, aHiValue] = splatBF16(kErfTanhA);
+    Value aLo = splatBF16(kErfTanhA - aHiValue).first;
+    Value bSplat = splatBF16(kErfTanhB).first;
 
     Value x2 = toBF16(aievec::MulElemOp::create(rewriter, loc, f32Type, x, x));
     Value x3 = toBF16(aievec::MulElemOp::create(rewriter, loc, f32Type, x2, x));
@@ -7453,8 +7452,7 @@ struct LowerAIE4ApproxMathOp : OpConversionPattern<MathOpTy> {
   // exp has no instruction of its own: exp(x) = exp2(x * log2(e)), with the
   // product formed in f32 so that a bf16 input does not also round log2(e).
   static constexpr bool isExp = std::is_same_v<MathOpTy, math::ExpOp>;
-  // erf(x) ~= tanh(x * (a + b * x^2)), a = 2/sqrt(pi), b = 2 * a * 0.044715
-  // (the constants of the tanh form of GELU), with the argument in f32. The
+  // erf(x) ~= tanh(x * (a + b * x^2)) (see kErfTanhA), the argument in f32. The
   // native multiplies read a subnormal x as zero, which for erf, unlike exp,
   // loses the whole result, so erf needs aie4-flush-subnormals.
   static constexpr bool isErf = std::is_same_v<MathOpTy, math::ErfOp>;
@@ -7503,8 +7501,9 @@ struct LowerAIE4ApproxMathOp : OpConversionPattern<MathOpTy> {
           Value x2 = aievec::AIE4MulEwiseF32Op::create(rewriter, loc,
                                                        f32ChunkTy, x, x);
           Value poly = aievec::AIE4MacEwiseF32Op::create(
-              rewriter, loc, f32ChunkTy, x2, f32Splat(0.10091092485409293f),
-              f32Splat(1.1283791670955126f));
+              rewriter, loc, f32ChunkTy, x2,
+              f32Splat(static_cast<float>(kErfTanhB)),
+              f32Splat(static_cast<float>(kErfTanhA)));
           x = aievec::AIE4MulEwiseF32Op::create(rewriter, loc, f32ChunkTy, x,
                                                 poly);
         }
