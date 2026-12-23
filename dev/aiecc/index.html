@@ -4419,6 +4419,11 @@ aiecc does not generate control packets for AIE4 yet
 An AIE4 design has no xclbin, PDI, CDO or instruction stream, so
 <code>--get-xclbin</code>, <code>--get-pdi</code>, <code>--get-cdo</code>, <code>--get-npu-insts</code> and <code>--get-elf</code>
 are refused.</p>
+<p>An AIE4 core's vector code is converted to AIEVec only with
+<code>--enable-aie4-vectorization</code>, which also lets native float operations flush
+subnormals (<code>aie4-flush-subnormals</code>). A floating-point <code>vector.contract</code> uses
+the matrix MAC only if it carries <code>afn</code>. The option is off by default and
+refused for a design with no AIE4 device.</p>
 <h3 id="full-elf-entries-of-a-reconfiguring-design">Full-ELF entries of a reconfiguring design<a class="headerlink" href="#full-elf-entries-of-a-reconfiguring-design" title="Permanent link">&para;</a></h3>
 <p>Each runtime sequence is a full-ELF entry named <code>&lt;device&gt;:&lt;sequence&gt;</code>, e.g.
 <code>main:sequence</code> for a sequence that runs its configurations with
