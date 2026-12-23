@@ -34,9 +34,11 @@
 #include "mlir/Support/LLVM.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/Support/CheckedArithmetic.h"
 
 #include <cstdint>
 #include <numeric>
+#include <optional>
 #include <tuple>
 
 namespace xilinx::AIE {
@@ -73,13 +75,13 @@ inline bool isConstMultipleOfGranule(int64_t value, uint64_t elemWidth,
 // for realizability: d0 size and every non-unit stride must be a whole number
 // of granules (a unit innermost stride is the exempt contiguous case), and a
 // stride must be positive where its size > 1. Runtime operands are skipped
-// (buildBdWords guards them on the host). Shared by both dynamic paths;
+// (buildBdWords guards them on the host). `iterDim` is the index of the
+// iteration dimension, if the lists have one. Shared by both dynamic paths;
 // emits a diagnostic on `op` and fails on the first violation.
-inline mlir::LogicalResult
-verifyConstBdRealizability(mlir::Operation *op,
-                           llvm::ArrayRef<mlir::OpFoldResult> sizes,
-                           llvm::ArrayRef<mlir::OpFoldResult> strides,
-                           uint64_t elemWidth, uint32_t gran) {
+inline mlir::LogicalResult verifyConstBdRealizability(
+    mlir::Operation *op, llvm::ArrayRef<mlir::OpFoldResult> sizes,
+    llvm::ArrayRef<mlir::OpFoldResult> strides, uint64_t elemWidth,
+    uint32_t gran, std::optional<int> iterDim = 3) {
   std::optional<int64_t> d0Size =
       sizes.empty() ? std::nullopt : mlir::getConstantIntValue(sizes[0]);
   if (d0Size && !isConstMultipleOfGranule(*d0Size, elemWidth, gran))
@@ -110,30 +112,51 @@ verifyConstBdRealizability(mlir::Operation *op,
              << "-byte granules.";
   }
   // A stride must be positive where its size > 1 (it is never applied when
-  // size == 1). The d3 iteration dimension is the exception: a zero stride
-  // there is the pure-repeat case (the BD wraps every iteration, repeat carried
-  // by the queue push), matching verifyStridesWraps' dim-3 `< 0` rule. Lists
-  // are innermost-first, so d3 is index 3 (present only for a full 4D
-  // descriptor).
+  // size == 1). The iteration dimension is the exception: a zero stride there
+  // is the pure-repeat case (the BD wraps every iteration, repeat carried by
+  // the queue push), matching verifyStridesWraps' `< 0` rule for it.
   //
   // A RUNTIME size does not excuse the stride: the encoder would scale a zero
   // stride to -1, an all-ones step field, so such a stride is only legal when
   // the size is a compile-time 1, the one case where it is never applied. It
   // is rejected here rather than by a host-side check at every dispatch.
-  constexpr int kIterDim = 3;
   for (int i = 0; i < (int)sizes.size() && i < (int)strides.size(); i++) {
     auto sz = mlir::getConstantIntValue(sizes[i]);
     auto st = mlir::getConstantIntValue(strides[i]);
     if (!st || (sz && *sz <= 1))
       continue;
-    if (i == kIterDim ? *st < 0 : *st < 1)
+    bool isIter = iterDim && i == *iterDim;
+    if (isIter ? *st < 0 : *st < 1)
       return op->emitOpError("stride ")
              << i
-             << (i == kIterDim
+             << (isIter
                      ? " must be non-negative unless its size is statically 1."
                      : " must be positive unless its size is statically 1.");
   }
   return mlir::success();
+}
+
+// Whether an innermost-first pattern is known at compile time to be a
+// contiguous row-major scan, the runtime-operand counterpart of
+// AIEX::isContiguousTransfer and isLinearModeD3Transfer. A runtime operand the
+// test needs makes it false.
+inline bool
+isKnownContiguousPattern(llvm::ArrayRef<mlir::OpFoldResult> sizes,
+                         llvm::ArrayRef<mlir::OpFoldResult> strides) {
+  if (sizes.size() < 2 || strides.size() != sizes.size() ||
+      !mlir::isConstantIntValue(strides[0], 1))
+    return false;
+  std::optional<int64_t> inner = mlir::getConstantIntValue(sizes[0]);
+  for (size_t i = 1; i + 1 < sizes.size(); i++) {
+    std::optional<int64_t> sz = mlir::getConstantIntValue(sizes[i]);
+    if (!sz || *sz != 1) {
+      std::optional<int64_t> st = mlir::getConstantIntValue(strides[i]);
+      if (!inner || !st || *st != *inner)
+        return false;
+    }
+    inner = inner && sz ? llvm::checkedMul(*inner, *sz) : std::nullopt;
+  }
+  return true;
 }
 
 // Shared hardware size/stride encoder. The BD encodes each dimension's wrap
@@ -142,14 +165,15 @@ verifyConstBdRealizability(mlir::Operation *op,
 // Policy: ConstStridePolicy (int64 math) for the static path, SsaStridePolicy
 // (arith ops) for runtime operands -- keeping them bit-identical. The Policy
 // supplies cst/mul/div/sub and selectGT1/selectGT0/selectLt. Inputs/outputs are
-// 4-element arrays in innermost-first order [d0, d1, d2, d3/iter].
+// 5-element arrays in innermost-first order [d0, d1, d2, d3, iter]; a BD
+// without a d3 passes a d3 of size 1, whose stride encodes to 0.
 template <typename Policy>
 void encodeHardwareStridesWraps(Policy &p, uint64_t elemWidth,
                                 uint32_t addressGranularity, int64_t stepBias,
-                                typename Policy::V inputSizes[4],
-                                typename Policy::V inputStrides[4],
-                                typename Policy::V sizes[4],
-                                typename Policy::V strides[4]) {
+                                typename Policy::V inputSizes[5],
+                                typename Policy::V inputStrides[5],
+                                typename Policy::V sizes[5],
+                                typename Policy::V strides[5]) {
   using V = typename Policy::V;
   // Scale an element-count stride into hardware granules and apply the bias:
   //   stride * elemWidth / addressGranularity - stepBias
@@ -174,23 +198,22 @@ void encodeHardwareStridesWraps(Policy &p, uint64_t elemWidth,
                             biasedStride(inputStrides[0]));
   }
 
-  // d1_size, d1_stride / d2_size, d2_stride: stride only matters when size > 1.
-  sizes[1] = inputSizes[1];
-  strides[1] =
-      p.selectGT1(inputSizes[1], biasedStride(inputStrides[1]), p.cst(0));
-  sizes[2] = inputSizes[2];
-  strides[2] =
-      p.selectGT1(inputSizes[2], biasedStride(inputStrides[2]), p.cst(0));
+  // d1..d3 sizes and strides: a stride only matters when its size > 1.
+  for (int i = 1; i < 4; i++) {
+    sizes[i] = inputSizes[i];
+    strides[i] =
+        p.selectGT1(inputSizes[i], biasedStride(inputStrides[i]), p.cst(0));
+  }
 
   // iteration_size, iteration_stride. Size is stored biased by -1. The stride
   // must be positive like the others, but a zero-stride "repeat" is encoded by
   // leaving size at 1 (via a positive repeat_count on the queue push) so the BD
   // wraps every iteration and never adds the stride. Hence stride is gated on
   // BOTH size > 1 and inStride > 0.
-  sizes[3] = p.selectGT1(inputSizes[3], p.sub(inputSizes[3], 1), p.cst(0));
-  strides[3] = p.selectGT1(
-      inputSizes[3],
-      p.selectGT0(inputStrides[3], biasedStride(inputStrides[3]), p.cst(0)),
+  sizes[4] = p.selectGT1(inputSizes[4], p.sub(inputSizes[4], 1), p.cst(0));
+  strides[4] = p.selectGT1(
+      inputSizes[4],
+      p.selectGT0(inputStrides[4], biasedStride(inputStrides[4]), p.cst(0)),
       p.cst(0));
 }
 
@@ -294,14 +317,13 @@ mlir::Value getBdRegisterBase(
     mlir::OpFoldResult bdId, int channel = -1,
     xilinx::AIE::DMAChannelDir direction = xilinx::AIE::DMAChannelDir::MM2S);
 
-// Fails with a diagnostic for BDs runtime lowerings cannot write yet: tiles
-// without a DmaBdLayout, TraceS2MM channels, and with `runtimeValued`
-// (buildBdWords packs data BDs only) ControlMM2S channels.
+// Fails with a diagnostic for a ControlMM2S or TraceS2MM BD on a tile without
+// a DmaBdLayout for that direction: the runtime-sequence lowerings write these
+// BDs only in their own layout.
 mlir::LogicalResult verifyRuntimeBdTarget(
     mlir::Operation *op, const xilinx::AIE::AIETargetModel &targetModel,
     int tileCol, int tileRow,
-    xilinx::AIE::DMAChannelDir direction = xilinx::AIE::DMAChannelDir::MM2S,
-    bool runtimeValued = false);
+    xilinx::AIE::DMAChannelDir direction = xilinx::AIE::DMAChannelDir::MM2S);
 
 // Whether the packet type is a channel setting rather than a BD field (an
 // AIE4 memtile or shim).
@@ -349,10 +371,12 @@ struct BdTemplateFields {
 // words. Every word is written (unset slots are zero),
 // so a BD slot reused from the runtime pool cannot inherit a stale field.
 //
-// `mixedSizes`/`mixedStrides` are outermost-first (d3..d0), matching
-// NpuDmaMemcpyNdOp::getMixedSizes and AIE::DMABDOp::getMixedSizes.
-// buffer_length is the d0*d1*d2 extent in granules. `lenElems`, if set, is a
-// dma_task's explicit transfer length, which must agree with it.
+// `mixedSizes`/`mixedStrides` are as NpuDmaMemcpyNdOp::getMixedSizes and
+// AIE::DMABDOp::getMixedSizes return them. A d3 of constant size 1 is dropped,
+// as on the static path; otherwise the BD wraps d2 (D2_Wrap) and steps d3
+// (D3_Stepsize).
+// `lenElems`, if set, is a dma_task's explicit transfer length, which must
+// agree with buffer_length.
 // `burstLength`/`axcache` are shim-NOC-only fields and are ignored on the
 // other tile types (their verifiers already require the defaults there). Every
 // size and stride gets a host-side check (emitRuntimeCheck) that it fits its BD
@@ -364,18 +388,20 @@ struct BdTemplateFields {
 // that is the caller's `getBdRegisterBase` + `npu.blockwrite_values` -- so one
 // routine serves both a pinned bd_id and one drawn from the runtime pool.
 //
-// The tile at (`tileCol`, `tileRow`) must have a target-model DmaBdLayout; the
-// caller is responsible for rejecting anything else with a user-facing
-// diagnostic before calling.
-mlir::LogicalResult
-buildBdWords(mlir::OpBuilder &builder, mlir::Location loc,
-             const xilinx::AIE::AIETargetModel &targetModel, int tileCol,
-             int tileRow, const BdTemplateFields &fields,
-             llvm::ArrayRef<mlir::OpFoldResult> mixedSizes,
-             llvm::ArrayRef<mlir::OpFoldResult> mixedStrides,
-             uint64_t elemWidth, uint32_t burstLength, uint32_t axcache,
-             mlir::OpFoldResult lenElems, mlir::Value &repeatCountOut,
-             llvm::SmallVectorImpl<mlir::Value> &wordsOut);
+// The tile at (`tileCol`, `tileRow`) must have a target-model DmaBdLayout for
+// `direction`; the caller is responsible for rejecting anything else with a
+// user-facing diagnostic before calling. A ControlMM2S or TraceS2MM layout has
+// no addressing dimensions or locks, so the transfer must be known to be
+// contiguous and the template fields must exist in it.
+mlir::LogicalResult buildBdWords(
+    mlir::OpBuilder &builder, mlir::Location loc,
+    const xilinx::AIE::AIETargetModel &targetModel, int tileCol, int tileRow,
+    const BdTemplateFields &fields,
+    llvm::ArrayRef<mlir::OpFoldResult> mixedSizes,
+    llvm::ArrayRef<mlir::OpFoldResult> mixedStrides, uint64_t elemWidth,
+    uint32_t burstLength, uint32_t axcache, mlir::OpFoldResult lenElems,
+    mlir::Value &repeatCountOut, llvm::SmallVectorImpl<mlir::Value> &wordsOut,
+    xilinx::AIE::DMAChannelDir direction = xilinx::AIE::DMAChannelDir::MM2S);
 
 } // namespace xilinx::AIEX
 

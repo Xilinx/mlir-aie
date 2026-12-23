@@ -19,7 +19,7 @@ from ml_dtypes import bfloat16
 from aie.dialects._aie_enum_gen import AIETileType
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Context, Location, MLIRError, Module
-from aie.iron.device import NPU1Col1, NPU2Col1
+from aie.iron.device import NPU1Col1, NPU2Col1, NPU3Col1
 from aie.passmanager import PassManager
 
 TILES = [AIETileType.ShimNOCTile, AIETileType.MemTile, AIETileType.CoreTile]
@@ -214,13 +214,51 @@ def test_a_pattern_of_five_dimensions_does_not_fit():
     tap = TensorAccessPattern((SPAN,), 0, [2, 2, 2, 2, 4], [1000, 300, 70, 9, 1])
     assert not dev.dma_bd_fits(0, 0, tap, np.int32)
     # On a shim, five dimensions that coalesce to fewer fit, as a fill
-    # coalesces them; elsewhere a descriptor takes them as written.
+    # coalesces them; elsewhere a descriptor takes them as written, which only
+    # one with a d3, the memtile's, holds.
     contiguous = TensorAccessPattern((SPAN,), 0, [2, 2, 2, 2, 4], [64, 32, 16, 8, 1])
     assert dev.dma_bd_fits(0, 0, contiguous, np.int32)
     col, row = tile_of(dev, AIETileType.MemTile)
+    assert dev.dma_bd_fits(col, row, contiguous, np.int32)
+    col, row = tile_of(dev, AIETileType.CoreTile)
     assert not dev.dma_bd_fits(col, row, contiguous, np.int32)
 
 
 def test_coordinates_outside_the_device_raise():
     with pytest.raises(ValueError, match="out of range"):
         NPU2Col1().dma_bd_fits(5, 0, TensorAccessPattern((64,), 0, [64], [1]), np.int32)
+
+
+@pytest.mark.parametrize(
+    "device, tile_type",
+    [
+        (NPU3Col1, AIETileType.ShimNOCTile),
+        (NPU3Col1, AIETileType.MemTile),
+        (NPU1Col1, AIETileType.MemTile),
+        (NPU2Col1, AIETileType.MemTile),
+    ],
+    ids=lambda v: getattr(v, "name", getattr(v, "__name__", str(v))),
+)
+def test_five_dimensions_fit_a_tile_with_a_d3(device, tile_type):
+    # Five dimensions that do not coalesce are [iteration, d3, d2, d1, d0] on a
+    # tile whose descriptors have a d3, the length covering d0..d3.
+    dev = device()
+    col, row = tile_of(dev, tile_type)
+    sizes, strides = [2, 2, 2, 3, 4], [100, 40, 17, 5, 1]
+    tap = TensorAccessPattern((SPAN,), 0, sizes, strides)
+    assert dev.dma_bd_fits(col, row, tap, np.int32)
+    assert lowers(dev, col, row, sizes, strides)
+    # d1 one past the wrap field does not fit.
+    wrap = (1 << dev.get_dma_bd_wrap_bits(col, row)) - 1
+    sizes, strides = [2, 2, 2, wrap + 1, 4], [1 << 16, 1 << 14, 17, 5, 1]
+    tap = TensorAccessPattern((SPAN,), 0, sizes, strides)
+    assert not dev.dma_bd_fits(col, row, tap, np.int32)
+    assert not lowers(dev, col, row, sizes, strides)
+
+
+@pytest.mark.parametrize("device", [NPU1Col1, NPU2Col1])
+def test_five_dimensions_do_not_fit_a_tile_without_a_d3(device):
+    dev = device()
+    col, row = tile_of(dev, AIETileType.CoreTile)
+    tap = TensorAccessPattern((SPAN,), 0, [2, 2, 2, 3, 4], [100, 40, 17, 5, 1])
+    assert not dev.dma_bd_fits(col, row, tap, np.int32)

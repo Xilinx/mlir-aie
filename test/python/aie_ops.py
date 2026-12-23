@@ -453,9 +453,10 @@ test_target_model_dma_bd_bits()
 # CHECK: xcvc1902 lock max 1 repeat max 0 queue depth 0
 # CHECK: npu1 lock max 63 repeat max 255 queue depth 4
 # CHECK: npu2 lock max 63 repeat max 255 queue depth 4
+# CHECK: npu3 lock max 63 repeat max 4095 queue depth 16
 def test_target_model_dma_limits():
     print("test_target_model_dma_limits")
-    for d in [AIEDevice.xcvc1902, AIEDevice.npu1, AIEDevice.npu2]:
+    for d in [AIEDevice.xcvc1902, AIEDevice.npu1, AIEDevice.npu2, AIEDevice.npu3]:
         tm = get_target_model(d)
         print(
             f"{d} lock max {tm.get_max_lock_value()} "
@@ -465,3 +466,22 @@ def test_target_model_dma_limits():
 
 
 test_target_model_dma_limits()
+
+
+# Memtile BDs have a d3 on every NPU; shim BDs only on AIE4.
+# CHECK-LABEL: test_target_model_bd_d3
+# CHECK: npu1 shim False memtile True core False
+# CHECK: npu2 shim False memtile True core False
+# CHECK: npu3 shim True memtile True core False
+def test_target_model_bd_d3():
+    print("test_target_model_bd_d3")
+    for d in [AIEDevice.npu1, AIEDevice.npu2, AIEDevice.npu3]:
+        tm = get_target_model(d)
+        print(
+            f"{d} shim {tm.has_bd_d3_address_dim(0, 0)} "
+            f"memtile {tm.has_bd_d3_address_dim(0, 1)} "
+            f"core {tm.has_bd_d3_address_dim(0, 2)}"
+        )
+
+
+test_target_model_bd_d3()

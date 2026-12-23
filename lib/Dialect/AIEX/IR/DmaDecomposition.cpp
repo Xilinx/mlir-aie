@@ -485,6 +485,23 @@ bool AIEX::patternPassesVerification(Operation *forOp,
       hwSizes, hwStrides, skipTransformationChecks));
 }
 
+bool AIEX::dropUnitD3(SmallVectorImpl<int64_t> &offsets,
+                      SmallVectorImpl<int64_t> &sizes,
+                      SmallVectorImpl<int64_t> &strides) {
+  if (sizes.size() != kNdDmaDims + 1 || offsets.size() != sizes.size() ||
+      strides.size() != sizes.size() || sizes[3] != 1)
+    return false;
+  int64_t extra = offsets[3] * strides[3];
+  if (extra != 0 && (strides[0] == 0 || extra % strides[0] != 0))
+    return false;
+  if (extra != 0)
+    offsets[0] += extra / strides[0];
+  offsets.erase(offsets.begin() + 3);
+  sizes.erase(sizes.begin() + 3);
+  strides.erase(strides.begin() + 3);
+  return true;
+}
+
 bool AIEX::isDecomposableNdDmaPattern(Operation *forOp,
                                       BaseMemRefType referencedBufType,
                                       const AIE::AIETargetModel &targetModel,
