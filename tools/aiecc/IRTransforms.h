@@ -35,6 +35,7 @@
 #include "mlir/Conversion/Passes.h"
 #include "mlir/Conversion/UBToLLVM/UBToLLVM.h"
 #include "mlir/Conversion/VectorToLLVM/ConvertVectorToLLVMPass.h"
+#include "mlir/Conversion/VectorToSCF/VectorToSCF.h"
 #include "mlir/Dialect/Arith/Transforms/Passes.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -1590,6 +1591,15 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
   X::addLoweringStage(*pm, dynamicObjFifos, packetSwObjFifos, ctrlPktOverlay,
                       loadPdiToCtrlPkt, skipObjectFifoVerify, coverColumns,
                       adaptiveOverlay, checkQueueSpace, multicastSpan);
+
+  // AIE4 keeps transfers wider than a vector register n-D (see
+  // canonicalize-vector-for-aievec); split them into one per row. Over the
+  // whole module, since code outside the devices was vectorized too.
+  if (isAie4) {
+    mlir::VectorTransferToSCFOptions toScf;
+    toScf.enableFullUnroll().setTargetRank(1);
+    pm->addPass(mlir::createConvertVectorToSCFPass(toScf));
+  }
 
   mlir::OpPassManager &dpm2 = pm->nest<DeviceOp>();
   if (assignAddresses) {
