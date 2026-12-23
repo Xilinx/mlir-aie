@@ -894,31 +894,17 @@ inline std::string upgradeIRFromPeano(llvm::StringRef ir) {
 // '-qnan', '+snan(0x1)', '+nan(0x123)' (a quiet NaN with that payload).
 // Peano's opt reads none of these, only hex: a float or a double as the
 // double's bits, a half as 0xH and a bfloat as 0xR, each followed by its own
-// bits. The literal's type is the nearest float type keyword before it on its
+// bits. The literal's type is the last float type keyword before it on its
 // line, as in 'store float +inf', 'fcmp oeq float %x, +inf',
-// '<2 x float> <float +inf, float -qnan>' and 'phi float [ -inf, %bb ]'. A
-// literal with no such keyword before it is left as it is.
+// '<2 x float> <float +inf, float -qnan>' and 'phi float [ -inf, %bb ]'; a
+// literal with none is left as it is. Strings, comments and names ('%half',
+// '%-qnan', '@"float +inf"') are copied as they are.
 inline std::string rewriteSpecialFloatLiterals(llvm::StringRef ir) {
-  auto isIdentChar = [](char c) {
+  auto isWordChar = [](char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.';
   };
-  // The float type keyword nearest the end of `line`, or "".
-  auto lastFloatType = [&](llvm::StringRef line) -> llvm::StringRef {
-    size_t best = llvm::StringRef::npos;
-    llvm::StringRef type;
-    for (llvm::StringRef kw : {"half", "bfloat", "float", "double"}) {
-      for (size_t p = line.find(kw); p != llvm::StringRef::npos;
-           p = line.find(kw, p + 1)) {
-        size_t end = p + kw.size();
-        bool word = (p == 0 || !isIdentChar(line[p - 1])) &&
-                    (end == line.size() || !isIdentChar(line[end]));
-        if (word && (best == llvm::StringRef::npos || p > best)) {
-          best = p;
-          type = kw;
-        }
-      }
-    }
-    return type;
+  auto isNameChar = [&](char c) {
+    return isWordChar(c) || c == '-' || c == '$';
   };
   // The literal at the start of `text` (its sign included), its length, and
   // the string LLVM's lexer hands APFloat::convertFromString for it.
@@ -927,7 +913,7 @@ inline std::string rewriteSpecialFloatLiterals(llvm::StringRef ir) {
     llvm::StringRef sign = text.take_front(1);
     llvm::StringRef rest = text.drop_front();
     size_t len = 0;
-    while (len < rest.size() && isIdentChar(rest[len]))
+    while (len < rest.size() && isWordChar(rest[len]))
       ++len;
     llvm::StringRef label = rest.take_front(len);
     if (label == "inf")
@@ -944,61 +930,82 @@ inline std::string rewriteSpecialFloatLiterals(llvm::StringRef ir) {
     }
     return std::nullopt;
   };
-  std::string out;
-  out.reserve(ir.size());
-  size_t lineStart = 0;
-  for (size_t i = 0; i < ir.size();) {
-    char c = ir[i];
-    if (c == '\n')
-      lineStart = out.size() + 1;
-    if ((c == '+' || c == '-') && (i == 0 || !isIdentChar(ir[i - 1]))) {
-      auto lexed = lexLiteral(ir.substr(i));
-      llvm::StringRef type =
-          lexed ? lastFloatType(llvm::StringRef(out).substr(lineStart))
-                : llvm::StringRef();
-      const llvm::fltSemantics *sem =
-          llvm::StringSwitch<const llvm::fltSemantics *>(type)
-              .Case("half", &llvm::APFloat::IEEEhalf())
-              .Case("bfloat", &llvm::APFloat::BFloat())
-              .Case("float", &llvm::APFloat::IEEEsingle())
-              .Case("double", &llvm::APFloat::IEEEdouble())
-              .Default(nullptr);
-      llvm::APFloat value(llvm::APFloat::IEEEdouble());
-      if (sem) {
-        value = llvm::APFloat(*sem);
-        if (!value.convertFromString(lexed->second,
-                                     llvm::APFloat::rmNearestTiesToEven))
-          sem = nullptr;
-      }
-      if (sem) {
-        // As LLVM printed every literal before: a float widened to a double
-        // (a signaling NaN kept signaling), a half or bfloat as its own bits.
-        if (type == "half" || type == "bfloat") {
-          out += type == "half" ? "0xH" : "0xR";
-          out += llvm::utohexstr(value.bitcastToAPInt().getZExtValue(),
-                                 /*LowerCase=*/false, /*Width=*/4);
-        } else {
-          if (type == "float") {
-            bool snan = value.isSignaling();
-            bool losesInfo;
-            value.convert(llvm::APFloat::IEEEdouble(),
-                          llvm::APFloat::rmNearestTiesToEven, &losesInfo);
-            if (snan) {
-              llvm::APInt payload = value.bitcastToAPInt();
-              value = llvm::APFloat::getSNaN(llvm::APFloat::IEEEdouble(),
-                                             value.isNegative(), &payload);
-            }
-          }
-          out += "0x";
-          out += llvm::utohexstr(value.bitcastToAPInt().getZExtValue(),
-                                 /*LowerCase=*/false, /*Width=*/16);
-        }
-        i += lexed->first;
-        continue;
+  // `lit` of `type` in the hex LLVM printed every literal in before: a float
+  // widened to a double (a signaling NaN kept signaling), a half or bfloat as
+  // its own bits. "" if `type` is not a float type.
+  auto toHex = [](llvm::StringRef lit, llvm::StringRef type) -> std::string {
+    const llvm::fltSemantics *sem =
+        llvm::StringSwitch<const llvm::fltSemantics *>(type)
+            .Case("half", &llvm::APFloat::IEEEhalf())
+            .Case("bfloat", &llvm::APFloat::BFloat())
+            .Case("float", &llvm::APFloat::IEEEsingle())
+            .Case("double", &llvm::APFloat::IEEEdouble())
+            .Default(nullptr);
+    if (!sem)
+      return "";
+    llvm::APFloat value(*sem);
+    if (!value.convertFromString(lit, llvm::APFloat::rmNearestTiesToEven))
+      return "";
+    if (type == "half" || type == "bfloat")
+      return (type == "half" ? "0xH" : "0xR") +
+             llvm::utohexstr(value.bitcastToAPInt().getZExtValue(),
+                             /*LowerCase=*/false, /*Width=*/4);
+    if (type == "float") {
+      bool snan = value.isSignaling();
+      bool losesInfo;
+      value.convert(llvm::APFloat::IEEEdouble(),
+                    llvm::APFloat::rmNearestTiesToEven, &losesInfo);
+      if (snan) {
+        llvm::APInt payload = value.bitcastToAPInt();
+        value = llvm::APFloat::getSNaN(llvm::APFloat::IEEEdouble(),
+                                       value.isNegative(), &payload);
       }
     }
-    out += c;
-    ++i;
+    return "0x" + llvm::utohexstr(value.bitcastToAPInt().getZExtValue(),
+                                  /*LowerCase=*/false, /*Width=*/16);
+  };
+  std::string out;
+  out.reserve(ir.size());
+  llvm::StringRef type;
+  for (size_t i = 0; i < ir.size();) {
+    char c = ir[i];
+    size_t end = i + 1;
+    if (c == '"') {
+      // A string (LLVM escapes a quote in one as \22).
+      end = ir.find('"', end);
+      end = end == llvm::StringRef::npos ? ir.size() : end + 1;
+    } else if (c == ';') {
+      end = ir.find('\n', end);
+      end = end == llvm::StringRef::npos ? ir.size() : end;
+    } else if (c == '%' || c == '@' || c == '!' || c == '#' || c == '$') {
+      if (end < ir.size() && ir[end] == '"') {
+        end = ir.find('"', end + 1);
+        end = end == llvm::StringRef::npos ? ir.size() : end + 1;
+      } else {
+        while (end < ir.size() && isNameChar(ir[end]))
+          ++end;
+      }
+    } else if (isWordChar(c)) {
+      while (end < ir.size() && isWordChar(ir[end]))
+        ++end;
+      llvm::StringRef word = ir.slice(i, end);
+      if (word == "half" || word == "bfloat" || word == "float" ||
+          word == "double")
+        type = word;
+    } else if (c == '\n') {
+      type = "";
+    } else if (c == '+' || c == '-') {
+      if (auto lexed = lexLiteral(ir.substr(i))) {
+        std::string hex = toHex(lexed->second, type);
+        if (!hex.empty()) {
+          out += hex;
+          i += lexed->first;
+          continue;
+        }
+      }
+    }
+    out += ir.slice(i, end);
+    i = end;
   }
   return out;
 }
