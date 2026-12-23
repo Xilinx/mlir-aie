@@ -108,18 +108,26 @@ module {
     aie.shim_dma_allocation @out0 (%tile_0_0, S2MM, 1)
 
     aie.runtime_sequence @run(%readback : memref<8xi32>, %output : memref<8xi32>) {
-      aiex.npu.dma_memcpy_nd(%readback[0, 0, 0, 0][1, 1, 1, 8][0, 0, 0, 1]) {id = 1 : i64, issue_token = true, metadata = @ctrl0} : memref<8xi32>
-      aiex.npu.dma_memcpy_nd(%output[0, 0, 0, 0][1, 1, 1, 8][0, 0, 0, 1]) {id = 2 : i64, issue_token = true, metadata = @out0} : memref<8xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @ctrl0 {
+        aie.dma_bd(%readback : memref<8xi32> offset = 0 len = 8) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%output : memref<8xi32> offset = 0 len = 8) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
 
       // Tile (0, 2), lock 0 and lock 2: two increments each.
       aiex.control_packet {address = 0x21f000 : ui32, data = array<i32: 2>, opcode = 0 : i32, stream_id = 0 : i32}
       aiex.control_packet {address = 0x21f020 : ui32, data = array<i32: 2>, opcode = 0 : i32, stream_id = 0 : i32}
-      aiex.npu.dma_wait {symbol = @out0}
+      aiex.dma_await_task(%mcpy_task_1)
 
       // Response ID 2 selects the manual TileControl-to-shim DMA route.
       aiex.control_packet {address = 0x200440 : ui32, length = 4 : i32, opcode = 1 : i32, stream_id = 2 : i32}
       aiex.control_packet {address = 0x200450 : ui32, length = 4 : i32, opcode = 1 : i32, stream_id = 2 : i32}
-      aiex.npu.dma_wait {symbol = @ctrl0}
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }

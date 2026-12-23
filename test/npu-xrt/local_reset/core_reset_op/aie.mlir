@@ -53,8 +53,12 @@ module {
 
     aie.runtime_sequence @seq(%arg0: memref<16xi32>) {
       // Batch 1: the core ran once from load; collect counter=N into arg0[0:8].
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 8][0, 0, 0, 1]) {id = 0 : i64, issue_token = true, metadata = @out0} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @out0}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%arg0 : memref<16xi32> offset = 0 len = 8) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
 
       // Core reset on tile (0,2) via the merged runtime-sequence op. It lowers to
       // a mask-preserving reset pulse on CORE_CONTROL (assert bit 1, then clear
@@ -76,8 +80,12 @@ module {
       aiex.npu.maskwrite32(%cc, %enable, %en_mask) {column = 0 : i32, row = 2 : i32} : i32, i32, i32
 
       // Batch 2: the core re-ran from a clean PC and emitted counter=N+1.
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 8][1, 1, 1, 8][0, 0, 0, 1]) {id = 1 : i64, issue_token = true, metadata = @out0} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @out0}
+      %mcpy_task_1 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%arg0 : memref<16xi32> offset = 8 len = 8) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_1)
     }
   }
 }

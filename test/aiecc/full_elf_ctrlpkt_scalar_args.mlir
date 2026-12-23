@@ -32,8 +32,12 @@ module {
   aie.device(npu2) @main {
     aie.runtime_sequence @sequence(%a : memref<64xi32>, %n : i32, %b : memref<64xi32>) {
       aiex.npu.load_pdi {device_ref = @cfg}
-      aiex.npu.dma_memcpy_nd(%b[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 1 : i64, metadata = @out, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out {
+        aie.dma_bd(%b : memref<64xi32> offset = 0 len = 64) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
     %t00 = aie.tile(0, 0)
     aie.shim_dma_allocation @out(%t00, S2MM, 0)

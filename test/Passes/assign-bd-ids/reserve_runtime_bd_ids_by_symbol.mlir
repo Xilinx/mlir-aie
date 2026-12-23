@@ -60,8 +60,12 @@ module @copy {
       aie.end
     }
     aie.runtime_sequence(%a: memref<8xi32>) {
-      aiex.npu.dma_memcpy_nd(%a[0, 0, 0, 0][1, 1, 1, 8][0, 0, 0, 1]) {id = 0 : i64, metadata = @in, issue_token = true} : memref<8xi32>
-      aiex.npu.dma_wait {symbol = @in}
+      %mcpy_task_0 = aiex.dma_configure_task_for @in {
+        aie.dma_bd(%a : memref<8xi32> offset = 0 len = 8) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }

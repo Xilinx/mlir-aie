@@ -127,8 +127,16 @@ module {
       // aiex.npu.maskwrite32 {address = 0x00060000 : ui32, column = 0 : i32, row = 2 : i32, value = 0 : ui32, mask = 0x8 : ui32}
 
       // start reading output
-      aiex.npu.dma_memcpy_nd(%arg0[%c0_i64, %c0_i64, %c0_i64, %c0_i64] [%c1_i64, %c1_i64, %c1_i64, %c8_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 1 : i64, issue_token = true, metadata = @ctrl0} : memref<8xi32>
-      aiex.npu.dma_memcpy_nd(%arg2[%c0_i64, %c0_i64, %c0_i64, %c0_i64] [%c1_i64, %c1_i64, %c1_i64, %c8_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 2 : i64, issue_token = true, metadata = @out0} : memref<8xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @ctrl0 {
+        aie.dma_bd(%arg0 : memref<8xi32> offset = 0 len = 8) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%arg2 : memref<8xi32> offset = 0 len = 8) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
 
       // write bd0
       %0 = memref.get_global @blockwrite_data_0 : memref<8xi32>
@@ -167,7 +175,7 @@ module {
       aiex.npu.sync(%cst_npu_15, %cst_npu_16, %cst_npu_17, %cst_npu_18, %cst_npu_19, %cst_npu_20) : i32, i32, i32, i32, i32, i32
 
       // wait for dma output
-      aiex.npu.dma_wait {symbol = @out0}
+      aiex.dma_await_task(%mcpy_task_1)
 
       // patch bd0 length and address for packet 2, push to mm2s_0_task_queue, wait
       %cst_npu_21 = arith.constant 0x1d000 : i32
@@ -201,7 +209,7 @@ module {
       aiex.npu.sync(%cst_npu_35, %cst_npu_36, %cst_npu_37, %cst_npu_38, %cst_npu_39, %cst_npu_40) : i32, i32, i32, i32, i32, i32
 
       // wait for control port output
-      aiex.npu.dma_wait {symbol = @ctrl0}
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }

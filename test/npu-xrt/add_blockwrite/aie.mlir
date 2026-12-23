@@ -82,10 +82,18 @@ module {
       %cst_npu_0 = arith.constant 4 : i32
       %cst_npu_1 = arith.constant 42 : i32
       aiex.npu.write32(%cst_npu_0, %cst_npu_1) {buffer = @constant_buffer} : i32, i32
-      aiex.npu.dma_memcpy_nd(%arg0[%c0_i64, %c0_i64, %c0_i64, %c0_i64] [%c1_i64, %c1_i64, %c1_i64, %c64_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 0 : i64, issue_token = true, metadata = @objFifo_in0} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%arg2[%c0_i64, %c0_i64, %c0_i64, %c0_i64] [%c1_i64, %c1_i64, %c1_i64, %c64_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 1 : i64, issue_token = true, metadata = @objFifo_out0} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @objFifo_in0}
-      aiex.npu.dma_wait {symbol = @objFifo_out0}
+      %mcpy_task_0 = aiex.dma_configure_task_for @objFifo_in0 {
+        aie.dma_bd(%arg0 : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @objFifo_out0 {
+        aie.dma_bd(%arg2 : memref<64xi32> offset = 0 len = 64) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_1)
     }
 
     %mem_0_2 = aie.mem(%tile_0_2) {

@@ -98,10 +98,24 @@ module {
       %c1_i64 = arith.constant 1 : i64
       %c64_i64 = arith.constant 64 : i64
       %c128_i64 = arith.constant 128 : i64
-      aiex.npu.dma_memcpy_nd (%arg0[%c0_i64, %c0_i64, %c0_i64, %c0_i64][%c1_i64, %c1_i64, %c64_i64, %c64_i64][%c0_i64, %c0_i64, %c64_i64, %c1_i64], packet = <pkt_id = 3, pkt_type = 0>) {id = 0 : i64, metadata = @objFifo_in0} : memref<128x64xi8>
-      aiex.npu.dma_memcpy_nd (%arg0[%c0_i64, %c0_i64, %c64_i64, %c0_i64][%c1_i64, %c1_i64, %c64_i64, %c64_i64][%c0_i64, %c0_i64, %c64_i64, %c1_i64], packet = <pkt_id = 7, pkt_type = 0>) {id = 1 : i64, metadata = @objFifo_in1} : memref<128x64xi8>
-      aiex.npu.dma_memcpy_nd (%arg2[%c0_i64, %c0_i64, %c0_i64, %c0_i64][%c1_i64, %c1_i64, %c128_i64, %c64_i64][%c0_i64, %c0_i64, %c64_i64, %c1_i64]) {id = 2 : i64, metadata = @objFifo_out0, issue_token = true} : memref<128x64xi8>
-      aiex.npu.dma_wait { symbol = @objFifo_out0 }
+      %mcpy_task_0 = aiex.dma_configure_task_for @objFifo_in0 {
+        aie.dma_bd(%arg0 : memref<128x64xi8> offset = 0 len = 4096 sizes = [%c1_i64, %c64_i64, %c64_i64] strides = [%c0_i64, %c64_i64, %c1_i64]) {bd_id = 0 : i32, packet = #aie.packet_info<pkt_id = 3>}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @objFifo_in1 {
+        aie.dma_bd(%arg0 : memref<128x64xi8> offset = 4096 len = 4096 sizes = [%c1_i64, %c64_i64, %c64_i64] strides = [%c0_i64, %c64_i64, %c1_i64]) {bd_id = 1 : i32, packet = #aie.packet_info<pkt_id = 7>}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @objFifo_out0 {
+        aie.dma_bd(%arg2 : memref<128x64xi8> offset = 0 len = 8192 sizes = [%c1_i64, %c128_i64, %c64_i64] strides = [%c0_i64, %c64_i64, %c1_i64]) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
     }
 
     %memtile_dma_0_1 = aie.memtile_dma(%tile_0_1) {

@@ -18,9 +18,18 @@ module {
     aie.objectfifo @out0(%tile_0_1 dimensionsToStream [<size = 13, stride = 1>], {%tile_0_0}, 2 : i32) {padDimensions = #aie<bd_pad_layout_array[<const_pad_before = 2, const_pad_after = 1>]>, padValue = 42 : i32} : !aie.objectfifo<memref<16xi32>>
     aie.objectfifo.link [@in0] -> [@out0] ([] [])
     aie.runtime_sequence(%arg0: memref<13xi32>, %arg1: memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd (%arg0[0, 0, 0, 0][1, 1, 1, 13][0, 0, 0, 1]) {id = 0 : i64, metadata = @in0} : memref<13xi32>
-      aiex.npu.dma_memcpy_nd (%arg1[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {id = 1 : i64, metadata = @out0, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @out0}
+      %mcpy_task_0 = aiex.dma_configure_task_for @in0 {
+        aie.dma_bd(%arg0 : memref<13xi32> offset = 0 len = 13) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%arg1 : memref<16xi32> offset = 0 len = 16) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_0)
     }
   }
 }

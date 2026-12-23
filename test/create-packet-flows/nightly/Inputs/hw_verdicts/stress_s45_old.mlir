@@ -282,16 +282,36 @@ module {
     aie.shim_dma_allocation @out4_0(%t_4_0, S2MM, 0)
     aie.shim_dma_allocation @out4_1(%t_4_0, S2MM, 1)
     aie.runtime_sequence @seq0(%in: memref<2560xi32>, %out: memref<11776xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 9216][1, 1, 1, 2560][0, 0, 0, 1]) { metadata = @out4_1, id = 1 : i64, issue_token = true } : memref<11776xi32>
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 2560][0, 0, 0, 1]) { metadata = @out3_0, id = 1 : i64, issue_token = true } : memref<11776xi32>
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 2560][1, 1, 1, 2560][0, 0, 0, 1]) { metadata = @out3_1, id = 2 : i64, issue_token = true } : memref<11776xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][5, 1, 1, 512][512, 0, 0, 1], packet = <pkt_id = 29, pkt_type = 0>) { metadata = @in3_0, id = 0 : i64, issue_token = true } : memref<2560xi32>
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 5120][1, 1, 1, 4096][0, 0, 0, 1]) { metadata = @out4_0, id = 0 : i64, issue_token = true } : memref<11776xi32>
-      aiex.npu.dma_wait {symbol = @out4_0}
-      aiex.npu.dma_wait {symbol = @out3_0}
-      aiex.npu.dma_wait {symbol = @out3_1}
-      aiex.npu.dma_wait {symbol = @in3_0}
-      aiex.npu.dma_wait {symbol = @out4_1}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out4_1 {
+        aie.dma_bd(%out : memref<11776xi32> offset = 9216 len = 2560) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out3_0 {
+        aie.dma_bd(%out : memref<11776xi32> offset = 0 len = 2560) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @out3_1 {
+        aie.dma_bd(%out : memref<11776xi32> offset = 2560 len = 2560) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @in3_0 {
+        aie.dma_bd(%in : memref<2560xi32> offset = 0 len = 512 sizes = [5, 1, 1, 512] strides = [512, 0, 0, 1]) {bd_id = 0 : i32, packet = #aie.packet_info<pkt_id = 29>}
+        aie.end
+      } {issue_token = true, repeat_count = 4 : i32}
+      aiex.dma_start_task(%mcpy_task_3)
+      %mcpy_task_4 = aiex.dma_configure_task_for @out4_0 {
+        aie.dma_bd(%out : memref<11776xi32> offset = 5120 len = 4096) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_4)
+      aiex.dma_await_task(%mcpy_task_4)
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_3)
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }

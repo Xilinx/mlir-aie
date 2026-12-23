@@ -67,11 +67,18 @@ module @full {
     aie.use_lock(%l12, Release, %c1_ul3)
     aie.end
   }
+  %t00 = aie.tile(0, 0)
+  aie.shim_dma_allocation @fifo (%t00, MM2S, 0)
   aie.runtime_sequence @seq(%arg0 : memref<16xi32>) {
     %c0 = arith.constant 0 : i64
     %c1 = arith.constant 1 : i64
     %c16 = arith.constant 16 : i64
-    aiex.npu.dma_memcpy_nd(%arg0[%c0,%c0,%c0,%c0][%c1,%c1,%c1,%c16][%c0,%c0,%c0,%c1]) {metadata = @fifo, id = 0 : i64} : memref<16xi32>
+    %mcpy_task_0 = aiex.dma_configure_task_for @fifo {
+      aie.dma_bd(%arg0 : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+      aie.end
+    }
+    aiex.dma_start_task(%mcpy_task_0)
+    aiex.dma_free_task(%mcpy_task_0)
   }
  }
  aie.device(npu1_2col) @device2 {
