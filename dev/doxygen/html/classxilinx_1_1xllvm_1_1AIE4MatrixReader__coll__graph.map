@@ -1,5 +1,0 @@
-<map id="xilinx::xllvm::AIE4MatrixReader&lt; ConcreteType &gt;" name="xilinx::xllvm::AIE4MatrixReader&lt; ConcreteType &gt;">
-<area shape="rect" id="Node000001" title="Marks an operation that reads the active matrix." alt="" coords="45,98,230,143"/>
-<area shape="rect" id="Node000002" href="$classmlir_1_1OpTrait_1_1TraitBase.html" title=" " alt="" coords="5,5,270,50"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="139,64,140,99,135,97,136,68"/>
-</map>
