@@ -204,12 +204,52 @@ On AIE4 an `aiex.npu.write_config` must follow an `aiex.npu.write_reset`, or an
 `write_reset` it places to the empty-device load, so other targets' output is
 unchanged.
 
-On AIE4 the expansion to control packets is refused: control packets cannot
-carry the reset (its core readback is a mask poll). A configuration written in
-line cannot be combined with a `cert.preempt` (restore replays the section
-loaded last, not configuration written in line), nor with a program on more
-than one microcontroller (uC 0 would reset columns the other microcontrollers
-may be using, with nothing ordering them).
+Expanding to control packets (`--load-pdi-to-ctrl-pkt`) writes the reset and the
+column-control overlay in line, as CERT writes and uC-DMA chains, then sends
+the configuration as control packets from each shim's ControlMM2S DMA.
+
+The expansion marks the runtime sequence with `aiex.batch_control_packets`.
+Up to 128 consecutive eligible writes on the same unicast or multicast
+route share a transfer. Eligible writes include core data and program
+memory. During setup, before DMA activation and core enable, configuration
+generation also marks single-word core-tile lock values and data-switch
+port settings with `aiex.batch_setup_write`. They retain their original
+order, including repeated writes to the same lock. The switch strips the one
+routing header at the start of the transfer. Each write keeps its own
+control word and payload of up to 16 words. An extra routing header would
+be decoded as a control word and could cause an unintended write. Reads,
+writes requesting a response, unmarked register writes and writes to other tile
+kinds get separate transfers. Every intervening operation, including a
+compiler-only barrier, ends the batch. Standalone sequences without the
+attribute retain one routing header and transfer per control packet.
+
+A configuration written in line, or sent as control packets, cannot be combined
+with a `cert.preempt` (restore replays the section loaded last, not
+configuration written in line), nor with a program on more than one
+microcontroller (uC 0 would reset columns the other microcontrollers may be
+using, with nothing ordering them).
+
+### Control-packet reloads
+
+A single microcontroller can run a sequence of configurations with different
+tile footprints, programs, DMA settings and initialized buffers. Each expanded
+load writes the partition reset and reinstalls the shared overlay, even when
+reloading the same program. Before each reload, finish outstanding transfers,
+consume completion tokens and drain streams. The reset leaves data in switch
+FIFOs and does not clear uninitialized memory.
+
+The overlay delivers configuration packets to each tile by its column and
+controller ID. An explicit ID for a tile applies to every configuration that
+uses it. IDs must be unique within a column and may repeat across columns.
+The overlay needs one common ControlMM2S channel per covered column throughout
+the reload. Its completion tokens return to Controller32 port 0 on shim (0, 0)
+before the application's routes are available.
+
+The overlay can replace an application token flow from a port it owns if the
+flow goes to that controller alone, matches only the tile's ID and retains
+the packet header. An omitted header setting retains the header at Controller32.
+An explicit waypoint or a broader mask prevents replacement. The overlay
+routes first regardless of the application's routing priority hint.
 
 ## Preemption
 
