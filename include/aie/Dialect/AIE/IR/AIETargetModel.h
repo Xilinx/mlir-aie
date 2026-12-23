@@ -81,7 +81,8 @@ struct DmaBdLayout {
   DmaBdField enablePacket, packetType, packetId, outOfOrderId;
   /// Without a d0Stride field the innermost dimension is contiguous.
   DmaBdField d0Size, d0Stride, d1Size, d1Stride, d2Stride;
-  /// Fourth-dimension fields; not programmed yet (buffer_length carries d2).
+  /// Fourth-dimension fields, programmed only when a transfer uses d3; d3 has
+  /// no wrap, buffer_length ends it.
   DmaBdField d2Size, d3Stride;
   DmaBdField iterationCurrent, iterationSize, iterationStride;
   DmaBdField d0ZeroBefore, d1ZeroBefore, d2ZeroBefore;
@@ -824,12 +825,16 @@ public:
   virtual uint32_t getDmaTaskQueueDepth() const = 0;
 
   /// Return the task-queue depth for one channel. The queue is a per-channel
-  /// resource in hardware, but no shipping target gives channels different
-  /// depths, so this forwards to the flat accessor; carrying the parameters
-  /// spares call sites churn if one ever does.
-  uint32_t getDmaTaskQueueDepth(int /*col*/, int /*row*/, int /*channel*/,
-                                AIE::DMAChannelDir /*direction*/) const {
+  /// resource; by default every channel has the flat depth.
+  virtual uint32_t
+  getDmaTaskQueueDepth(int /*col*/, int /*row*/, int /*channel*/,
+                       AIE::DMAChannelDir /*direction*/) const {
     return getDmaTaskQueueDepth();
+  }
+
+  /// Return true if a core can push tasks onto its own tile's DMA queues.
+  virtual bool hasCoreIssuedDmaTasks() const {
+    return getDmaTaskQueueDepth() != 0;
   }
 
   // Return true if the stream switch connection is legal, false otherwise.
@@ -980,6 +985,7 @@ public:
   uint32_t getMaxRepeatCount() const override { return 0; }
   // AIE1 has no queued DMA-task model (BDs are started directly), so there is
   // no queue to overflow.
+  using AIETargetModel::getDmaTaskQueueDepth;
   uint32_t getDmaTaskQueueDepth() const override { return 0; }
 
   std::optional<TileID> getMemWest(TileID src) const override;
@@ -1125,6 +1131,7 @@ public:
   uint32_t getMaxPacketId() const override { return 31; }
   uint32_t getMaxOutOfOrderId() const override { return 63; }
   uint32_t getMaxRepeatCount() const override { return 255; }
+  using AIETargetModel::getDmaTaskQueueDepth;
   uint32_t getDmaTaskQueueDepth() const override { return 4; }
 
   std::optional<TileID> getMemWest(TileID src) const override;
@@ -1591,8 +1598,16 @@ public:
   /// 4-bit index into the receiving channel's 16-BD bank.
   uint32_t getMaxOutOfOrderId() const override { return 15; }
   uint32_t getMaxRepeatCount() const override { return 4095; }
-  /// Not modelled yet.
-  uint32_t getDmaTaskQueueDepth() const override { return 0; }
+  uint32_t getDmaTaskQueueDepth() const override { return 16; }
+  /// The shim ControlMM2S channel's queue holds 8 tasks.
+  uint32_t getDmaTaskQueueDepth(int col, int row, int channel,
+                                DMAChannelDir direction) const override {
+    if (direction == DMAChannelDir::ControlMM2S)
+      return 8;
+    return AIETargetModel::getDmaTaskQueueDepth(col, row, channel, direction);
+  }
+  /// Core-issued task pushes are not lowered for AIE4 cores.
+  bool hasCoreIssuedDmaTasks() const override { return false; }
 
   uint32_t getNumControllersPerColumn() const override { return 2; }
 

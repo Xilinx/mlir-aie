@@ -562,6 +562,15 @@ def AIE_RunOp : AIEX_Op<"run", [HasParent<"ConfigureOp">]> {
   }];
 }
 
+// The access pattern of aiex.npu.dma_memcpy_nd: four entries, or five on a tile
+// whose buffer descriptors have a d3.
+def MemcpyNdArrayCount
+    : AttrConstraint<
+          Or<[CPred<"::llvm::cast<::mlir::DenseArrayAttr>($_self).size() == 4">,
+              CPred<"::llvm::cast<::mlir::DenseArrayAttr>($_self).size() == "
+                    "5">]>,
+          "with 4 or 5 elements">;
+
 def AIE_NpuDmaMemcpyNdOp
     : AIEX_Op<"npu.dma_memcpy_nd",
               [AttrSizedOperandSegments, MyOffsetSizeAndStrideOpInterface,
@@ -634,12 +643,21 @@ def AIE_NpuDmaMemcpyNdOp
     multiplied by the element byte width.  All offsets can equivalently be expressed
     with the lowest-dimension offset alone (combined into a single linear element offset).
 
+    #### Fourth Addressing Dimension
+
+    The `offsets`, `sizes` and `strides` arrays are outermost first and have four entries,
+    `[iteration, d2, d1, d0]`. Where the shim tile's buffer descriptors have a fourth addressing
+    dimension (d3), as AIE4 shims do, they may have five, `[iteration, d3, d2, d1, d0]`. The BD
+    then wraps d2 and steps d3, and its length covers d0 to d3. A d3 of size 1 is dropped. Five
+    entries need constant offsets, sizes and strides, and no `length_parameter`.
+
     #### Automatic Linearization of Contiguous Accesses
 
     A canonicalization pattern automatically folds a contiguous row-major access pattern into
     the canonical linear form `[s3, 1, 1, N][st3, 0, 0, 1]`, where N is the product of the
-    inner three sizes. An access is contiguous when `strides[0] == 1` and each outer stride
-    equals the product of the inner sizes (i.e. a standard row-major scan).
+    inner sizes (three, or four with a d3). An access is contiguous when the innermost (last)
+    stride is 1 and each outer stride equals the product of the sizes inside it (i.e. a standard
+    row-major scan).
 
     This means users can express naturally multidimensional accesses such as a 2D image
     `[1, 1, height, width][0, 0, width, 1]` or a 3D activation tensor
@@ -671,9 +689,9 @@ def AIE_NpuDmaMemcpyNdOp
       Variadic<AnySignlessIntegerOrIndex>:$offsets,
       Variadic<AnySignlessIntegerOrIndex>:$sizes,
       Variadic<AnySignlessIntegerOrIndex>:$strides,
-      ConfinedAttr<DenseI64ArrayAttr, [DenseArrayCount<4>]>:$static_offsets,
-      ConfinedAttr<DenseI64ArrayAttr, [DenseArrayCount<4>]>:$static_sizes,
-      ConfinedAttr<DenseI64ArrayAttr, [DenseArrayCount<4>]>:$static_strides,
+      ConfinedAttr<DenseI64ArrayAttr, [MemcpyNdArrayCount]>:$static_offsets,
+      ConfinedAttr<DenseI64ArrayAttr, [MemcpyNdArrayCount]>:$static_sizes,
+      ConfinedAttr<DenseI64ArrayAttr, [MemcpyNdArrayCount]>:$static_strides,
       OptionalAttr<PacketInfoAttr>:$packet, SymbolRefAttr:$metadata,
       I64Attr:$id, DefaultValuedOptionalAttr<BoolAttr, "false">:$issue_token,
       DefaultValuedOptionalAttr<I64Attr, "0">:$d0_zero_before,
@@ -761,6 +779,12 @@ def AIE_NpuDmaMemcpyNdOp
 
     bool isLinearTransferWithoutTransformation();
 
+    /* The constant sizes and strides, innermost first: [d0, d1, d2,
+       iteration], or [d0, d1, d2, d3, iteration] for a d3 above size one.
+       A five-entry pattern's unit d3 is dropped. */
+    void getConstantPattern(llvm::SmallVectorImpl<int64_t> &sizes,
+                            llvm::SmallVectorImpl<int64_t> &strides);
+
     /* Returns the bitwidth of the type inside the memref through a
     call to DataLayout */
     uint64_t getElementTypeBitwidth();
@@ -782,7 +806,13 @@ def AIE_NpuDmaMemcpyNdOp
 
   let extraClassDefinition = [{
     unsigned $cppClass::getOffsetSizeAndStrideStartOperandIndex() { return 1; }
-    std::array<unsigned, 3> $cppClass::getArrayAttrMaxRanks() { return {4, 4, 4}; }
+    // MemcpyNdArrayCount bounds each array's rank to 4 or 5; the interface
+    // checks the operands against the rank each array has.
+    std::array<unsigned, 3> $cppClass::getArrayAttrMaxRanks() {
+      return {static_cast<unsigned>(getStaticOffsets().size()),
+              static_cast<unsigned>(getStaticSizes().size()),
+              static_cast<unsigned>(getStaticStrides().size())};
+    }
     uint64_t $cppClass::getElementTypeBitwidth() {
       DataLayout dataLayout = DataLayout::closest(*this);
       return dataLayout.getTypeSizeInBits(getMemref().getType().getElementType());
@@ -1628,7 +1658,9 @@ def AIE_DMAConfigureTaskOp
 
     Once configured, a task can be submitted for execution using `aiex.dma_start_configured_task`, after which its execution completion can be awaited using `aiex.dma_await_task`.
 
-    An `aie.dma_bd` in a task may give more than 4 dimensions when all are constant; `aie-decompose-large-dma-bd` iterates every one past the innermost three.
+    An `aie.dma_bd` in a task gives its dimensions outermost first, `[iteration, d2, d1, d0]`, and its length covers d0 to d2.
+    On a tile whose buffer descriptors have a fourth addressing dimension (d3), a memtile or an AIE4 shim, five entries, or four beside the `iteration` attribute, are `[iteration, d3, d2, d1, d0]` when the length covers d0 to d3; a d3 of size 1 is dropped.
+    Otherwise a BD may give more than 4 dimensions when all are constant; `aie-decompose-large-dma-bd` iterates every one past the innermost three.
 
     `alloc` names the `aie.shim_dma_allocation` the task serves, on its tile,
     direction and channel, whose `consumed_by` proofs then cover its pushes.

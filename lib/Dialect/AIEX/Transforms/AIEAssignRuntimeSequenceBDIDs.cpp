@@ -745,19 +745,21 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     std::map<DmaQueueModel::ChannelKey, size_t> next;
     std::map<DmaQueueModel::ChannelKey, std::deque<size_t>> pending;
     std::map<DmaQueueModel::ChannelKey, size_t> windows;
-    uint32_t depth = getOperation().getTargetModel().getDmaTaskQueueDepth();
+    const AIE::AIETargetModel &tm = getOperation().getTargetModel();
     for (const auto &[key, list] : channels) {
       const ChannelPushes &channel = startedOnChannel[key];
-      windows[key] =
-          chainTasks ? 1 : depth - (channel.tasks.size() - channel.finished);
+      windows[key] = chainTasks ? 1
+                                : DmaQueueModel::depthOf(tm, key) -
+                                      (channel.tasks.size() - channel.finished);
     }
     auto retire = [&](std::deque<size_t> &queue) -> LogicalResult {
       size_t index = queue.front();
       for (TaskTriple task : schedule.chains[index])
         if (visit(task.await).wasInterrupted())
           return failure();
-      windows[DmaQueueModel::keyOf(schedule.chains[index].front().configure)] =
-          chainTasks ? 1 : depth;
+      DmaQueueModel::ChannelKey key =
+          DmaQueueModel::keyOf(schedule.chains[index].front().configure);
+      windows[key] = chainTasks ? 1 : DmaQueueModel::depthOf(tm, key);
       schedule.events.emplace_back(index, true);
       queue.pop_front();
       return success();
@@ -2499,13 +2501,13 @@ struct AIEAssignRuntimeSequenceBDIDsPass
             bool eligible =
                 tasks.size() > 1 && tasks.front().await.getDeferCompletion() &&
                 llvm::all_of(tasks, [&](TaskTriple task) {
-                  const auto &channel =
-                      startedOnChannel[DmaQueueModel::keyOf(task.configure)];
+                  DmaQueueModel::ChannelKey key =
+                      DmaQueueModel::keyOf(task.configure);
+                  const auto &channel = startedOnChannel[key];
                   return fitsNow(task.configure) &&
                          channel.tasks.size() - channel.finished <
-                             getOperation()
-                                 .getTargetModel()
-                                 .getDmaTaskQueueDepth() &&
+                             DmaQueueModel::depthOf(
+                                 getOperation().getTargetModel(), key) &&
                          llvm::none_of(
                              channel.tasks,
                              [](const StartedTask &push) {

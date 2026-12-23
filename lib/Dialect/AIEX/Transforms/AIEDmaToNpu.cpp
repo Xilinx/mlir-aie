@@ -19,6 +19,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "llvm/Support/CheckedArithmetic.h"
 #include "llvm/Support/MathExtras.h"
 #include <algorithm>
 #include <cstdint>
@@ -414,12 +415,11 @@ public:
 
     auto issue_token = BoolAttr::get(ctx, false);
     auto repeat_count = zero;
-    llvm::SmallVector<int64_t, 4> inputSizes = llvm::map_to_vector(
-        llvm::reverse(op.getMixedSizes()),
-        [](OpFoldResult s) { return getConstantIntValue(s).value(); });
-    llvm::SmallVector<int64_t, 4> inputStrides = llvm::map_to_vector(
-        llvm::reverse(op.getMixedStrides()),
-        [](OpFoldResult s) { return getConstantIntValue(s).value(); });
+    // [d0, d1, d2, iteration], or [d0, d1, d2, d3, iteration] with a d3.
+    llvm::SmallVector<int64_t, 4> inputSizes, inputStrides;
+    op.getConstantPattern(inputSizes, inputStrides);
+    bool useD3 = inputSizes.size() == 5;
+    size_t iter = inputSizes.size() - 1;
     // A contiguous row-major ND access on a shim NOC tile is lowered to linear
     // mode (d0_size=d1_size=0) just like an already-canonical linear transfer.
     // This allows naturally-expressed multidimensional transfers (e.g., a 2D
@@ -428,8 +428,8 @@ public:
                                          inputSizes, inputStrides);
     if (!isLinear && op.getLengthStateTableIdxAttr())
       AIE::placeRuntimeLengthDimension(inputSizes, inputStrides);
-    llvm::SmallVector<int64_t, 4> sizes(4);
-    llvm::SmallVector<int64_t, 4> strides(4);
+    llvm::SmallVector<int64_t, 4> sizes(inputSizes.size());
+    llvm::SmallVector<int64_t, 4> strides(inputSizes.size());
     getHardwareStridesWraps(targetModel, op, tileCol, tileRow, bufferType,
                             inputSizes, inputStrides, sizes, strides);
 
@@ -448,14 +448,26 @@ public:
     // bd_id
     bd_id = IntegerAttr::get(i32ty, op.getId());
 
-    // buffer_length
-    uint64_t buffer_length_val = inputSizes[0] * op.getElementTypeBitwidth() /
-                                 targetModel.getAddressGenGranularity();
-    if (inputSizes.size() > 1) {
-      for (size_t i = 1; i < std::min(inputSizes.size(), (size_t)3); i++) {
-        buffer_length_val *= inputSizes[i];
+    // buffer_length covers every dimension but the iteration.
+    std::optional<uint64_t> checkedLength = llvm::checkedMulUnsigned<uint64_t>(
+        inputSizes[0], op.getElementTypeBitwidth());
+    if (checkedLength)
+      *checkedLength /= targetModel.getAddressGenGranularity();
+    for (size_t i = 1; i < iter && checkedLength; i++)
+      checkedLength =
+          llvm::checkedMulUnsigned<uint64_t>(*checkedLength, inputSizes[i]);
+    if (AIE::getDMAChannelBundle(channelDir) == AIE::WireBundle::DMA) {
+      uint64_t maxLen = targetModel.getDmaBdMaxLen(tileCol, tileRow);
+      if (!checkedLength || *checkedLength > maxLen) {
+        InFlightDiagnostic err = op->emitOpError() << "buffer length ";
+        if (checkedLength)
+          err << *checkedLength << " ";
+        return err << "exceeds the [0:" << maxLen
+                   << "] range of buffer descriptors on tile (" << tileCol
+                   << ", " << tileRow << ")";
       }
     }
+    uint64_t buffer_length_val = checkedLength.value_or(UINT64_MAX);
     buffer_length = IntegerAttr::get(i32ty, buffer_length_val);
 
     // A ControlMM2S BD has a layout of its own: a linear transfer with a
@@ -509,16 +521,16 @@ public:
       d2_stride = IntegerAttr::get(i32ty, strides[2]);
 
       // d2_size
-      if (targetModel.isMemTile(tileCol, 0)) // Need to be any row
+      if (useD3 || targetModel.isMemTile(tileCol, 0)) // Need to be any row
         d2_size = IntegerAttr::get(i32ty, sizes[2]);
       else
         d2_size = IntegerAttr::get(i32ty, 0);
     }
     // iteration_current, iteration_size, iteration_stride, repeat_count
-    if (inputSizes[3] > 1) {
-      if (inputStrides[3] > 0) {
-        iteration_size = IntegerAttr::get(i32ty, sizes[3]);
-        iteration_stride = IntegerAttr::get(i32ty, strides[3]);
+    if (inputSizes[iter] > 1) {
+      if (inputStrides[iter] > 0) {
+        iteration_size = IntegerAttr::get(i32ty, sizes[iter]);
+        iteration_stride = IntegerAttr::get(i32ty, strides[iter]);
       } else {
         // We allow users to encode the repeat_count as a dimension 3 stride
         // of 0. This must lower to a iteration wrap of 0, so no stride is
@@ -528,7 +540,13 @@ public:
         iteration_stride = zero;
       }
     }
-    repeat_count = IntegerAttr::get(i32ty, sizes[3]);
+    repeat_count = IntegerAttr::get(i32ty, sizes[iter]);
+    // d3 wraps d2 and steps; buffer_length ends it.
+    IntegerAttr d3_size, d3_stride;
+    if (useD3 && !isLinear) {
+      d3_size = IntegerAttr::get(i32ty, sizes[3]);
+      d3_stride = IntegerAttr::get(i32ty, strides[3]);
+    }
 
     // next_bd
 
@@ -605,7 +623,7 @@ public:
         channelLocalIds ? IntegerAttr::get(i32ty, infoOp.getChannelIndex())
                         : IntegerAttr(),
         channelLocalIds ? infoOp.getChannelDirAttr() : AIE::DMAChannelDirAttr(),
-        /*d3_size=*/IntegerAttr(), /*d3_stride=*/IntegerAttr());
+        d3_size, d3_stride);
 
     // Resolve the buffer's runtime-sequence arg and emit the address patch
     // (plus any offset-state update).

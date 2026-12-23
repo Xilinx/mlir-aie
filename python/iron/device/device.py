@@ -215,7 +215,9 @@ class Device(Resolvable):
         than four dimensions is padded in front with unit ones. The
         descriptor's length is its three inner dimensions, and where that
         is all of it, its unit dimensions go as `aie-normalize-dma-bd-dims`
-        drops them, which can move a large one into a wrap field.
+        drops them, which can move a large one into a wrap field. On a tile
+        whose descriptors have a d3, five dimensions are
+        [iteration, d3, d2, d1, d0] and the length covers d0 to d3.
 
         Args:
             col: Column of the tile.
@@ -224,24 +226,29 @@ class Device(Resolvable):
             dtype: The numpy element type the pattern moves.
 
         Returns:
-            bool: False for more than four dimensions (after coalescing, on a
-            shim tile), padding on a shim tile, an offset that is not whole
+            bool: False for more than four dimensions, or five on a tile
+            whose descriptors have a d3 (after coalescing, on a shim tile),
+            padding on a shim tile, an offset that is not whole
             address granules, or a pattern past the descriptor's limits.
 
         Raises:
             ValueError: The coordinates are outside the device.
         """
         self._validate_coordinates(col, row)
+        d3 = self._tm.has_bd_d3_address_dim(col, row)
         if self._tm.is_shim_noc_or_pl_tile(col, row):
             if tap.padding is not None:
                 return False
-            offset, sizes, strides = shim_dims(tap)
+            if d3 and tap.rank >= 5 and tap.coalesce().rank >= 5:
+                offset, sizes, strides = shim_dims(tap.coalesce(), 5)
+            else:
+                offset, sizes, strides = shim_dims(tap)
         else:
             pad = 4 - len(tap.sizes)
             offset = tap.offset
             sizes = [1] * pad + list(tap.sizes)
             strides = [0] * pad + list(tap.strides)
-        if len(sizes) > 4:
+        if len(sizes) > (5 if d3 else 4):
             return False
         # A fresh context costs ~4 ms, and resolving a design calls this thousands of times.
         context = Device._bd_context
