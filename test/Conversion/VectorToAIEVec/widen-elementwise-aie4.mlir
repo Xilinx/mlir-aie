@@ -130,8 +130,8 @@ func.func @claimed_f32_16(%a: vector<16xf32>, %b: vector<16xf32>) -> vector<16xf
 
 // -----
 
-// Integer ops, one lane, 32 lanes or more, and lane counts that do not divide
-// 32 stay. So do ops computed one lane at a time.
+// Integer ops, one lane, 32 lanes or more, lane counts that do not divide 32,
+// and n-D vectors stay. So do ops computed one lane at a time.
 // CHECK-LABEL: func.func @unchanged(
 // CHECK-NOT: vector.shuffle
 // CHECK: arith.addi %{{.*}}, %{{.*}} : vector<16xi32>
@@ -141,7 +141,8 @@ func.func @claimed_f32_16(%a: vector<16xf32>, %b: vector<16xf32>) -> vector<16xf
 // CHECK: arith.divf %{{.*}}, %{{.*}} : vector<4xf32>
 // CHECK: math.rsqrt %{{.*}} fastmath<afn> : vector<4xf32>
 // CHECK: math.absf %{{.*}} : vector<16xf32>
-func.func @unchanged(%i: vector<16xi32>, %s: vector<1xf32>, %w: vector<64xbf16>, %o: vector<24xf32>, %q: vector<4xf32>, %h: vector<16xf32>) -> (vector<16xi32>, vector<1xf32>, vector<64xbf16>, vector<24xf32>, vector<4xf32>, vector<4xf32>, vector<16xf32>) {
+// CHECK: arith.addf %{{.*}}, %{{.*}} : vector<2x8xf32>
+func.func @unchanged(%i: vector<16xi32>, %s: vector<1xf32>, %w: vector<64xbf16>, %o: vector<24xf32>, %q: vector<4xf32>, %h: vector<16xf32>, %t: vector<2x8xf32>) -> (vector<16xi32>, vector<1xf32>, vector<64xbf16>, vector<24xf32>, vector<4xf32>, vector<4xf32>, vector<16xf32>, vector<2x8xf32>) {
   %0 = arith.addi %i, %i : vector<16xi32>
   %1 = arith.addf %s, %s : vector<1xf32>
   %2 = arith.addf %w, %w : vector<64xbf16>
@@ -149,5 +150,6 @@ func.func @unchanged(%i: vector<16xi32>, %s: vector<1xf32>, %w: vector<64xbf16>,
   %4 = arith.divf %q, %q : vector<4xf32>
   %5 = math.rsqrt %q fastmath<afn> : vector<4xf32>
   %6 = math.absf %h : vector<16xf32>
-  return %0, %1, %2, %3, %4, %5, %6 : vector<16xi32>, vector<1xf32>, vector<64xbf16>, vector<24xf32>, vector<4xf32>, vector<4xf32>, vector<16xf32>
+  %7 = arith.addf %t, %t : vector<2x8xf32>
+  return %0, %1, %2, %3, %4, %5, %6, %7 : vector<16xi32>, vector<1xf32>, vector<64xbf16>, vector<24xf32>, vector<4xf32>, vector<4xf32>, vector<16xf32>, vector<2x8xf32>
 }

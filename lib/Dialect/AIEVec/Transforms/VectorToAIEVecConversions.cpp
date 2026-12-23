@@ -8114,12 +8114,14 @@ static bool isPeriodic(Value v, int64_t lanes, unsigned depth = 0) {
 
 // AIE4 takes a floating-point elementwise op at 32 lanes, and an f32 compare,
 // select, minimum or maximum also at 16. An op on fewer lanes is repeated to
-// one of those; wider ones are left to the AIE4 rules. For a compare the lanes
-// are those of its operands.
+// one of those; wider ones are left to the AIE4 rules, and n-D ones, which
+// AIE4 does not flatten, stay generic. For a compare the lanes are those of its
+// operands.
 static SmallVector<int64_t, 5> getAIE4NativeLanes(Operation *op) {
   Value v = isa<arith::CmpFOp>(op) ? op->getOperand(0) : op->getResult(0);
   auto type = dyn_cast<VectorType>(v.getType());
-  if (!type || type.isScalable() || !isa<FloatType>(type.getElementType()) ||
+  if (!type || type.isScalable() || type.getRank() != 1 ||
+      !isa<FloatType>(type.getElementType()) ||
       type.getNumElements() >= kAIE4NlfLanes)
     return {};
   if (type.getElementType().isF32() &&
