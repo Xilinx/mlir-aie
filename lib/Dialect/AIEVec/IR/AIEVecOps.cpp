@@ -2201,6 +2201,16 @@ LogicalResult AIE4ShuffleOp::verify() {
     modeBitWidth = 32;
     requireRhs = true;
     break;
+  case AIE4ShuffleMode::T16_2X32_LO:
+  case AIE4ShuffleMode::T16_2X32_HI:
+    modeBitWidth = 16;
+    requireRhs = true;
+    break;
+  case AIE4ShuffleMode::T8_2X64_LO:
+  case AIE4ShuffleMode::T8_2X64_HI:
+    modeBitWidth = 8;
+    requireRhs = true;
+    break;
   }
 
   if (requireRhs && !getRhs())

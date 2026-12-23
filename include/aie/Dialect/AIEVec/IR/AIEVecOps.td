@@ -766,8 +766,9 @@ def AIEVec_AIE4ShuffleOp
     Shuffles fixed, one-dimensional 512-bit vectors using `llvm.aie4.vshuffle`.
 
     `t32_4x4` and `t8_8x8` transpose a row-major square matrix in `lhs`
-    and forbid `rhs`. `t32_2x16_lo` and `t32_2x16_hi` require `rhs` and interleave
-    lanes 0-7 or 8-15, respectively, with `lhs` supplying the even lanes.
+    and forbid `rhs`. `t<w>_2x<n>_lo` and `t<w>_2x<n>_hi` require `rhs` and
+    interleave the lower or upper n/2 lanes of `lhs` and `rhs`, with `lhs`
+    supplying the even lanes: `t32_2x16_lo` gives lanes 0-7 of each.
     All operands and the result must have the same type, and the element
     width must match the mode's `T<w>_` prefix.
   }];
