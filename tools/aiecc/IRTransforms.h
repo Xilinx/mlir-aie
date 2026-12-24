@@ -55,6 +55,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
@@ -889,11 +890,131 @@ inline std::string upgradeIRFromPeano(llvm::StringRef ir) {
   return result;
 }
 
+// LLVM 23 prints a special float literal with its sign and kind: '+inf',
+// '-qnan', '+snan(0x1)', '+nan(0x123)' (a quiet NaN with that payload).
+// Peano's opt reads none of these, only hex: a float or a double as the
+// double's bits, a half as 0xH and a bfloat as 0xR, each followed by its own
+// bits. The literal's type is the last float type keyword before it on its
+// line, as in 'store float +inf', 'fcmp oeq float %x, +inf',
+// '<2 x float> <float +inf, float -qnan>' and 'phi float [ -inf, %bb ]'; a
+// literal with none is left as it is. Strings, comments and names ('%half',
+// '%-qnan', '@"float +inf"') are copied as they are.
+inline std::string rewriteSpecialFloatLiterals(llvm::StringRef ir) {
+  auto isWordChar = [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.';
+  };
+  auto isNameChar = [&](char c) {
+    return isWordChar(c) || c == '-' || c == '$';
+  };
+  // The literal at the start of `text` (its sign included), its length, and
+  // the string LLVM's lexer hands APFloat::convertFromString for it.
+  auto lexLiteral = [&](llvm::StringRef text)
+      -> std::optional<std::pair<size_t, std::string>> {
+    llvm::StringRef sign = text.take_front(1);
+    llvm::StringRef rest = text.drop_front();
+    size_t len = 0;
+    while (len < rest.size() && isWordChar(rest[len]))
+      ++len;
+    llvm::StringRef label = rest.take_front(len);
+    if (label == "inf")
+      return std::make_pair(1 + len, (sign + label).str());
+    if (label == "qnan")
+      return std::make_pair(1 + len, (sign == "-" ? "-nan(0)" : "nan(0)"));
+    if ((label == "nan" || label == "snan") &&
+        rest.drop_front(len).starts_with("(0x")) {
+      size_t close = rest.find(')', len);
+      if (close == llvm::StringRef::npos)
+        return std::nullopt;
+      std::string lit = rest.take_front(close + 1).str();
+      return std::make_pair(2 + close, sign == "-" ? "-" + lit : lit);
+    }
+    return std::nullopt;
+  };
+  // `lit` of `type` in the hex LLVM printed every literal in before: a float
+  // widened to a double (a signaling NaN kept signaling), a half or bfloat as
+  // its own bits. "" if `type` is not a float type.
+  auto toHex = [](llvm::StringRef lit, llvm::StringRef type) -> std::string {
+    const llvm::fltSemantics *sem =
+        llvm::StringSwitch<const llvm::fltSemantics *>(type)
+            .Case("half", &llvm::APFloat::IEEEhalf())
+            .Case("bfloat", &llvm::APFloat::BFloat())
+            .Case("float", &llvm::APFloat::IEEEsingle())
+            .Case("double", &llvm::APFloat::IEEEdouble())
+            .Default(nullptr);
+    if (!sem)
+      return "";
+    llvm::APFloat value(*sem);
+    if (!value.convertFromString(lit, llvm::APFloat::rmNearestTiesToEven))
+      return "";
+    if (type == "half" || type == "bfloat")
+      return (type == "half" ? "0xH" : "0xR") +
+             llvm::utohexstr(value.bitcastToAPInt().getZExtValue(),
+                             /*LowerCase=*/false, /*Width=*/4);
+    if (type == "float") {
+      bool snan = value.isSignaling();
+      bool losesInfo;
+      value.convert(llvm::APFloat::IEEEdouble(),
+                    llvm::APFloat::rmNearestTiesToEven, &losesInfo);
+      if (snan) {
+        llvm::APInt payload = value.bitcastToAPInt();
+        value = llvm::APFloat::getSNaN(llvm::APFloat::IEEEdouble(),
+                                       value.isNegative(), &payload);
+      }
+    }
+    return "0x" + llvm::utohexstr(value.bitcastToAPInt().getZExtValue(),
+                                  /*LowerCase=*/false, /*Width=*/16);
+  };
+  std::string out;
+  out.reserve(ir.size());
+  llvm::StringRef type;
+  for (size_t i = 0; i < ir.size();) {
+    char c = ir[i];
+    size_t end = i + 1;
+    if (c == '"') {
+      // A string (LLVM escapes a quote in one as \22).
+      end = ir.find('"', end);
+      end = end == llvm::StringRef::npos ? ir.size() : end + 1;
+    } else if (c == ';') {
+      end = ir.find('\n', end);
+      end = end == llvm::StringRef::npos ? ir.size() : end;
+    } else if (c == '%' || c == '@' || c == '!' || c == '#' || c == '$') {
+      if (end < ir.size() && ir[end] == '"') {
+        end = ir.find('"', end + 1);
+        end = end == llvm::StringRef::npos ? ir.size() : end + 1;
+      } else {
+        while (end < ir.size() && isNameChar(ir[end]))
+          ++end;
+      }
+    } else if (isWordChar(c)) {
+      while (end < ir.size() && isWordChar(ir[end]))
+        ++end;
+      llvm::StringRef word = ir.slice(i, end);
+      if (word == "half" || word == "bfloat" || word == "float" ||
+          word == "double")
+        type = word;
+    } else if (c == '\n') {
+      type = "";
+    } else if (c == '+' || c == '-') {
+      if (auto lexed = lexLiteral(ir.substr(i))) {
+        std::string hex = toHex(lexed->second, type);
+        if (!hex.empty()) {
+          out += hex;
+          i += lexed->first;
+          continue;
+        }
+      }
+    }
+    out += ir.slice(i, end);
+    i = end;
+  }
+  return out;
+}
+
 // Strip newer-LLVM features Peano's older opt/llc can't parse. aiecc's LLVM is
 // 24; Peano's is 21, so the text handed between them needs the gap patched.
 inline std::string downgradeIRForPeano(llvm::StringRef ir,
                                        bool stripAlign = true) {
-  std::string result = ir.str();
+  std::string result = rewriteSpecialFloatLiterals(ir);
   auto erasePattern = [&](llvm::StringRef pat, auto trail) {
     for (size_t p = 0; (p = result.find(pat.str(), p)) != std::string::npos;) {
       size_t end = p + pat.size();
