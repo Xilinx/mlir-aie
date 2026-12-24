@@ -1839,6 +1839,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "allocator",
+   "id": "51499462482",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/51499462482",
+   "date": "2026-12-24T03:20:23+00:00",
+   "commit": {
+    "id": "2f006435078e66b7dcb88311c185f3d7d567afdb",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/2f006435078e66b7dcb88311c185f3d7d567afdb",
+    "message": "[AIEVec] bf16 emulation: run math.fma as vector.fma does (#4268)",
+    "timestamp": "2026-12-24T00:12:17Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V74 80-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "2f00643507",
+    "cpu": "AMD EPYC 9V74 80-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 6,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
