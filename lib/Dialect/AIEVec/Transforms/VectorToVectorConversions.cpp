@@ -911,14 +911,19 @@ static bool contracts(arith::FastMathFlagsAttr flags) {
          bitEnumContainsAll(flags.getValue(), arith::FastMathFlags::contract);
 }
 
+/// Whether `type` is one the FMA lowerings take: a 1-D f32 vector of 16 or 32
+/// lanes, or 64 with `wide` (AIE2P's bf16 multiplier takes 64 lanes).
+static bool isLoweredFMAType(Type type, bool wide = false) {
+  auto vecType = dyn_cast<VectorType>(type);
+  return isF32Vector(type) && vecType.getRank() == 1 &&
+         (vecType.getNumElements() == 16 || vecType.getNumElements() == 32 ||
+          (wide && vecType.getNumElements() == 64));
+}
+
 /// Whether `op` may take a multiply into a vector.fma: it allows contraction
-/// and has a type the FMA lowerings take, a 1-D f32 vector of 16 or 32 lanes,
-/// or 64 with `wide` (AIE2P's bf16 multiplier takes 64 lanes).
+/// and has a type the FMA lowerings take.
 static bool fusesIntoFMA(arith::AddFOp op, bool wide = false) {
-  auto type = dyn_cast<VectorType>(op.getType());
-  return isF32Vector(op.getType()) && type.getRank() == 1 &&
-         (type.getNumElements() == 16 || type.getNumElements() == 32 ||
-          (wide && type.getNumElements() == 64)) &&
+  return isLoweredFMAType(op.getType(), wide) &&
          contracts(op.getFastmathAttr());
 }
 
@@ -993,6 +998,22 @@ struct EmulateFMAF32InBF16Pattern : public OpRewritePattern<vector::FMAOp> {
   }
 };
 
+/// A math.fma, which the polynomial approximations of math (a log's, say)
+/// emit, as the vector.fma EmulateFMAF32InBF16Pattern then gives bf16 inputs;
+/// only of a type the FMA lowerings take.
+struct MathFMAToVectorFMAPattern : public OpRewritePattern<math::FmaOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(math::FmaOp op,
+                                PatternRewriter &rewriter) const override {
+    if (!isLoweredFMAType(op.getType()))
+      return failure();
+    rewriter.replaceOpWithNewOp<vector::FMAOp>(op, op.getA(), op.getB(),
+                                               op.getC());
+    return success();
+  }
+};
+
 /// Pattern to emulate f32 unary vector ops in bf16.
 template <typename OpTy>
 struct EmulateUnaryF32InBF16Pattern : public OpRewritePattern<OpTy> {
@@ -1030,7 +1051,8 @@ struct BF16EmulationPass
     // Multiplies take bf16 inputs; sums stay f32, which the accumulator
     // adds natively.
     patterns.add<FuseMulAddFInBF16Pattern>(context, /*benefit=*/2);
-    patterns.add<EmulateMulFInBF16Pattern, EmulateFMAF32InBF16Pattern>(context);
+    patterns.add<EmulateMulFInBF16Pattern, EmulateFMAF32InBF16Pattern,
+                 MathFMAToVectorFMAPattern>(context);
     patterns.add<EmulateBinaryF32InBF16Pattern<arith::MaximumFOp>,
                  EmulateBinaryF32InBF16Pattern<arith::MinimumFOp>>(context);
 
