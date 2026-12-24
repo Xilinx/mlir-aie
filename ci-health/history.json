@@ -3550,41 +3550,41 @@
     "merged": 74,
     "hours_median": 14.5,
     "hours_p90": 54.7,
-    "open": 50
+    "open": 51
    },
    "critical": {
     "buildAndTestRyzenAI.yml": {
      "main": 0.857,
-     "pull_requests": 0.938,
-     "flaky": 0.085,
+     "pull_requests": 0.943,
+     "flaky": 0.082,
      "minutes_median": 69.3,
      "queued_median": 11.0
     },
     "buildAndTestRyzenAIWindows.yml": {
      "main": 1.0,
-     "pull_requests": 0.863,
-     "flaky": 0.082,
+     "pull_requests": 0.867,
+     "flaky": 0.079,
      "minutes_median": 57.9,
      "queued_median": 0.3
     },
     "buildAndTestMulti.yml": {
      "main": 0.786,
-     "pull_requests": 0.921,
-     "flaky": 0.088,
+     "pull_requests": 0.926,
+     "flaky": 0.089,
      "minutes_median": 33.9,
      "queued_median": 0.2
     },
     "buildAndTestPythons.yml": {
      "main": 1.0,
-     "pull_requests": 0.945,
-     "flaky": 0.082,
+     "pull_requests": 0.95,
+     "flaky": 0.079,
      "minutes_median": 40.5,
      "queued_median": 0.2
     },
     "lintAndFormat.yml": {
      "main": 0.929,
-     "pull_requests": 0.85,
-     "flaky": 0.082,
+     "pull_requests": 0.853,
+     "flaky": 0.079,
      "minutes_median": 2.4,
      "queued_median": 0.2
     }
