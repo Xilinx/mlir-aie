@@ -2231,6 +2231,40 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "yolo26n-hw",
+   "id": "51528658227",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/51528658227",
+   "date": "2026-12-24T06:40:18+00:00",
+   "commit": {
+    "id": "5613c731a1c58daf9c888cf9a84239bc394a4f11",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/5613c731a1c58daf9c888cf9a84239bc394a4f11",
+    "message": "[AIEVec] Lower a vector arith.shrui by a constant (#4269)",
+    "timestamp": "2026-12-24T01:22:54Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "5613c731a1",
+    "peano": "22.0.0+ec00ccf6",
+    "kernels": "d34668260e93",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 68,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
