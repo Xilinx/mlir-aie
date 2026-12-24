@@ -1688,9 +1688,12 @@ def AIEVec_FifoLdPopBFP16Op
     the FIFO for every block.
 
     A pop consumes 576 bits and loads 512, so the FIFO is refilled before
-    each pop unless `no_fill` is set. One fill provides enough data for the
-    8 pops that follow it, as long as nothing else uses the FIFO in
-    between.
+    each pop unless `no_fill` is set. A fill loads the aligned 64 bytes around
+    the address. In a stream that starts at a multiple of 64 bytes, one fill
+    provides enough data for the 8 pops that follow it, as long as nothing
+    else uses the FIFO in between. In one that starts `m` bytes after such a
+    multiple, with `m` a multiple of 8, the first fill provides enough for
+    `(64 - m) / 8` pops only.
   }];
   let assemblyFormat = [{$addr `,` $state `,` $count (`no_fill` $no_fill^)?
                          attr-dict `:`
