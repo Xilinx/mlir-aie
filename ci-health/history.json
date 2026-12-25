@@ -3596,7 +3596,7 @@
     "merged": 67,
     "hours_median": 14.9,
     "hours_p90": 54.6,
-    "open": 50
+    "open": 51
    },
    "critical": {
     "buildAndTestRyzenAI.yml": {
