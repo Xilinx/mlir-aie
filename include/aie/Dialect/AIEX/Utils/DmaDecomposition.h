@@ -53,7 +53,8 @@ struct NdDmaPattern {
 };
 
 /// Returns true when the pattern passes verifyStridesWraps for the given tile
-/// and memref element type. Diagnostics are suppressed so callers can probe
+/// and memref element type, and one execution of it fits buffer_length.
+/// Diagnostics are suppressed so callers can probe
 /// legality without emitting errors.
 bool patternPassesVerification(mlir::Operation *forOp,
                                mlir::BaseMemRefType referencedBufType,
@@ -79,7 +80,8 @@ bool isDecomposableNdDmaPattern(mlir::Operation *forOp,
 /// exists.
 ///
 /// A contiguous pattern is illegal only if its iteration dimension (d3) is
-/// longer than a BD's, and is sliced along it.
+/// longer than a BD's, and is then sliced along it, or if one execution is
+/// longer than buffer_length, and is then decomposed like any other.
 ///
 /// A pattern with more than kNdDmaDims dimensions drops size-one dimensions
 /// past d0, innermost first, merges the iteration dimensions past d2 where one
