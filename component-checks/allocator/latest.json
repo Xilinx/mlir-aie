@@ -1,22 +1,22 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "51499462482",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/51499462482",
- "date": "2026-12-24T03:20:23+00:00",
+ "id": "51716119171",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/51716119171",
+ "date": "2026-12-25T03:20:17+00:00",
  "commit": {
-  "id": "2f006435078e66b7dcb88311c185f3d7d567afdb",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/2f006435078e66b7dcb88311c185f3d7d567afdb",
-  "message": "[AIEVec] bf16 emulation: run math.fma as vector.fma does (#4268)",
-  "timestamp": "2026-12-24T00:12:17Z"
+  "id": "5613c731a1c58daf9c888cf9a84239bc394a4f11",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/5613c731a1c58daf9c888cf9a84239bc394a4f11",
+  "message": "[AIEVec] Lower a vector arith.shrui by a constant (#4269)",
+  "timestamp": "2026-12-24T01:22:54Z"
  },
  "event": "schedule",
  "pmode": null,
- "device": "AMD EPYC 9V74 80-Core Processor",
+ "device": "AMD EPYC 7763 64-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "2f00643507",
-  "cpu": "AMD EPYC 9V74 80-Core Processor"
+  "commit": "5613c731a1",
+  "cpu": "AMD EPYC 7763 64-Core Processor"
  },
  "sane": true,
  "published": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 172.6,
+    "value": 176.2,
     "unit": "s"
    }
   }
@@ -102,7 +102,7 @@
   {
    "name": "stress",
    "ok": true,
-   "detail": "300/300 placed in 0.0s (max 30s)"
+   "detail": "300/300 placed in 0.1s (max 30s)"
   }
  ]
 }

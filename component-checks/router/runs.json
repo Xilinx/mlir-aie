@@ -1916,6 +1916,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "51716119171",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/51716119171",
+   "date": "2026-12-25T03:20:17+00:00",
+   "commit": {
+    "id": "5613c731a1c58daf9c888cf9a84239bc394a4f11",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/5613c731a1c58daf9c888cf9a84239bc394a4f11",
+    "message": "[AIEVec] Lower a vector arith.shrui by a constant (#4269)",
+    "timestamp": "2026-12-24T01:22:54Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 7763 64-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "5613c731a1",
+    "cpu": "AMD EPYC 7763 64-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
