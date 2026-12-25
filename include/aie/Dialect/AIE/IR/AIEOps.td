@@ -1309,7 +1309,7 @@ def AIE_DMABDOp : AIE_Op<"dma_bd", [AttrSizedOperandSegments]> {
       OptionalAttr<AIEI32Attr>:$static_offset,
       OptionalAttr<AIEI32Attr>:$static_len,
       // n-d tensor addressing: sizes/strides as a mixed static/dynamic index
-      // list (DynamicIndexList), mirroring aiex.npu.dma_memcpy_nd. A constant
+      // list (DynamicIndexList). A constant
       // lands in static_sizes/static_strides; a runtime value becomes an
       // operand. Outermost dimension first.
       Variadic<AnySignlessIntegerOrIndex>:$sizes,
@@ -1447,8 +1447,8 @@ def AIE_DMABDOp : AIE_Op<"dma_bd", [AttrSizedOperandSegments]> {
     bool hasLen() { return getLen() || getStaticLen().has_value(); }
     bool hasOffset() { return getOffset() || getStaticOffset().has_value(); }
 
-    // sizes/strides as mixed static/dynamic index lists (DynamicIndexList),
-    // mirroring aiex.npu.dma_memcpy_nd. Outermost dimension first.
+    // sizes/strides as mixed static/dynamic index lists (DynamicIndexList).
+    // Outermost dimension first.
     ::llvm::SmallVector<::mlir::OpFoldResult> getMixedSizes();
     ::llvm::SmallVector<::mlir::OpFoldResult> getMixedStrides();
 

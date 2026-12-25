@@ -245,14 +245,6 @@ std::map<TileDMAChannel, std::set<int>> collectSentPacketIDs(DeviceOp device) {
            static_cast<int>(alloc.getChannelIndex())}]
           .insert(packet->assignedId());
   }
-  device.walk([&](AIEX::NpuDmaMemcpyNdOp memcpy) {
-    std::optional<PacketInfoAttr> packet = memcpy.getPacket();
-    if (!packet)
-      return;
-    if (std::optional<TileDMAChannel> key =
-            channelOfSymbol(device, memcpy.getMetadata().getRootReference()))
-      ids[*key].insert(packet->assignedId());
-  });
   return ids;
 }
 
@@ -464,11 +456,6 @@ StreamVolumeAnalysis::StreamVolumeAnalysis(DeviceOp device,
     for (const DmaChannelProgram &p : channelPrograms)
       forEachInProgram<UseLockOp>(
           p, [&](UseLockOp use) { lockUseProgram[use] = &p; });
-  device.walk([&](AIEX::NpuDmaMemcpyNdOp memcpy) {
-    if (std::optional<TileDMAChannel> dma =
-            channelOfSymbol(device, memcpy.getMetadata().getRootReference()))
-      memcpys[*dma].push_back(memcpy);
-  });
 }
 
 // The BD blocks of a program in the order its channel runs them.
@@ -568,35 +555,6 @@ StreamVolumeAnalysis::sendVolume(const RoutedStream &stream) const {
         }
       }
       total += bytes * runs;
-    }
-  }
-  if (auto it = memcpys.find(dma); it != memcpys.end()) {
-    for (Operation *op : it->second) {
-      auto memcpy = cast<AIEX::NpuDmaMemcpyNdOp>(op);
-      std::optional<PacketInfoAttr> packet = memcpy.getPacket();
-      if (!packet)
-        packet = ShimDMAAllocationOp::getForSymbol(
-                     device, memcpy.getMetadata().getRootReference())
-                     .getPacket();
-      if (!stream.carries(packet))
-        continue;
-      auto type = memcpy.getMemref().getType();
-      if (memcpy->getParentOfType<LoopLikeOpInterface>() || !type ||
-          !type.getElementType().isIntOrFloat())
-        return std::nullopt;
-      std::optional<SmallVector<int64_t>> sizes =
-          getConstantIntValues(memcpy.getMixedSizes());
-      if (!sizes)
-        return std::nullopt;
-      uint64_t elements = 1;
-      for (int64_t n : *sizes)
-        elements *= n;
-      // The outermost dimension re-runs the BD (as iterations, or as repeats
-      // when its stride is 0), and each run sends its own header.
-      uint64_t runs = sizes->front();
-      known = true;
-      total += elements * type.getElementTypeBitWidth() / 8 +
-               runs * headerBytes(packet);
     }
   }
   if (!known)
@@ -713,7 +671,7 @@ StreamVolumeAnalysis::maySendAfter(const RoutedStream &first,
   TileDMAChannel dma = *sender;
   auto it = programs.find(dma);
   if (it == programs.end() || it->second.size() != 1 ||
-      !isa<DMAStartOp, DMAOp>(it->second.front().op) || memcpys.count(dma))
+      !isa<DMAStartOp, DMAOp>(it->second.front().op))
     return std::nullopt;
   const DmaChannelProgram &p = it->second.front();
   bool sent = false, after = false;
@@ -958,16 +916,8 @@ StreamWaitGraph::StreamWaitGraph(DeviceOp device,
   // may start any channel.
   unsigned numStreamAgents = agents.size();
   for (auto sequence : device.getOps<RuntimeSequenceOp>()) {
-    auto bySymbol = [&](SymbolRefAttr symbol) -> SmallVector<TileDMAChannel> {
-      if (std::optional<TileDMAChannel> key =
-              channelOfSymbol(device, symbol.getRootReference()))
-        return {*key};
-      return {};
-    };
     auto issued =
         [&](Operation *op) -> std::optional<SmallVector<TileDMAChannel>> {
-      if (auto memcpy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op))
-        return bySymbol(memcpy.getMetadata());
       if (auto start = dyn_cast<AIEX::DMAStartTaskOp>(op))
         return channelsOfTask(device, start.getTask());
       if (isa<AIEX::DMAStartBdChainOp, AIEX::DMAStartBdChainForOp>(op))
@@ -986,8 +936,6 @@ StreamWaitGraph::StreamWaitGraph(DeviceOp device,
     };
     auto awaited =
         [&](Operation *op) -> std::optional<SmallVector<TileDMAChannel>> {
-      if (auto dmaWait = dyn_cast<AIEX::NpuDmaWaitOp>(op))
-        return bySymbol(dmaWait.getSymbolAttr());
       if (auto await = dyn_cast<AIEX::DMAAwaitTaskOp>(op))
         return channelsOfTask(device, await.getTask());
       if (auto sync = dyn_cast<AIEX::NpuSyncOp>(op)) {

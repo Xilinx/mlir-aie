@@ -573,7 +573,7 @@ mlir::FailureOr<int64_t> getLengthUnitBytes(mlir::Operation *op,
                                             mlir::BaseMemRefType buffer);
 
 // Validate a BD's runtime length (`length_parameter`, see aie.dma_bd) against
-// its static pattern, shared by aie.dma_bd and aiex.npu.dma_memcpy_nd.
+// its static pattern.
 // `lenElems` is the static length of one iteration, in elements. `contiguous`
 // says the BD is lowered in linear mode; otherwise the added length continues
 // the third dimension as placed by placeRuntimeLengthDimension, so

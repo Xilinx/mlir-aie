@@ -616,7 +616,7 @@ struct AIELowerDynamicBDPoolPass
         seq->getParentOfType<AIE::DeviceOp>().getTargetModel();
 
     auto effectOf = [&](Operation *op) -> QueueEffect {
-      if (isa<NpuPushQueueOp, NpuSyncOp, NpuDmaMemcpyNdOp, NpuDmaWaitOp>(op))
+      if (isa<NpuPushQueueOp, NpuSyncOp>(op))
         return rawQueueEffect(op, symbols);
       DMAConfigureTaskOp cfg;
       Value task;
@@ -668,10 +668,9 @@ struct AIELowerDynamicBDPoolPass
                             warnUnsafeBdReuse, effectOf);
   }
 
-  // A static DMA program or an aiex.npu.dma_memcpy_nd programs its BD id on
-  // its tile outside the pool, so every pool of that tile holding the id gives
-  // it up for the sequence.
-  void reserveTakenIds(AIE::RuntimeSequenceOp seq, SymbolTable &symbols) {
+  // A static DMA program programs its BD id on its tile outside the pool, so
+  // every pool of that tile holding the id gives it up for the sequence.
+  void reserveTakenIds(AIE::RuntimeSequenceOp seq, SymbolTable & /*symbols*/) {
     std::set<std::tuple<int, int, uint32_t, uint32_t>> pools;
     std::set<std::tuple<int, int, uint32_t>> reserved;
     seq.walk([&](DMABdPoolPopOp pop) {
@@ -686,13 +685,6 @@ struct AIELowerDynamicBDPoolPass
     for (AIE::DmaBody program : getOperation().getOps<AIE::DmaBody>())
       for (uint32_t id : AIE::getAssignedBdIds(program))
         taken.insert({program.getTileID().col, program.getTileID().row, id});
-    seq.walk([&](NpuDmaMemcpyNdOp copy) {
-      auto allocation = symbols.lookup<AIE::ShimDMAAllocationOp>(
-          copy.getMetadata().getRootReference());
-      if (AIE::TileOp tile = allocation ? allocation.getTileOp() : nullptr)
-        taken.insert({tile.getCol(), tile.getRow(),
-                      static_cast<uint32_t>(copy.getId())});
-    });
     OpBuilder b = OpBuilder::atBlockBegin(&seq.getBody().front());
     for (auto [col, row, begin, end] : pools)
       for (auto [takenCol, takenRow, id] : taken)

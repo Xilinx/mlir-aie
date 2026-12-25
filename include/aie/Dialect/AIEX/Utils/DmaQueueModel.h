@@ -5,8 +5,8 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Per-channel DMA task queue, shared by the dma_start_task and
-// npu.dma_memcpy_nd paths so the retirement rule cannot drift between them.
+// Per-channel DMA task queue, shared by runtime-sequence passes so the
+// retirement rule cannot drift between them.
 //
 //===----------------------------------------------------------------------===//
 
@@ -214,18 +214,15 @@ inline SyncCover syncCover(NpuSyncOp sync) {
   return cover;
 }
 
-/// Retire what an aiex.npu.sync proves has drained. This is the lowered form of
-/// npu.dma_wait and the same hardware event, so it retires by the same rule;
-/// sequences written or lowered down to raw syncs would otherwise look like
-/// they never drain a channel at all.
+/// Retire what an aiex.npu.sync proves has drained. Sequences written or
+/// lowered down to raw syncs would otherwise look like they never drain a
+/// channel at all.
 inline void awaitSync(DmaQueueModel &queue, NpuSyncOp sync) {
   if (std::optional<DmaQueueModel::ChannelKey> key = syncChannelKey(sync))
     queue.awaitToken(*key);
 }
 
-/// Shared wording for the two lowering paths, so the explanation does not
-/// depend on whether the transfer came from dma_start_task or
-/// npu.dma_memcpy_nd.
+/// Shared queue-overflow warning wording across runtime-sequence passes.
 inline mlir::InFlightDiagnostic
 emitQueueOverflowWarning(mlir::Operation *op, int col, int row,
                          AIE::DMAChannelDir dir, uint32_t channel,
@@ -385,12 +382,10 @@ struct QueueEffect {
 };
 
 /// What a push or an await that names no task does to its channel: an
-/// aiex.npu.push_queue; an aiex.npu.dma_memcpy_nd through the placed shim
-/// allocation its metadata names, which always issues a token on S2MM (its
-/// lowering sets one); an aiex.npu.sync syncChannelKey pins down; an
-/// aiex.npu.dma_wait on a placed shim allocation. Ignore for anything else.
+/// aiex.npu.push_queue or an aiex.npu.sync syncChannelKey pins down.
+/// Ignore for anything else.
 inline QueueEffect rawQueueEffect(mlir::Operation *op,
-                                  mlir::SymbolTable &symbols) {
+                                  mlir::SymbolTable & /*symbols*/) {
   if (auto push = mlir::dyn_cast<NpuPushQueueOp>(op))
     return QueueEffect::push({static_cast<int>(push.getColumn()),
                               static_cast<int>(push.getRow()),
@@ -402,20 +397,7 @@ inline QueueEffect rawQueueEffect(mlir::Operation *op,
       return QueueEffect::await(*key);
     return {};
   }
-  auto copy = mlir::dyn_cast<NpuDmaMemcpyNdOp>(op);
-  auto wait = mlir::dyn_cast<NpuDmaWaitOp>(op);
-  if (!copy && !wait)
-    return {};
-  auto allocation = symbols.lookup<AIE::ShimDMAAllocationOp>(
-      copy ? copy.getMetadata().getRootReference()
-           : wait.getSymbolAttr().getAttr());
-  if (!allocation || !allocation.getTileOp())
-    return {};
-  DmaQueueModel::ChannelKey key = DmaQueueModel::keyOf(allocation);
-  if (wait)
-    return QueueEffect::await(key);
-  return QueueEffect::push(key, copy.getIssueToken() ||
-                                    AIE::isS2MM(allocation.getChannelDir()));
+  return {};
 }
 
 /// Completion is distinct from queue occupancy: Task_Queue_Size excludes the

@@ -71,9 +71,6 @@ void AIEXDialect::initialize() {
 
 } // namespace xilinx::AIEX
 
-using xilinx::AIE::parseTypedDynamicIndexList;
-using xilinx::AIE::printTypedDynamicIndexList;
-
 #define GET_OP_CLASSES
 #include "aie/Dialect/AIEX/IR/AIEX.cpp.inc"
 
@@ -379,45 +376,6 @@ LogicalResult AIEX::BroadcastPacketOp::verify() {
   return success();
 }
 
-//===----------------------------------------------------------------------===//
-// NpuDmaMemcpyNdOp
-//===----------------------------------------------------------------------===//
-
-/* Calculates the offset value to be written to the
- */
-uint32_t AIEX::NpuDmaMemcpyNdOp::getAxcacheOrDefault() {
-  return getAxcache().value_or(AIE::getTargetModel(*this).getDefaultAxCache());
-}
-
-int64_t AIEX::NpuDmaMemcpyNdOp::getOffsetInBytes() {
-  llvm::SmallVector<int64_t, 4> offsets =
-      llvm::map_to_vector(llvm::reverse(getMixedOffsets()), [](OpFoldResult s) {
-        return getConstantIntValue(s).value();
-      });
-  auto strides = llvm::to_vector<4>(llvm::reverse(getMixedStrides()));
-  size_t offset = 0;
-  size_t R = offsets.size();
-  size_t el_bit_width = getElementTypeBitwidth();
-  size_t S = el_bit_width / 8;
-  // A dimension only contributes to the byte offset when its (constant) offset
-  // is non-zero; a runtime stride paired with a zero offset is fine and must
-  // not be forced to a constant. The verifier requires any stride multiplied by
-  // a non-zero offset to be constant.
-  for (size_t i = 0; i < R; i++) {
-    if (offsets[i] == 0)
-      continue;
-    if (el_bit_width % 8 != 0)
-      llvm::reportFatalInternalError(
-          "a non-zero offset needs a whole-byte element type");
-    auto strideConst = getConstantIntValue(strides[i]);
-    if (!strideConst)
-      llvm::reportFatalInternalError(
-          "a stride paired with a non-zero offset is not constant");
-    offset += offsets[i] * (*strideConst) * S;
-  }
-  return offset;
-}
-
 // Returns true when sizes/strides describe a plain contiguous transfer with
 // no data layout transformation (d1/d2 sizes == 1, d0 stride == 1).
 // d3 (repeat) is intentionally excluded.
@@ -469,117 +427,6 @@ bool AIEX::isLinearModeTransfer(const AIE::AIETargetModel &targetModel, int col,
           isContiguousTransfer(sizes, strides));
 }
 
-// dma_memcpy_nd transfers of the form [*, 1, 1, len][*, 0, 0, 1] do not
-// specify any data layout transformation, but simply express a contiguous
-// transfer of `len`. The 4th dimension is excluded because a repeat count
-// is still compatible with a linear transfer.
-bool AIEX::NpuDmaMemcpyNdOp::isLinearTransferWithoutTransformation() {
-  llvm::SmallVector<int64_t, 4> inputSizes =
-      llvm::map_to_vector(llvm::reverse(getMixedSizes()), [](OpFoldResult s) {
-        return getConstantIntValue(s).value();
-      });
-  llvm::SmallVector<int64_t, 4> inputStrides =
-      llvm::map_to_vector(llvm::reverse(getMixedStrides()), [](OpFoldResult s) {
-        return getConstantIntValue(s).value();
-      });
-  return isLinearTransfer(inputSizes, inputStrides);
-}
-
-// Canonicalization pattern: rewrite a contiguous row-major access pattern to
-// the canonical linear form [s3, 1, 1, N][st3, 0, 0, 1].
-//
-// Using outermost-first index notation (matching the IR syntax), a 4D access
-// [s3, s2, s1, s0][st3, st2, st1, st0] is a contiguous linear scan when:
-//   st0 == 1
-//   s1 == 1  ||  st1 == s0          (stride irrelevant when size is 1)
-//   s2 == 1  ||  st2 == s0 * s1
-// yielding a total of N = s0 * s1 * s2 contiguous elements.  The repeat
-// dimension s3 / stride st3 is unchanged by the fold.
-//
-// Note: this pattern applies only to NpuDmaMemcpyNdOp.  The analogous
-// dimensionsToStream / dimensionsFromStreamPerConsumer attributes on
-// ObjectFifoCreateOp are not canonicalized here; they are lowered separately
-// by the ObjectFifo stateful transform pass.
-//
-// This fold is always semantically valid and never introduces new hardware
-// limit violations: in the resulting linear form, isLinearTransferWithout-
-// Transformation() returns true, so verifyStridesWraps() skips the 10-bit
-// d0 wrap-size check.  The hardware uses a wider buffer_length register in
-// linear mode (32-bit on shim tiles, 17-bit on mem tiles, 14-bit on core
-// tiles), so N can be much larger than the 10-bit ND wrap limit.
-namespace {
-struct LinearizeContiguousTransfer
-    : public mlir::OpRewritePattern<AIEX::NpuDmaMemcpyNdOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  mlir::LogicalResult
-  matchAndRewrite(AIEX::NpuDmaMemcpyNdOp op,
-                  mlir::PatternRewriter &rewriter) const override {
-    // Only constant sizes/strides/offsets can be analysed statically.
-    if (!llvm::all_of(op.getMixedSizes(), [](mlir::OpFoldResult s) {
-          return mlir::getConstantIntValue(s).has_value();
-        }))
-      return mlir::failure();
-    if (!llvm::all_of(op.getMixedStrides(), [](mlir::OpFoldResult s) {
-          return mlir::getConstantIntValue(s).has_value();
-        }))
-      return mlir::failure();
-    if (!llvm::all_of(op.getMixedOffsets(), [](mlir::OpFoldResult s) {
-          return mlir::getConstantIntValue(s).has_value();
-        }))
-      return mlir::failure();
-
-    // Skip ops that are already in canonical linear form.
-    if (op.isLinearTransferWithoutTransformation())
-      return mlir::failure();
-
-    // getMixedSizes/Strides/Offsets return outermost-first; reverse to
-    // innermost-first so index 0 = d0 (innermost) and index 3 = repeat.
-    llvm::SmallVector<int64_t, 4> sizes = llvm::map_to_vector(
-        llvm::reverse(op.getMixedSizes()), [](mlir::OpFoldResult s) {
-          return mlir::getConstantIntValue(s).value();
-        });
-    llvm::SmallVector<int64_t, 4> strides = llvm::map_to_vector(
-        llvm::reverse(op.getMixedStrides()), [](mlir::OpFoldResult s) {
-          return mlir::getConstantIntValue(s).value();
-        });
-    llvm::SmallVector<int64_t, 4> offsets = llvm::map_to_vector(
-        llvm::reverse(op.getMixedOffsets()), [](mlir::OpFoldResult s) {
-          return mlir::getConstantIntValue(s).value();
-        });
-
-    // Require a contiguous row-major scan.
-    if (!AIEX::isContiguousTransfer(sizes, strides))
-      return mlir::failure();
-
-    // Fold d0/d1/d2 into one linear count; keep the repeat dimension intact.
-    // Build directly in outermost-first order for the replacement op.
-    int64_t N = sizes[0] * sizes[1] * sizes[2];
-    llvm::SmallVector<int64_t, 4> newSizesOuter = {sizes[3], 1, 1, N};
-    llvm::SmallVector<int64_t, 4> newStridesOuter = {strides[3], 0, 0, 1};
-
-    // getOffsetInBytes() computes: sum(offsets[i] * strides[i] * elemSize).
-    // After folding, the intermediate strides become 0, so any non-zero offset
-    // in those dimensions would silently contribute 0 bytes.  Preserve the
-    // correct start address by collapsing the innermost three offset/stride
-    // pairs into a single linear element index at d0.
-    int64_t linearOffset = offsets[0] * strides[0] + offsets[1] * strides[1] +
-                           offsets[2] * strides[2];
-    llvm::SmallVector<int64_t, 4> newOffsetsOuter = {offsets[3], 0, 0,
-                                                     linearOffset};
-
-    rewriter.replaceOpWithNewOp<AIEX::NpuDmaMemcpyNdOp>(
-        op, op, newOffsetsOuter, newSizesOuter, newStridesOuter);
-    return mlir::success();
-  }
-};
-} // namespace
-
-void AIEX::NpuDmaMemcpyNdOp::getCanonicalizationPatterns(
-    mlir::RewritePatternSet &results, mlir::MLIRContext *context) {
-  results.add<LinearizeContiguousTransfer>(context);
-}
-
 // Helper method to check if a requested burst length is supported by the target
 // model. Returns an error message if the burst length is not supported or an
 // empty option otherwise.
@@ -607,346 +454,6 @@ checkBurstLength(const xilinx::AIE::AIETargetModel &targetModel,
   }
 
   return std::nullopt;
-}
-
-// Verify the supported scope for a dma_memcpy_nd carrying runtime (SSA)
-// offsets/sizes/strides, hard-erroring on any statically-provable violation.
-// The scope here is exactly what the dynamic BD encoder (AIEDmaToNpu.cpp
-// lowerDynamic) can lower; runtime values are never silently masked.
-LogicalResult AIEX::NpuDmaMemcpyNdOp::verifyDynamicSizesStrides(
-    const AIE::AIETargetModel &targetModel, mlir::BaseMemRefType buffer,
-    AIE::ShimDMAAllocationOp allocOp) {
-  // Shim NOC only.
-  if (!allocOp)
-    return emitOpError(
-        "runtime sizes/strides require a shim_dma_allocation to resolve the "
-        "tile; none found.");
-  AIE::TileOp tile = allocOp.getTileOp();
-  // Coordinate-dependent checks must wait until logical tiles are placed.
-  if (!tile)
-    return success();
-  if (!targetModel.isShimNOCTile(tile.getCol(), tile.getRow()))
-    return emitOpError(
-        "runtime sizes/strides are only supported for shim NOC tile DMAs.");
-
-  // No zero-padding with runtime sizes/strides.
-  if (getD0ZeroBefore() || getD1ZeroBefore() || getD2ZeroBefore() ||
-      getD0ZeroAfter() || getD1ZeroAfter() || getD2ZeroAfter())
-    return emitOpError(
-        "zero padding is not supported with runtime sizes/strides.");
-
-  // Per-field runtime values are allowed: any individual size/stride may be an
-  // SSA value while others stay constant. Only the runtime-dependent fields
-  // need runtime handling; the encoder produces the same word for a constant
-  // operand either way, so the static ≡ dynamic byte-identity holds field by
-  // field.
-  auto sizes = getMixedSizes();
-  auto strides = getMixedStrides();
-
-  // The innermost stride may be runtime like any other dimension: the encoder
-  // resolves its collapse-to-zero case with a select, and its realizability
-  // (unit stride, or granule-aligned) is enforced below for constants and by a
-  // host-side check (buildBdWords) for runtime values.
-
-  // (The memref must also trace to a runtime-sequence block argument through
-  // static subview/cast offsets; that structural check, with the same clean
-  // diagnostic, is enforced by the lowering in AIEDmaToNpu.cpp, which already
-  // owns the trace utility. It is not duplicated here to keep the dialect
-  // verifier free of the analysis-layer dependency.)
-
-  // A constant size must fit its hardware wrap field (an out-of-range constant
-  // is a hard error, never a silent truncation); runtime sizes are guarded at
-  // lowering. Bounds are checked on the ENCODED value, matching
-  // verifyStridesWraps: d0 wrap scaled to granules (size * elemWidth / gran),
-  // iteration wrap biased by -1, d1 a raw element count. Sizes outermost-first.
-  DataLayout dataLayout = DataLayout::closest(getOperation());
-  uint64_t elemWidth = dataLayout.getTypeSizeInBits(buffer.getElementType());
-  uint32_t gran = targetModel.getAddressGenGranularity();
-  llvm::SmallVector<mlir::OpFoldResult, 4> sizesRev(llvm::reverse(sizes));
-  auto checkSize = [&](mlir::OpFoldResult ofr, int64_t hwVal, int64_t hi,
-                       llvm::StringRef what) -> LogicalResult {
-    if (!getConstantIntValue(ofr))
-      return success();
-    if (hwVal < 0 || hwVal > hi)
-      return emitOpError(what) << " hardware value " << hwVal
-                               << " exceeds hardware range [0:" << hi << "].";
-    return success();
-  };
-  auto hwSize = [&](mlir::OpFoldResult ofr) {
-    return getConstantIntValue(ofr).value_or(0);
-  };
-  int64_t d0Hw = (int64_t)(hwSize(sizesRev[0]) * elemWidth / gran);
-  int64_t d1Hw = hwSize(sizesRev[1]);
-  int64_t iterRaw = hwSize(sizesRev[3]);
-  int64_t iterHw = iterRaw > 1 ? iterRaw - 1 : 0;
-  std::optional<int64_t> outerStride = getConstantIntValue(strides.front());
-  bool pureRepeat = outerStride && *outerStride == 0;
-  AIE::AIETileType tileType =
-      targetModel.getTileType(tile.getCol(), tile.getRow());
-  int64_t wrapMax = (1LL << targetModel.getDmaBdWrapBits(tileType)) - 1;
-  int64_t maxCount = pureRepeat ? targetModel.getMaxRepeatCount() + 1
-                                : 1LL << targetModel.getDmaBdIterBits(tileType);
-  if (failed(checkSize(sizesRev[0], d0Hw, wrapMax, "d0 size")) ||
-      failed(checkSize(sizesRev[1], d1Hw, wrapMax, "d1 size")) ||
-      failed(checkSize(sizesRev[3], iterHw, maxCount - 1,
-                       pureRepeat ? "repeat count" : "iteration size")))
-    return failure();
-
-  // Realizability of the CONSTANT size/stride operands (divisibility +
-  // positivity, innermost-first). Runtime operands get a host-side check at
-  // lowering time. Shared with the dma_task path.
-  llvm::SmallVector<mlir::OpFoldResult, 4> stridesRev(llvm::reverse(strides));
-  if (failed(verifyConstBdRealizability(getOperation(), sizesRev, stridesRev,
-                                        elemWidth, gran)))
-    return failure();
-
-  // Runtime fields are checked at dispatch instead; see buildBdWords.
-
-  auto errorMessage = checkBurstLength(targetModel, getBurstLength());
-  if (errorMessage.has_value())
-    return emitOpError(errorMessage.value());
-
-  return success();
-}
-
-LogicalResult AIEX::NpuDmaMemcpyNdOp::verify() {
-  BaseMemRefType buffer = getMemref().getType();
-  const auto &targetModel = AIE::getTargetModel(*this);
-  auto addressGranularity = targetModel.getAddressGenGranularity();
-
-  if (getOffsetParameterAttr() || getOffsetStateTableIdxAttr()) {
-    uint64_t elemBitWidth = buffer.getElementTypeBitWidth();
-    if (elemBitWidth == 0 || (elemBitWidth % 8) != 0)
-      return emitOpError("offset_parameter requires a whole-byte element type");
-  }
-
-  if (getElementTypeBitwidth() > addressGranularity) {
-    return emitOpError("Maximum element bit width allowed is ")
-           << addressGranularity << "bits. ";
-  }
-  if (buffer.hasStaticShape() &&
-      (buffer.getNumElements() * getElementTypeBitwidth()) <
-          addressGranularity) {
-    return emitOpError("Minimum data transfer size required is ")
-           << addressGranularity << "bits. ";
-  }
-  if (getElementTypeBitwidth() % 8 != 0 &&
-      llvm::any_of(getMixedOffsets(),
-                   [](OpFoldResult o) { return getConstantIntValue(o) != 0; }))
-    return emitOpError("a non-zero offset needs a whole-byte element type, "
-                       "but the element type is ")
-           << buffer.getElementType();
-  bool allStridesConstant = llvm::all_of(getMixedStrides(), [](OpFoldResult s) {
-    return getConstantIntValue(s).has_value();
-  });
-  bool allSizesConstant = llvm::all_of(getMixedSizes(), [](OpFoldResult s) {
-    return getConstantIntValue(s).has_value();
-  });
-  bool allOffsetsConstant = llvm::all_of(getMixedOffsets(), [](OpFoldResult s) {
-    return getConstantIntValue(s).has_value();
-  });
-
-  bool hasLengthParameter =
-      getLengthParameterAttr() || getLengthStateTableIdxAttr();
-  // Runtime offsets, sizes and strides lower only through EmitC, which has no
-  // scratchpad.
-  if (hasLengthParameter &&
-      (!allStridesConstant || !allSizesConstant || !allOffsetsConstant))
-    return emitOpError(
-        "length_parameter requires constant offsets, sizes and strides");
-
-  // The dynamic scope check needs the allocation resolved by verifySymbolUses.
-  if (!allStridesConstant || !allSizesConstant || !allOffsetsConstant)
-    return success();
-
-  llvm::SmallVector<int64_t, 4> inputSizes =
-      llvm::map_to_vector(llvm::reverse(getMixedSizes()), [](OpFoldResult s) {
-        return getConstantIntValue(s).value();
-      });
-  llvm::SmallVector<int64_t, 4> inputStrides =
-      llvm::map_to_vector(llvm::reverse(getMixedStrides()), [](OpFoldResult s) {
-        return getConstantIntValue(s).value();
-      });
-  int64_t offset = getOffsetInBytes();
-
-  auto errorMessage = checkBurstLength(targetModel, getBurstLength());
-  if (errorMessage.has_value()) {
-    return emitOpError(errorMessage.value());
-  }
-
-  if (hasLengthParameter) {
-    if (failed(AIE::verifyLengthParameter(
-            *this, getLengthUnit(), buffer,
-            inputSizes[0] * inputSizes[1] * inputSizes[2],
-            AIEX::isContiguousTransfer(inputSizes, inputStrides),
-            llvm::ArrayRef<int64_t>(inputSizes).take_front(3))))
-      return failure();
-  }
-
-  // AIE1 does not use the NPU alignment and packet-header checks.
-  if (targetModel.getTargetArch() == AIE::AIEArch::AIE1)
-    return success();
-
-  if (offset % 4 != 0) {
-    return emitOpError("Offset must be 4-byte-aligned.");
-  }
-
-  // packet header
-  if (auto packetInfo = getPacket()) {
-    if (failed(AIE::verifyAssignedPacket(*this, *packetInfo)))
-      return failure();
-    if (packetInfo->getPktType() > 7)
-      return emitOpError("Packet type field can only hold 3 bits.");
-    if (packetInfo->assignedId() > 31)
-      return emitOpError("Packet ID field can only hold 5 bits.");
-  }
-
-  return success();
-}
-
-static LogicalResult verifyTransferCoversWholeObjects(
-    Operation *transfer, SymbolRefAttr alloc, std::optional<int64_t> moved,
-    AIE::ObjectFifoCreateOp fifo, SymbolTableCollection &symbols);
-
-// The verifier-owned collection shares the device symbol table across memcpy
-// checks without retaining allocation pointers between verification calls.
-LogicalResult
-AIEX::NpuDmaMemcpyNdOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
-  BaseMemRefType buffer = getMemref().getType();
-  const auto &targetModel = AIE::getTargetModel(*this);
-  bool allStridesConstant = llvm::all_of(getMixedStrides(), [](OpFoldResult s) {
-    return getConstantIntValue(s).has_value();
-  });
-  bool allSizesConstant = llvm::all_of(getMixedSizes(), [](OpFoldResult s) {
-    return getConstantIntValue(s).has_value();
-  });
-  bool allOffsetsConstant = llvm::all_of(getMixedOffsets(), [](OpFoldResult s) {
-    return getConstantIntValue(s).has_value();
-  });
-  bool isDynamic =
-      !allStridesConstant || !allSizesConstant || !allOffsetsConstant;
-
-  bool hasLengthParameter =
-      getLengthParameterAttr() || getLengthStateTableIdxAttr();
-  bool isAIE1 = targetModel.getTargetArch() == AIE::AIEArch::AIE1;
-  AIE::DeviceOp dev = getOperation()->getParentOfType<AIE::DeviceOp>();
-  if (!dev && isAIE1 && !isDynamic && !hasLengthParameter)
-    return success();
-  if (dev)
-    if (auto fifo = symbolTable.lookupSymbolIn<AIE::ObjectFifoCreateOp>(
-            dev, getMetadata().getRootReference());
-        fifo &&
-        failed(verifyTransferCoversWholeObjects(
-            *this, getMetadata(), getStaticBytesStreamed(), fifo, symbolTable)))
-      return failure();
-  auto allocOp = symbolTable.lookupSymbolIn<AIE::ShimDMAAllocationOp>(
-      dev, getMetadata().getRootReference());
-  if (AIE::TileOp tile = allocOp ? allocOp.getTileOp() : nullptr) {
-    uint32_t numBds = targetModel.getNumBDs(tile.getCol(), tile.getRow());
-    if (getId() >= numBds)
-      return emitOpError("programs buffer descriptor ID ")
-             << getId() << ", but tile (" << tile.getCol() << ", "
-             << tile.getRow() << ") has " << numBds << " buffer descriptors";
-    // The id must also be in the channel's BD pool (AIE4 shims have two).
-    int channel = allocOp.getChannelIndex();
-    AIE::DMAChannelDir dir = allocOp.getChannelDir();
-    if (!targetModel.isBdInChannelPool(tile.getCol(), tile.getRow(), getId(),
-                                       channel, dir)) {
-      auto [first, last] = targetModel.getBdIdRangeForChannel(
-          tile.getCol(), tile.getRow(), channel, dir);
-      return emitOpError("programs buffer descriptor ID ")
-             << getId() << ", which is not in the BD pool of "
-             << AIE::stringifyDMAChannelDir(dir) << " channel " << channel
-             << " of tile (" << tile.getCol() << ", " << tile.getRow()
-             << "): ids " << first << " to " << last - 1;
-    }
-  }
-  if (isDynamic)
-    return verifyDynamicSizesStrides(targetModel, buffer, allocOp);
-
-  // Static transfers can precede allocation lowering, so defer tile checks
-  // until metadata names a shim DMA allocation.
-  if (!allocOp)
-    return success();
-  auto tile = allocOp.getTileOp();
-  // Defer coordinate-dependent checks until logical tiles are placed.
-  if (!tile) {
-    if (isAIE1 && hasLengthParameter)
-      return emitOpError("length_parameter is only supported on AIE2 and "
-                         "AIE2P devices");
-    return success();
-  }
-  int col = tile.getCol();
-  int row = tile.getRow();
-  if (hasLengthParameter &&
-      failed(AIE::verifyLengthParameterTile(*this, targetModel, col, row)))
-    return failure();
-
-  llvm::SmallVector<int64_t, 4> inputSizes =
-      llvm::map_to_vector(llvm::reverse(getMixedSizes()), [](OpFoldResult s) {
-        return getConstantIntValue(s).value();
-      });
-  llvm::SmallVector<int64_t, 4> inputStrides =
-      llvm::map_to_vector(llvm::reverse(getMixedStrides()), [](OpFoldResult s) {
-        return getConstantIntValue(s).value();
-      });
-  llvm::SmallVector<int64_t, 4> hardwareSizes(4);
-  llvm::SmallVector<int64_t, 4> hardwareStrides(4);
-  getHardwareStridesWraps(targetModel, getOperation(), col, row, buffer,
-                          inputSizes, inputStrides, hardwareSizes,
-                          hardwareStrides);
-
-  // dma_memcpy_nd transfers of the form [1, 1, 1, len][0, 0, 0, 1] do not
-  // specify any data layout transformation, but simply express a contiguous
-  // transfer of `len`. For backwards compatibility, we allow this to proceed
-  // even if it exceeds the maximum stride/wrap size of any one dimension,
-  // and simply do not lower any data layout transformations, since there is
-  // no other way to express this at the dma_memcpy_nd interface otherwise.
-  // A contiguous row-major ND access is also exempt from the ND wrap-size
-  // limit: aie-dma-to-npu lowers it to linear mode (d0_size=d1_size=0),
-  // and LinearizeContiguousTransfer canonicalizes it to explicit linear form.
-  bool skipTransformationChecks = AIEX::isLinearModeTransfer(
-      targetModel, col, row, inputSizes, inputStrides);
-  // An oversized non-contiguous pattern that aie-decompose-large-dma-bd can
-  // split into hardware-legal sub-transfers is also allowed to verify: the
-  // pass rewrites it before BD lowering. Truly undecomposable patterns (e.g.
-  // oversized strides) still fail below. isDecomposableNdDmaPattern
-  // suppresses its own diagnostics, so no stray error is emitted for the
-  // accepted case.
-  llvm::SmallVector<int64_t, 4> inputOffsets =
-      llvm::map_to_vector(llvm::reverse(getMixedOffsets()), [](OpFoldResult s) {
-        return getConstantIntValue(s).value();
-      });
-  // aie-decompose-large-dma-bd leaves a transfer with a runtime length
-  // alone, so it must be legal as written.
-  // AIE1 patterns must fit directly, even when the decomposition pass is
-  // scheduled: verification must not rely on it to legalize AIE1 transfers.
-  if (!isAIE1 && !hasLengthParameter &&
-      AIEX::isDecomposableNdDmaPattern(getOperation(), buffer, targetModel, col,
-                                       row, inputOffsets, inputSizes,
-                                       inputStrides)) {
-    // ok: will be decomposed before lowering
-  } else if (failed(verifyStridesWraps(
-                 *this, [&] { return emitOpError(); }, buffer, col, row,
-                 inputSizes, inputStrides, hardwareSizes, hardwareStrides,
-                 skipTransformationChecks))) {
-    return failure();
-  }
-
-  return success();
-}
-
-//===----------------------------------------------------------------------===//
-// NpuDmaWaitOp
-//===----------------------------------------------------------------------===//
-
-LogicalResult AIEX::NpuDmaWaitOp::verify() {
-  AIE::DeviceOp dev = (*this)->getParentOfType<AIE::DeviceOp>();
-  // Some passes (e.g. aie-standard-lowering) use aiex ops outside a DeviceOp,
-  // so we can't expect the device to always exist.
-  if (dev && !dev.lookupSymbol(getSymbol()))
-    return emitOpError("couldn't find symbol in parent device");
-  return success();
 }
 
 //===----------------------------------------------------------------------===//
@@ -1958,27 +1465,7 @@ LogicalResult AIEX::DMAStartTaskOp::verify() {
   return success();
 }
 
-std::optional<int64_t> AIEX::DMAConfigureTaskForOp::getStaticBytesStreamed() {
-  int64_t starts = 0;
-  for (Operation *user : getResult().getUsers()) {
-    auto start = dyn_cast<AIEX::DMAStartTaskOp>(user);
-    if (!start) {
-      if (isa<AIEX::DMAAwaitTaskOp, AIEX::DMAFreeTaskOp>(user))
-        continue;
-      // The task value is forwarded (a branch operand, a call, ...), so its
-      // starts elsewhere can't be counted.
-      return std::nullopt;
-    }
-    // A start outside the task's own block may run under a loop or a
-    // mutually-exclusive branch, either of which this static count can't see.
-    if (start->getBlock() != (*this)->getBlock() ||
-        start.getRepeatCountAttr() || start.getRepeatCountVal() ||
-        start.hasRepeatParameter())
-      return std::nullopt;
-    ++starts;
-  }
-  if (starts == 0)
-    return 0;
+std::optional<int64_t> AIEX::DMAConfigureTaskForOp::getStaticBytesPerStart() {
   std::optional<int64_t> repeat = getConstantIntValue(getRepeatCountValue());
   if (!repeat || *repeat < 0)
     return std::nullopt;
@@ -2008,9 +1495,32 @@ std::optional<int64_t> AIEX::DMAConfigureTaskForOp::getStaticBytesStreamed() {
     }
   }
   std::optional<int64_t> runs = llvm::checkedAdd(*repeat, int64_t{1});
-  if (runs)
-    runs = llvm::checkedMul(*runs, starts);
   return runs ? llvm::checkedMul(*moved, *runs) : std::nullopt;
+}
+
+std::optional<int64_t> AIEX::DMAConfigureTaskForOp::getStaticBytesStreamed() {
+  int64_t starts = 0;
+  for (Operation *user : getResult().getUsers()) {
+    auto start = dyn_cast<AIEX::DMAStartTaskOp>(user);
+    if (!start) {
+      if (isa<AIEX::DMAAwaitTaskOp, AIEX::DMAFreeTaskOp>(user))
+        continue;
+      // The task value is forwarded (a branch operand, a call, ...), so its
+      // starts elsewhere can't be counted.
+      return std::nullopt;
+    }
+    // A start outside the task's own block may run under a loop or a
+    // mutually-exclusive branch, either of which this static count can't see.
+    if (start->getBlock() != (*this)->getBlock() ||
+        start.getRepeatCountAttr() || start.getRepeatCountVal() ||
+        start.hasRepeatParameter())
+      return std::nullopt;
+    ++starts;
+  }
+  if (starts == 0)
+    return 0;
+  std::optional<int64_t> perStart = getStaticBytesPerStart();
+  return perStart ? llvm::checkedMul(*perStart, starts) : std::nullopt;
 }
 
 namespace {
@@ -2057,20 +1567,6 @@ struct BdChain {
   }
 };
 } // namespace
-
-std::optional<int64_t> AIEX::NpuDmaMemcpyNdOp::getStaticBytesStreamed() {
-  if (getLengthParameterAttr() || getLengthStateTableIdxAttr())
-    return std::nullopt;
-  uint64_t bits = getElementTypeBitwidth();
-  if (bits % 8)
-    return std::nullopt;
-  std::optional<int64_t> bytes = static_cast<int64_t>(bits / 8);
-  for (OpFoldResult size : getMixedSizes()) {
-    std::optional<int64_t> extent = getConstantIntValue(size);
-    bytes = bytes && extent ? llvm::checkedMul(*bytes, *extent) : std::nullopt;
-  }
-  return bytes;
-}
 
 // The far end of a shim transfer on an objectFIFO receives (or sends) whole
 // objects through BDs sized by the object type, or by its link pool's
@@ -2194,9 +1690,6 @@ static LogicalResult verifyTransferCoversWholeObjects(
   // Bytes `op` moves through the fifo: zero when it moves none or names
   // another, nullopt when its count isn't static.
   auto through = [&](Operation *op) -> std::optional<int64_t> {
-    if (auto memcpy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op))
-      return memcpy.getMetadata() == alloc ? memcpy.getStaticBytesStreamed()
-                                           : 0;
     if (auto task = dyn_cast<AIEX::DMAConfigureTaskForOp>(op))
       return task.getAlloc() == alloc ? task.getStaticBytesStreamed() : 0;
     if (auto chain = dyn_cast<AIEX::DMAStartBdChainForOp>(op))

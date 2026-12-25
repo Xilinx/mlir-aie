@@ -44,13 +44,28 @@ module @pack {
       aie.end
     }
     aie.runtime_sequence @run_a(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
     aie.runtime_sequence @run_b(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_1 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_1)
     }
     aie.runtime_sequence @run_c(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_c, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_2 = aiex.dma_configure_task_for @in_c {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_2)
     }
   }
 }
@@ -88,13 +103,28 @@ module @renamed {
       aie.end
     }
     aie.runtime_sequence @run_a(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @zz, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @zz {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
     aie.runtime_sequence @run_b(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @yy, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_1 = aiex.dma_configure_task_for @yy {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_1)
     }
     aie.runtime_sequence @run_c(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @xx, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_2 = aiex.dma_configure_task_for @xx {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_2)
     }
   }
 }
@@ -159,18 +189,40 @@ module @tied_x_first {
       %c0 = arith.constant 0 : index
       %c1 = arith.constant 1 : index
       %c2 = arith.constant 2 : index
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_c, id = 0 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 32][0, 0, 0, 1]) {metadata = @in_x, id = 2 : i64} : memref<64xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @in_c {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @in_x {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 32)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_2)
+      %tx = aiex.dma_configure_task_for @out_x {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      %ty = aiex.dma_configure_task_for @out_y {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
       scf.for %i = %c0 to %c2 step %c1 {
-        aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_x, id = 3 : i64, issue_token = true} : memref<64xi32>
-        aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_y, id = 4 : i64, issue_token = true} : memref<64xi32>
+        aiex.dma_start_task(%tx)
+        aiex.dma_start_task(%ty)
       }
       scf.for %i = %c0 to %c2 step %c1 {
-        aiex.npu.dma_wait {symbol = @out_x}
-        aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_y, id = 4 : i64, issue_token = true} : memref<64xi32>
-        aiex.npu.dma_wait {symbol = @out_y}
+        aiex.dma_await_task(%tx)
+        aiex.dma_start_task(%ty)
+        aiex.dma_await_task(%ty)
       }
     }
   }
@@ -231,18 +283,40 @@ module @tied_y_first {
       %c0 = arith.constant 0 : index
       %c1 = arith.constant 1 : index
       %c2 = arith.constant 2 : index
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_c, id = 0 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 32][0, 0, 0, 1]) {metadata = @in_x, id = 2 : i64} : memref<64xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @in_c {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @in_x {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 32)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_2)
+      %tx = aiex.dma_configure_task_for @out_x {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      %ty = aiex.dma_configure_task_for @out_y {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
       scf.for %i = %c0 to %c2 step %c1 {
-        aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_x, id = 3 : i64, issue_token = true} : memref<64xi32>
-        aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_y, id = 4 : i64, issue_token = true} : memref<64xi32>
+        aiex.dma_start_task(%tx)
+        aiex.dma_start_task(%ty)
       }
       scf.for %i = %c0 to %c2 step %c1 {
-        aiex.npu.dma_wait {symbol = @out_x}
-        aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_y, id = 4 : i64, issue_token = true} : memref<64xi32>
-        aiex.npu.dma_wait {symbol = @out_y}
+        aiex.dma_await_task(%tx)
+        aiex.dma_start_task(%ty)
+        aiex.dma_await_task(%ty)
       }
     }
   }
@@ -305,14 +379,36 @@ module @awaited {
       aie.end
     }
     aie.runtime_sequence(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_a, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_a}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_b, id = 3 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 2 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_b}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 4 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out_a {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @out_b {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_3)
+      aiex.dma_await_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_3)
+      %mcpy_task_4 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_4)
+      aiex.dma_await_task(%mcpy_task_4)
     }
   }
 }
@@ -348,12 +444,24 @@ module @sending_awaited {
       aie.end
     }
     aie.runtime_sequence(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @in_a}
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 0 : i64, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @in_b}
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_c, id = 0 : i64, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @in_c}
+      %mcpy_task_0 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @in_c {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_2)
     }
   }
 }
@@ -411,14 +519,24 @@ module @freed {
       aie.end
     }
     aie.runtime_sequence(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64} : memref<64xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
       %ta = aiex.dma_configure_task_for @out_a {
         aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
         aie.end
       }
       aiex.dma_start_task(%ta)
       aiex.dma_free_task(%ta)
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 2 : i64} : memref<64xi32>
+      %mcpy_task_1 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
       %tb = aiex.dma_configure_task_for @out_b {
         aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
         aie.end
@@ -494,16 +612,46 @@ module @reused_ids {
       aie.end
     }
     aie.runtime_sequence @run_a(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64} : memref<16xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_d, id = 1 : i64} : memref<16xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @in_d {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
     }
     aie.runtime_sequence @run_b(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 0 : i64} : memref<16xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_e, id = 1 : i64} : memref<16xi32>
+      %mcpy_task_2 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @in_e {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_3)
+      aiex.dma_free_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_3)
     }
     aie.runtime_sequence @run_c(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_c, id = 0 : i64} : memref<16xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_f, id = 1 : i64} : memref<16xi32>
+      %mcpy_task_4 = aiex.dma_configure_task_for @in_c {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_4)
+      %mcpy_task_5 = aiex.dma_configure_task_for @in_f {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_5)
+      aiex.dma_free_task(%mcpy_task_4)
+      aiex.dma_free_task(%mcpy_task_5)
     }
   }
 }
@@ -562,13 +710,36 @@ module @partly_awaited {
       aie.end
     }
     aie.runtime_sequence(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_a, id = 5 : i64} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_b, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 0 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_b}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 3 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_c, id = 2 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out_a {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out_b {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_3)
+      %mcpy_task_4 = aiex.dma_configure_task_for @in_c {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_4)
+      aiex.dma_await_task(%mcpy_task_3)
+      aiex.dma_free_task(%mcpy_task_4)
     }
   }
 }
@@ -631,19 +802,46 @@ module @across_sequences {
       aie.end
     }
     aie.runtime_sequence @run_a(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_a, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_a}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out_a {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
     }
     aie.runtime_sequence @run_b(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_b, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 0 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_b}
+      %mcpy_task_2 = aiex.dma_configure_task_for @out_b {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_3)
+      aiex.dma_await_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_3)
     }
     aie.runtime_sequence @run_c(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_c, id = 0 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
+      %mcpy_task_4 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_4)
+      %mcpy_task_5 = aiex.dma_configure_task_for @in_c {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_5)
+      aiex.dma_await_task(%mcpy_task_4)
+      aiex.dma_free_task(%mcpy_task_5)
     }
   }
 }
@@ -694,12 +892,24 @@ module @ungated {
       aie.end
     }
     aie.runtime_sequence(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_a, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_a}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_b, id = 2 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_b}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 3 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out_a {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out_b {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_2)
     }
   }
 }
@@ -755,14 +965,36 @@ module @gate_filled_early {
       aie.end
     }
     aie.runtime_sequence(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_a, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 2 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_a}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_b, id = 3 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_b}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 4 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out_a {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @out_b {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_3)
+      aiex.dma_await_task(%mcpy_task_3)
+      %mcpy_task_4 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_4)
+      aiex.dma_await_task(%mcpy_task_4)
     }
   }
 }
@@ -818,14 +1050,36 @@ module @overfilled {
       aie.end
     }
     aie.runtime_sequence(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_a, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 32][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_a}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_b, id = 3 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 2 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_b}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 4 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out_a {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 32)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @out_b {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_3)
+      aiex.dma_await_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_3)
+      %mcpy_task_4 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_4)
+      aiex.dma_await_task(%mcpy_task_4)
     }
   }
 }
@@ -876,16 +1130,28 @@ module @across_sequences_ungated {
       aie.end
     }
     aie.runtime_sequence @run_a(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_a, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_a}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out_a {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
     aie.runtime_sequence @run_b(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_b, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_b}
+      %mcpy_task_1 = aiex.dma_configure_task_for @out_b {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_1)
     }
     aie.runtime_sequence @run_c(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
+      %mcpy_task_2 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_2)
     }
   }
 }
@@ -924,12 +1190,27 @@ module @looped {
       %c1 = arith.constant 1 : index
       %c2 = arith.constant 2 : index
       scf.for %i = %c0 to %c2 step %c1 {
-        aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64, issue_token = true} : memref<16xi32>
-        aiex.npu.dma_wait {symbol = @in_a}
-        aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 0 : i64, issue_token = true} : memref<16xi32>
-        aiex.npu.dma_wait {symbol = @in_b}
-        aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_c, id = 0 : i64, issue_token = true} : memref<16xi32>
-        aiex.npu.dma_wait {symbol = @in_c}
+        %ta = aiex.dma_configure_task_for @in_a {
+          aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+          aie.end
+        } {issue_token = true}
+        aiex.dma_start_task(%ta)
+        aiex.dma_await_task(%ta)
+        aiex.dma_free_task(%ta)
+        %tb = aiex.dma_configure_task_for @in_b {
+          aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+          aie.end
+        } {issue_token = true}
+        aiex.dma_start_task(%tb)
+        aiex.dma_await_task(%tb)
+        aiex.dma_free_task(%tb)
+        %tc = aiex.dma_configure_task_for @in_c {
+          aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+          aie.end
+        } {issue_token = true}
+        aiex.dma_start_task(%tc)
+        aiex.dma_await_task(%tc)
+        aiex.dma_free_task(%tc)
       }
     }
   }
@@ -964,9 +1245,24 @@ module @overlapping {
       aie.end
     }
     aie.runtime_sequence(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64} : memref<16xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 0 : i64} : memref<16xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_c, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @in_c {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_2)
     }
   }
 }
@@ -1023,15 +1319,37 @@ module @chain_in_flight {
       aie.end
     }
     aie.runtime_sequence(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_a, id = 0 : i64, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @out_a}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out_a {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
       %t = aiex.dma_start_bd_chain_for @ch(%in) : (memref<16xi32>) for @out_a
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_b, id = 2 : i64, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 4 : i64} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @out_b}
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 3 : i64, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_c, id = 5 : i64} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
+      %mcpy_task_1 = aiex.dma_configure_task_for @out_b {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_3)
+      %mcpy_task_4 = aiex.dma_configure_task_for @in_c {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_4)
+      aiex.dma_await_task(%mcpy_task_3)
+      aiex.dma_free_task(%mcpy_task_4)
     }
   }
 }
@@ -1097,14 +1415,36 @@ module @gate_length_parameter {
       aie.end
     }
     aie.runtime_sequence(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_a, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_a}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_b, id = 3 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 2 : i64, length_parameter = @n, length_unit = 16 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_b}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 4 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out_a {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @out_b {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16) {length_parameter = @n, length_unit = 16 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_3)
+      aiex.dma_await_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_3)
+      %mcpy_task_4 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_4)
+      aiex.dma_await_task(%mcpy_task_4)
     }
   }
 }
@@ -1161,15 +1501,42 @@ module @second_unawaited {
       aie.end
     }
     aie.runtime_sequence(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_a, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 16][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_a, id = 5 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 32][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_a}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_b, id = 3 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 2 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_b}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 4 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out_a {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out_a {
+        aie.dma_bd(%out : memref<64xi32> offset = 16 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 32)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @out_b {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_3)
+      %mcpy_task_4 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_4)
+      aiex.dma_await_task(%mcpy_task_3)
+      aiex.dma_free_task(%mcpy_task_4)
+      %mcpy_task_5 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_5)
+      aiex.dma_await_task(%mcpy_task_5)
     }
   }
 }
@@ -1234,13 +1601,31 @@ module @second_task_unawaited_tasks {
       } {issue_token = true}
       aiex.dma_start_task(%t1)
       aiex.dma_start_task(%t2)
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 32][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64} : memref<64xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 32)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
       aiex.dma_await_task(%t1)
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_b, id = 3 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 2 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_b}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 4 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
+      aiex.dma_free_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out_b {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_3)
+      aiex.dma_await_task(%mcpy_task_3)
     }
   }
 }
@@ -1298,16 +1683,42 @@ module @second_awaited {
       aie.end
     }
     aie.runtime_sequence(%in : memref<64xi32>, %out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_a, id = 1 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 16][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_a, id = 5 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 32][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_a}
-      aiex.npu.dma_wait {symbol = @out_a}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_b, id = 3 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 2 : i64} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_b}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @out_c, id = 4 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @out_c}
+      %ta1 = aiex.dma_configure_task_for @out_a {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      %ta2 = aiex.dma_configure_task_for @out_a {
+        aie.dma_bd(%out : memref<64xi32> offset = 16 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%ta1)
+      aiex.dma_start_task(%ta2)
+      %mcpy_task_0 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 32)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%ta1)
+      aiex.dma_await_task(%ta2)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out_b {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @out_c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_3)
+      aiex.dma_await_task(%mcpy_task_3)
     }
   }
 }

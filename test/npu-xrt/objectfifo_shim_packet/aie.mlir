@@ -6,8 +6,8 @@
 //===----------------------------------------------------------------------===//
 
 // Two packet-switched objectFifos fed from the shim, neither transfer naming a
-// header: @in_a through aiex.npu.dma_memcpy_nd, @in_b through
-// aiex.dma_configure_task_for. Both take the header allocation assigned.
+// header, both through aiex.dma_configure_task_for. Both take the header
+// allocation assigned.
 
 module {
   aie.device(NPUDEVICE) {

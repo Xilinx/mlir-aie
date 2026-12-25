@@ -10,54 +10,6 @@
 
 // RUN: aie-opt --split-input-file --verify-diagnostics --aie-dma-to-npu %s
 
-aie.device(npu3) {
-  %shim = aie.tile(0, 0)
-  aie.shim_dma_allocation @ctrl0(%shim, ControlMM2S, 0)
-  aie.runtime_sequence @nd(%arg0 : memref<256xi32>) {
-    // expected-error@+2 {{ControlMM2S buffer descriptors have no addressing dimensions: the transfer must be contiguous}}
-    // expected-error@+1 {{failed to legalize operation 'aiex.npu.dma_memcpy_nd'}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 4, 8][0, 0, 16, 1]) {id = 0 : i64, metadata = @ctrl0} : memref<256xi32>
-  }
-}
-
-// -----
-
-aie.device(npu3) {
-  %shim = aie.tile(0, 0)
-  aie.shim_dma_allocation @ctrl0(%shim, ControlMM2S, 0)
-  aie.runtime_sequence @long(%arg0 : memref<33554432xi32>) {
-    // expected-error@+2 {{buffer length 16777216 exceeds the [0:16777215] range of ControlMM2S buffer descriptors}}
-    // expected-error@+1 {{failed to legalize operation 'aiex.npu.dma_memcpy_nd'}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 16777216][0, 0, 0, 1]) {id = 0 : i64, metadata = @ctrl0} : memref<33554432xi32>
-  }
-}
-
-// -----
-
-aie.device(npu3) {
-  %shim = aie.tile(0, 0)
-  aie.shim_dma_allocation @ctrl0(%shim, ControlMM2S, 0)
-  aie.runtime_sequence @dynamic(%arg0 : memref<256xi32>, %n : i64) {
-    // expected-error@+2 {{runtime-valued buffer descriptor fields are not supported on a ControlMM2S channel}}
-    // expected-error@+1 {{failed to legalize operation 'aiex.npu.dma_memcpy_nd'}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, %n, 8][0, 0, 8, 1]) {id = 0 : i64, metadata = @ctrl0} : memref<256xi32>
-  }
-}
-
-// -----
-
-aie.device(npu3) {
-  %shim = aie.tile(0, 0)
-  aie.shim_dma_allocation @trace(%shim, TraceS2MM, 0)
-  aie.runtime_sequence @trace_seq(%arg0 : memref<256xi32>) {
-    // expected-error@+2 {{cannot write a buffer descriptor for a TraceS2MM channel from the runtime sequence yet}}
-    // expected-error@+1 {{failed to legalize operation 'aiex.npu.dma_memcpy_nd'}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 256][0, 0, 0, 1]) {id = 0 : i64, metadata = @trace} : memref<256xi32>
-  }
-}
-
-// -----
-
 // A writebd for a ControlMM2S channel is checked against that channel's
 // layout.
 aie.device(npu3) {

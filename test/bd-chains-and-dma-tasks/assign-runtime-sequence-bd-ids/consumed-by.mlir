@@ -358,49 +358,6 @@ module {
 
 // -----
 
-// A copy on the input's own channel counts as the input's own bytes (see
-// consumed-by-copy.mlir), so it moves more through @in than @out proves
-// taken by the time the sequence ends: nothing is credited.
-module {
-  aie.device(npu2) {
-    %t = aie.tile(0, 0)
-    aie.shim_dma_allocation @in(%t, MM2S, 0) {consumed_by = [#aie.consumed_by<output = @out, input_bytes = 1, output_bytes = 1>]}
-    aie.shim_dma_allocation @out(%t, S2MM, 0)
-    // expected-note@+1 {{the stretch ends here}}
-    aie.runtime_sequence @rounds(%a: memref<512xi32>, %c: memref<512xi32>) {
-      aiex.npu.dma_memcpy_nd(%a[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 15 : i64, metadata = @in} : memref<512xi32>
-      %in0 = aiex.dma_configure_task(%t, MM2S, 0) {
-        aie.dma_bd(%a : memref<512xi32> offset = 0 len = 64)
-        aie.end
-      } {alloc = @in}
-      aiex.dma_start_task(%in0)
-      %out0 = aiex.dma_configure_task(%t, S2MM, 0) {
-        aie.dma_bd(%c : memref<512xi32> offset = 0 len = 64)
-        aie.end
-      } {alloc = @out, issue_token = true}
-      aiex.dma_start_task(%out0)
-      aiex.dma_await_task(%out0)
-      // expected-note@+1 {{released here}}
-      aiex.dma_free_task(%in0)
-      %in1 = aiex.dma_configure_task(%t, MM2S, 0) {
-        // expected-warning@+2 {{reuses buffer descriptor ID 0 on tile (0,0) after it was released by an aiex.dma_free_task that had no completion guarantee}}
-        // expected-note@+1 {{not proven finished: through @out, a stretch of @rounds can end having moved more through the input than the output proves taken, so the next dispatch's counts do not start clean (input bytes, 768, against output bytes, 512)}}
-        aie.dma_bd(%a : memref<512xi32> offset = 64 len = 64)
-        aie.end
-      } {alloc = @in}
-      aiex.dma_start_task(%in1)
-      %out1 = aiex.dma_configure_task(%t, S2MM, 0) {
-        aie.dma_bd(%c : memref<512xi32> offset = 64 len = 64)
-        aie.end
-      } {alloc = @out, issue_token = true}
-      aiex.dma_start_task(%out1)
-      aiex.dma_await_task(%out1)
-    }
-  }
-}
-
-// -----
-
 // A raw write to the input's task queue (shim MM2S 0's, 0x1D214, the word
 // after its control register) pushes a task the counts cannot see, so no await
 // on the output proves the input's pushes finished.

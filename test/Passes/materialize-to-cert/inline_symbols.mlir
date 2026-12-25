@@ -5,13 +5,11 @@
 //
 //===----------------------------------------------------------------------===//
 
-// RUN: aie-opt --aie-materialize-runtime-sequences --convert-aie-to-transaction --aie-npu-to-cert %s | FileCheck %s
+// RUN: aie-opt --aie-materialize-runtime-sequences --convert-aie-to-transaction --aie-substitute-shim-dma-allocations --aie-dma-tasks-to-npu --aie-dma-to-npu --aie-npu-to-cert %s | FileCheck %s
 
 // Test that symbol definitions (like shim_dma_allocation) are properly preserved
-// when inlining runtime sequences from other devices
-
-// NOTE: aiex.npu.dma_memcpy_nd is NOT yet converted to CERT format.
-// It remains as aiex.npu.dma_memcpy_nd in the output.
+// when inlining runtime sequences from other devices, and can be lowered through
+// DMA task lowering to CERT.
 
 module {
   aie.device(npu2) @main {
@@ -31,7 +29,11 @@ module {
     aie.shim_dma_allocation @buffer_in(%tile20, S2MM, 0)
 
     aie.runtime_sequence @seq_with_dma(%arg0: memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) { metadata = @buffer_in, id = 0 : i64 } : memref<64xi32>
+      %t = aiex.dma_configure_task_for @buffer_in {
+        aie.dma_bd(%arg0 : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%t)
     }
   }
 }
@@ -45,17 +47,16 @@ module {
 // Main control flow: a bare cert.job (a page is only formed later by
 // cert-legalize-pages).
 // CHECK: aiex.cert.job({{[0-9]+}}) {
-// CHECK-NEXT: ^bb0(%[[ARG0:.*]]: memref<64xi32>):
 
 // The configure op is converted to cert.load_pdi
 // CHECK-NEXT: aiex.cert.load_pdi(1, @config_with_symbols)
 
-// The inlined dma_memcpy_nd operation - NOT YET CONVERTED TO CERT
-// TODO: This should eventually be converted to CERT DMA operations
-// CHECK-NEXT: aiex.npu.dma_memcpy_nd(%[[ARG0]][0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1])
-// CHECK-SAME: {id = 0 : i64, metadata = @buffer_in}
+// The inlined dma_configure_task_for operation is lowered to CERT DMA ops
+// CHECK-NEXT: aiex.cert.apply_offset_57(@blockwrite_data_0, 1, 0)
+// CHECK-NEXT: aiex.cert.uc_dma_write_des_sync(@chain_0)
+// CHECK-NEXT: aiex.cert.write32(67228164, 0)
 
-// CHECK: }
+// CHECK-NEXT: }
 
 // The referenced device's configure sequence becomes a cert.section
 // CHECK: aiex.cert.section @config_with_symbols {

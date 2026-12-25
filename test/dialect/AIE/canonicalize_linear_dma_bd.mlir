@@ -9,7 +9,7 @@
 // contiguous row-major ND access patterns inside ShimDMAOp bodies into
 // canonical linear form (no dimensions attribute).
 //
-// The same contiguous condition as NpuDmaMemcpyNdOp applies:
+// The contiguous condition is:
 //   innermost stride == 1, each outer stride == product of inner sizes.
 //
 // Note: ShimDMAOp allows at most 3 dimensions; stride == 0 is invalid in

@@ -241,8 +241,8 @@ module @bds_overcommitted {
 // -----
 
 // A shared source has no one header for the shim allocation to carry, so a
-// dma_memcpy_nd on it states one of its flows'.
-module @shared_source_memcpy_without_header {
+// task on it states one of its flows'.
+module @shared_source_task_without_header {
   aie.device(npu2) {
     %shim = aie.tile(0, 0)
     %mt = aie.tile(0, 1)
@@ -252,8 +252,12 @@ module @shared_source_memcpy_without_header {
     aie.route from @host to [@a] {packet = #aie.packet_info<pkt_id = 1>}
     aie.route from @host to [@b] {packet = #aie.packet_info<pkt_id = 2>}
     aie.runtime_sequence(%arg0: memref<64xi32>) {
-      // expected-error @+1 {{sends on @host, a source several packet routes share, which has no one header to stamp; it needs a packet header of its own, one of ids 1, 2}}
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 0 : i64, metadata = @host} : memref<64xi32>
+      %t = aiex.dma_configure_task_for @host {
+        // expected-error @+1 {{sends on @host without the packet header of one of its flows, ids 1, 2}}
+        aie.dma_bd(%arg0 : memref<64xi32> offset = 0 len = 64)
+        aie.end
+      }
+      aiex.dma_start_task(%t)
     }
   }
 }

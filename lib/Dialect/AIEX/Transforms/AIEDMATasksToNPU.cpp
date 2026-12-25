@@ -1440,8 +1440,7 @@ struct AIEDMATasksToNPUPass
 
     // Where the packet type is a channel setting, it is written just before
     // each start's push.
-    if (failed(placeChannelPacketTypeWrites(device,
-                                            ChannelPacketTypeOwner::Tasks)))
+    if (failed(placeChannelPacketTypeWrites(device)))
       return signalPassFailure();
 
     // Lower the starts and awaits. Each rewrites one op into ops that need no

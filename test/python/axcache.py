@@ -18,35 +18,6 @@ from util import construct_and_print_module
 
 
 @construct_and_print_module
-def my_vector_scalar_memcpy(module):
-    N = 4096
-    n = 1024
-
-    buffer_depth = 2
-
-    @device(AIEDevice.npu1)
-    def device_body():
-        n_ty = np.ndarray[(n,), np.dtype[np.int32]]
-        N_ty = np.ndarray[(N,), np.dtype[np.int32]]
-
-        S = tile(0, 0)
-        M = tile(0, 2)
-
-        of_in = object_fifo("in", S, M, buffer_depth, n_ty)
-        of_out = object_fifo("out", M, S, buffer_depth, n_ty)
-
-        @runtime_sequence(N_ty, N_ty, N_ty)
-        def sequence(A, B, C):
-            # CHECK: axcache = 0 : i64
-            npu_dma_memcpy_nd(metadata=of_in, bd_id=1, mem=A, axcache=0)
-            # CHECK: axcache = 15 : i64
-            npu_dma_memcpy_nd(metadata=of_out, bd_id=0, mem=C, axcache=15)
-            dma_wait(of_out)
-
-    return module
-
-
-@construct_and_print_module
 def my_vector_scalar_tasks(module):
     N = 4096
     n = 1024

@@ -37,30 +37,6 @@ aie.device(npu2) {
 
 aiex.scratchpad_parameter @n : i32
 aie.device(npu2) {
-  aie.runtime_sequence(%arg0 : memref<4096xi32>) {
-    // expected-error @+1 {{'aiex.npu.dma_memcpy_nd' op length_unit (4611686018427387904 elements) exceeds the 32-bit word count of a BD length}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 0 : i64, metadata = @dma, length_parameter = @n, length_unit = 4611686018427387904 : i64} : memref<4096xi32>
-  }
-  %tile = aie.tile(0, 0)
-  aie.shim_dma_allocation @dma(%tile, MM2S, 0)
-}
-
-// -----
-
-aiex.scratchpad_parameter @n : i32
-aie.device(npu2) {
-  aie.runtime_sequence(%arg0 : memref<4096xi32>) {
-    // expected-error @+1 {{'aiex.npu.dma_memcpy_nd' op length_unit (4294967296 elements) exceeds the 32-bit word count of a BD length}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 0 : i64, metadata = @dma, length_parameter = @n, length_unit = 4294967296 : i64} : memref<4096xi32>
-  }
-  %tile = aie.tile(0, 0)
-  aie.shim_dma_allocation @dma(%tile, MM2S, 0)
-}
-
-// -----
-
-aiex.scratchpad_parameter @n : i32
-aie.device(npu2) {
   %t = aie.tile(0, 0)
   aie.runtime_sequence(%arg0 : memref<4096xi32>) {
     %task = aiex.dma_configure_task(%t, MM2S, 0) {
@@ -152,70 +128,6 @@ aie.device(npu2) {
 
 // -----
 
-aiex.scratchpad_parameter @n : i32
-aie.device(npu2) {
-  aie.runtime_sequence(%arg0 : memref<4096xi32>, %len : i64) {
-    // expected-error @+1 {{'aiex.npu.dma_memcpy_nd' op length_parameter requires constant offsets, sizes and strides}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, %len][0, 0, 0, 1]) {id = 0 : i64, metadata = @dma, length_parameter = @n, length_unit = 4 : i64} : memref<4096xi32>
-  }
-  %tile = aie.tile(0, 0)
-  aie.shim_dma_allocation @dma(%tile, MM2S, 0)
-}
-
-// -----
-
-aiex.scratchpad_parameter @n : i32
-aie.device(npu2) {
-  aie.runtime_sequence(%arg0 : memref<4096xi32>, %off : i64) {
-    // expected-error @+1 {{'aiex.npu.dma_memcpy_nd' op length_parameter requires constant offsets, sizes and strides}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, %off][1, 1, 4, 8][0, 0, 16, 1]) {id = 0 : i64, metadata = @dma, length_parameter = @n, length_unit = 8 : i64} : memref<4096xi32>
-  }
-  %tile = aie.tile(0, 0)
-  aie.shim_dma_allocation @dma(%tile, MM2S, 0)
-}
-
-// -----
-
-aiex.scratchpad_parameter @n : i32
-aie.device(npu2) {
-  aie.runtime_sequence(%arg0 : memref<4096xi32>) {
-    // expected-error @+1 {{'aiex.npu.dma_memcpy_nd' op length_unit (16 elements) must be a multiple of the 32 elements moved per step of the dimension the added length continues}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 2, 4, 8][0, 64, 16, 1]) {id = 0 : i64, metadata = @dma, length_parameter = @n, length_unit = 16 : i64} : memref<4096xi32>
-  }
-  %tile = aie.tile(0, 0)
-  aie.shim_dma_allocation @dma(%tile, MM2S, 0)
-}
-
-// -----
-
-// Without the length, aie-decompose-large-dma-bd would refold this pattern into
-// [2, 2, 512, 2]; with it the transfer stays as written, so its sizes must
-// already fit.
-
-aiex.scratchpad_parameter @n : i32
-aie.device(npu2) {
-  aie.runtime_sequence(%arg0 : memref<8192xi32>) {
-    // expected-error @+1 {{'aiex.npu.dma_memcpy_nd' op Size 1 is 2048 (encoded as 2048), which exceeds the [0:1023] range.}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 2048, 2][0, 0, 4, 1]) {id = 0 : i64, metadata = @dma, length_parameter = @n, length_unit = 4 : i64} : memref<8192xi32>
-  }
-  %tile = aie.tile(0, 0)
-  aie.shim_dma_allocation @dma(%tile, MM2S, 0)
-}
-
-// -----
-
-aiex.scratchpad_parameter @n : i32
-aie.device(xcvc1902) {
-  aie.runtime_sequence(%arg0 : memref<4096xi32>) {
-    // expected-error @+1 {{'aiex.npu.dma_memcpy_nd' op length_parameter is only supported on AIE2 and AIE2P devices}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 0 : i64, metadata = @dma, length_parameter = @n, length_unit = 4 : i64} : memref<4096xi32>
-  }
-  %tile = aie.tile(2, 0)
-  aie.shim_dma_allocation @dma(%tile, MM2S, 0)
-}
-
-// -----
-
 // A fifth dimension needs splitting into several BDs, which would separate the
 // runtime length from the dimension it extends.
 
@@ -228,30 +140,5 @@ aie.device(npu2) {
       aie.dma_bd(%arg0 : memref<4096xi32> offset = 0 len = 256 sizes = [2, 2, 2, 4, 8] strides = [1024, 512, 64, 16, 1]) {length_parameter = @n, length_unit = 32 : i32}
       aie.end
     }
-  }
-}
-
-// -----
-
-// Deferring tile-coordinate checks must not accept AIE1 runtime lengths.
-aiex.scratchpad_parameter @n : i32
-aie.device(xcvc1902) {
-  %tile = aie.logical_tile<ShimNOCTile>(?, ?)
-  aie.shim_dma_allocation @dma(%tile, MM2S, 0)
-  aie.runtime_sequence(%arg0 : memref<4096xi32>) {
-    // expected-error @+1 {{'aiex.npu.dma_memcpy_nd' op length_parameter is only supported on AIE2 and AIE2P devices}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 0 : i64, metadata = @dma, length_parameter = @n, length_unit = 4 : i64} : memref<4096xi32>
-  }
-}
-
-// -----
-
-// The lowered state-table spelling has the same architecture restriction.
-aie.device(xcvc1902) {
-  %tile = aie.logical_tile<ShimNOCTile>(?, ?)
-  aie.shim_dma_allocation @dma(%tile, MM2S, 0)
-  aie.runtime_sequence(%arg0 : memref<4096xi32>) {
-    // expected-error @+1 {{'aiex.npu.dma_memcpy_nd' op length_parameter is only supported on AIE2 and AIE2P devices}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 0 : i64, metadata = @dma, length_state_table_idx = 0 : ui8, length_unit = 4 : i64} : memref<4096xi32>
   }
 }

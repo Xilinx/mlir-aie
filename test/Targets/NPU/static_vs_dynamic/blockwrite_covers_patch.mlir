@@ -17,7 +17,7 @@
 // `aiebu-asm -t aie2txn` -- exit 0 means aiebu accepted the stream:
 //   * straight-line dynamic BD pool (Inputs/dma_task_pool_bdid_dyn.mlir)
 //   * rolled dynamic scf.for        (this file's @rolled)
-//   * dynamic dma_memcpy_nd         (memcpy_nd_dynamic_size.mlir)
+//   * dynamic dma_task              (dma_task_dynamic_size.mlir)
 //
 // NEGATIVE control: a hand-built stream with a patch and no covering
 // block-write (the pre-fix shape) is fed to the SAME aiebu and asserted to be
@@ -59,17 +59,19 @@
 // RUN: %aiebu_asm -t aie2txn -c %t.d/rolled.bin -o %t.d/rolled.elf
 
 // ========================================================================
-// Shape 3: dynamic dma_memcpy_nd (runtime size, pinned bd_id)
+// Shape 3: dynamic dma_task (runtime size)
 // ========================================================================
-// RUN: aie-opt --aie-dma-to-npu %S/memcpy_nd_dynamic_size.mlir -o %t.d/nd.mlir
-// RUN: aie-translate --aie-npu-to-cpp %t.d/nd.mlir > %t.d/gen_nd.h
+// RUN: aie-opt --aie-substitute-shim-dma-allocations \
+// RUN:   --aie-assign-runtime-sequence-bd-ids --aie-dma-tasks-to-npu \
+// RUN:   --aie-dma-to-npu %S/dma_task_dynamic_size.mlir -o %t.d/task_dyn.mlir
+// RUN: aie-translate --aie-npu-to-cpp %t.d/task_dyn.mlir > %t.d/gen_task_dyn.h
 
 // RUN: %host_clang -std=c++17 -I%S/../../../../include \
-// RUN:   -DGEN_HDR='"%t.d/gen_nd.h"' \
-// RUN:   -DGEN_FN=generate_txn_main_nd_dynamic -DARGVAL=4 \
-// RUN:   %S/Inputs/dump_txn_blob.cpp %host_link_flags -o %t.d/dump_nd.exe
-// RUN: %t.d/dump_nd.exe %t.d/nd.bin
-// RUN: %aiebu_asm -t aie2txn -c %t.d/nd.bin -o %t.d/nd.elf
+// RUN:   -DGEN_HDR='"%t.d/gen_task_dyn.h"' \
+// RUN:   -DGEN_FN=generate_txn_main_task_dynamic -DARGVAL=4 \
+// RUN:   %S/Inputs/dump_txn_blob.cpp %host_link_flags -o %t.d/dump_task_dyn.exe
+// RUN: %t.d/dump_task_dyn.exe %t.d/task_dyn.bin
+// RUN: %aiebu_asm -t aie2txn -c %t.d/task_dyn.bin -o %t.d/task_dyn.elf
 
 // ========================================================================
 // NEGATIVE control: aiebu MUST reject an uncovered-patch stream.
