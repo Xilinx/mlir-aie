@@ -1,0 +1,5 @@
+<map id="MathFMAToVectorFMAPattern" name="MathFMAToVectorFMAPattern">
+<area shape="rect" id="Node000001" title="A math.fma, which the polynomial approximations of math (a log&#39;s, say) emit, as the vector...." alt="" coords="5,98,218,126"/>
+<area shape="rect" id="Node000002" href="$classOpRewritePattern.html" title=" " alt="" coords="19,5,204,50"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="113,64,114,98,109,96,110,68"/>
+</map>
