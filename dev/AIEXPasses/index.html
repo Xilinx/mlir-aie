@@ -5078,13 +5078,11 @@ a task's ids back once it is known to have finished, for later tasks to
 reuse. The sequence must have one block with straight-line execution.
 The pipeline unrolls constant loops and folds constant branches before
 this pass. The allocator rejects runtime-valued <code>scf</code> ops.</p>
-<p>An await (<code>aiex.dma_await_task</code>, <code>aiex.npu.sync</code>, <code>aiex.npu.dma_wait</code>)
+<p>An await (<code>aiex.dma_await_task</code>, <code>aiex.npu.sync</code>)
 takes the oldest completion token on its channel, which proves that push
 and every push queued ahead of it finished. <code>aiex.dma_free_task</code> releases
 a task's ids without waiting; reusing ids a free released with nothing
-proving the task finished is a warning (<code>warn-unsafe-bd-reuse</code>), as is an
-<code>aiex.npu.dma_memcpy_nd</code> that reprograms an id an earlier copy on the tile
-may still have in flight.</p>
+proving the task finished is a warning (<code>warn-unsafe-bd-reuse</code>).</p>
 <p>An await on an output also finishes the input pushes its
 <code>#aie.consumed_by</code> proofs cover; a task carries its allocation's proofs
 through <code>alloc</code>.</p>
@@ -5111,7 +5109,7 @@ handle uses remain unchanged.</p>
 <h4 id="options">Options<a class="headerlink" href="#options" title="Permanent link">&para;</a></h4>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>-chain-tasks               : Combine compatible tasks across deferrable awaits into chains that fit the available descriptor IDs.
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>-enforce-queue-depth       : Insert an aiex.npu.maskpoll before any dma_start_task that could push onto a full DMA task queue, so the sequence waits for a free slot instead of racing on drain timing. On by default: the stall only happens where the DMA cannot drain ahead of the pushes, which is exactly where the alternative is a dropped transfer. Targets that report no pollable occupancy register fall back to warning.
-<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>-warn-unsafe-bd-reuse      : Warn when a BD id released by aiex.dma_free_task without any completion guarantee is later reused on the same tile, or an aiex.npu.dma_memcpy_nd reprograms an id an earlier copy may still have in flight. On by default; disable when completion is guaranteed through the compute core or another tile, which the runtime sequence cannot see.
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>-warn-unsafe-bd-reuse      : Warn when a BD id released by aiex.dma_free_task without any completion guarantee is later reused on the same tile. On by default; disable when completion is guaranteed through the compute core or another tile, which the runtime sequence cannot see.
 <a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>-warn-unreleased-transfers : Warn when a straight-line runtime sequence leaves DMA transfers neither awaited nor freed. Completion established indirectly through computation or other channels may not be visible.
 <a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>-warn-unproven-quiescence  : Warn when consumption proofs cannot establish quiescence at a retained foreign-PDI boundary. The programmer must ensure quiescence regardless of this option.
 <a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>-reclaim-bds               : When a tile runs out of BD ids, take them back from a started task that was never released and is not started again, instead of failing: one already proven finished (by an await, a poll or a consumed_by proof), or else, inserting an aiex.npu.maskpoll that proves it finished, one on a channel whose status can be polled that waits on no lock a later task releases. Emits a remark for each inserted poll. Off by default: the poll hangs if the task's completion depends, through a core or another tile, on a push issued after it.
@@ -5235,7 +5233,7 @@ interference. This pass does not analyze application execution or routes.</p>
 </code></pre></div>
 <h3 id="-aie-decompose-large-dma-bd"><code>-aie-decompose-large-dma-bd</code><a class="headerlink" href="#-aie-decompose-large-dma-bd" title="Permanent link">&para;</a></h3>
 <p><em>Decompose oversized non-contiguous ND DMA transfers</em></p>
-<p>Splits <code>aiex.npu.dma_memcpy_nd</code> ops and task-path <code>aie.dma_bd</code> ops (inside
+<p>Splits task-path <code>aie.dma_bd</code> ops (inside
 <code>aiex.dma_configure_task</code> / <code>aiex.dma_configure_task_for</code>) whose constant
 ND wrap/stride encoding exceeds the hardware buffer-descriptor field limits
 (and that cannot be linearized because the access is non-contiguous) into
@@ -5264,8 +5262,8 @@ DMA lowering owns delivery ordering and completion.</p>
 <p><em>Lower configured DMA tasks to NPU instructions</em></p>
 <h3 id="-aie-dma-to-npu"><code>-aie-dma-to-npu</code><a class="headerlink" href="#-aie-dma-to-npu" title="Permanent link">&para;</a></h3>
 <p><em>Lower runtime-sequence DMA operations to NPU register writes</em></p>
-<p>Lowers <code>aiex.npu.dma_memcpy_nd</code>, <code>aiex.npu.dma_wait</code>, RTP and buffer
-descriptor writes, and <code>aiex.npu.push_queue</code> to register writes and syncs.</p>
+<p>Lowers RTP and buffer descriptor writes, and <code>aiex.npu.push_queue</code> to
+register writes and syncs.</p>
 <p>Every path's pushes and syncs meet here, so the pass checks two things
 on all of them: it guards task-queue depth (<code>enforce-queue-depth</code>), and
 it rejects a runtime sequence that ends with a task-completion token
@@ -5273,7 +5271,7 @@ outstanding on a channel some sequence of the device awaits. Such a token
 outlives the command, and the next command's await on that channel takes
 it and returns before its own transfer has finished.</p>
 <h4 id="options_4">Options<a class="headerlink" href="#options_4" title="Permanent link">&para;</a></h4>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>-enforce-queue-depth : Insert an aiex.npu.maskpoll before any npu.dma_memcpy_nd that could push onto a full DMA task queue. Mirrors the option of the same name on aie-assign-runtime-sequence-bd-ids, which covers the dma_start_task path.
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>-enforce-queue-depth : Insert an aiex.npu.maskpoll before any npu.push_queue that could push onto a full DMA task queue. Mirrors the option of the same name on aie-assign-runtime-sequence-bd-ids, which covers the dma_start_task path.
 </code></pre></div>
 <h3 id="-aie-expand-load-pdi"><code>-aie-expand-load-pdi</code><a class="headerlink" href="#-aie-expand-load-pdi" title="Permanent link">&para;</a></h3>
 <p><em>Expand load_pdi operations to explicit configuration sequences</em></p>
@@ -5491,8 +5489,7 @@ sequence at overlapping writes to retain their order.</p>
 <p><em>Reserve runtime-sequence pinned BD ids for the static allocator</em></p>
 <p>Records the compile-time BD ids the runtime sequence pins, per tile, on
 each <code>aie.tile</code>: the <code>bd_id</code>s of <code>aiex.dma_configure_task</code> and
-<code>aiex.dma_configure_task_for</code> BDs, and the <code>id</code> of each
-<code>aiex.npu.dma_memcpy_nd</code>. An id goes in <code>aiex.reserved_bd_ids</code> when it is
+<code>aiex.dma_configure_task_for</code> BDs. An id goes in <code>aiex.reserved_bd_ids</code> when it is
 reserved in every BD pool of the tile that holds it, which is the case on
 tiles with a single pool, for ids only one pool holds (an AIE4 shim bank),
 and for ids whose channel is unknown. An id only
