@@ -2222,6 +2222,40 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "llama-chain-hw",
+   "id": "51741258450",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/51741258450",
+   "date": "2026-12-25T06:40:23+00:00",
+   "commit": {
+    "id": "e809d1a8fe3e592c50634f00f42d3227c4a8edd3",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/e809d1a8fe3e592c50634f00f42d3227c4a8edd3",
+    "message": "[AIEX] Remove deprecated aiex.npu.dma_memcpy_nd and aiex.npu.dma_wait ops (#4265)",
+    "timestamp": "2026-12-25T03:59:33Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "e809d1a8fe",
+    "peano": "22.0.0+ec00ccf6",
+    "kernels": "d34668260e93",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 71,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
