@@ -3901,9 +3901,9 @@ struct ComputeAbsOpPattern : OpConversionPattern<SrcOpTy> {
 using ComputeAbsFOpPattern = ComputeAbsOpPattern<math::AbsFOp>;
 using ComputeAbsIOpPattern = ComputeAbsOpPattern<math::AbsIOp>;
 
-// math.absf of a bf16 or f32 vector, for AIE2P, as a bitwise and on 32-bit
-// lanes that clears each element's sign bit.
-static bool isAIE2PAbsFType(Type type) {
+// A bf16 or f32 vector whose sign bits AIE2P sets with bitwise ops on 32-bit
+// lanes (math.absf, math.copysign).
+static bool isAIE2PSignBitType(Type type) {
   auto vecTy = dyn_cast<VectorType>(type);
   return vecTy && !vecTy.isScalable() && vecTy.getRank() == 1 &&
          (vecTy.getElementType().isBF16() || vecTy.getElementType().isF32()) &&
@@ -3917,7 +3917,7 @@ struct LowerAbsFToSignMaskAIE2PPattern : OpConversionPattern<math::AbsFOp> {
   matchAndRewrite(math::AbsFOp absOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto vecTy = dyn_cast<VectorType>(absOp.getType());
-    if (!isAIE2PAbsFType(vecTy))
+    if (!isAIE2PSignBitType(vecTy))
       return failure();
     unsigned w = vecTy.getElementTypeBitWidth();
     auto intTy = VectorType::get({vecTy.getNumElements() * w / 32},
@@ -3930,6 +3930,51 @@ struct LowerAbsFToSignMaskAIE2PPattern : OpConversionPattern<math::AbsFOp> {
         rewriter, loc, DenseElementsAttr::get(intTy, APInt(32, mask)));
     Value magnitude = arith::AndIOp::create(rewriter, loc, bits, m);
     rewriter.replaceOpWithNewOp<vector::BitCastOp>(absOp, vecTy, magnitude);
+    return success();
+  }
+};
+
+// math.copysign likewise: the magnitude bits of the first operand, or'd with
+// the sign bits of the second, on lanes of the other width than the
+// elements' (16 bits for f32, 32 for bf16). On lanes of the elements' width
+// LLVM folds the masks back into a copysign, which the backend has no vector
+// form of.
+struct LowerCopySignToSignMaskAIE2PPattern
+    : OpConversionPattern<math::CopySignOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(math::CopySignOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto vecTy = dyn_cast<VectorType>(op.getType());
+    if (!isAIE2PSignBitType(vecTy))
+      return failure();
+    unsigned w = vecTy.getElementTypeBitWidth();
+    unsigned laneW = w == 16 ? 32 : 16;
+    unsigned lanes = vecTy.getNumElements() * w / laneW;
+    auto intTy = VectorType::get({lanes}, rewriter.getIntegerType(laneW));
+    // the sign bits of the lanes, a lane at a time (the elements' bytes in
+    // memory order: an f32's sign is in its upper 16-bit lane)
+    SmallVector<APInt> sign, magnitude;
+    for (unsigned i = 0; i < lanes; ++i) {
+      APInt bits = laneW == 32 ? APInt(32, 0x80008000u)
+                               : APInt(16, i % 2 ? 0x8000u : 0u);
+      sign.push_back(bits);
+      magnitude.push_back(~bits);
+    }
+    Location loc = op.getLoc();
+    Value lhs =
+        vector::BitCastOp::create(rewriter, loc, intTy, adaptor.getLhs());
+    Value rhs =
+        vector::BitCastOp::create(rewriter, loc, intTy, adaptor.getRhs());
+    Value magMask = arith::ConstantOp::create(
+        rewriter, loc, DenseElementsAttr::get(intTy, magnitude));
+    Value signMask = arith::ConstantOp::create(
+        rewriter, loc, DenseElementsAttr::get(intTy, sign));
+    Value lhsMagnitude = arith::AndIOp::create(rewriter, loc, lhs, magMask);
+    Value rhsSign = arith::AndIOp::create(rewriter, loc, rhs, signMask);
+    Value bits = arith::OrIOp::create(rewriter, loc, lhsMagnitude, rhsSign);
+    rewriter.replaceOpWithNewOp<vector::BitCastOp>(op, vecTy, bits);
     return success();
   }
 };
@@ -8472,8 +8517,9 @@ static void populateAIEVecV2PConversionPatterns(
   patterns.add<LowerExtUIToI16AIE2PPattern, LowerOrOfExtUIToI16AIE2PPattern>(
       patterns.getContext(), /*benefit=*/3);
   // Takes precedence over the common patterns' math.absf lowering.
-  patterns.add<LowerAbsFToSignMaskAIE2PPattern>(patterns.getContext(),
-                                                /*benefit=*/2);
+  patterns.add<LowerAbsFToSignMaskAIE2PPattern,
+               LowerCopySignToSignMaskAIE2PPattern>(patterns.getContext(),
+                                                    /*benefit=*/2);
   populateAIE2PShufflePlannerPatterns(patterns, std::move(planner));
   patterns.add<LowerVectorReductionAddBfloat16OpAIE2P>(patterns.getContext());
   // For AIE2P with LLVMIR backend, use aievec.exp and aievec.inv
@@ -8893,7 +8939,9 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
   });
 
   target.addDynamicallyLegalOp<math::AbsFOp>(
-      [](math::AbsFOp absOp) { return !isAIE2PAbsFType(absOp.getType()); });
+      [](math::AbsFOp absOp) { return !isAIE2PSignBitType(absOp.getType()); });
+  target.addDynamicallyLegalOp<math::CopySignOp>(
+      [](math::CopySignOp op) { return !isAIE2PSignBitType(op.getType()); });
 
   target.addDynamicallyLegalOp<math::FmaOp>([](math::FmaOp fmaOp) {
     return !isAIE2PFMAElem(fmaOp.getType(), fmaOp.getA(), fmaOp.getB());
