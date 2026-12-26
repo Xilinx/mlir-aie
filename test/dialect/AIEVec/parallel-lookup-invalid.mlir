@@ -48,7 +48,7 @@ func.func @step_past_index(%x: vector<16xbf16>, %ab: memref<512xbf16>, %cd: memr
 // -----
 
 func.func @wide_source(%x: vector<32xbf16>, %ab: memref<512xbf16>, %cd: memref<512xbf16>) -> vector<16xbf16> {
-  // expected-error @+1 {{operand #0 must be vector of bfloat16 type values of length 16}}
+  // expected-error @+1 {{operand #0 must be vector of bfloat16 type or 16-bit signless integer values of length 16}}
   %0 = aievec.parallel_lookup %x, %ab, %cd {fixed_bits = 8 : i32, step_bits = 8 : i32} : vector<32xbf16>, memref<512xbf16>, memref<512xbf16> -> vector<16xbf16>
   return %0 : vector<16xbf16>
 }
@@ -67,4 +67,20 @@ func.func @two_d_result(%x: vector<16xbf16>, %ab: memref<512xbf16>, %cd: memref<
   // expected-error @+1 {{source and result must be 1-D vectors}}
   %0 = aievec.parallel_lookup %x, %ab, %cd {fixed_bits = 8 : i32, step_bits = 8 : i32} : vector<16xbf16>, memref<512xbf16>, memref<512xbf16> -> vector<4x4xbf16>
   return %0 : vector<4x4xbf16>
+}
+
+// -----
+
+func.func @index_with_fixed_bits(%i: vector<16xi16>, %ab: memref<512xbf16>, %cd: memref<512xbf16>) -> vector<16xbf16> {
+  // expected-error @+1 {{an integer source takes fixed_bits 0}}
+  %0 = aievec.parallel_lookup %i, %ab, %cd {fixed_bits = 8 : i32, step_bits = 0 : i32} : vector<16xi16>, memref<512xbf16>, memref<512xbf16> -> vector<16xbf16>
+  return %0 : vector<16xbf16>
+}
+
+// -----
+
+func.func @i32_source(%i: vector<16xi32>, %ab: memref<512xbf16>, %cd: memref<512xbf16>) -> vector<16xbf16> {
+  // expected-error @+1 {{operand #0 must be vector of bfloat16 type or 16-bit signless integer values of length 16}}
+  %0 = aievec.parallel_lookup %i, %ab, %cd {fixed_bits = 0 : i32, step_bits = 0 : i32} : vector<16xi32>, memref<512xbf16>, memref<512xbf16> -> vector<16xbf16>
+  return %0 : vector<16xbf16>
 }

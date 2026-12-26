@@ -1330,7 +1330,7 @@ def AIEVec_LinearApproxOp
 
 def AIEVec_ParallelLookupOp
     : AIEVec_Op<"parallel_lookup">,
-      Arguments<(ins VectorOfLengthAndType<[16], [BF16]>:$source,
+      Arguments<(ins VectorOfLengthAndType<[16], [BF16, I16]>:$source,
           Arg<MemRefRankOf<[BF16], [1]>, "", [MemRead]>:$lut_ab,
           Arg<MemRefRankOf<[BF16], [1]>, "", [MemRead]>:$lut_cd,
           I32Attr:$fixed_bits, I32Attr:$step_bits)>,
@@ -1343,7 +1343,8 @@ def AIEVec_ParallelLookupOp
     each lane's `x` scaled by `2^fixed_bits` to an integer (rounded as the
     core's rounding mode sets), its low 16 bits shifted right by
     `step_bits`, and the table's entry at that index, which wraps to the
-    table's size.
+    table's size. An i16 `x` is that integer itself, the `uint16` vector the
+    lookup fetches; its `fixed_bits` is 0.
 
     The table is `lut_ab` and `lut_cd`, the two copies `aie::lut` takes, each
     in `aie::lut<4>`'s parallel-lookup layout for 16-bit entries: every 16
