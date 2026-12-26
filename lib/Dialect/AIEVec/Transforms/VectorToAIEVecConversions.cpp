@@ -3901,15 +3901,48 @@ struct ComputeAbsOpPattern : OpConversionPattern<SrcOpTy> {
 using ComputeAbsFOpPattern = ComputeAbsOpPattern<math::AbsFOp>;
 using ComputeAbsIOpPattern = ComputeAbsOpPattern<math::AbsIOp>;
 
-// math.absf of a bf16 or f32 vector, for AIE2P, as a bitwise and on 32-bit
-// lanes that clears each element's sign bit.
-static bool isAIE2PAbsFType(Type type) {
+// A bf16 or f32 vector whose sign bits AIE2P sets with bitwise ops on integer
+// lanes (math.absf, math.copysign).
+static bool isAIE2PSignBitType(Type type) {
   auto vecTy = dyn_cast<VectorType>(type);
   return vecTy && !vecTy.isScalable() && vecTy.getRank() == 1 &&
          (vecTy.getElementType().isBF16() || vecTy.getElementType().isF32()) &&
          vecTy.getNumElements() * vecTy.getElementTypeBitWidth() % 32 == 0;
 }
 
+// `vecTy` (isAIE2PSignBitType) as lanes of `laneW` bits, and the mask of its
+// elements' sign bits on each lane (an f32's is in the upper of its two
+// 16-bit lanes).
+static std::pair<VectorType, SmallVector<APInt>>
+getSignBitLanes(Builder &b, VectorType vecTy, unsigned laneW) {
+  unsigned w = vecTy.getElementTypeBitWidth();
+  unsigned lanes = vecTy.getNumElements() * w / laneW;
+  SmallVector<APInt> sign;
+  for (unsigned i = 0; i < lanes; ++i) {
+    APInt lane = APInt::getZero(laneW);
+    for (unsigned bit = 0; bit < laneW; ++bit)
+      if ((i * laneW + bit) % w == w - 1)
+        lane.setBit(bit);
+    sign.push_back(lane);
+  }
+  return {VectorType::get({lanes}, b.getIntegerType(laneW)), sign};
+}
+
+// The bits of `vec` on `lanesTy`, and'd with `mask`.
+static Value maskLanes(OpBuilder &b, Location loc, Value vec,
+                       VectorType lanesTy, ArrayRef<APInt> mask) {
+  Value bits = vector::BitCastOp::create(b, loc, lanesTy, vec);
+  Value m =
+      arith::ConstantOp::create(b, loc, DenseElementsAttr::get(lanesTy, mask));
+  return arith::AndIOp::create(b, loc, bits, m);
+}
+
+static SmallVector<APInt> complement(ArrayRef<APInt> mask) {
+  return llvm::map_to_vector(mask, [](const APInt &m) { return ~m; });
+}
+
+// math.absf as an and that clears the sign bits, on 32-bit lanes (on 16-bit
+// ones LLVM would fold it back into an fabs).
 struct LowerAbsFToSignMaskAIE2PPattern : OpConversionPattern<math::AbsFOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -3917,19 +3950,39 @@ struct LowerAbsFToSignMaskAIE2PPattern : OpConversionPattern<math::AbsFOp> {
   matchAndRewrite(math::AbsFOp absOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto vecTy = dyn_cast<VectorType>(absOp.getType());
-    if (!isAIE2PAbsFType(vecTy))
+    if (!isAIE2PSignBitType(vecTy))
       return failure();
-    unsigned w = vecTy.getElementTypeBitWidth();
-    auto intTy = VectorType::get({vecTy.getNumElements() * w / 32},
-                                 rewriter.getI32Type());
-    uint32_t mask = w == 16 ? 0x7fff7fffu : 0x7fffffffu;
-    Location loc = absOp.getLoc();
-    Value bits =
-        vector::BitCastOp::create(rewriter, loc, intTy, adaptor.getOperand());
-    Value m = arith::ConstantOp::create(
-        rewriter, loc, DenseElementsAttr::get(intTy, APInt(32, mask)));
-    Value magnitude = arith::AndIOp::create(rewriter, loc, bits, m);
+    auto [lanesTy, sign] = getSignBitLanes(rewriter, vecTy, 32);
+    Value magnitude = maskLanes(rewriter, absOp.getLoc(), adaptor.getOperand(),
+                                lanesTy, complement(sign));
     rewriter.replaceOpWithNewOp<vector::BitCastOp>(absOp, vecTy, magnitude);
+    return success();
+  }
+};
+
+// math.copysign likewise: the magnitude bits of the first operand, or'd with
+// the sign bits of the second, on lanes of the other width than the
+// elements' (16 bits for f32, 32 for bf16). On lanes of the elements' width
+// LLVM folds the masks back into a copysign, which the backend has no vector
+// form of.
+struct LowerCopySignToSignMaskAIE2PPattern
+    : OpConversionPattern<math::CopySignOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(math::CopySignOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto vecTy = dyn_cast<VectorType>(op.getType());
+    if (!isAIE2PSignBitType(vecTy))
+      return failure();
+    unsigned laneW = vecTy.getElementTypeBitWidth() == 16 ? 32 : 16;
+    auto [lanesTy, sign] = getSignBitLanes(rewriter, vecTy, laneW);
+    Location loc = op.getLoc();
+    Value magnitude =
+        maskLanes(rewriter, loc, adaptor.getLhs(), lanesTy, complement(sign));
+    Value signs = maskLanes(rewriter, loc, adaptor.getRhs(), lanesTy, sign);
+    Value bits = arith::OrIOp::create(rewriter, loc, magnitude, signs);
+    rewriter.replaceOpWithNewOp<vector::BitCastOp>(op, vecTy, bits);
     return success();
   }
 };
@@ -8472,8 +8525,9 @@ static void populateAIEVecV2PConversionPatterns(
   patterns.add<LowerExtUIToI16AIE2PPattern, LowerOrOfExtUIToI16AIE2PPattern>(
       patterns.getContext(), /*benefit=*/3);
   // Takes precedence over the common patterns' math.absf lowering.
-  patterns.add<LowerAbsFToSignMaskAIE2PPattern>(patterns.getContext(),
-                                                /*benefit=*/2);
+  patterns.add<LowerAbsFToSignMaskAIE2PPattern,
+               LowerCopySignToSignMaskAIE2PPattern>(patterns.getContext(),
+                                                    /*benefit=*/2);
   populateAIE2PShufflePlannerPatterns(patterns, std::move(planner));
   patterns.add<LowerVectorReductionAddBfloat16OpAIE2P>(patterns.getContext());
   // For AIE2P with LLVMIR backend, use aievec.exp and aievec.inv
@@ -8893,7 +8947,9 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
   });
 
   target.addDynamicallyLegalOp<math::AbsFOp>(
-      [](math::AbsFOp absOp) { return !isAIE2PAbsFType(absOp.getType()); });
+      [](math::AbsFOp absOp) { return !isAIE2PSignBitType(absOp.getType()); });
+  target.addDynamicallyLegalOp<math::CopySignOp>(
+      [](math::CopySignOp op) { return !isAIE2PSignBitType(op.getType()); });
 
   target.addDynamicallyLegalOp<math::FmaOp>([](math::FmaOp fmaOp) {
     return !isAIE2PFMAElem(fmaOp.getType(), fmaOp.getA(), fmaOp.getB());
