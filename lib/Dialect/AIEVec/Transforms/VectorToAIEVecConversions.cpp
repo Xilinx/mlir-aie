@@ -3901,7 +3901,7 @@ struct ComputeAbsOpPattern : OpConversionPattern<SrcOpTy> {
 using ComputeAbsFOpPattern = ComputeAbsOpPattern<math::AbsFOp>;
 using ComputeAbsIOpPattern = ComputeAbsOpPattern<math::AbsIOp>;
 
-// A bf16 or f32 vector whose sign bits AIE2P sets with bitwise ops on 32-bit
+// A bf16 or f32 vector whose sign bits AIE2P sets with bitwise ops on integer
 // lanes (math.absf, math.copysign).
 static bool isAIE2PSignBitType(Type type) {
   auto vecTy = dyn_cast<VectorType>(type);
@@ -3910,6 +3910,39 @@ static bool isAIE2PSignBitType(Type type) {
          vecTy.getNumElements() * vecTy.getElementTypeBitWidth() % 32 == 0;
 }
 
+// `vecTy` (isAIE2PSignBitType) as lanes of `laneW` bits, and the mask of its
+// elements' sign bits on each lane (an f32's is in the upper of its two
+// 16-bit lanes).
+static std::pair<VectorType, SmallVector<APInt>>
+getSignBitLanes(Builder &b, VectorType vecTy, unsigned laneW) {
+  unsigned w = vecTy.getElementTypeBitWidth();
+  unsigned lanes = vecTy.getNumElements() * w / laneW;
+  SmallVector<APInt> sign;
+  for (unsigned i = 0; i < lanes; ++i) {
+    APInt lane = APInt::getZero(laneW);
+    for (unsigned bit = 0; bit < laneW; ++bit)
+      if ((i * laneW + bit) % w == w - 1)
+        lane.setBit(bit);
+    sign.push_back(lane);
+  }
+  return {VectorType::get({lanes}, b.getIntegerType(laneW)), sign};
+}
+
+// The bits of `vec` on `lanesTy`, and'd with `mask`.
+static Value maskLanes(OpBuilder &b, Location loc, Value vec,
+                       VectorType lanesTy, ArrayRef<APInt> mask) {
+  Value bits = vector::BitCastOp::create(b, loc, lanesTy, vec);
+  Value m =
+      arith::ConstantOp::create(b, loc, DenseElementsAttr::get(lanesTy, mask));
+  return arith::AndIOp::create(b, loc, bits, m);
+}
+
+static SmallVector<APInt> complement(ArrayRef<APInt> mask) {
+  return llvm::map_to_vector(mask, [](const APInt &m) { return ~m; });
+}
+
+// math.absf as an and that clears the sign bits, on 32-bit lanes (on 16-bit
+// ones LLVM would fold it back into an fabs).
 struct LowerAbsFToSignMaskAIE2PPattern : OpConversionPattern<math::AbsFOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -3919,16 +3952,9 @@ struct LowerAbsFToSignMaskAIE2PPattern : OpConversionPattern<math::AbsFOp> {
     auto vecTy = dyn_cast<VectorType>(absOp.getType());
     if (!isAIE2PSignBitType(vecTy))
       return failure();
-    unsigned w = vecTy.getElementTypeBitWidth();
-    auto intTy = VectorType::get({vecTy.getNumElements() * w / 32},
-                                 rewriter.getI32Type());
-    uint32_t mask = w == 16 ? 0x7fff7fffu : 0x7fffffffu;
-    Location loc = absOp.getLoc();
-    Value bits =
-        vector::BitCastOp::create(rewriter, loc, intTy, adaptor.getOperand());
-    Value m = arith::ConstantOp::create(
-        rewriter, loc, DenseElementsAttr::get(intTy, APInt(32, mask)));
-    Value magnitude = arith::AndIOp::create(rewriter, loc, bits, m);
+    auto [lanesTy, sign] = getSignBitLanes(rewriter, vecTy, 32);
+    Value magnitude = maskLanes(rewriter, absOp.getLoc(), adaptor.getOperand(),
+                                lanesTy, complement(sign));
     rewriter.replaceOpWithNewOp<vector::BitCastOp>(absOp, vecTy, magnitude);
     return success();
   }
@@ -3949,31 +3975,13 @@ struct LowerCopySignToSignMaskAIE2PPattern
     auto vecTy = dyn_cast<VectorType>(op.getType());
     if (!isAIE2PSignBitType(vecTy))
       return failure();
-    unsigned w = vecTy.getElementTypeBitWidth();
-    unsigned laneW = w == 16 ? 32 : 16;
-    unsigned lanes = vecTy.getNumElements() * w / laneW;
-    auto intTy = VectorType::get({lanes}, rewriter.getIntegerType(laneW));
-    // the sign bits of the lanes, a lane at a time (the elements' bytes in
-    // memory order: an f32's sign is in its upper 16-bit lane)
-    SmallVector<APInt> sign, magnitude;
-    for (unsigned i = 0; i < lanes; ++i) {
-      APInt bits = laneW == 32 ? APInt(32, 0x80008000u)
-                               : APInt(16, i % 2 ? 0x8000u : 0u);
-      sign.push_back(bits);
-      magnitude.push_back(~bits);
-    }
+    unsigned laneW = vecTy.getElementTypeBitWidth() == 16 ? 32 : 16;
+    auto [lanesTy, sign] = getSignBitLanes(rewriter, vecTy, laneW);
     Location loc = op.getLoc();
-    Value lhs =
-        vector::BitCastOp::create(rewriter, loc, intTy, adaptor.getLhs());
-    Value rhs =
-        vector::BitCastOp::create(rewriter, loc, intTy, adaptor.getRhs());
-    Value magMask = arith::ConstantOp::create(
-        rewriter, loc, DenseElementsAttr::get(intTy, magnitude));
-    Value signMask = arith::ConstantOp::create(
-        rewriter, loc, DenseElementsAttr::get(intTy, sign));
-    Value lhsMagnitude = arith::AndIOp::create(rewriter, loc, lhs, magMask);
-    Value rhsSign = arith::AndIOp::create(rewriter, loc, rhs, signMask);
-    Value bits = arith::OrIOp::create(rewriter, loc, lhsMagnitude, rhsSign);
+    Value magnitude =
+        maskLanes(rewriter, loc, adaptor.getLhs(), lanesTy, complement(sign));
+    Value signs = maskLanes(rewriter, loc, adaptor.getRhs(), lanesTy, sign);
+    Value bits = arith::OrIOp::create(rewriter, loc, magnitude, signs);
     rewriter.replaceOpWithNewOp<vector::BitCastOp>(op, vecTy, bits);
     return success();
   }
