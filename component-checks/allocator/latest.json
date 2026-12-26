@@ -1,21 +1,21 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "51716119171",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/51716119171",
- "date": "2026-12-25T03:20:17+00:00",
+ "id": "51889456846",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/51889456846",
+ "date": "2026-12-26T03:19:05+00:00",
  "commit": {
-  "id": "5613c731a1c58daf9c888cf9a84239bc394a4f11",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/5613c731a1c58daf9c888cf9a84239bc394a4f11",
-  "message": "[AIEVec] Lower a vector arith.shrui by a constant (#4269)",
-  "timestamp": "2026-12-24T01:22:54Z"
+  "id": "4bf296801c69c45a54d90ff0c2161027550ee256",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/4bf296801c69c45a54d90ff0c2161027550ee256",
+  "message": "[AIEVec] parallel_lookup: an i16 source is the index itself (#4272)",
+  "timestamp": "2026-12-26T01:34:50Z"
  },
  "event": "schedule",
  "pmode": null,
  "device": "AMD EPYC 7763 64-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "5613c731a1",
+  "commit": "4bf296801c",
   "cpu": "AMD EPYC 7763 64-Core Processor"
  },
  "sane": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 176.2,
+    "value": 138.5,
     "unit": "s"
    }
   }
@@ -102,7 +102,7 @@
   {
    "name": "stress",
    "ok": true,
-   "detail": "300/300 placed in 0.1s (max 30s)"
+   "detail": "300/300 placed in 0.0s (max 30s)"
   }
  ]
 }

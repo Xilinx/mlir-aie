@@ -1943,6 +1943,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "51889456846",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/51889456846",
+   "date": "2026-12-26T03:19:05+00:00",
+   "commit": {
+    "id": "4bf296801c69c45a54d90ff0c2161027550ee256",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/4bf296801c69c45a54d90ff0c2161027550ee256",
+    "message": "[AIEVec] parallel_lookup: an i16 source is the index itself (#4272)",
+    "timestamp": "2026-12-26T01:34:50Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 7763 64-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "4bf296801c",
+    "cpu": "AMD EPYC 7763 64-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
