@@ -18483,7 +18483,8 @@ aie::lut_oor_policy::truncate&gt;</code> on <code>bfloat16_to_int(x, fixed_bits)
 each lane's <code>x</code> scaled by <code>2^fixed_bits</code> to an integer (rounded as the
 core's rounding mode sets), its low 16 bits shifted right by
 <code>step_bits</code>, and the table's entry at that index, which wraps to the
-table's size.</p>
+table's size. An i16 <code>x</code> is that integer itself, the <code>uint16</code> vector the
+lookup fetches; its <code>fixed_bits</code> is 0.</p>
 <p>The table is <code>lut_ab</code> and <code>lut_cd</code>, the two copies <code>aie::lut</code> takes, each
 in <code>aie::lut&lt;4&gt;</code>'s parallel-lookup layout for 16-bit entries: every 16
 entries followed by a copy of them, so a table of <code>n</code> bf16 has <code>n / 2</code>
@@ -18507,7 +18508,7 @@ aligned to a vector register and in different memory banks.</p>
 <tbody>
 <tr>
 <td style="text-align: center;"><code>source</code></td>
-<td>vector of bfloat16 type values of length 16</td>
+<td>vector of bfloat16 type or 16-bit signless integer values of length 16</td>
 </tr>
 <tr>
 <td style="text-align: center;"><code>lut_ab</code></td>
