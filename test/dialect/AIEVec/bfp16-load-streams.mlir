@@ -689,6 +689,276 @@ aie.device(npu2) @stream8_view_odd {
 
 // -----
 
+// The start is computed in i8, where 4 * 120 * 4 is -128, and that divided by
+// 15 is 8. Without the wrap it would be 128, a multiple of 64.
+// CHECK-LABEL: aie.device(npu2) @stream8_start_wraps_i8
+// CHECK: aievec.fifo_start
+// CHECK: scf.for {{.*}} iter_args
+// CHECK-COUNT-8: aievec.fifo_ld_pop_bfp16 %{{[^ ]+}}, %{{[^ ]+}}, %{{[^ ]+}} :
+// CHECK-NOT: no_fill
+// CHECK-NOT: aievec.load_bfp16
+aie.device(npu2) @stream8_start_wraps_i8 {
+  %t = aie.tile(0, 2)
+  %b = aie.buffer(%t) {sym_name = "b"} : memref<4096xi8>
+  aie.core(%t) {
+    %out = memref.alloca() : memref<64xi8>
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c5 = arith.constant 5 : index
+    %c72 = arith.constant 72 : index
+    %c144 = arith.constant 144 : index
+    %c216 = arith.constant 216 : index
+    %c288 = arith.constant 288 : index
+    %c360 = arith.constant 360 : index
+    %c432 = arith.constant 432 : index
+    %c504 = arith.constant 504 : index
+    %c576 = arith.constant 576 : index
+    scf.for %z = %c0 to %c5 step %c4 {
+      %z8 = arith.index_cast %z : index to i8
+      %c120_i8 = arith.constant 120 : i8
+      %c4_i8 = arith.constant 4 : i8
+      %c15_i8 = arith.constant 15 : i8
+      %p = arith.muli %z8, %c120_i8 : i8
+      %q = arith.muli %p, %c4_i8 : i8
+      %d = arith.divui %q, %c15_i8 : i8
+      %start = arith.index_castui %d : i8 to index
+      scf.for %k = %c0 to %c4 step %c1 {
+        %tile = arith.muli %k, %c576 : index
+        %from = arith.addi %tile, %start : index
+        %o0 = arith.addi %from, %c0 : index
+        %m0, %e0 = aievec.load_bfp16 %b[%o0] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %o1 = arith.addi %from, %c72 : index
+        %m1, %e1 = aievec.load_bfp16 %b[%o1] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x1 = arith.xori %m0, %m1 : vector<64xi8>
+        %o2 = arith.addi %from, %c144 : index
+        %m2, %e2 = aievec.load_bfp16 %b[%o2] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x2 = arith.xori %x1, %m2 : vector<64xi8>
+        %o3 = arith.addi %from, %c216 : index
+        %m3, %e3 = aievec.load_bfp16 %b[%o3] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x3 = arith.xori %x2, %m3 : vector<64xi8>
+        %o4 = arith.addi %from, %c288 : index
+        %m4, %e4 = aievec.load_bfp16 %b[%o4] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x4 = arith.xori %x3, %m4 : vector<64xi8>
+        %o5 = arith.addi %from, %c360 : index
+        %m5, %e5 = aievec.load_bfp16 %b[%o5] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x5 = arith.xori %x4, %m5 : vector<64xi8>
+        %o6 = arith.addi %from, %c432 : index
+        %m6, %e6 = aievec.load_bfp16 %b[%o6] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x6 = arith.xori %x5, %m6 : vector<64xi8>
+        %o7 = arith.addi %from, %c504 : index
+        %m7, %e7 = aievec.load_bfp16 %b[%o7] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x7 = arith.xori %x6, %m7 : vector<64xi8>
+        vector.store %x7, %out[%c0] : memref<64xi8>, vector<64xi8>
+      }
+    }
+    aie.end
+  }
+}
+
+// -----
+
+// The start is an i4 of -8 read as unsigned, which is 8, plus 72: byte 80. With
+// the sign kept it would be byte 64.
+// CHECK-LABEL: aie.device(npu2) @stream8_start_extends_i4
+// CHECK: aievec.fifo_start
+// CHECK: scf.for {{.*}} iter_args
+// CHECK-COUNT-8: aievec.fifo_ld_pop_bfp16 %{{[^ ]+}}, %{{[^ ]+}}, %{{[^ ]+}} :
+// CHECK-NOT: no_fill
+// CHECK-NOT: aievec.load_bfp16
+aie.device(npu2) @stream8_start_extends_i4 {
+  %t = aie.tile(0, 2)
+  %b = aie.buffer(%t) {sym_name = "b"} : memref<4096xi8>
+  aie.core(%t) {
+    %out = memref.alloca() : memref<64xi8>
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c64 = arith.constant 64 : index
+    %c65 = arith.constant 65 : index
+    %c72 = arith.constant 72 : index
+    %c144 = arith.constant 144 : index
+    %c216 = arith.constant 216 : index
+    %c288 = arith.constant 288 : index
+    %c360 = arith.constant 360 : index
+    %c432 = arith.constant 432 : index
+    %c504 = arith.constant 504 : index
+    %c576 = arith.constant 576 : index
+    scf.for %z = %c0 to %c65 step %c64 {
+      %z4 = arith.index_cast %z : index to i4
+      %cm8_i4 = arith.constant -8 : i4
+      %n = arith.addi %z4, %cm8_i4 : i4
+      %u = arith.index_castui %n : i4 to index
+      %start = arith.addi %u, %c72 : index
+      scf.for %k = %c0 to %c4 step %c1 {
+        %tile = arith.muli %k, %c576 : index
+        %from = arith.addi %tile, %start : index
+        %o0 = arith.addi %from, %c0 : index
+        %m0, %e0 = aievec.load_bfp16 %b[%o0] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %o1 = arith.addi %from, %c72 : index
+        %m1, %e1 = aievec.load_bfp16 %b[%o1] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x1 = arith.xori %m0, %m1 : vector<64xi8>
+        %o2 = arith.addi %from, %c144 : index
+        %m2, %e2 = aievec.load_bfp16 %b[%o2] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x2 = arith.xori %x1, %m2 : vector<64xi8>
+        %o3 = arith.addi %from, %c216 : index
+        %m3, %e3 = aievec.load_bfp16 %b[%o3] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x3 = arith.xori %x2, %m3 : vector<64xi8>
+        %o4 = arith.addi %from, %c288 : index
+        %m4, %e4 = aievec.load_bfp16 %b[%o4] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x4 = arith.xori %x3, %m4 : vector<64xi8>
+        %o5 = arith.addi %from, %c360 : index
+        %m5, %e5 = aievec.load_bfp16 %b[%o5] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x5 = arith.xori %x4, %m5 : vector<64xi8>
+        %o6 = arith.addi %from, %c432 : index
+        %m6, %e6 = aievec.load_bfp16 %b[%o6] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x6 = arith.xori %x5, %m6 : vector<64xi8>
+        %o7 = arith.addi %from, %c504 : index
+        %m7, %e7 = aievec.load_bfp16 %b[%o7] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+        %x7 = arith.xori %x6, %m7 : vector<64xi8>
+        vector.store %x7, %out[%c0] : memref<64xi8>, vector<64xi8>
+      }
+    }
+    aie.end
+  }
+}
+
+// -----
+
+// The offsets are computed in i8 and wrap from the fourth block on, so the
+// blocks are not consecutive and stay single loads.
+// CHECK-LABEL: aie.device(npu2) @offsets_wrap_i8
+// CHECK-NOT: aievec.fifo_start
+// CHECK-COUNT-8: aievec.load_bfp16
+// CHECK-NOT: aievec.fifo_ld_pop_bfp16
+aie.device(npu2) @offsets_wrap_i8 {
+  %t = aie.tile(0, 2)
+  %b = aie.buffer(%t) {sym_name = "b"} : memref<4096xi8>
+  aie.core(%t) {
+    %out = memref.alloca() : memref<64xi8>
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c8 = arith.constant 8 : index
+    %c72_i8 = arith.constant 72 : i8
+    %c0_i8 = arith.constant 0 : i8
+    %c1_i8 = arith.constant 1 : i8
+    %c2_i8 = arith.constant 2 : i8
+    %c3_i8 = arith.constant 3 : i8
+    %c4_i8 = arith.constant 4 : i8
+    %c5_i8 = arith.constant 5 : i8
+    %c6_i8 = arith.constant 6 : i8
+    %c7_i8 = arith.constant 7 : i8
+    scf.for %k = %c0 to %c4 step %c1 {
+      %first = arith.muli %k, %c8 : index
+      %f8 = arith.index_cast %first : index to i8
+      %i0 = arith.addi %f8, %c0_i8 : i8
+      %p0 = arith.muli %i0, %c72_i8 : i8
+      %o0 = arith.index_castui %p0 : i8 to index
+      %m0, %e0 = aievec.load_bfp16 %b[%o0] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+      %i1 = arith.addi %f8, %c1_i8 : i8
+      %p1 = arith.muli %i1, %c72_i8 : i8
+      %o1 = arith.index_castui %p1 : i8 to index
+      %m1, %e1 = aievec.load_bfp16 %b[%o1] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+      %x1 = arith.xori %m0, %m1 : vector<64xi8>
+      %i2 = arith.addi %f8, %c2_i8 : i8
+      %p2 = arith.muli %i2, %c72_i8 : i8
+      %o2 = arith.index_castui %p2 : i8 to index
+      %m2, %e2 = aievec.load_bfp16 %b[%o2] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+      %x2 = arith.xori %x1, %m2 : vector<64xi8>
+      %i3 = arith.addi %f8, %c3_i8 : i8
+      %p3 = arith.muli %i3, %c72_i8 : i8
+      %o3 = arith.index_castui %p3 : i8 to index
+      %m3, %e3 = aievec.load_bfp16 %b[%o3] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+      %x3 = arith.xori %x2, %m3 : vector<64xi8>
+      %i4 = arith.addi %f8, %c4_i8 : i8
+      %p4 = arith.muli %i4, %c72_i8 : i8
+      %o4 = arith.index_castui %p4 : i8 to index
+      %m4, %e4 = aievec.load_bfp16 %b[%o4] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+      %x4 = arith.xori %x3, %m4 : vector<64xi8>
+      %i5 = arith.addi %f8, %c5_i8 : i8
+      %p5 = arith.muli %i5, %c72_i8 : i8
+      %o5 = arith.index_castui %p5 : i8 to index
+      %m5, %e5 = aievec.load_bfp16 %b[%o5] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+      %x5 = arith.xori %x4, %m5 : vector<64xi8>
+      %i6 = arith.addi %f8, %c6_i8 : i8
+      %p6 = arith.muli %i6, %c72_i8 : i8
+      %o6 = arith.index_castui %p6 : i8 to index
+      %m6, %e6 = aievec.load_bfp16 %b[%o6] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+      %x6 = arith.xori %x5, %m6 : vector<64xi8>
+      %i7 = arith.addi %f8, %c7_i8 : i8
+      %p7 = arith.muli %i7, %c72_i8 : i8
+      %o7 = arith.index_castui %p7 : i8 to index
+      %m7, %e7 = aievec.load_bfp16 %b[%o7] : memref<4096xi8> -> vector<64xi8>, vector<8xi8>
+      %x7 = arith.xori %x6, %m7 : vector<64xi8>
+      vector.store %x7, %out[%c0] : memref<64xi8>, vector<64xi8>
+    }
+    aie.end
+  }
+}
+
+// -----
+
+// A view at byte 64 made from a view at byte 16: the offset of a
+// reinterpret_cast is from the start of the buffer, so one fill is enough for
+// eight blocks.
+// CHECK-LABEL: aie.device(npu2) @stream8_view_of_view
+// CHECK: aievec.fifo_start
+// CHECK: scf.for {{.*}} iter_args
+// CHECK: aievec.fifo_ld_pop_bfp16 %{{[^ ]+}}, %{{[^ ]+}}, %{{[^ ]+}} :
+// CHECK-COUNT-7: aievec.fifo_ld_pop_bfp16 {{.*}} no_fill
+// CHECK-NOT: aievec.load_bfp16
+aie.device(npu2) @stream8_view_of_view {
+  %t = aie.tile(0, 2)
+  %b = aie.buffer(%t) {sym_name = "b"} : memref<4096xi8>
+  aie.core(%t) {
+    %out = memref.alloca() : memref<64xi8>
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c72 = arith.constant 72 : index
+    %c144 = arith.constant 144 : index
+    %c216 = arith.constant 216 : index
+    %c288 = arith.constant 288 : index
+    %c360 = arith.constant 360 : index
+    %c432 = arith.constant 432 : index
+    %c504 = arith.constant 504 : index
+    %c576 = arith.constant 576 : index
+    %u = memref.reinterpret_cast %b to offset: [16], sizes: [3000], strides: [1] : memref<4096xi8> to memref<3000xi8, strided<[1], offset: 16>>
+    %v = memref.reinterpret_cast %u to offset: [64], sizes: [2304], strides: [1] : memref<3000xi8, strided<[1], offset: 16>> to memref<2304xi8, strided<[1], offset: 64>>
+    scf.for %k = %c0 to %c4 step %c1 {
+      %from = arith.muli %k, %c576 : index
+      %o0 = arith.addi %from, %c0 : index
+      %m0, %e0 = aievec.load_bfp16 %v[%o0] : memref<2304xi8, strided<[1], offset: 64>> -> vector<64xi8>, vector<8xi8>
+      %o1 = arith.addi %from, %c72 : index
+      %m1, %e1 = aievec.load_bfp16 %v[%o1] : memref<2304xi8, strided<[1], offset: 64>> -> vector<64xi8>, vector<8xi8>
+      %x1 = arith.xori %m0, %m1 : vector<64xi8>
+      %o2 = arith.addi %from, %c144 : index
+      %m2, %e2 = aievec.load_bfp16 %v[%o2] : memref<2304xi8, strided<[1], offset: 64>> -> vector<64xi8>, vector<8xi8>
+      %x2 = arith.xori %x1, %m2 : vector<64xi8>
+      %o3 = arith.addi %from, %c216 : index
+      %m3, %e3 = aievec.load_bfp16 %v[%o3] : memref<2304xi8, strided<[1], offset: 64>> -> vector<64xi8>, vector<8xi8>
+      %x3 = arith.xori %x2, %m3 : vector<64xi8>
+      %o4 = arith.addi %from, %c288 : index
+      %m4, %e4 = aievec.load_bfp16 %v[%o4] : memref<2304xi8, strided<[1], offset: 64>> -> vector<64xi8>, vector<8xi8>
+      %x4 = arith.xori %x3, %m4 : vector<64xi8>
+      %o5 = arith.addi %from, %c360 : index
+      %m5, %e5 = aievec.load_bfp16 %v[%o5] : memref<2304xi8, strided<[1], offset: 64>> -> vector<64xi8>, vector<8xi8>
+      %x5 = arith.xori %x4, %m5 : vector<64xi8>
+      %o6 = arith.addi %from, %c432 : index
+      %m6, %e6 = aievec.load_bfp16 %v[%o6] : memref<2304xi8, strided<[1], offset: 64>> -> vector<64xi8>, vector<8xi8>
+      %x6 = arith.xori %x5, %m6 : vector<64xi8>
+      %o7 = arith.addi %from, %c504 : index
+      %m7, %e7 = aievec.load_bfp16 %v[%o7] : memref<2304xi8, strided<[1], offset: 64>> -> vector<64xi8>, vector<8xi8>
+      %x7 = arith.xori %x6, %m7 : vector<64xi8>
+      vector.store %x7, %out[%c0] : memref<64xi8>, vector<64xi8>
+    }
+    aie.end
+  }
+}
+
+// -----
+
 // In a function, the start depends on what the calls pass: an aie.buffer and an
 // offset that is a multiple of 64 bytes in each of them.
 // CHECK-LABEL: aie.device(npu2) @stream8_calls
