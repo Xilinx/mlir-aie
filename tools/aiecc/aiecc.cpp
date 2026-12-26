@@ -2526,6 +2526,18 @@ buildMainGraph(mlir::MLIRContext &context, Graph &g,
                                   "merging --xclbin-input\n";
                   return mlir::failure();
                 }
+                // The partition must fit the widest design of the xclbin: a
+                // design run in fewer columns than it uses never completes.
+                std::optional<int64_t> inCols = getColumnWidth(*inPartObj);
+                std::optional<int64_t> newCols = getColumnWidth(*newPartObj);
+                if (!inCols || !newCols) {
+                  llvm::errs()
+                      << "aiecc: no column_width in AIE_PARTITION when "
+                         "merging --xclbin-input\n";
+                  return mlir::failure();
+                }
+                if (*newCols > *inCols)
+                  (*inPartObj)["partition"] = *newPartObj->get("partition");
                 // Append only this design's first PDI.
                 inPDIs->push_back((*newPDIs)[0]);
                 out.value = std::move(merged);
