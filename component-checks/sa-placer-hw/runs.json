@@ -3110,6 +3110,46 @@
     "full": 1.0
    },
    "iters": 20
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer-hw",
+   "id": "51910373493",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/51910373493",
+   "date": "2026-12-26T06:38:49+00:00",
+   "commit": {
+    "id": "4bf296801c69c45a54d90ff0c2161027550ee256",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/4bf296801c69c45a54d90ff0c2161027550ee256",
+    "message": "[AIEVec] parallel_lookup: an i16 source is the index itself (#4272)",
+    "timestamp": "2026-12-26T01:34:50Z"
+   },
+   "event": "schedule",
+   "pmode": "turbo",
+   "device": "Krackan",
+   "device_raw": "NPU Krackan 1",
+   "provenance": {
+    "commit": "4bf296801c",
+    "peano": "22.0.0+ec00ccf6",
+    "kernels": "d34668260e93",
+    "runtime": "CachedXRTRuntime",
+    "xdna": "2.25.0_20260902",
+    "xrt": "2.25.0",
+    "host": "aie8",
+    "device": "NPU Krackan 1",
+    "pmode": "turbo",
+    "dispatch": "dynamic"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 391,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": [],
+   "efforts": {
+    "default": 0.05,
+    "full": 1.0
+   },
+   "iters": 20
   }
  ]
 }
