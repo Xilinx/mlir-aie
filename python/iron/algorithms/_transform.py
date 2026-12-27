@@ -369,6 +369,7 @@ def _transform_parallel_gen(
                     in_prods[inp_idx][col][chan].fill(
                         input_seq_args[inp_idx],
                         tap,
+                        wait=True,
                         group=tg,
                     )
 

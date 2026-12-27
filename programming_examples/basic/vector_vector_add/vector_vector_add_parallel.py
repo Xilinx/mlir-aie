@@ -34,8 +34,17 @@ def main():
     parser.add_argument("-i", "--iters", type=int, default=10)
     args = parser.parse_args()
 
-    if args.num_elements % 96 != 0:
-        raise ValueError("Vector size must be divisible by 96.")
+    if args.iters <= 0:
+        raise ValueError("Number of iterations must be positive.")
+
+    num_columns = iron.get_current_device().cols
+    required_multiple = 16 * num_columns
+
+    if args.num_elements % required_multiple != 0:
+        raise ValueError(
+            f"Vector size must be divisible by {required_multiple} "
+            f"(tile_size=16 × columns={num_columns})."
+        )
 
     input0 = iron.randint(
         0, 100, (args.num_elements,), dtype=np.int32, device="npu"
@@ -78,6 +87,8 @@ def main():
 
     start = time.perf_counter()
 
+    cpu_output = None
+
     for _ in range(args.iters):
         cpu_output = a_cpu + b_cpu
 
@@ -87,7 +98,7 @@ def main():
     print(f"CPU average: {cpu_time * 1000:.3f} ms")
 
     assert_pass(
-        a_cpu + b_cpu,
+        cpu_output,
         output.numpy(),
         fail_msg="Parallel vector addition mismatch",
     )
