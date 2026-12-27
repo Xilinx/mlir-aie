@@ -1837,14 +1837,52 @@ getAIE2PMulElemOperands(arith::MulIOp op) {
   return std::nullopt;
 }
 
+// The low bits of the integer lanes of `acc`, an accumulator on AIE2P, as a
+// `type`. Shuffles take them, and not an srs: a core has one saturation mode,
+// and an srs clamps where an op in the core needs that mode on.
+static Value takeLowBitsAIE2P(OpBuilder &b, Location loc, Value acc,
+                              VectorType type) {
+  auto accType = cast<VectorType>(acc.getType());
+  unsigned bits = accType.getElementTypeBitWidth();
+  unsigned resultBits = type.getElementTypeBitWidth();
+  auto registerType = [&](unsigned elemBits) {
+    return VectorType::get({512 / elemBits}, b.getIntegerType(elemBits));
+  };
+  Value v = aievec::CastOp::create(b, loc, accType, acc, /*isResAcc=*/false);
+  SmallVector<Value> parts;
+  for (unsigned i = 0, n = getVectorSizeInBits(accType) / 512; i < n; ++i)
+    parts.push_back(aievec::ExtOp::create(b, loc, registerType(bits), v, i));
+  // Each step takes the lower halves of the lanes of two registers.
+  for (; bits > resultBits; bits /= 2) {
+    auto mode = bits == 64   ? aievec::ShuffleMode::T32_16X2_LO
+                : bits == 32 ? aievec::ShuffleMode::T16_32X2_LO
+                             : aievec::ShuffleMode::T8_64X2_LO;
+    auto halfType = registerType(bits / 2);
+    SmallVector<Value> halves;
+    for (unsigned i = 0; i < parts.size(); i += 2) {
+      Value lhs = vector::BitCastOp::create(b, loc, halfType, parts[i]);
+      Value rhs =
+          i + 1 < parts.size()
+              ? vector::BitCastOp::create(b, loc, halfType, parts[i + 1])
+                    .getResult()
+              : lhs;
+      halves.push_back(
+          aievec::ShuffleOp::create(b, loc, halfType, lhs, rhs, mode));
+    }
+    parts = std::move(halves);
+  }
+  if (parts.size() > 1)
+    return aievec::ConcatOp::create(b, loc, type, parts);
+  if (parts[0].getType() == type)
+    return parts[0];
+  return aievec::ExtOp::create(b, loc, type, parts[0], 0);
+}
+
 // This pattern replaces `arith.muli` on vectors with `aievec.mul_elem` on
-// AIE2P, as aie::mul does it: the products go to an accumulator, and an srs
-// takes them back to the width of the result unless they have it already. The
-// srs keeps the low bits of each product, as arith.muli wants, unless the core
-// saturates, which the compiler turns on for a core with an srs marked
-// `saturate`: a product out of range then saturates. A multiply whose result is
-// added is converted as well: AIE2P has no lowering for an integer
-// aievec.mac_elem.
+// AIE2P, as aie::mul does it: the products go to an accumulator. If its lanes
+// are wider than those of the result, their low bits are taken, as arith.muli
+// wants. A multiply whose result is added is converted as well: AIE2P has no
+// lowering for an integer aievec.mac_elem.
 struct ConvertMulIToAIEVecMulElemOpAIE2PPattern
     : OpConversionPattern<arith::MulIOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -1872,10 +1910,8 @@ struct ConvertMulIToAIEVecMulElemOpAIE2PPattern
           mulOp, resultType, mulElemOp.getResult(), /*isResAcc=*/false);
       return success();
     }
-    auto shift =
-        arith::ConstantOp::create(rewriter, loc, rewriter.getI32IntegerAttr(0));
-    rewriter.replaceOpWithNewOp<aievec::SRSOp>(
-        mulOp, resultType, mulElemOp.getResult(), shift.getResult());
+    rewriter.replaceOp(mulOp,
+                       takeLowBitsAIE2P(rewriter, loc, mulElemOp, resultType));
     return success();
   }
 };

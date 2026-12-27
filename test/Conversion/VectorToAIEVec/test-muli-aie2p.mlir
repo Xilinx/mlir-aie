@@ -8,11 +8,22 @@
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie2p" | FileCheck %s
 
 // The integer multiplies AIE2P has an aievec.mul_elem for, besides the 64-lane
-// i16 one in test-native-lanes-aie2p.mlir.
+// i16 one in test-native-lanes-aie2p.mlir. Shuffles take the low bits of the
+// products: an srs would clamp them in a core that saturates.
+// CHECK-NOT: aievec.srs
 
 // CHECK-LABEL: func.func @muli_v32i8
 // CHECK: %[[P:.*]] = aievec.mul_elem %{{.*}}, %{{.*}} : vector<32xi8>, vector<32xi8>, vector<32xi32>
-// CHECK: aievec.srs %[[P]], %{{.*}} : vector<32xi32>, i32, vector<32xi8>
+// CHECK: %[[V:.*]] = aievec.cast %[[P]] {isResAcc = false} : vector<32xi32>, vector<32xi32>
+// CHECK: %[[L:.*]] = aievec.ext %[[V]] {index = 0 : i8} : vector<32xi32>, vector<16xi32>
+// CHECK: %[[H:.*]] = aievec.ext %[[V]] {index = 1 : i8} : vector<32xi32>, vector<16xi32>
+// CHECK: %[[L16:.*]] = vector.bitcast %[[L]] : vector<16xi32> to vector<32xi16>
+// CHECK: %[[H16:.*]] = vector.bitcast %[[H]] : vector<16xi32> to vector<32xi16>
+// CHECK: %[[S16:.*]] = aievec.shuffle %[[L16]], %[[H16]] [t16_32x2_lo] : vector<32xi16>
+// CHECK: %[[B:.*]] = vector.bitcast %[[S16]] : vector<32xi16> to vector<64xi8>
+// CHECK: %[[S8:.*]] = aievec.shuffle %[[B]], %[[B]] [t8_64x2_lo] : vector<64xi8>
+// CHECK: %[[R:.*]] = aievec.ext %[[S8]] {index = 0 : i8} : vector<64xi8>, vector<32xi8>
+// CHECK: return %[[R]]
 func.func @muli_v32i8(%a: vector<32xi8>, %b: vector<32xi8>) -> vector<32xi8> {
   %0 = arith.muli %a, %b : vector<32xi8>
   return %0 : vector<32xi8>
@@ -20,7 +31,9 @@ func.func @muli_v32i8(%a: vector<32xi8>, %b: vector<32xi8>) -> vector<32xi8> {
 
 // CHECK-LABEL: func.func @muli_v32i16
 // CHECK: %[[P:.*]] = aievec.mul_elem %{{.*}}, %{{.*}} : vector<32xi16>, vector<32xi16>, vector<32xi32>
-// CHECK: aievec.srs %[[P]], %{{.*}} : vector<32xi32>, i32, vector<32xi16>
+// CHECK: %[[V:.*]] = aievec.cast %[[P]] {isResAcc = false} : vector<32xi32>, vector<32xi32>
+// CHECK: %[[S:.*]] = aievec.shuffle %{{.*}}, %{{.*}} [t16_32x2_lo] : vector<32xi16>
+// CHECK: return %[[S]]
 func.func @muli_v32i16(%a: vector<32xi16>, %b: vector<32xi16>) -> vector<32xi16> {
   %0 = arith.muli %a, %b : vector<32xi16>
   return %0 : vector<32xi16>
@@ -29,7 +42,8 @@ func.func @muli_v32i16(%a: vector<32xi16>, %b: vector<32xi16>) -> vector<32xi16>
 // Also when the product is added: there is no integer aievec.mac_elem.
 // CHECK-LABEL: func.func @muli_addi_v16i32
 // CHECK: %[[P:.*]] = aievec.mul_elem %{{.*}}, %{{.*}} : vector<16xi32>, vector<16xi32>, vector<16xi64>
-// CHECK: %[[S:.*]] = aievec.srs %[[P]], %{{.*}} : vector<16xi64>, i32, vector<16xi32>
+// CHECK: %[[V:.*]] = aievec.cast %[[P]] {isResAcc = false} : vector<16xi64>, vector<16xi64>
+// CHECK: %[[S:.*]] = aievec.shuffle %{{.*}}, %{{.*}} [t32_16x2_lo] : vector<16xi32>
 // CHECK: arith.addi %[[S]], %{{.*}} : vector<16xi32>
 func.func @muli_addi_v16i32(%a: vector<16xi32>, %b: vector<16xi32>, %c: vector<16xi32>) -> vector<16xi32> {
   %0 = arith.muli %a, %b : vector<16xi32>
@@ -82,7 +96,8 @@ func.func @muli_v32i16_zext(%a: vector<32xi8>, %b: vector<32xi8>) -> vector<32xi
 // CHECK-LABEL: func.func @muli_v32i16_sext
 // CHECK-SAME: (%[[A:.*]]: vector<32xi8>, %[[B:.*]]: vector<32xi8>)
 // CHECK: %[[P:.*]] = aievec.mul_elem %[[A]], %[[B]] : vector<32xi8>, vector<32xi8>, vector<32xi32>
-// CHECK: aievec.srs %[[P]], %{{.*}} : vector<32xi32>, i32, vector<32xi16>
+// CHECK: aievec.cast %[[P]] {isResAcc = false} : vector<32xi32>, vector<32xi32>
+// CHECK: aievec.shuffle %{{.*}}, %{{.*}} [t16_32x2_lo] : vector<32xi16>
 func.func @muli_v32i16_sext(%a: vector<32xi8>, %b: vector<32xi8>) -> vector<32xi16> {
   %0 = arith.extsi %a : vector<32xi8> to vector<32xi16>
   %1 = arith.extsi %b : vector<32xi8> to vector<32xi16>
