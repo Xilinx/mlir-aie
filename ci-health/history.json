@@ -3688,13 +3688,13 @@
     "merged": 62,
     "hours_median": 15.8,
     "hours_p90": 54.6,
-    "open": 51
+    "open": 52
    },
    "critical": {
     "buildAndTestRyzenAI.yml": {
      "main": 0.786,
      "pull_requests": 0.933,
-     "flaky": 0.098,
+     "flaky": 0.097,
      "minutes_median": 69.4,
      "queued_median": 11.0
     },
