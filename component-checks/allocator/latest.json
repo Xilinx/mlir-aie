@@ -1,22 +1,22 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "51889456846",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/51889456846",
- "date": "2026-12-26T03:19:05+00:00",
+ "id": "52049933568",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/52049933568",
+ "date": "2026-12-27T03:21:04+00:00",
  "commit": {
-  "id": "4bf296801c69c45a54d90ff0c2161027550ee256",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/4bf296801c69c45a54d90ff0c2161027550ee256",
-  "message": "[AIEVec] parallel_lookup: an i16 source is the index itself (#4272)",
-  "timestamp": "2026-12-26T01:34:50Z"
+  "id": "8433b9a0035a870e1d4f71caeb511d66c39302e6",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/8433b9a0035a870e1d4f71caeb511d66c39302e6",
+  "message": "[AIEVec] Lower a vector math.copysign on AIE2P with sign masks (#4273)",
+  "timestamp": "2026-12-26T23:08:14Z"
  },
  "event": "schedule",
  "pmode": null,
- "device": "AMD EPYC 7763 64-Core Processor",
+ "device": "INTEL(R) XEON(R) PLATINUM 8573C",
  "device_raw": null,
  "provenance": {
-  "commit": "4bf296801c",
-  "cpu": "AMD EPYC 7763 64-Core Processor"
+  "commit": "8433b9a003",
+  "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
  },
  "sane": true,
  "published": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 138.5,
+    "value": 200.8,
     "unit": "s"
    }
   }
@@ -102,7 +102,7 @@
   {
    "name": "stress",
    "ok": true,
-   "detail": "300/300 placed in 0.0s (max 30s)"
+   "detail": "300/300 placed in 0.1s (max 30s)"
   }
  ]
 }

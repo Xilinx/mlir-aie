@@ -1970,6 +1970,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "52049933568",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/52049933568",
+   "date": "2026-12-27T03:21:04+00:00",
+   "commit": {
+    "id": "8433b9a0035a870e1d4f71caeb511d66c39302e6",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/8433b9a0035a870e1d4f71caeb511d66c39302e6",
+    "message": "[AIEVec] Lower a vector math.copysign on AIE2P with sign masks (#4273)",
+    "timestamp": "2026-12-26T23:08:14Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "device_raw": null,
+   "provenance": {
+    "commit": "8433b9a003",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
