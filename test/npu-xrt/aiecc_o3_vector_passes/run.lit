@@ -27,8 +27,8 @@
 // O2-IR-LABEL: aie.core
 // O2-IR-NOT: memref.collapse_shape
 // O2-IR-NOT: ptr.
-// O2-IR: vector.load %{{.*}}[%{{.*}}, %{{.*}}] : memref<16x64xi16>, vector<64xi16>
-// O2-IR: vector.store %{{.*}}, %{{.*}}[%{{.*}}, %{{.*}}] : memref<16x64xi32>, vector<64xi32>
+// O2-IR: vector.load %{{.*}}[%{{.*}}, %{{.*}}] alignment = 64 : memref<16x64xi16>, vector<64xi16>
+// O2-IR: vector.store %{{.*}}, %{{.*}}[%{{.*}}, %{{.*}}] alignment = 64 : memref<16x64xi32>, vector<64xi32>
 // O2-IR-NOT: ptr.
 
 // -O2: the v64xi16 load is loaded whole and shuffled into halves before the
@@ -44,9 +44,9 @@
 // advanced by its own row size in bytes (64 x i16 = 128, 64 x i32 = 256).
 // O3-IR-DAG: ptr.to_ptr %{{.*}} : memref<1024xi16, #ptr.generic_space>
 // O3-IR-DAG: ptr.to_ptr %{{.*}} : memref<1024xi32, #ptr.generic_space>
-// O3-IR: vector.load %{{.*}}[%c0] : memref<1024xi16, #ptr.generic_space>, vector<64xi16>
+// O3-IR: vector.load %{{.*}}[%c0] alignment = 64 : memref<1024xi16, #ptr.generic_space>, vector<64xi16>
 // O3-IR: ptr.ptr_add %{{.*}}, %c128 :
-// O3-IR: vector.store %{{.*}}, %{{.*}}[%c0] : memref<1024xi32, #ptr.generic_space>, vector<64xi32>
+// O3-IR: vector.store %{{.*}}, %{{.*}}[%c0] alignment = 64 : memref<1024xi32, #ptr.generic_space>, vector<64xi32>
 // O3-IR: ptr.ptr_add %{{.*}}, %c256 :
 
 // -O3: aievec-split-load-ups-chains loads the two halves separately, and

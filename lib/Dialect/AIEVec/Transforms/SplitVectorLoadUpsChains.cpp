@@ -26,6 +26,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallVectorExtras.h"
 
 #define DEBUG_TYPE "aievec-split-load-ups-chains"
 
@@ -634,9 +635,9 @@ static LogicalResult splitRoundTripStores(Operation *root) {
         whole = &w;
     if (!whole || whole->align == 0)
       continue;
-    SmallVector<int64_t> offsets = llvm::to_vector(
-        llvm::map_range(slice.getOffsets().getAsRange<IntegerAttr>(),
-                        [](IntegerAttr a) { return a.getInt(); }));
+    SmallVector<int64_t> offsets =
+        llvm::map_to_vector(slice.getOffsets().getAsRange<IntegerAttr>(),
+                            [](IntegerAttr a) { return a.getInt(); });
     setPartAlignment(store, whole->align, whole->type, whole->first, offsets);
   }
   return success();
