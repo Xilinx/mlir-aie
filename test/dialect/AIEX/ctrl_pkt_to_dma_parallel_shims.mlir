@@ -43,7 +43,6 @@
 // CHECK-NEXT:    aie.dma_bd({{.*}} offset = 18 len = 3)
 // CHECK:       aiex.dma_start_task(%[[A3]])
 // CHECK-NEXT:  aiex.dma_await_task(%[[A3]])
-// CHECK-NOT:   aiex.npu.dma_memcpy_nd
 
 // CHAIN-LABEL: @two_columns
 // CHAIN:       %[[A:.*]] = aiex.dma_configure_task(%shim_noc_tile_0_0, MM2S, 0) {

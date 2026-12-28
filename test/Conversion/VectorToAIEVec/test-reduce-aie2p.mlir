@@ -593,3 +593,80 @@ func.func @reduce_add_bf16_w_acc(%arg0: vector<32xbf16>) -> bf16 {
   // CHECK-AIE2P: return %[[ADDF]] : bf16
   return %0 : bf16
 }
+
+// An integer min/max reduction with an accumulator broadcasts it and folds it
+// into the reduced vector before lane 0 is extracted. Unsigned kinds use the
+// native unsigned min/max (isSigned = false).
+
+// CHECK-AIE2P-LABEL: func @reduce_maxsi_i32_w_acc
+// CHECK-AIE2P-SAME: %[[SRC:.*]]: vector<16xi32>, %[[ACC:.*]]: i32
+// CHECK-AIE2P-NOT: arith.cmp
+// CHECK-AIE2P: %[[B:.*]] = aievec.broadcast_scalar %[[ACC]] : i32, vector<16xi32>
+// CHECK-AIE2P-NEXT: %[[M:.*]] = aievec.max %{{.*}}, %[[B]] : vector<16xi32>
+// CHECK-AIE2P-NEXT: %[[R:.*]] = aievec.ext_elem %[[M]]
+// CHECK-AIE2P-NEXT: return %[[R]] : i32
+func.func @reduce_maxsi_i32_w_acc(%arg0: vector<16xi32>, %acc: i32) -> i32 {
+  %0 = vector.reduction <maxsi>, %arg0, %acc : vector<16xi32> into i32
+  return %0 : i32
+}
+
+// CHECK-AIE2P-LABEL: func @reduce_minsi_i32_w_acc
+// CHECK-AIE2P-SAME: %[[SRC:.*]]: vector<16xi32>, %[[ACC:.*]]: i32
+// CHECK-AIE2P-NOT: arith.cmp
+// CHECK-AIE2P: %[[B:.*]] = aievec.broadcast_scalar %[[ACC]] : i32, vector<16xi32>
+// CHECK-AIE2P-NEXT: %[[M:.*]] = aievec.min %{{.*}}, %[[B]] : vector<16xi32>
+// CHECK-AIE2P-NEXT: %[[R:.*]] = aievec.ext_elem %[[M]]
+// CHECK-AIE2P-NEXT: return %[[R]] : i32
+func.func @reduce_minsi_i32_w_acc(%arg0: vector<16xi32>, %acc: i32) -> i32 {
+  %0 = vector.reduction <minsi>, %arg0, %acc : vector<16xi32> into i32
+  return %0 : i32
+}
+
+// CHECK-AIE2P-LABEL: func @reduce_maxui_i16_w_acc
+// CHECK-AIE2P-SAME: %[[SRC:.*]]: vector<32xi16>, %[[ACC:.*]]: i16
+// CHECK-AIE2P-NOT: arith.{{(cmp|xori|select|max|min)}}
+// CHECK-AIE2P: aievec.max %[[SRC]], %{{.*}} {isSigned = false} : vector<32xi16>
+// CHECK-AIE2P: %[[B:.*]] = aievec.broadcast_scalar %[[ACC]] : i16, vector<32xi16>
+// CHECK-AIE2P-NEXT: %[[M:.*]] = aievec.max %{{.*}}, %[[B]] {isSigned = false} : vector<32xi16>
+// CHECK-AIE2P-NEXT: %[[R:.*]] = aievec.ext_elem %[[M]]
+// CHECK-AIE2P-NEXT: return %[[R]] : i16
+func.func @reduce_maxui_i16_w_acc(%arg0: vector<32xi16>, %acc: i16) -> i16 {
+  %0 = vector.reduction <maxui>, %arg0, %acc : vector<32xi16> into i16
+  return %0 : i16
+}
+
+// CHECK-AIE2P-LABEL: func @reduce_minui_i8_w_acc
+// CHECK-AIE2P-SAME: %[[SRC:.*]]: vector<64xi8>, %[[ACC:.*]]: i8
+// CHECK-AIE2P-NOT: arith.{{(cmp|xori|select|max|min)}}
+// CHECK-AIE2P: aievec.min %[[SRC]], %{{.*}} {isSigned = false} : vector<64xi8>
+// CHECK-AIE2P: %[[B:.*]] = aievec.broadcast_scalar %[[ACC]] : i8, vector<64xi8>
+// CHECK-AIE2P-NEXT: %[[M:.*]] = aievec.min %{{.*}}, %[[B]] {isSigned = false} : vector<64xi8>
+// CHECK-AIE2P-NEXT: %[[R:.*]] = aievec.ext_elem %[[M]]
+// CHECK-AIE2P-NEXT: return %[[R]] : i8
+func.func @reduce_minui_i8_w_acc(%arg0: vector<64xi8>, %acc: i8) -> i8 {
+  %0 = vector.reduction <minui>, %arg0, %acc : vector<64xi8> into i8
+  return %0 : i8
+}
+
+// CHECK-AIE2P-LABEL: func @reduce_maxui_i32
+// CHECK-AIE2P-SAME: %[[SRC:.*]]: vector<16xi32>
+// CHECK-AIE2P-NOT: arith.xori
+// CHECK-AIE2P-COUNT-4: aievec.max %{{.*}}, %{{.*}} {isSigned = false} : vector<16xi32>
+// CHECK-AIE2P-NEXT: %[[R:.*]] = aievec.ext_elem
+// CHECK-AIE2P-NEXT: return %[[R]] : i32
+func.func @reduce_maxui_i32(%arg0: vector<16xi32>) -> i32 {
+  %0 = vector.reduction <maxui>, %arg0 : vector<16xi32> into i32
+  return %0 : i32
+}
+
+// f32 keeps cmpf and select.
+// CHECK-AIE2P-LABEL: func @reduce_max_f32_w_acc
+// CHECK-AIE2P-SAME: %[[SRC:.*]]: vector<16xf32>, %[[ACC:.*]]: f32
+// CHECK-AIE2P: %[[EXT:.*]] = aievec.ext_elem
+// CHECK-AIE2P: %[[CMP:.*]] = arith.cmpf ogt, %[[EXT]], %[[ACC]] : f32
+// CHECK-AIE2P: %[[R:.*]] = arith.select %[[CMP]], %[[EXT]], %[[ACC]] : f32
+// CHECK-AIE2P: return %[[R]] : f32
+func.func @reduce_max_f32_w_acc(%arg0: vector<16xf32>, %acc: f32) -> f32 {
+  %0 = vector.reduction <maximumf>, %arg0, %acc : vector<16xf32> into f32
+  return %0 : f32
+}

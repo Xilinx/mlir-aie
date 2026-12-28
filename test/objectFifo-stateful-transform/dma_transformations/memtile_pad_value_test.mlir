@@ -34,9 +34,18 @@ module {
       aie.end
     }
     aie.runtime_sequence(%arg0: memref<64x64xi8>, %arg1: memref<32xi8>, %arg2: memref<64x64xi8>) {
-      aiex.npu.dma_memcpy_nd (%arg0[0, 0, 0, 0][1, 1, 64, 64][0, 0, 64, 1]) {id = 0 : i64, metadata = @objFifo_in0} : memref<64x64xi8>
-      aiex.npu.dma_memcpy_nd (%arg2[0, 0, 0, 0][1, 1, 64, 64][0, 0, 64, 1]) {id = 1 : i64, metadata = @objFifo_out0, issue_token = true} : memref<64x64xi8>
-      aiex.npu.dma_wait { symbol = @objFifo_out0 }
+      %mcpy_task_0 = aiex.dma_configure_task_for @objFifo_in0 {
+        aie.dma_bd(%arg0 : memref<64x64xi8> offset = 0 len = 4096 sizes = [1, 64, 64] strides = [0, 64, 1]) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @objFifo_out0 {
+        aie.dma_bd(%arg2 : memref<64x64xi8> offset = 0 len = 4096 sizes = [1, 64, 64] strides = [0, 64, 1]) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_0)
     }
   }
 }

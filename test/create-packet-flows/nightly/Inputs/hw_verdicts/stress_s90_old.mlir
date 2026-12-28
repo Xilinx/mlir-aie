@@ -362,16 +362,32 @@ module {
         aie.dma_bd(%in : memref<1024xi32> offset = 512 len = 512) {bd_id = 1 : i32, packet = #aie.packet_info<pkt_type = 0, pkt_id = 26>}
         aie.end
       } {issue_token = true}
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 9216][1, 1, 1, 2560][0, 0, 0, 1]) { metadata = @out6_1, id = 1 : i64, issue_token = true } : memref<11776xi32>
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 2560][0, 0, 0, 1]) { metadata = @out5_0, id = 2 : i64, issue_token = true } : memref<11776xi32>
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 2560][1, 1, 1, 4096][0, 0, 0, 1]) { metadata = @out5_1, id = 3 : i64, issue_token = true } : memref<11776xi32>
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 6656][1, 1, 1, 2560][0, 0, 0, 1]) { metadata = @out6_0, id = 0 : i64, issue_token = true } : memref<11776xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @out6_1 {
+        aie.dma_bd(%out : memref<11776xi32> offset = 9216 len = 2560) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out5_0 {
+        aie.dma_bd(%out : memref<11776xi32> offset = 0 len = 2560) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @out5_1 {
+        aie.dma_bd(%out : memref<11776xi32> offset = 2560 len = 4096) {bd_id = 3 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @out6_0 {
+        aie.dma_bd(%out : memref<11776xi32> offset = 6656 len = 2560) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_3)
       aiex.dma_start_task(%task0)
       aiex.dma_await_task(%task0)
-      aiex.npu.dma_wait {symbol = @out6_1}
-      aiex.npu.dma_wait {symbol = @out5_1}
-      aiex.npu.dma_wait {symbol = @out5_0}
-      aiex.npu.dma_wait {symbol = @out6_0}
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_3)
     }
   }
 }

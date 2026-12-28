@@ -17,13 +17,15 @@
 # RUN:   | FileCheck %s --check-prefix=COLUMNS
 # RUN: FileCheck %s --check-prefix=NOWARN --allow-empty < contract_aie4_matmul_kernels/columns.diag
 
-# B stored row-major: the staging transpose remains, and the lowering warns
-# once per matmul.
+# B stored row-major: each matmul transposes its B tile by 384 byte zips,
+# with no element-wise transpose and no warning.
 # RUN: %python %s int8 --b-rows > contract_aie4_matmul_kernels/rows.mlir
 # RUN: aie-opt contract_aie4_matmul_kernels/rows.mlir \
 # RUN:   --convert-vector-to-aievec="aie-target=aie4 aie4-flush-subnormals" \
 # RUN:   --convert-aievec-to-llvm="aie-target=aie4" -canonicalize -cse \
-# RUN:   2>&1 >/dev/null | FileCheck %s --check-prefix=ROWS
+# RUN:   2> contract_aie4_matmul_kernels/rows.diag \
+# RUN:   | FileCheck %s --check-prefix=ROWS
+# RUN: FileCheck %s --check-prefix=NOWARN --allow-empty < contract_aie4_matmul_kernels/rows.diag
 
 # The column-major kernels to LLVM IR, then through Peano if available.
 # RUN: aie-opt contract_aie4_matmul_kernels/columns.mlir \
@@ -60,8 +62,10 @@
 
 # NOWARN-NOT: warning
 
-# ROWS-COUNT-2: warning: B tile is not produced by a vector.transpose [1, 0] of a column-major tile
-# ROWS-NOT: warning
+# ROWS-NOT: vector.transpose
+# ROWS-NOT: vector.from_elements
+# ROWS-COUNT-768: "xllvm.intr.aie4.vshuffle"({{.*}}) <{mode = {{98|99}} : i32}>
+# ROWS-NOT: "xllvm.intr.aie4.vshuffle"
 
 # The staging inserts take the loaded columns directly, in slot order.
 # IR-LABEL: define void @bf16()

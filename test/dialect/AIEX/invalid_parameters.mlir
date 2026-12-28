@@ -56,17 +56,3 @@ aie.device(npu2) {
     }
   }
 }
-
-// -----
-
-// Verify that NPU DMA offset parameters reject sub-byte element types.
-
-aiex.scratchpad_parameter @offset : i32
-aie.device(npu2) {
-  aie.runtime_sequence(%arg0 : memref<64xi1>) {
-    // expected-error @+1 {{'aiex.npu.dma_memcpy_nd' op offset_parameter requires a whole-byte element type}}
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 32][0, 0, 0, 1]) {id = 0 : i64, metadata = @dma, offset_parameter = @offset} : memref<64xi1>
-  }
-  %tile = aie.tile(0, 0)
-  aie.shim_dma_allocation @dma(%tile, MM2S, 0)
-}

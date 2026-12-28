@@ -50,8 +50,6 @@ struct AIEXToStandardPass
     ModuleOp m = getOperation();
     ConversionTarget target(getContext());
     RewritePatternSet removepatterns(&getContext());
-    removepatterns.add<AIEXOpRemoval<NpuDmaMemcpyNdOp>>(m.getContext(), m);
-    removepatterns.add<AIEXOpRemoval<NpuDmaWaitOp>>(m.getContext(), m);
     removepatterns.add<AIEXOpRemoval<NpuPushQueueOp>>(m.getContext(), m);
     removepatterns.add<AIEXOpRemoval<NpuWriteRTPOp>>(m.getContext(), m);
     removepatterns.add<AIEXOpRemoval<NpuWrite32Op>>(m.getContext(), m);

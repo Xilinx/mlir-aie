@@ -125,7 +125,14 @@ def design():
                         repeat_count=0,
                     )
                     # Wait for the task completion token of the previously set off chain of BDs
-                    dma_wait(fifo_input)
+                    npu_sync(
+                        column=0,
+                        row=0,
+                        direction=1,
+                        channel=0,
+                        column_num=1,
+                        row_num=1,
+                    )
 
                     # After transferring 16 input tiles, one output tile will be produced;
                     # issue a BD to transfer it back

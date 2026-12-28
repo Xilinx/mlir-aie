@@ -14,9 +14,18 @@ module {
 
     aie.runtime_sequence @sequence(%arg0: memref<256xi32>, %arg1: memref<256xi32>) {
       aiex.npu.load_pdi {device_ref = @cfg}
-      aiex.npu.dma_memcpy_nd(%arg1[0, 0, 0, 0][1, 1, 1, 256][0, 0, 0, 1]) {id = 1 : i64, metadata = @out, issue_token = true} : memref<256xi32>
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 256][0, 0, 0, 1]) {id = 0 : i64, metadata = @in} : memref<256xi32>
-      aiex.npu.dma_wait {symbol = @out}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out {
+        aie.dma_bd(%arg1 : memref<256xi32> offset = 0 len = 256) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @in {
+        aie.dma_bd(%arg0 : memref<256xi32> offset = 0 len = 256) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
     }
   }
 

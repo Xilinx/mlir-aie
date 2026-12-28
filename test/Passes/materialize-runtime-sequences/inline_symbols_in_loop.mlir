@@ -38,11 +38,9 @@ module {
     // CHECK: aie.runtime_sequence @main_seq
     aie.runtime_sequence @main_seq(%arg0: memref<64xi32>) {
       // CHECK: aiex.npu.load_pdi {device_ref = @config_with_symbols}
-      // CHECK: aiex.npu.dma_memcpy_nd
-      // CHECK-SAME: metadata = @buffer_top
+      // CHECK: aiex.dma_configure_task_for @buffer_top
       // CHECK: scf.for
-      // CHECK:   aiex.npu.dma_memcpy_nd
-      // CHECK-SAME: metadata = @buffer_in_loop
+      // CHECK:   aiex.dma_configure_task_for @buffer_in_loop
       aiex.configure @config_with_symbols {
         aiex.run @seq_with_dma(%arg0) : (memref<64xi32>)
       }
@@ -63,9 +61,19 @@ module {
       %c0 = arith.constant 0 : index
       %c1 = arith.constant 1 : index
       %c2 = arith.constant 2 : index
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) { metadata = @buffer_top, id = 0 : i64 } : memref<64xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @buffer_top {
+        aie.dma_bd(%arg0 : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
       scf.for %i = %c0 to %c2 step %c1 {
-        aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) { metadata = @buffer_in_loop, id = 1 : i64 } : memref<64xi32>
+        %mcpy_task_1 = aiex.dma_configure_task_for @buffer_in_loop {
+          aie.dma_bd(%arg0 : memref<64xi32> offset = 0 len = 64)
+          aie.end
+        }
+        aiex.dma_start_task(%mcpy_task_1)
+        aiex.dma_free_task(%mcpy_task_1)
       }
     }
   }

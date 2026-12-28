@@ -20,10 +20,11 @@ func.func @mulf_v32f32(%a : vector<32xf32>, %b : vector<32xf32>) -> vector<32xf3
 
 // -----
 
-// No 16-lane intrinsic.
+// No 16-lane intrinsic: computed on 32 lanes.
 // CHECK-LABEL: func.func @mulf_v16f32
-// CHECK: arith.mulf
-// CHECK-NOT: aievec.aie4.mul_ewise_f32
+// CHECK: %[[M:.*]] = aievec.aie4.mul_ewise_f32 %{{.*}}, %{{.*}} : vector<32xf32>
+// CHECK: vector.extract_strided_slice %[[M]] offsets = [0], sizes = [16], strides = [1] : vector<32xf32> to vector<16xf32>
+// CHECK-NOT: arith.mulf
 func.func @mulf_v16f32(%a : vector<16xf32>, %b : vector<16xf32>) -> vector<16xf32> {
   %0 = arith.mulf %a, %b : vector<16xf32>
   return %0 : vector<16xf32>
@@ -31,9 +32,11 @@ func.func @mulf_v16f32(%a : vector<16xf32>, %b : vector<16xf32>) -> vector<16xf3
 
 // -----
 
+// A bf16 product is the bf16 multiply into f32, narrowed.
 // CHECK-LABEL: func.func @mulf_v32bf16
-// CHECK: arith.mulf
-// CHECK-NOT: aievec.aie4.mul_ewise_f32
+// CHECK: %[[P:.*]] = aievec.aie4.mul_ewise_bf16_f32 %{{.*}}, %{{.*}} : vector<32xbf16>, vector<32xf32>
+// CHECK: arith.truncf %[[P]] : vector<32xf32> to vector<32xbf16>
+// CHECK-NOT: arith.mulf
 func.func @mulf_v32bf16(%a : vector<32xbf16>, %b : vector<32xbf16>) -> vector<32xbf16> {
   %0 = arith.mulf %a, %b : vector<32xbf16>
   return %0 : vector<32xbf16>

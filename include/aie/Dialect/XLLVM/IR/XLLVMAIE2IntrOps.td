@@ -607,6 +607,17 @@ def Load4x64HiAIE2pIntrOp
           "load.4x64.hi", [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
       Arguments<(ins VectorOfLengthAndType<[8], [I32]>:$ptrs)>;
 
+// As load.4x64.lo / hi, for a table of 16-bit entries.
+def Load4x16LoAIE2pIntrOp
+    : AIEVec2p_IntrOp<
+          "load.4x16.lo", [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[8], [I32]>:$ptrs)>;
+
+def Load4x16HiAIE2pIntrOp
+    : AIEVec2p_IntrOp<
+          "load.4x16.hi", [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[8], [I32]>:$ptrs)>;
+
 def Vector32BF16ToV32AccFloatAIE2pIntrOp
     : AIEVec2p_IntrOp<"v32bf16.to.v32accfloat",
                       [Pure,

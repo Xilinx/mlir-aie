@@ -17,6 +17,7 @@
 #include "mlir/Transforms/FoldUtils.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/CheckedArithmetic.h"
+#include "llvm/Support/MathExtras.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIEVec/AIEVecUtils.h"
@@ -2025,6 +2026,28 @@ LogicalResult LinearApproxOp::verify() {
   return success();
 }
 
+LogicalResult ParallelLookupOp::verify() {
+  if (getSource().getType().getRank() != 1 ||
+      getResult().getType().getRank() != 1)
+    return emitOpError("source and result must be 1-D vectors");
+  MemRefType ab = getLutAb().getType();
+  if (ab != getLutCd().getType())
+    return emitOpError("lut_ab and lut_cd must have the same type");
+  // Each 16 entries are stored twice; the index wraps to the entries.
+  int64_t words = ab.hasStaticShape() ? ab.getNumElements() : 0;
+  if (words < 32 || words % 32 != 0 || !llvm::isPowerOf2_64(words / 2))
+    return emitOpError("tables must have a static number of bf16 that is "
+                       "twice a power of two, at least 32");
+  if (!ab.isLastDimUnitStride())
+    return emitOpError("tables must be contiguous");
+  if (getStepBits() < 0 || getStepBits() > 15)
+    return emitOpError("step_bits must be in [0, 16)");
+  if (getSource().getType().getElementType().isInteger(16) &&
+      getFixedBits() != 0)
+    return emitOpError("an integer source takes fixed_bits 0");
+  return success();
+}
+
 //===----------------------------------------------------------------------===//
 // AIE4 min/max/compare/select
 //===----------------------------------------------------------------------===//
@@ -2179,6 +2202,16 @@ LogicalResult AIE4ShuffleOp::verify() {
   case AIE4ShuffleMode::T32_2X16_LO:
   case AIE4ShuffleMode::T32_2X16_HI:
     modeBitWidth = 32;
+    requireRhs = true;
+    break;
+  case AIE4ShuffleMode::T16_2X32_LO:
+  case AIE4ShuffleMode::T16_2X32_HI:
+    modeBitWidth = 16;
+    requireRhs = true;
+    break;
+  case AIE4ShuffleMode::T8_2X64_LO:
+  case AIE4ShuffleMode::T8_2X64_HI:
+    modeBitWidth = 8;
     requireRhs = true;
     break;
   }

@@ -710,10 +710,24 @@ module {
       memref.assume_alignment %arg0, 64 : memref<16x16xi32>
       memref.assume_alignment %arg1, 64 : memref<16x16xi32>
       memref.assume_alignment %arg2, 64 : memref<16x16xi32>
-      aiex.npu.dma_memcpy_nd (%arg0[0, 0, 0, 0][1, 1, 16, 16][0, 0, 16, 1]) {id = 0 : i64, metadata = @airMemcpyId4} : memref<16x16xi32>
-      aiex.npu.dma_memcpy_nd (%arg1[0, 0, 0, 0][1, 1, 16, 16][0, 0, 16, 1]) {id = 1 : i64, metadata = @airMemcpyId5} : memref<16x16xi32>
-      aiex.npu.dma_memcpy_nd (%arg2[0, 0, 0, 0][1, 1, 16, 16][0, 0, 16, 1]) {id = 2 : i64, metadata = @airMemcpyId12, issue_token = true} : memref<16x16xi32>
-      aiex.npu.dma_wait {symbol = @airMemcpyId12}
+      %mcpy_task_0 = aiex.dma_configure_task_for @airMemcpyId4 {
+        aie.dma_bd(%arg0 : memref<16x16xi32> offset = 0 len = 256 sizes = [1, 16, 16] strides = [0, 16, 1]) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @airMemcpyId5 {
+        aie.dma_bd(%arg1 : memref<16x16xi32> offset = 0 len = 256 sizes = [1, 16, 16] strides = [0, 16, 1]) {bd_id = 1 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @airMemcpyId12 {
+        aie.dma_bd(%arg2 : memref<16x16xi32> offset = 0 len = 256 sizes = [1, 16, 16] strides = [0, 16, 1]) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_1)
     }
   } {sym_name = "segment_0"}
 }
