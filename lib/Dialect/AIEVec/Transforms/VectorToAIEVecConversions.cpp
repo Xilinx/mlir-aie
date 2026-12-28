@@ -4494,7 +4494,7 @@ struct LowerTruncIOpPattern : OpConversionPattern<arith::TruncIOp> {
                   ConversionPatternRewriter &rewriter) const override {
     auto srcType = dyn_cast<VectorType>(adaptor.getIn().getType());
     auto dstType = dyn_cast<VectorType>(truncOp.getType());
-    if (!srcType || !dstType)
+    if (!srcType || !dstType || srcType.isScalable())
       return failure();
     Location loc = truncOp.getLoc();
     unsigned width = srcType.getElementTypeBitWidth();
@@ -4530,11 +4530,10 @@ struct LowerTruncIOpPattern : OpConversionPattern<arith::TruncIOp> {
     auto shuffle = [&](Value lhs, Value rhs, unsigned elWidth,
                        aievec::ShuffleMode mode) -> Value {
       auto type = vecType(512, elWidth);
-      Value l = vector::BitCastOp::create(rewriter, loc, type, lhs);
-      Value r = rhs == lhs ? l : rhs;
-      if (rhs && rhs != lhs)
-        r = vector::BitCastOp::create(rewriter, loc, type, rhs);
-      return aievec::ShuffleOp::create(rewriter, loc, type, l, r, mode);
+      lhs = vector::BitCastOp::create(rewriter, loc, type, lhs);
+      if (rhs)
+        rhs = vector::BitCastOp::create(rewriter, loc, type, rhs);
+      return aievec::ShuffleOp::create(rewriter, loc, type, lhs, rhs, mode);
     };
     while (width > dstWidth) {
       if (parts.size() == 1 && width == 32 && dstWidth == 8) {

@@ -105,6 +105,30 @@ func.func @test_trunci(%vi32_4_i8 : vector<32xi32>, %vi32_4_i16 : vector<32xi32>
     // AIE2P: return %[[V1T]], %[[V2T]], %[[V3T]]
 }
 
+// A result wider than 512 bits is joined from its halves.
+
+// AIE2P-LABEL: func.func @trunci_i32_i16_64
+// AIE2P-NOT: aievec.srs
+// AIE2P-COUNT-4: aievec.ext {{.*}} : vector<64xi32>, vector<16xi32>
+// AIE2P-DAG: aievec.shuffle {{.*}} [t16_32x2_lo] : vector<32xi16>
+// AIE2P-DAG: aievec.shuffle {{.*}} [t16_32x2_lo] : vector<32xi16>
+// AIE2P: aievec.concat %{{.*}}, %{{.*}} : vector<32xi16>, vector<64xi16>
+func.func @trunci_i32_i16_64(%v: vector<64xi32>) -> vector<64xi16> {
+  %narrow = arith.trunci %v : vector<64xi32> to vector<64xi16>
+  return %narrow : vector<64xi16>
+}
+
+// AIE2P-LABEL: func.func @trunci_i64_i8
+// AIE2P-NOT: aievec.srs
+// AIE2P-COUNT-2: aievec.ext {{.*}} : vector<16xi64>, vector<8xi64>
+// AIE2P: aievec.shuffle {{.*}} [t32_16x2_lo] : vector<16xi32>
+// AIE2P: %[[S:.*]] = aievec.shuffle {{.*}} [t8_16x4] : vector<64xi8>
+// AIE2P: aievec.ext %[[S]] {index = 0 : i8} : vector<64xi8>, vector<16xi8>
+func.func @trunci_i64_i8(%v: vector<16xi64>) -> vector<16xi8> {
+  %narrow = arith.trunci %v : vector<16xi64> to vector<16xi8>
+  return %narrow : vector<16xi8>
+}
+
 // CHECK-LABEL: func.func @test_truncf(
 // CHECK-SAME: %[[V:[a-zA-Z0-9]+]]: vector<16xf32>
 // AIE2P-LABEL: func.func @test_truncf(
