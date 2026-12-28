@@ -362,8 +362,8 @@ static void outlineOps(DeviceOp device) {
 // A constant memref.global with `aie.mem_bank = N` becomes an LLVM global in
 // section `.aie.bankN`, which the core's linker script places in bank N, as a
 // C++ kernel pins a table with `__attribute__((section(".aie.bankN")))`. Its
-// readers take the global's address as a memref.
-static LogicalResult placeBankGlobals(ModuleOp module) {
+// readers take the global's address as a memref. `numBanks` is a core tile's.
+static LogicalResult placeBankGlobals(ModuleOp module, uint32_t numBanks) {
   constexpr StringLiteral bankAttr = "aie.mem_bank";
   SmallVector<memref::GlobalOp> globals;
   for (auto g : module.getOps<memref::GlobalOp>())
@@ -378,27 +378,34 @@ static LogicalResult placeBankGlobals(ModuleOp module) {
     auto bank = dyn_cast<IntegerAttr>(g->getAttr(bankAttr));
     MemRefType type = g.getType();
     auto init = dyn_cast_if_present<ElementsAttr>(g.getInitialValueAttr());
-    if (!bank || bank.getInt() < 0 || !g.getConstant() || !init ||
-        !type.hasStaticShape() || !type.getLayout().isIdentity())
+    if (!bank || bank.getInt() < 0 ||
+        bank.getInt() >= static_cast<int64_t>(numBanks) || !g.getConstant() ||
+        !init || !type.hasStaticShape() || !type.getLayout().isIdentity() ||
+        !type.getElementType().isIntOrFloat())
       return g.emitOpError("with ")
              << bankAttr
-             << " must be a constant with an initial value, a static shape "
-                "and an identity layout, and name a bank";
+             << " must be a constant with an initial value, a static shape, "
+                "an identity layout and integer or float elements, and name "
+                "one of the core's "
+             << numBanks << " banks";
     Type arrayTy = type.getElementType();
     for (int64_t n : llvm::reverse(type.getShape()))
       arrayTy = LLVM::LLVMArrayType::get(arrayTy, n);
     std::string name = g.getSymName().str();
     uint64_t align = g.getAlignment().value_or(0);
     Location loc = g.getLoc();
+    // the readers that resolve to this global, not to one of the same name
+    // in a nested symbol table
     SmallVector<memref::GetGlobalOp> gets;
     module.walk([&](memref::GetGlobalOp get) {
-      if (get.getName() == name)
+      if (SymbolTable::lookupNearestSymbolFrom(get, get.getNameAttr()) == g)
         gets.push_back(get);
     });
     b.setInsertionPoint(g);
-    auto global =
-        LLVM::GlobalOp::create(b, loc, arrayTy, /*isConstant=*/true,
-                               LLVM::Linkage::Private, name, init, align);
+    auto linkage =
+        g.isPrivate() ? LLVM::Linkage::Private : LLVM::Linkage::External;
+    auto global = LLVM::GlobalOp::create(b, loc, arrayTy, /*isConstant=*/true,
+                                         linkage, name, init, align);
     global.setSection(".aie.bank" + std::to_string(bank.getInt()));
     g.erase();
     for (memref::GetGlobalOp get : gets) {
@@ -1164,6 +1171,12 @@ struct AIECoreToStandardPass
       return signalPassFailure();
     }
     const auto &targetModel = deviceOp.getTargetModel();
+    // A core tile's banks, for globals pinned to one.
+    uint32_t numBanks = 0;
+    deviceOp.walk([&](CoreOp core) {
+      numBanks = targetModel.getNumBanks(core.colIndex(), core.rowIndex());
+      return WalkResult::interrupt();
+    });
 
     // Copy data layout attribute from DeviceOp to ModuleOp if present
     if (auto dlAttr = deviceOp->getAttr(DLTIDialect::kDataLayoutAttrName)) {
@@ -1269,9 +1282,11 @@ struct AIECoreToStandardPass
 
     // Preserve device symbols referenced by the outlined code.
     outlineOps<memref::GlobalOp>(deviceOp);
-    if (failed(placeBankGlobals(m)))
-      return signalPassFailure();
     outlineFuncs(deviceOp, m, isAIE4);
+    // after the outlining, so that the readers resolve their globals in the
+    // module
+    if (failed(placeBankGlobals(m, numBanks)))
+      return signalPassFailure();
     if (isAIE4 && failed(outlineLLVMFuncs(deviceOp, m)))
       return signalPassFailure();
 

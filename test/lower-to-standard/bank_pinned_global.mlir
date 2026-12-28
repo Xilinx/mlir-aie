@@ -13,6 +13,8 @@
 // core calls; one without stays a memref.global.
 // CHECK-DAG: llvm.mlir.global private constant @tab(dense<1.000000e+00> : tensor<512xbf16>) {addr_space = 0 : i32, section = ".aie.bank1"} : !llvm.array<512 x bf16>
 // CHECK-DAG: memref.global "private" constant @plain : memref<16xi32> = dense<1>
+// A public one keeps external linkage, for a kernel object that names it.
+// CHECK-DAG: llvm.mlir.global external constant @pub(dense<2> : tensor<16xi32>) {addr_space = 0 : i32, section = ".aie.bank3"} : !llvm.array<16 x i32>
 // CHECK-LABEL: func.func private @unit
 // CHECK: %[[A:.*]] = llvm.mlir.addressof @tab : !llvm.ptr
 // CHECK: %[[D:.*]] = llvm.insertvalue %{{.*}}[4, 0]
@@ -27,6 +29,7 @@ module {
   aie.device(npu2) {
     memref.global "private" constant @tab : memref<512xbf16> = dense<1.0> {aie.mem_bank = 1 : i32}
     memref.global "private" constant @plain : memref<16xi32> = dense<1>
+    memref.global constant @pub : memref<16xi32> = dense<2> {aie.mem_bank = 3 : i32}
     func.func private @unit(%o: memref<16xbf16>, %i: index) {
       %g = memref.get_global @tab : memref<512xbf16>
       %x = arith.constant dense<3.0> : vector<16xbf16>
@@ -45,7 +48,10 @@ module {
       vector.store %v, %b[%z] : memref<16xbf16>, vector<16xbf16>
       %p = memref.get_global @plain : memref<16xi32>
       %w = vector.load %p[%z] : memref<16xi32>, vector<16xi32>
-      vector.store %w, %b2[%z] : memref<16xi32>, vector<16xi32>
+      %q = memref.get_global @pub : memref<16xi32>
+      %u = vector.load %q[%z] : memref<16xi32>, vector<16xi32>
+      %wu = arith.addi %w, %u : vector<16xi32>
+      vector.store %wu, %b2[%z] : memref<16xi32>, vector<16xi32>
       aie.end
     }
   } {dlti.dl_spec = #dlti.dl_spec<index = 32 : i64>}
