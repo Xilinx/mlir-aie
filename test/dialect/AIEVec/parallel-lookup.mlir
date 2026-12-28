@@ -27,3 +27,11 @@ func.func @parallel_lookup_u8(%i: vector<16xi8>, %ab: memref<512xi32>, %cd: memr
   %0 = aievec.parallel_lookup %i, %ab, %cd {fixed_bits = 0 : i32, step_bits = 0 : i32} : vector<16xi8>, memref<512xi32>, memref<512xi32> -> vector<16xi32>
   return %0 : vector<16xi32>
 }
+
+// Eight i32 entries, each stored twice: the smallest i32 table.
+// CHECK-LABEL: func.func @parallel_lookup_u8_eight
+// CHECK: aievec.parallel_lookup %{{.*}}, %{{.*}}, %{{.*}} {fixed_bits = 0 : i32, step_bits = 0 : i32} : vector<16xi8>, memref<16xi32>, memref<16xi32> -> vector<16xi32>
+func.func @parallel_lookup_u8_eight(%i: vector<16xi8>, %ab: memref<16xi32>, %cd: memref<16xi32>) -> vector<16xi32> {
+  %0 = aievec.parallel_lookup %i, %ab, %cd {fixed_bits = 0 : i32, step_bits = 0 : i32} : vector<16xi8>, memref<16xi32>, memref<16xi32> -> vector<16xi32>
+  return %0 : vector<16xi32>
+}

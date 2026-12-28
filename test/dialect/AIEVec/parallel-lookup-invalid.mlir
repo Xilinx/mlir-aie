@@ -100,3 +100,11 @@ func.func @bf16_i32_table(%x: vector<16xbf16>, %ab: memref<512xi32>, %cd: memref
   %0 = aievec.parallel_lookup %x, %ab, %cd {fixed_bits = 8 : i32, step_bits = 0 : i32} : vector<16xbf16>, memref<512xi32>, memref<512xi32> -> vector<16xi32>
   return %0 : vector<16xi32>
 }
+
+// -----
+
+func.func @u8_short_table(%i: vector<16xi8>, %ab: memref<8xi32>, %cd: memref<8xi32>) -> vector<16xi32> {
+  // expected-error @+1 {{tables must have a static number of elements that is twice a power of two, at least 16}}
+  %0 = aievec.parallel_lookup %i, %ab, %cd {fixed_bits = 0 : i32, step_bits = 0 : i32} : vector<16xi8>, memref<8xi32>, memref<8xi32> -> vector<16xi32>
+  return %0 : vector<16xi32>
+}

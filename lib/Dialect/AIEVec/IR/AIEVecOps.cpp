@@ -2043,10 +2043,12 @@ LogicalResult ParallelLookupOp::verify() {
                        "bf16");
   // Each 16 bf16 (8 i32) entries are stored twice; the index wraps to the
   // entries.
+  int64_t block = srcTy.isInteger(8) ? 16 : 32;
   int64_t words = ab.hasStaticShape() ? ab.getNumElements() : 0;
-  if (words < 32 || words % 32 != 0 || !llvm::isPowerOf2_64(words / 2))
+  if (words < block || words % block != 0 || !llvm::isPowerOf2_64(words / 2))
     return emitOpError("tables must have a static number of elements that is "
-                       "twice a power of two, at least 32");
+                       "twice a power of two, at least ")
+           << block;
   if (!ab.isLastDimUnitStride())
     return emitOpError("tables must be contiguous");
   if (getStepBits() < 0 || getStepBits() > 15)
