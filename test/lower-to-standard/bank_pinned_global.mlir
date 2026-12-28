@@ -1,7 +1,7 @@
 //===- bank_pinned_global.mlir ---------------------------------*- MLIR -*-===//
 //
-// Copyright (C) 2026, Advanced Micro Devices, Inc.
-// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
 
