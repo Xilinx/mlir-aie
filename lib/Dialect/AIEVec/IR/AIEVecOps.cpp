@@ -2033,17 +2033,25 @@ LogicalResult ParallelLookupOp::verify() {
   MemRefType ab = getLutAb().getType();
   if (ab != getLutCd().getType())
     return emitOpError("lut_ab and lut_cd must have the same type");
-  // Each 16 entries are stored twice; the index wraps to the entries.
+  // i8 indices take i32 entries, the others bf16.
+  Type srcTy = getSource().getType().getElementType();
+  Type entryTy = srcTy.isInteger(8) ? Type(IntegerType::get(getContext(), 32))
+                                    : Type(BFloat16Type::get(getContext()));
+  if (ab.getElementType() != entryTy ||
+      getResult().getType().getElementType() != entryTy)
+    return emitOpError("an i8 source takes i32 tables and result, the others "
+                       "bf16");
+  // Each 16 bf16 (8 i32) entries are stored twice; the index wraps to the
+  // entries.
   int64_t words = ab.hasStaticShape() ? ab.getNumElements() : 0;
   if (words < 32 || words % 32 != 0 || !llvm::isPowerOf2_64(words / 2))
-    return emitOpError("tables must have a static number of bf16 that is "
+    return emitOpError("tables must have a static number of elements that is "
                        "twice a power of two, at least 32");
   if (!ab.isLastDimUnitStride())
     return emitOpError("tables must be contiguous");
   if (getStepBits() < 0 || getStepBits() > 15)
     return emitOpError("step_bits must be in [0, 16)");
-  if (getSource().getType().getElementType().isInteger(16) &&
-      getFixedBits() != 0)
+  if (isa<IntegerType>(srcTy) && getFixedBits() != 0)
     return emitOpError("an integer source takes fixed_bits 0");
   return success();
 }

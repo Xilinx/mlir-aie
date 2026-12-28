@@ -20,3 +20,10 @@ func.func @parallel_lookup_index(%i: vector<16xi16>, %ab: memref<8192xbf16>, %cd
   %0 = aievec.parallel_lookup %i, %ab, %cd {fixed_bits = 0 : i32, step_bits = 0 : i32} : vector<16xi16>, memref<8192xbf16>, memref<8192xbf16> -> vector<16xbf16>
   return %0 : vector<16xbf16>
 }
+
+// CHECK-LABEL: func.func @parallel_lookup_u8
+// CHECK: aievec.parallel_lookup %{{.*}}, %{{.*}}, %{{.*}} {fixed_bits = 0 : i32, step_bits = 0 : i32} : vector<16xi8>, memref<512xi32>, memref<512xi32> -> vector<16xi32>
+func.func @parallel_lookup_u8(%i: vector<16xi8>, %ab: memref<512xi32>, %cd: memref<512xi32>) -> vector<16xi32> {
+  %0 = aievec.parallel_lookup %i, %ab, %cd {fixed_bits = 0 : i32, step_bits = 0 : i32} : vector<16xi8>, memref<512xi32>, memref<512xi32> -> vector<16xi32>
+  return %0 : vector<16xi32>
+}

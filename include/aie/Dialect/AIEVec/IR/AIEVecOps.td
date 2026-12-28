@@ -1330,11 +1330,11 @@ def AIEVec_LinearApproxOp
 
 def AIEVec_ParallelLookupOp
     : AIEVec_Op<"parallel_lookup">,
-      Arguments<(ins VectorOfLengthAndType<[16], [BF16, I16]>:$source,
-          Arg<MemRefRankOf<[BF16], [1]>, "", [MemRead]>:$lut_ab,
-          Arg<MemRefRankOf<[BF16], [1]>, "", [MemRead]>:$lut_cd,
+      Arguments<(ins VectorOfLengthAndType<[16], [BF16, I16, I8]>:$source,
+          Arg<MemRefRankOf<[BF16, I32], [1]>, "", [MemRead]>:$lut_ab,
+          Arg<MemRefRankOf<[BF16, I32], [1]>, "", [MemRead]>:$lut_cd,
           I32Attr:$fixed_bits, I32Attr:$step_bits)>,
-      Results<(outs VectorOfLengthAndType<[16], [BF16]>:$result)> {
+      Results<(outs VectorOfLengthAndType<[16], [BF16, I32]>:$result)> {
   let summary = "AIE2P table lookup by an integer index";
   let description = [{
     AMD AIEv2P-specific table lookup, the computation of
@@ -1346,9 +1346,14 @@ def AIEVec_ParallelLookupOp
     table's size. An i16 `x` is that integer itself, the `uint16` vector the
     lookup fetches; its `fixed_bits` is 0.
 
+    An i8 `x` is an unsigned index into a table of i32 entries, the
+    computation of `aie::parallel_lookup<uint8, aie::lut<4, uint32>,
+    aie::lut_oor_policy::truncate>`; its `fixed_bits` is 0 and the result is
+    i32.
+
     The table is `lut_ab` and `lut_cd`, the two copies `aie::lut` takes, each
-    in `aie::lut<4>`'s parallel-lookup layout for 16-bit entries: every 16
-    entries followed by a copy of them, so a table of `n` bf16 has `n / 2`
+    in `aie::lut<4>`'s parallel-lookup layout: every 16 bf16 (or 8 i32)
+    entries followed by a copy of them, so a table of `n` elements has `n / 2`
     entries, a power of two. The lookup reads both at once: they must be
     aligned to a vector register and in different memory banks.
   }];
