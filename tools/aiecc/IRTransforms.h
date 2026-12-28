@@ -33,6 +33,7 @@
 #include "mlir/Conversion/FuncToLLVM/ConvertFuncToLLVMPass.h"
 #include "mlir/Conversion/MemRefToLLVM/MemRefToLLVM.h"
 #include "mlir/Conversion/Passes.h"
+#include "mlir/Conversion/ReconcileUnrealizedCasts/ReconcileUnrealizedCasts.h"
 #include "mlir/Conversion/UBToLLVM/UBToLLVM.h"
 #include "mlir/Conversion/VectorToLLVM/ConvertVectorToLLVMPass.h"
 #include "mlir/Conversion/VectorToSCF/VectorToSCF.h"
@@ -2044,6 +2045,9 @@ getCoreLLVMLoweringPipeline(mlir::MLIRContext *ctx, llvm::StringRef deviceName,
   }
   pm->addPass(mlir::createConvertVectorToLLVMPass());
   pm->addPass(mlir::createUBToLLVMConversionPass());
+  // A bank-pinned global's readers take its address as a memref through a
+  // cast, which the lowerings above leave paired with its inverse.
+  pm->addPass(mlir::createReconcileUnrealizedCastsPass());
   pm->addPass(mlir::createCanonicalizerPass());
   pm->addPass(mlir::createCSEPass());
   pm->addPass(std::make_unique<SplitConcatStoresPass>());

@@ -15,6 +15,8 @@
 
 #include "mlir/Conversion/FuncToLLVM/ConvertFuncToLLVM.h"
 #include "mlir/Conversion/FuncToLLVM/ConvertFuncToLLVMPass.h"
+#include "mlir/Conversion/LLVMCommon/MemRefBuilder.h"
+#include "mlir/Conversion/LLVMCommon/TypeConverter.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/DLTI/DLTI.h"
@@ -355,6 +357,64 @@ static void outlineOps(DeviceOp device) {
 
   for (const auto &op : ops)
     op->moveBefore(device);
+}
+
+// A constant memref.global with `aie.mem_bank = N` becomes an LLVM global in
+// section `.aie.bankN`, which the core's linker script places in bank N, as a
+// C++ kernel pins a table with `__attribute__((section(".aie.bankN")))`. Its
+// readers take the global's address as a memref.
+static LogicalResult placeBankGlobals(ModuleOp module) {
+  constexpr StringLiteral bankAttr = "aie.mem_bank";
+  SmallVector<memref::GlobalOp> globals;
+  for (auto g : module.getOps<memref::GlobalOp>())
+    if (g->hasAttr(bankAttr))
+      globals.push_back(g);
+  MLIRContext *ctx = module.getContext();
+  // The descriptor's index width is the module's, as the later lowerings'.
+  LowerToLLVMOptions options(ctx, DataLayout(module));
+  LLVMTypeConverter converter(ctx, options);
+  OpBuilder b(ctx);
+  for (memref::GlobalOp g : globals) {
+    auto bank = dyn_cast<IntegerAttr>(g->getAttr(bankAttr));
+    MemRefType type = g.getType();
+    auto init = dyn_cast_if_present<ElementsAttr>(g.getInitialValueAttr());
+    if (!bank || bank.getInt() < 0 || !g.getConstant() || !init ||
+        !type.hasStaticShape() || !type.getLayout().isIdentity())
+      return g.emitOpError("with ")
+             << bankAttr
+             << " must be a constant with an initial value, a static shape "
+                "and an identity layout, and name a bank";
+    Type arrayTy = type.getElementType();
+    for (int64_t n : llvm::reverse(type.getShape()))
+      arrayTy = LLVM::LLVMArrayType::get(arrayTy, n);
+    std::string name = g.getSymName().str();
+    uint64_t align = g.getAlignment().value_or(0);
+    Location loc = g.getLoc();
+    SmallVector<memref::GetGlobalOp> gets;
+    module.walk([&](memref::GetGlobalOp get) {
+      if (get.getName() == name)
+        gets.push_back(get);
+    });
+    b.setInsertionPoint(g);
+    auto global =
+        LLVM::GlobalOp::create(b, loc, arrayTy, /*isConstant=*/true,
+                               LLVM::Linkage::Private, name, init, align);
+    global.setSection(".aie.bank" + std::to_string(bank.getInt()));
+    g.erase();
+    for (memref::GetGlobalOp get : gets) {
+      b.setInsertionPoint(get);
+      Value ptr = LLVM::AddressOfOp::create(
+          b, get.getLoc(), LLVM::LLVMPointerType::get(ctx), name);
+      Value desc = MemRefDescriptor::fromStaticShape(b, get.getLoc(), converter,
+                                                     get.getType(), ptr);
+      Value memref = UnrealizedConversionCastOp::create(b, get.getLoc(),
+                                                        get.getType(), desc)
+                         .getResult(0);
+      get.replaceAllUsesWith(memref);
+      get.erase();
+    }
+  }
+  return success();
 }
 
 // Move all the func.func ops inside device to just before the device. With
@@ -1209,6 +1269,8 @@ struct AIECoreToStandardPass
 
     // Preserve device symbols referenced by the outlined code.
     outlineOps<memref::GlobalOp>(deviceOp);
+    if (failed(placeBankGlobals(m)))
+      return signalPassFailure();
     outlineFuncs(deviceOp, m, isAIE4);
     if (isAIE4 && failed(outlineLLVMFuncs(deviceOp, m)))
       return signalPassFailure();
