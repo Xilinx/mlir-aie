@@ -1,0 +1,263 @@
+{
+ "schema": 1,
+ "target": "router",
+ "id": "52216391603",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/52216391603",
+ "date": "2026-12-28T03:22:37+00:00",
+ "commit": {
+  "id": "8433b9a0035a870e1d4f71caeb511d66c39302e6",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/8433b9a0035a870e1d4f71caeb511d66c39302e6",
+  "message": "[AIEVec] Lower a vector math.copysign on AIE2P with sign masks (#4273)",
+  "timestamp": "2026-12-26T23:08:14Z"
+ },
+ "event": "schedule",
+ "pmode": null,
+ "device": "AMD EPYC 7763 64-Core Processor",
+ "device_raw": null,
+ "provenance": {
+  "commit": "8433b9a003",
+  "cpu": "AMD EPYC 7763 64-Core Processor"
+ },
+ "sane": true,
+ "published": true,
+ "n_rows": 27,
+ "exitstatus": 1,
+ "failed": [
+  "xcvc1902/hops-on/seed=208150074+1/kill rule survived",
+  "xcvc1902/hops-off/seed=208150074+1/kill rule survived"
+ ],
+ "truncated": [],
+ "rows": {
+  "npu1": {
+   "failed_properties": {
+    "value": 0,
+    "unit": "properties"
+   },
+   "unrouted": {
+    "value": 0,
+    "unit": "routings"
+   },
+   "illegal": {
+    "value": 0,
+    "unit": "routings"
+   },
+   "hop_ratio": {
+    "value": 1.0161,
+    "unit": "\u00d7"
+   },
+   "amsels_per_design": {
+    "value": 14.854,
+    "unit": "amsels"
+   },
+   "ms_per_design": {
+    "value": 11.55,
+    "unit": "ms"
+   },
+   "strict_misses": {
+    "value": 0,
+    "unit": "designs"
+   },
+   "failed_mutations": {
+    "value": 0,
+    "unit": "cases"
+   },
+   "survived_corruptions": {
+    "value": 0,
+    "unit": "corruptions"
+   }
+  },
+  "npu2": {
+   "failed_properties": {
+    "value": 0,
+    "unit": "properties"
+   },
+   "unrouted": {
+    "value": 0,
+    "unit": "routings"
+   },
+   "illegal": {
+    "value": 0,
+    "unit": "routings"
+   },
+   "hop_ratio": {
+    "value": 1.0162,
+    "unit": "\u00d7"
+   },
+   "amsels_per_design": {
+    "value": 14.955,
+    "unit": "amsels"
+   },
+   "ms_per_design": {
+    "value": 18.22,
+    "unit": "ms"
+   },
+   "strict_misses": {
+    "value": 0,
+    "unit": "designs"
+   },
+   "failed_mutations": {
+    "value": 0,
+    "unit": "cases"
+   },
+   "survived_corruptions": {
+    "value": 0,
+    "unit": "corruptions"
+   }
+  },
+  "xcvc1902": {
+   "failed_properties": {
+    "value": 0,
+    "unit": "properties"
+   },
+   "unrouted": {
+    "value": 0,
+    "unit": "routings"
+   },
+   "illegal": {
+    "value": 0,
+    "unit": "routings"
+   },
+   "hop_ratio": {
+    "value": 1.0123,
+    "unit": "\u00d7"
+   },
+   "amsels_per_design": {
+    "value": 17.974,
+    "unit": "amsels"
+   },
+   "ms_per_design": {
+    "value": 150.26,
+    "unit": "ms"
+   },
+   "strict_misses": {
+    "value": 0,
+    "unit": "designs"
+   },
+   "failed_mutations": {
+    "value": 2,
+    "unit": "cases"
+   },
+   "survived_corruptions": {
+    "value": 2,
+    "unit": "corruptions"
+   }
+  }
+ },
+ "builds": {},
+ "detail": [
+  {
+   "run": "lit",
+   "tests": 2,
+   "failed": []
+  },
+  {
+   "device": "npu1",
+   "run": "properties",
+   "first_seed": 208150000,
+   "seeds": 2000,
+   "partial": false,
+   "seeds_done": 2000,
+   "failed": []
+  },
+  {
+   "device": "npu1",
+   "run": "hops-on",
+   "first_seed": 208150000,
+   "seeds": 400,
+   "partial": false,
+   "seeds_done": 400,
+   "killed": 1948,
+   "survived": 0,
+   "failures": 0,
+   "strict_misses": 0,
+   "why": []
+  },
+  {
+   "device": "npu1",
+   "run": "hops-off",
+   "first_seed": 208150000,
+   "seeds": 400,
+   "partial": false,
+   "seeds_done": 400,
+   "killed": 1945,
+   "survived": 0,
+   "failures": 0,
+   "strict_misses": 0,
+   "why": []
+  },
+  {
+   "device": "npu2",
+   "run": "properties",
+   "first_seed": 208150000,
+   "seeds": 2000,
+   "partial": false,
+   "seeds_done": 2000,
+   "failed": []
+  },
+  {
+   "device": "npu2",
+   "run": "hops-on",
+   "first_seed": 208150000,
+   "seeds": 400,
+   "partial": false,
+   "seeds_done": 400,
+   "killed": 1955,
+   "survived": 0,
+   "failures": 0,
+   "strict_misses": 0,
+   "why": []
+  },
+  {
+   "device": "npu2",
+   "run": "hops-off",
+   "first_seed": 208150000,
+   "seeds": 400,
+   "partial": false,
+   "seeds_done": 400,
+   "killed": 1949,
+   "survived": 0,
+   "failures": 0,
+   "strict_misses": 0,
+   "why": []
+  },
+  {
+   "device": "xcvc1902",
+   "run": "properties",
+   "first_seed": 208150000,
+   "seeds": 500,
+   "partial": false,
+   "seeds_done": 500,
+   "failed": []
+  },
+  {
+   "device": "xcvc1902",
+   "run": "hops-on",
+   "first_seed": 208150000,
+   "seeds": 100,
+   "partial": false,
+   "seeds_done": 100,
+   "killed": 418,
+   "survived": 1,
+   "failures": 1,
+   "strict_misses": 0,
+   "why": [
+    "seed 208150074 kill rule survived: rule value 15 -> 13 on DMA:1 at (46, 4)"
+   ]
+  },
+  {
+   "device": "xcvc1902",
+   "run": "hops-off",
+   "first_seed": 208150000,
+   "seeds": 100,
+   "partial": false,
+   "seeds_done": 100,
+   "killed": 418,
+   "survived": 1,
+   "failures": 1,
+   "strict_misses": 0,
+   "why": [
+    "seed 208150074 kill rule survived: rule value 15 -> 13 on DMA:1 at (46, 4)"
+   ]
+  }
+ ]
+}
