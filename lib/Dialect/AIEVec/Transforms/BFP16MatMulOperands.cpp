@@ -2579,8 +2579,7 @@ static std::array<Value, 3> popBlocks(RewriterBase &rewriter,
 struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
   using OpRewritePattern::OpRewritePattern;
 
-  /// The loads that become one stream, and whether it is known to start at a
-  /// multiple of kFill bytes.
+  /// The loads that become one stream; `aligned` as in consecutiveBlocks.
   struct LoadStream {
     Value base;
     SmallVector<LoadBFP16Op> loads;
