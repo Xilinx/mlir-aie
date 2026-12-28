@@ -76,15 +76,12 @@ per-op sections further down this page.
 
 ### Which interface should I use?
 
-For moving data between host and array, reach for one of the two high-level
-interfaces that [Section 2d](programming_guide/section-2/section-2d/README.md)
-teaches, rather than the raw register and buffer-descriptor ops:
-
-* `aiex.npu.dma_memcpy_nd` with `aiex.npu.dma_wait`: program a BD and wait on its
-  completion token by symbol; or
-* the DMA-task family (`aiex.dma_configure_task`, `dma_start_task`,
-  `dma_await_task`, `dma_free_task`, or `dma_start_bd_chain`), which lets the
-  compiler allocate BD ids for you and can chain BDs.
+For moving data between host and array, reach for the high-level DMA-task
+interface that [Section 2d](programming_guide/section-2/section-2d/README.md)
+teaches (`aiex.dma_configure_task`, `dma_configure_task_for`, `dma_start_task`,
+`dma_await_task`, `dma_free_task`, or `dma_start_bd_chain`), which lets the
+compiler allocate BD ids for you and can chain BDs, rather than the raw
+register and buffer-descriptor ops.
 
 The raw ops in sections 1 and 2 (`write32`, `maskwrite32`, `blockwrite`,
 `writebd`, `push_queue`, `address_patch`) and the raw `npu.sync` are the
@@ -126,13 +123,12 @@ and launch them onto a tile's DMA task queue.
 
 | Op | What it does | Applies to | Example |
 |----|--------------|------------|---------|
-| `aiex.npu.dma_memcpy_nd` | Program a BD and issue an n-dimensional DMA transfer (a "half-DMA": it configures one endpoint of the transfer). The target tile, channel and direction come from the `metadata` symbol (an `aie.shim_dma_allocation`, or an `aie.objectfifo` symbol directly). `offsets`/`sizes`/`strides` describe the access pattern; `issue_token` requests a completion token on an `MM2S` transfer, while `S2MM` channels always issue one. | shim (host <-> array); `MM2S` / `S2MM` from the allocation | `aiex.npu.dma_memcpy_nd(%arg0[0,0,0,0][1,1,32,32][0,0,64,1]) {id = 0 : i64, metadata = @out0} : memref<32x64xi32>` |
-| `aiex.npu.writebd` | Write a complete buffer descriptor (all fields explicit: buffer length/offset, the `d0..d2` sizes/strides, iteration, lock acquire/release, packet header, next-BD) to a BD slot on a tile. The low-level form behind `dma_memcpy_nd`. | any tile with a DMA engine (shim, mem, core) | `aiex.npu.writebd {column = 0 : i32, row = 0 : i32, bd_id = 0 : i32, buffer_length = 1024 : i32, /* ... */}` |
+| `aiex.npu.writebd` | Write a complete buffer descriptor (all fields explicit: buffer length/offset, the `d0..d2` sizes/strides, iteration, lock acquire/release, packet header, next-BD) to a BD slot on a tile. | any tile with a DMA engine (shim, mem, core) | `aiex.npu.writebd {column = 0 : i32, row = 0 : i32, bd_id = 0 : i32, buffer_length = 1024 : i32, /* ... */}` |
 | `aiex.npu.push_queue` | Push a BD id onto a tile channel's task queue to launch it, with an outer-dimension `repeat_count` and optional completion token. | any tile channel; `MM2S` / `S2MM` | `aiex.npu.push_queue(0, 0, MM2S : 0) bd_id %bd repeat %rep {issue_token = false} : i32, i32` |
 | `aiex.npu.address_patch` | Patch a runtime buffer address into the instruction stream: takes runtime argument `arg_idx` plus `arg_plus` offset and writes it into a BD address field. Used to bind host buffers whose address is only known at launch. | shim BD addresses | `aiex.npu.address_patch(%off : i32) {addr = 0 : ui32, arg_idx = 0 : i32}` |
 
 See [Section 2d](programming_guide/section-2/section-2d/DMATasks.md) for a full
-walkthrough of `dma_memcpy_nd` access patterns and buffer-descriptor reuse.
+walkthrough of DMA tasks, access patterns, and buffer-descriptor reuse.
 
 A runtime sequence states conditions on its runtime scalars with the upstream
 `cf.assert` (the dynamic DMA lowering emits one for every runtime BD field, and
@@ -168,7 +164,6 @@ it was configured to issue one (`S2MM` channels do by default; `MM2S` needs
 | Op | What it does | Applies to | Example |
 |----|--------------|------------|---------|
 | `aiex.npu.sync` | Block until a TCT is received on `column`, `row`, `direction` (`0` = `S2MM`, `1` = `MM2S`), `channel`, optionally over a `column_num` x `row_num` range of tiles. All six are SSA operands. | shim (host-side TCT wait) | `aiex.npu.sync(%c0, %c0, %c0, %c1, %c1, %c1) : i32, i32, i32, i32, i32, i32` |
-| `aiex.npu.dma_wait` | Convenience form: wait on the DMA identified by a `symbol` (an `aie.shim_dma_allocation` or ObjectFifo). Lowers to the matching `aiex.npu.sync`. | shim (via allocation) | `aiex.npu.dma_wait {symbol = @out0}` |
 
 ### 5. Locks (set)
 
@@ -562,268 +557,6 @@ def AIE_RunOp : AIEX_Op<"run", [HasParent<"ConfigureOp">]> {
   }];
 }
 
-def AIE_NpuDmaMemcpyNdOp
-    : AIEX_Op<"npu.dma_memcpy_nd",
-              [AttrSizedOperandSegments, MyOffsetSizeAndStrideOpInterface,
-               DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
-  let summary = "half DMA operator";
-
-  let description = [{
-    **Deprecated.** Use `aiex.dma_configure_task_for` with `aie.dma_bd` / `aiex.dma_start_task` /
-    `aiex.dma_await_task` instead.  See the migration guide in
-    `programming_guide/section-2/section-2d/DMATasks.md`.
-
-    An n-dimensional half DMA operator.
-
-    Programs a DMA to access a memory `memref` with an access pattern specified by `offsets`,
-    `sizes` and `strides` or `static_offsets`, `static_sizes` and `static_strides`. The operator
-    references the target DMA coordinates (`x`, `y`) and channel through the `metadata`
-    symbol and specifies a descriptor `id` to be used, which will become the `bd_id` to be used
-    when lowered further. The `issue_token` attribute specifies whether the execution of this
-    operation should issue a token which can be received and read for synchronization purposes.
-    This `issue_token` attribute is set to `false` by default for `MM2S` for backward compatibility
-    and **is always set to true for** `S2MM` channels.
-    The burst length attribute specifies the burst length in bytes for the DMA operation. A value
-    of 0 indicates that the burst length is not specified and the maximal burst length is used.
-
-    The `axcache` attribute specifies the raw 4-bit `AxCACHE` value used for the shim DMA's
-    AXI-MM transfers to/from host memory. If unset, `AIETargetModel::getDefaultAxCache()` supplies
-    the value.
-
-    #### `metadata` -- Specifying Tile, Channel, Direction and Linking a `dma_memcpy_nd` to its Other Half
-
-    The `metadata` attribute must point to a symbol referencing a
-    [`aie.shim_dma_allocation` operation](AIEDialect.html#aiedma_bd-xilinxaiedmabdop).
-    The tile coordinates of the DMA to configure, the channel number and the direction (`MM2S` or `S2MM`) are taken from this operation.
-
-    To connect the DMA to its other half (i.e. a `MM2S` DMA to its receiving end and a `S2MM` to the sending end),
-    the user must configure a flow (`aie.flow`) between the tile and channel referenced in the `aie.shim_dma_allocation` and the corresponding other end.
-
-    When using ObjectFIFOs, the `aie.shim_dma_allocation` operations and the `aie.flows` are generated automatically.
-    The symbol of the `aie.objectfifo` (create) operation can be used directly in `metadata` in this case.
-
-    #### Notes on Synchronization and Reusing Buffer Descriptor IDs
-
-    When the `dma_memcpy_nd` operation executes, it immediately reprograms the buffer descriptor with ID `bd_id` on tile (`x`, `y`), even if that buffer descriptor is currently executing.
-    Without proper synchronization, this inevitably leads to nondeterministic results.
-
-    Programming a buffer descriptor that is not currently executing is harmless.
-    Thus, the first `dma_memcpy_nd` call for each `bd_id` requires no synchronization.
-
-    However, if you wish to later re-use a `bd_id` on the same tile, you must wait for the previous buffer descriptor to complete.
-    The `sync` or `dma_wait` operations can be used for this.
-
-    `sync` blocks until it receives a _task completion token_ (TCT).
-    To properly synchronize, you must thus configure your BD to issue a TCT using the `issue_token` attribute, then wait on that token before reusing the BD.
-
-    `dma_wait` is a convenience operation that lowers to the corresponding `sync` operation for the refrenced symbol.
-
-    Note that if you have multiple concurrently running BDs and you can reason one BD will always complete after all others, it is not strictly necessary to issue and wait on the TC token for every BD.
-    For example, if you have input and output BDs on the shim, and you know the cores will only push output onto the output BD after the input BDs have completed, it may be sufficient to synchronize only on the output BD before reusing input BDs.
-
-    #### Data Layout Transformations
-
-    The `sizes` and `strides` attributes describe a data layout transformation to be performed by the DMA.
-    These transformations are described in more depth in the documentation for the
-    [`aie.dma_bd` operation](AIEDialect.html#aiedma_bd-xilinxaiedmabdop).
-    Note that the syntax here differs from that of the `dma_bd` operation:
-    offsets and strides are given as separate arrays instead of tuples.
-
-    The `offsets` array is used to calculate a static offset into the memref.
-    The hardware offset is computed as `sum(offsets[i] * strides[i])` elements, then
-    multiplied by the element byte width.  All offsets can equivalently be expressed
-    with the lowest-dimension offset alone (combined into a single linear element offset).
-
-    #### Automatic Linearization of Contiguous Accesses
-
-    A canonicalization pattern automatically folds a contiguous row-major access pattern into
-    the canonical linear form `[s3, 1, 1, N][st3, 0, 0, 1]`, where N is the product of the
-    inner three sizes. An access is contiguous when `strides[0] == 1` and each outer stride
-    equals the product of the inner sizes (i.e. a standard row-major scan).
-
-    This means users can express naturally multidimensional accesses such as a 2D image
-    `[1, 1, height, width][0, 0, width, 1]` or a 3D activation tensor
-    `[1, H, W, C][0, W*C, C, 1]` without worrying about hardware dimension size limits.
-    The compiler will fold them to the linear form, which uses a wider hardware register
-    and avoids the 10-bit d0 wrap-size constraint that applies to ND transfers.
-
-    #### Packet Header Attribute
-    The optional `packet` attribute defines the packet header and packet type that gets issued per DMA BD.
-    If the attribute is set, then every time the DMA BD gets issued, a packet header is generated prior to the transmission of data.
-    The packet header is used to guide arbitration throughout a packet-routed data flow, where each switch box arbitrates the data packet to stream to a successor based on the packet header.
-    Without the attribute, a transfer on a packet-switched `aie.shim_dma_allocation` stamps the header allocation assigned to it.
-
-    #### Runtime Length
-
-    With `length_parameter = @n` and `length_unit = u`, the transfer moves `u * n` more elements than
-    its sizes describe, where `n` is the value the host writes to the `aiex.scratchpad_parameter` `@n`.
-    The extra elements continue the third dimension (the second, if the third has size one; or the
-    linear transfer), and every iteration of the outermost dimension gets them. The constraints are
-    those of `length_parameter` on
-    [`aie.dma_bd`](AIEDialect.html#aiedma_bd-xilinxaiedmabdop), and the offsets, sizes and strides
-    must be constants. The sizes are always moved, so for a
-    transfer of exactly `n` units use an `aie.dma_bd` with `len = 0` in an `aiex.dma_configure_task`.
-
-  }];
-
-  let arguments = (ins AnyRankedOrUnrankedMemRef:$memref,
-      // NOTE: these are in reverse order: offset3, offset2, ...
-      Variadic<AnySignlessIntegerOrIndex>:$offsets,
-      Variadic<AnySignlessIntegerOrIndex>:$sizes,
-      Variadic<AnySignlessIntegerOrIndex>:$strides,
-      ConfinedAttr<DenseI64ArrayAttr, [DenseArrayCount<4>]>:$static_offsets,
-      ConfinedAttr<DenseI64ArrayAttr, [DenseArrayCount<4>]>:$static_sizes,
-      ConfinedAttr<DenseI64ArrayAttr, [DenseArrayCount<4>]>:$static_strides,
-      OptionalAttr<PacketInfoAttr>:$packet, SymbolRefAttr:$metadata,
-      I64Attr:$id, DefaultValuedOptionalAttr<BoolAttr, "false">:$issue_token,
-      DefaultValuedOptionalAttr<I64Attr, "0">:$d0_zero_before,
-      DefaultValuedOptionalAttr<I64Attr, "0">:$d1_zero_before,
-      DefaultValuedOptionalAttr<I64Attr, "0">:$d2_zero_before,
-      DefaultValuedOptionalAttr<I64Attr, "0">:$d0_zero_after,
-      DefaultValuedOptionalAttr<I64Attr, "0">:$d1_zero_after,
-      DefaultValuedOptionalAttr<I64Attr, "0">:$d2_zero_after,
-      DefaultValuedOptionalAttr<I64Attr, "0">:$burst_length,
-      OptionalAttr<ConfinedAttr<I64Attr, [IntMinValue<0>,
-                                          IntMaxValue<15>]>>:$axcache,
-      // if set, the aiex.scratchpad_parameter value added to the BD's address
-      // as an offset. The value is an ELEMENT count, scaled by the buffer's
-      // element size at lowering. The firmware masks the address register
-      // with 0xFFFFFFFC, so on an element type narrower than 4 bytes a value
-      // that is not a multiple of 4 / gcd(4, element_bytes) elements is
-      // rounded DOWN to the 4-byte boundary below, silently. The static
-      // offset is rejected in the same situation; this one cannot be, so it
-      // only warns.
-      OptionalAttr<FlatSymbolRefAttr>:$offset_parameter,
-      // Set by --aie-lower-scratchpad-parameters from $offset_parameter: the
-      // scratchpad state-table index whose value is used as the BD address
-      // offset. After lowering, $offset_parameter is removed in favor of this
-      // attribute.
-      OptionalAttr<UI8Attr>:$offset_state_table_idx,
-      // If set, the aiex.scratchpad_parameter value n lengthens the transfer
-      // at run time by n * length_unit elements; see "Runtime Length" above.
-      OptionalAttr<FlatSymbolRefAttr>:$length_parameter,
-      OptionalAttr<ConfinedAttr<I64Attr, [IntMinValue<1>]>>:$length_unit,
-      // Set by --aie-lower-scratchpad-parameters from $length_parameter, which
-      // it replaces, like $offset_state_table_idx.
-      OptionalAttr<UI8Attr>:$length_state_table_idx,
-      // Set by --aie-lower-scratchpad-parameters when the length parameter is
-      // core kind, whose state-table slot holds n << 2 rather than n.
-      UnitAttr:$length_core_encoded);
-
-  let assemblyFormat = [{
-    `(` $memref ``
-    custom<TypedDynamicIndexList>($offsets, $static_offsets, type($offsets)) ``
-    custom<TypedDynamicIndexList>($sizes, $static_sizes, type($sizes)) ``
-    custom<TypedDynamicIndexList>($strides, $static_strides, type($strides)) ``
-    (`,` `packet` `=` $packet^)? `)`
-    attr-dict `:` type($memref)
-  }];
-
-  let builders = [
-      // `base`'s transfer with a new static pattern.
-      OpBuilder<(ins "NpuDmaMemcpyNdOp":$base,
-                    "::llvm::ArrayRef<int64_t>":$static_offsets,
-                    "::llvm::ArrayRef<int64_t>":$static_sizes,
-                    "::llvm::ArrayRef<int64_t>":$static_strides),
-                [{
-      $_state.addOperands(base.getMemref());
-      Properties &props = $_state.getOrAddProperties<Properties>();
-      props = base.getProperties();
-      props.setStaticOffsets($_builder.getDenseI64ArrayAttr(static_offsets));
-      props.setStaticSizes($_builder.getDenseI64ArrayAttr(static_sizes));
-      props.setStaticStrides($_builder.getDenseI64ArrayAttr(static_strides));
-      props.operandSegmentSizes = {1, 0, 0, 0};
-    }]>,
-      OpBuilder<(ins "::mlir::Value":$memref,
-                    "::llvm::ArrayRef<int64_t>":$static_offsets,
-                    "::llvm::ArrayRef<int64_t>":$static_sizes,
-                    "::llvm::ArrayRef<int64_t>":$static_strides,
-                    "::mlir::SymbolRefAttr":$metadata, "uint64_t":$id,
-                    "bool":$issue_token),
-                [{
-      build($_builder, $_state, memref, ::mlir::ValueRange{},
-            ::mlir::ValueRange{}, ::mlir::ValueRange{}, static_offsets,
-            static_sizes, static_strides, /*packet=*/nullptr, metadata, id,
-            issue_token, 0, 0, 0, 0, 0, 0, /*burst_length=*/0,
-            /*axcache=*/nullptr, /*offset_parameter=*/nullptr,
-            /*offset_state_table_idx=*/nullptr, /*length_parameter=*/nullptr,
-            /*length_unit=*/nullptr, /*length_state_table_idx=*/nullptr);
-    }]>];
-
-  let extraClassDeclaration = [{
-    static unsigned getOffsetSizeAndStrideStartOperandIndex();
-    std::array<unsigned, 3> getArrayAttrMaxRanks();
-
-    /* Returns the data transfer offset in bytes, i.e. the first N bytes of the
-       target buffer will be skipped. In the IR, offsets are expressed in units
-       of memref element data type size. */
-    int64_t getOffsetInBytes();
-
-    bool isLinearTransferWithoutTransformation();
-
-    /* Returns the bitwidth of the type inside the memref through a
-    call to DataLayout */
-    uint64_t getElementTypeBitwidth();
-
-    // Bytes the transfer moves; nullopt for runtime sizes or a length a
-    // scratchpad parameter sets.
-    std::optional<int64_t> getStaticBytesStreamed();
-
-    /* Verifies the supported scope and bounds for a transfer carrying runtime
-       (SSA) sizes/strides using the allocation resolved by verifySymbolUses(). */
-    llvm::LogicalResult verifyDynamicSizesStrides(
-        const xilinx::AIE::AIETargetModel &targetModel,
-        mlir::BaseMemRefType buffer,
-        xilinx::AIE::ShimDMAAllocationOp allocOp);
-
-    /* $axcache, or the target's default when unset. */
-    uint32_t getAxcacheOrDefault();
-  }];
-
-  let extraClassDefinition = [{
-    unsigned $cppClass::getOffsetSizeAndStrideStartOperandIndex() { return 1; }
-    std::array<unsigned, 3> $cppClass::getArrayAttrMaxRanks() { return {4, 4, 4}; }
-    uint64_t $cppClass::getElementTypeBitwidth() {
-      DataLayout dataLayout = DataLayout::closest(*this);
-      return dataLayout.getTypeSizeInBits(getMemref().getType().getElementType());
-    }
-  }];
-
-  let hasVerifier = 1;
-  let hasCanonicalizer = 1;
-}
-
-def AIE_NpuDmaWaitOp : AIEX_Op<"npu.dma_wait", []> {
-  let summary = "Blocking operation to wait for a DMA to complete execution.";
-  let description = [{
-    The NpuDmaWaitOp blocks until the DMA referenced through `symbol` completes execution
-    and issues a task-complete-token (TCT).
-
-    `symbol` is a reference to a `aie.shim_dma_allocation`, which contains information about the column, channel and channel direction on which to wait for a TCT.
-    The `aie.shim_dma_allocation` may be generated from an ObjectFIFO, in which case you can directly pass the ObjectFIFO symbol refrence.
-    `npu.dma_wait` will be lowered to the corresponding `npu.sync` operation using the information from `symbol`.
-
-    Example:
-    ```mlir
-      ...
-      aie.objectfifo @out0(%tile_0_1, {% raw %}{%tile_0_0}{% endraw %}, 4 : i32) : !aie.objectfifo<memref<32x32xi32>>
-      ...
-      aiex.npu.dma_memcpy_nd(0, 0, %arg2[1, 1, 0, 0][1, 1, 32, 32][1, 1, 64, 1]) {id = 0 : i64, issue_token = true, metadata = @out0} : memref<32x64xi32>
-      ...
-      aiex.npu.dma_wait { symbol = @out0 }
-    ```
-    Here, we have an objectfifo with symbol name `out0`, which is then referenced in the
-    `npu.dma_memcpy_nd` operation as the target for the respective DMA operation. Afterwards,
-    an `npu.dma_wait` operation references the same symbol to block until the respective DMA
-    has executed all of its tasks.
-  }];
-  let arguments = (ins FlatSymbolRefAttr:$symbol);
-  let assemblyFormat = [{
-    attr-dict
-  }];
-  let hasVerifier = 1;
-}
-
 // Write RTP
 def AIE_NpuWriteRTPOp : AIEX_Op<"npu.rtp_write", []> {
   let summary = "rtp write operator";
@@ -1069,8 +802,7 @@ def AIE_NpuSyncOp : AIEX_Op<"npu.sync", []> {
 
     #### Troubleshooting
 
-    If this operation appears to deadlock, ensure that at least one buffer descriptor is configured to issue a TCT on the channel you expect.
-    By default, `dma_memcpy_nd` operations only issue tokens for `S2MM` channels, and `issue_token` must be set to `true` to issue tokens for `MM2S` channels.
+    If this operation appears to deadlock, ensure that at least one buffer descriptor is configured to issue a TCT on the channel you expect (`issue_token = true`).
   }];
   let hasVerifier = 1;
 }
@@ -1715,7 +1447,7 @@ def AIE_DMAConfigureTaskForOp
     fifo to stop at a descriptor boundary of every far end. Several tasks may
     share an object. The check defers wherever that total isn't static: a
     runtime extent or repeat, a looped, branched or forwarded task, a
-    `dma_memcpy_nd` or BD chain through the same fifo, or a
+    BD chain through the same fifo, or a
     `dma_channel_reset_for` of it. It is not a liveness check, and it doesn't
     cover buffer reuse or repeated dispatch.
 
@@ -1754,6 +1486,10 @@ def AIE_DMAConfigureTaskForOp
       return mlir::IntegerAttr::get(
           mlir::IntegerType::get(getContext(), 32), getRepeatCount());
     }
+    // Bytes the task streams for a single dma_start_task execution (accounting
+    // for repeat_count and the chain reachable from the body's entry); nullopt
+    // when any extent or repeat count is not static, or the total overflows.
+    std::optional<int64_t> getStaticBytesPerStart();
     // Bytes the task streams each time its block runs, counting each start
     // and the chain reachable from the body's entry; nullopt when any extent,
     // repeat or start count is not static, or the total overflows.
@@ -1986,8 +1722,8 @@ def AIE_DMABdPoolPopOp
     (`std::nullopt`).
 
     With `id`, it takes that ID out of the pool for the rest of the sequence
-    and returns it: something outside the pool programs that ID, a static DMA
-    program or an `aiex.npu.dma_memcpy_nd`, so the pool must never hand it
+    and returns it: something outside the pool programs that ID (a static DMA
+    program), so the pool must never hand it
     out. `aie-lower-dynamic-bd-pool` emits one for each such ID.
   }];
 
@@ -2287,13 +2023,13 @@ def AIEX_ScratchpadParameterOp : AIEX_Op<"scratchpad_parameter", [AIESymbol]> {
     referenced from any device.
 
     Parameters can alternatively offset BD addresses when used as the
-    `offset_parameter` attribute in `aiex.dma_bd` and `aiex.dma_memcpy_nd`.
+    `offset_parameter` attribute in `aie.dma_bd`.
     The two kinds of use are exclusive: parameters used as BD address offsets
     cannot also be read from cores.
     If used as an address offset on a BD, the parameter is a multiple of the BD's element size.
 
     Parameters can also lengthen shim BDs when used as the `length_parameter`
-    attribute in `aie.dma_bd` and `aiex.npu.dma_memcpy_nd`. A length works with
+    attribute in `aie.dma_bd`. A length works with
     either kind, so a single parameter can set both a core's trip count and the
     length of the transfers feeding that core, or both a transfer's offset and
     its length.

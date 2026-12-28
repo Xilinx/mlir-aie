@@ -5,8 +5,14 @@
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4" -split-input-file | FileCheck %s --check-prefix=STRICT
 
 // bf16 add and subtract run in f32: native widening, f32 op, generic truncf.
+// bf16 multiply runs as the native bf16 multiply into f32 and a truncf; without
+// aie4-flush-subnormals the f32 multiply stays generic.
 // fma is computed in f32 and rounded once; it uses the native multiply, so
 // it needs aie4-flush-subnormals.
+
+// STRICT-LABEL: @mulf_bf16_32
+// STRICT: arith.mulf %{{.*}}, %{{.*}} : vector<32xf32>
+// STRICT-NOT: aievec.aie4.mul_ewise_bf16_f32
 
 // STRICT-LABEL: @fma_bf16_32
 // STRICT: vector.fma %{{.*}} : vector<32xbf16>
@@ -21,6 +27,18 @@
 // CHECK: return %[[R]]
 func.func @addf_bf16_32(%a: vector<32xbf16>, %b: vector<32xbf16>) -> vector<32xbf16> {
   %r = arith.addf %a, %b : vector<32xbf16>
+  return %r : vector<32xbf16>
+}
+
+// -----
+
+// CHECK-LABEL: @mulf_bf16_32
+// CHECK-SAME: (%[[A:.*]]: vector<32xbf16>, %[[B:.*]]: vector<32xbf16>)
+// CHECK: %[[P:.*]] = aievec.aie4.mul_ewise_bf16_f32 %[[A]], %[[B]] : vector<32xbf16>, vector<32xf32>
+// CHECK: %[[R:.*]] = arith.truncf %[[P]] : vector<32xf32> to vector<32xbf16>
+// CHECK: return %[[R]]
+func.func @mulf_bf16_32(%a: vector<32xbf16>, %b: vector<32xbf16>) -> vector<32xbf16> {
+  %r = arith.mulf %a, %b : vector<32xbf16>
   return %r : vector<32xbf16>
 }
 
@@ -171,9 +189,14 @@ func.func @fma_bf16_32(%a: vector<32xbf16>, %b: vector<32xbf16>, %c: vector<32xb
 
 // -----
 
+// A 16-lane bf16 fma is computed on 32 lanes (repeated) by the native
+// lowering; an f32 fma has none.
 // CHECK-LABEL: @fma_unclaimed
-// CHECK: vector.fma {{.*}} : vector<16xbf16>
+// CHECK: vector.shuffle %{{.*}}, %{{.*}} [0, 1, {{.*}}, 30, 31] : vector<16xbf16>, vector<16xbf16>
+// CHECK: aievec.aie4.mul_ewise_bf16_f32 %{{.*}}, %{{.*}} : vector<32xbf16>, vector<32xf32>
+// CHECK: vector.extract_strided_slice %{{.*}} offsets = [0], sizes = [16], strides = [1] : vector<32xbf16> to vector<16xbf16>
 // CHECK: vector.fma {{.*}} : vector<32xf32>
+// CHECK-NOT: vector.fma {{.*}} : vector<16xbf16>
 func.func @fma_unclaimed(%a: vector<16xbf16>, %f: vector<32xf32>) -> (vector<16xbf16>, vector<32xf32>) {
   %0 = vector.fma %a, %a, %a : vector<16xbf16>
   %1 = vector.fma %f, %f, %f : vector<32xf32>

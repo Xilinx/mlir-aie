@@ -22,7 +22,12 @@ module {
     aie.runtime_sequence(%arg : memref<16xi32>) {
       %c0 = arith.constant 0 : i32
       aiex.npu.write32(%c0, %c0) {buffer = @rtp} : i32, i32
-      aiex.npu.dma_memcpy_nd(%arg[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @input, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @input {
+        aie.dma_bd(%arg : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
   }
 }

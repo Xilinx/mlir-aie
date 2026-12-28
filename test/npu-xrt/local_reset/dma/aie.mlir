@@ -70,8 +70,12 @@ module {
       %cons_v1 = arith.constant 1 : i32
       aiex.set_lock(%cons, %cons_v1)
 
-      aiex.npu.dma_memcpy_nd(%arg0[0,0,0,0][1,1,1,8][0,0,0,1]) {id=0:i64, issue_token=true, metadata=@out0} : memref<8xi32>
-      aiex.npu.dma_wait {symbol=@out0}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%arg0 : memref<8xi32> offset = 0 len = 8) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }

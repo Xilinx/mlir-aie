@@ -22,10 +22,15 @@ module {
     %tile_0_0 = aie.tile(0, 0)
     aie.shim_dma_allocation @in0 (%tile_0_0, S2MM, 0)
     aie.runtime_sequence(%arg0: memref<8xi32>, %arg1: memref<8xi32>, %s0: i32, %s1: i32, %s2: i32, %s3: i32, %s4: i32, %s5: i32, %s6: i32, %s7: i32, %s8: i32, %s9: i32, %s10: i32, %s11: i32, %s12: i32, %s13: i32, %s14: i32, %s15: i32, %s16: i32) {
-      aiex.npu.dma_memcpy_nd (%arg0[0, 0, 0, 0][1, 1, 1, 8][0, 0, 0, 1]) {id = 0 : i64, metadata = @in0} : memref<8xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @in0 {
+        aie.dma_bd(%arg0 : memref<8xi32> offset = 0 len = 8) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
       %cst_npu_0 = arith.constant 0 : i32
       %cst_npu_1 = arith.constant 1 : i32
       aiex.npu.sync(%cst_npu_0, %cst_npu_0, %cst_npu_0, %cst_npu_0, %cst_npu_1, %cst_npu_1) : i32, i32, i32, i32, i32, i32
+      aiex.dma_free_task(%mcpy_task_0)
     }
   }
 }

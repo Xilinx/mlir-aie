@@ -27,20 +27,12 @@ must be byte-identical:
 functions (selected via `-DSTATIC_FN` / `-DDYN_FN`, argument via `-DARGVAL`,
 header via `-DGEN_HDR`), reporting the first divergent word on mismatch.
 
-Two DMA lowering paths are covered because they converge on the same terminal
-ops but reach them differently:
-
-- `memcpy_nd.mlir` — the `aiex.npu.dma_memcpy_nd` path (`--aie-dma-to-npu`; deprecated, kept as a regression fixture).
-- `dma_task.mlir` — the DMA-task path
-  (`dma_configure_task_for` / `dma_start_task` / `dma_await_task`, carrying the
-  SSA `bd_id`), which needs `--aie-substitute-shim-dma-allocations
-  --aie-assign-runtime-sequence-bd-ids --aie-dma-tasks-to-npu` before the shared
-  `--aie-dma-to-npu` step, and is the only path that exercises the `sync` op.
-
-Both paths are covered on both device generations: `memcpy_nd.mlir` /
-`dma_task.mlir` target npu2, and `memcpy_nd_npu1.mlir` / `dma_task_npu1.mlir`
-target npu1. Device info is baked into the TXN header words, so equivalence is
-checked per generation.
+The DMA-task path is covered (`dma_task.mlir` for npu2, `dma_task_npu1.mlir` for npu1):
+`dma_configure_task_for` / `dma_start_task` / `dma_await_task`, carrying the
+SSA `bd_id`, which needs `--aie-substitute-shim-dma-allocations
+--aie-assign-runtime-sequence-bd-ids --aie-dma-tasks-to-npu` before the shared
+`--aie-dma-to-npu` step, and exercises the `sync` op. Device info is baked into
+the TXN header words, so equivalence is checked per generation.
 
 Between them the tests exercise every op the C++ TXN target supports: `write32`,
 `maskwrite32`, `blockwrite`, `blockwrite_values`, `address_patch`, and `sync`.
@@ -53,8 +45,7 @@ replayed register state (`-DDYN_STRUCTURAL`) instead of bytes.
 
 ## Adding a new size
 
-Add a static sequence that bakes the new value (e.g. `@memcpy_static_8192`, as
-in `memcpy_nd.mlir`), then add two RUN lines: one that emits its golden with
+Add a static sequence that bakes the new value (as in `dma_task.mlir`), then add two RUN lines: one that emits its golden with
 `-aie-sequence-name=<that sequence>`, and one that compiles the comparator with
 `-DSTATIC_FN=<that sequence>` and `-DDYN_FN` still the shared dynamic sequence,
 passing the new value as `-DARGVAL=`. The dynamic sequence is reused unchanged.
@@ -64,7 +55,7 @@ emitter run on all-constant fields.)
 
 ## Adding a new DMA pattern
 
-Add another BD in a `dma_configure_task_for` (preferred) or `aiex.npu.dma_memcpy_nd` (deprecated)
+Add another BD in a `dma_configure_task_for`
 to *both* the static and dynamic sequences, keeping them structurally identical
 apart from the runtime argument. Remember the `aie.dma_bd` length is the product
 of the lowest three dimension sizes — the highest dimension is the BD repeat

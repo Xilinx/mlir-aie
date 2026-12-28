@@ -51,8 +51,12 @@ module @join_segments_take_turns {
       aie.end
     }
     aie.runtime_sequence(%out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {metadata = @c, id = 0 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @c}
+      %mcpy_task_0 = aiex.dma_configure_task_for @c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }
@@ -98,8 +102,12 @@ module @join_segments_take_turns_reversed {
       aie.end
     }
     aie.runtime_sequence(%out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {metadata = @c, id = 0 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @c}
+      %mcpy_task_0 = aiex.dma_configure_task_for @c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }
@@ -148,8 +156,12 @@ module @join_segments_hold_too_many {
       aie.end
     }
     aie.runtime_sequence(%out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {metadata = @c, id = 0 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @c}
+      %mcpy_task_0 = aiex.dma_configure_task_for @c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }
@@ -198,8 +210,12 @@ module @join_segments_uneven {
       aie.end
     }
     aie.runtime_sequence(%out : memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {metadata = @c, id = 0 : i64, issue_token = true} : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @c}
+      %mcpy_task_0 = aiex.dma_configure_task_for @c {
+        aie.dma_bd(%out : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }

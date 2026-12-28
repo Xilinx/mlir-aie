@@ -635,7 +635,8 @@ module @shared_source_bd_packet_ops {
 // the channel through the shim allocation, which carries none.
 
 // CHECK-LABEL: @shared_source_memcpy_header
-// CHECK: aiex.npu.dma_memcpy_nd({{.*}}packet = <pkt_id = 2>) {{{.*}}metadata = @host__shim_alloc}
+// CHECK: aiex.dma_configure_task_for @host__shim_alloc {
+// CHECK:   aie.dma_bd({{.*}}) {bd_id = 0 : i32, packet = #aie.packet_info<pkt_id = 2>}
 // CHECK: aie.shim_dma_allocation @host__shim_alloc(%{{.*}}, MM2S, [[#]]){{$}}
 module @shared_source_memcpy_header {
   aie.device(npu2) {
@@ -647,7 +648,12 @@ module @shared_source_memcpy_header {
     aie.route from @host to [@a] {packet = #aie.packet_info<pkt_id = 1>}
     aie.route from @host to [@b] {packet = #aie.packet_info<pkt_id = 2>}
     aie.runtime_sequence(%arg0: memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1], packet = <pkt_id = 2, pkt_type = 0>) {id = 0 : i64, metadata = @host} : memref<64xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @host {
+        aie.dma_bd(%arg0 : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32, packet = #aie.packet_info<pkt_type = 0, pkt_id = 2>}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
   }
 }
@@ -706,7 +712,12 @@ module @shared_then_single_source {
     aie.route from @host to [@a] {packet = #aie.packet_info<pkt_id = 1>}
     aie.route from @host to [@b] {packet = #aie.packet_info<pkt_id = 2>}
     aie.runtime_sequence(%arg0: memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1], packet = <pkt_id = 1, pkt_type = 0>) {id = 0 : i64, metadata = @host} : memref<64xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @host {
+        aie.dma_bd(%arg0 : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32, packet = #aie.packet_info<pkt_type = 0, pkt_id = 1>}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
   }
   aie.device(npu2) @second {
@@ -716,7 +727,12 @@ module @shared_then_single_source {
     aie.route_endpoint @a(%mt) DMA
     aie.route from @host to [@a] {packet = #aie.packet_info<pkt_id = 3>}
     aie.runtime_sequence(%arg0: memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 0 : i64, metadata = @host} : memref<64xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @host {
+        aie.dma_bd(%arg0 : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
   }
 }

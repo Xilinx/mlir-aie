@@ -32,10 +32,26 @@ module @copies {
       aie.end
     }
     aie.runtime_sequence(%a: memref<4096xi32>, %b: memref<4096xi32>) {
-      aiex.npu.dma_memcpy_nd(%a[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 0 : i64, metadata = @in_a, issue_token = true} : memref<4096xi32>
-      aiex.npu.dma_memcpy_nd(%a[0, 0, 0, 64][1, 1, 1, 64][0, 0, 0, 1]) {id = 1 : i64, metadata = @in_a, issue_token = true} : memref<4096xi32>
-      aiex.npu.dma_memcpy_nd(%a[0, 0, 0, 128][1, 1, 1, 64][0, 0, 0, 1]) {id = 2 : i64, metadata = @in_a, issue_token = true} : memref<4096xi32>
-      aiex.npu.dma_memcpy_nd(%a[0, 0, 0, 192][1, 1, 1, 64][0, 0, 0, 1]) {id = 3 : i64, metadata = @in_a, issue_token = true} : memref<4096xi32>
+      %ta0 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%a : memref<4096xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%ta0)
+      %ta1 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%a : memref<4096xi32> offset = 64 len = 64) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%ta1)
+      %ta2 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%a : memref<4096xi32> offset = 128 len = 64) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%ta2)
+      %ta3 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%a : memref<4096xi32> offset = 192 len = 64) {bd_id = 3 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%ta3)
       %tb0 = aiex.dma_configure_task_for @in_b {
         aie.dma_bd(%b : memref<4096xi32> offset = 0 len = 64)
         aie.end
@@ -102,10 +118,10 @@ module @copies {
       aiex.dma_free_task(%tb10)
       aiex.dma_free_task(%tb11)
       aiex.dma_free_task(%tb12)
-      aiex.npu.dma_wait {symbol = @in_a}
-      aiex.npu.dma_wait {symbol = @in_a}
-      aiex.npu.dma_wait {symbol = @in_a}
-      aiex.npu.dma_wait {symbol = @in_a}
+      aiex.dma_await_task(%ta0)
+      aiex.dma_await_task(%ta1)
+      aiex.dma_await_task(%ta2)
+      aiex.dma_await_task(%ta3)
     }
   }
 }

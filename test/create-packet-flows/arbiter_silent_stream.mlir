@@ -79,8 +79,12 @@ module {
     }
     aie.shim_dma_allocation @in6(%s0, MM2S, 0)
     aie.runtime_sequence(%a: memref<64xi32>) {
-      aiex.npu.dma_memcpy_nd(%a[0, 0, 0, 0][1, 1, 1, 32][0, 0, 0, 1]) { metadata = @in6, id = 0 : i64, issue_token = true } : memref<64xi32>
-      aiex.npu.dma_wait {symbol = @in6}
+      %mcpy_task_0 = aiex.dma_configure_task_for @in6 {
+        aie.dma_bd(%a : memref<64xi32> offset = 0 len = 32) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }

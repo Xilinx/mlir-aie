@@ -22,8 +22,12 @@ module {
       %c0 = arith.constant 0 : i64
       %c1 = arith.constant 1 : i64
       %c256 = arith.constant 256 : i64
-      aiex.npu.dma_memcpy_nd(%arg0[%c0, %c0, %c0, %c0][%c1, %c1, %c1, %c256][%c0, %c0, %c0, %c1]) {id = 0 : i64, metadata = @out0, issue_token = true} : memref<256xi32>
-      aiex.npu.dma_wait {symbol = @out0}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%arg0 : memref<256xi32> offset = 0 len = 256) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
 
     %buff = aie.buffer(%tile_0_1) {sym_name = "buff"} : memref<256xi32> = dense<[

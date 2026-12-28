@@ -28,36 +28,6 @@ aie.device(npu2) {
 
 // -----
 
-// An S2MM copy issues a token whether or not it says so: two outputs, one
-// wait.
-aie.device(npu2) {
-  %tile_0_0 = aie.tile(0, 0)
-  aie.shim_dma_allocation @out (%tile_0_0, S2MM, 0)
-  // expected-error@+1 {{ends with 1 task-completion token no await consumes on tile (0,0) S2MM channel 0}}
-  aie.runtime_sequence @two_outputs_one_wait(%arg0: memref<512xi32>) {
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 256][0, 0, 0, 1]) {id = 0 : i64, metadata = @out} : memref<512xi32>
-    aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 256][1, 1, 1, 256][0, 0, 0, 1]) {id = 1 : i64, metadata = @out} : memref<512xi32>
-    aiex.npu.dma_wait {symbol = @out}
-  }
-}
-
-// -----
-
-// The input's token lands on a channel nothing awaits, so nothing can take
-// it: accepted.
-aie.device(npu2) {
-  %tile_0_0 = aie.tile(0, 0)
-  aie.shim_dma_allocation @in (%tile_0_0, MM2S, 0)
-  aie.shim_dma_allocation @out (%tile_0_0, S2MM, 0)
-  aie.runtime_sequence @unawaited_input_token(%a: memref<256xi32>, %b: memref<256xi32>) {
-    aiex.npu.dma_memcpy_nd(%b[0, 0, 0, 0][1, 1, 1, 256][0, 0, 0, 1]) {id = 1 : i64, metadata = @out} : memref<256xi32>
-    aiex.npu.dma_memcpy_nd(%a[0, 0, 0, 0][1, 1, 1, 256][0, 0, 0, 1]) {id = 0 : i64, issue_token = true, metadata = @in} : memref<256xi32>
-    aiex.npu.dma_wait {symbol = @out}
-  }
-}
-
-// -----
-
 // Another sequence awaits the channel, so a token this one leaves there would
 // satisfy that await when it runs next.
 aie.device(npu2) {

@@ -3246,7 +3246,8 @@ public:
       // create constant for third operand `cmp`
       // Note: `cmp` is implicitly treated as `sign` to the vmax intrinsic
       auto cmpCst = LLVM::ConstantOp::create(
-          rewriter, loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(1));
+          rewriter, loc, rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(op.getIsSigned() ? 1 : 0));
       SmallVector<Value> operands{adaptor.getLhs(), adaptor.getRhs(), cmpCst};
       if (resultBitWidth == 8) {
         maxOp = xllvm::VectorMaxLt8IntrOp::create(
@@ -3352,7 +3353,8 @@ public:
       // create constant for third operand `cmp`
       // Note: `cmp` is implicitly treated as `sign` to the vmin intrinsic
       auto cmpCst = LLVM::ConstantOp::create(
-          rewriter, loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(1));
+          rewriter, loc, rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(op.getIsSigned() ? 1 : 0));
       SmallVector<Value> operands{adaptor.getLhs(), adaptor.getRhs(), cmpCst};
       if (resultBitWidth == 8) {
         minOp = xllvm::VectorMinGe8IntrOp::create(
@@ -3460,7 +3462,8 @@ public:
       // create constant for third operand `cmp`
       // Note: `cmp` is implicitly treated as `sign` to the vmax intrinsic
       auto cmpCst = LLVM::ConstantOp::create(
-          rewriter, loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(1));
+          rewriter, loc, rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(op.getIsSigned() ? 1 : 0));
       SmallVector<Value> operands{adaptor.getLhs(), adaptor.getRhs(), cmpCst};
       if (resultBitWidth == 8) {
         maxOp = xllvm::VectorMaxLt8AIE2pIntrOp::create(
@@ -3565,7 +3568,8 @@ public:
       // create constant for third operand `cmp`
       // Note: `cmp` is implicitly treated as `sign` to the vmin intrinsic
       auto cmpCst = LLVM::ConstantOp::create(
-          rewriter, loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(1));
+          rewriter, loc, rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(op.getIsSigned() ? 1 : 0));
       SmallVector<Value> operands{adaptor.getLhs(), adaptor.getRhs(), cmpCst};
       if (resultBitWidth == 8) {
         minOp = xllvm::VectorMinGe8AIE2pIntrOp::create(
@@ -3859,15 +3863,31 @@ public:
       return success();
     }
 
-    // Handle i32 vectors (16 lanes)
-    if (elWidth == 32 && isa<IntegerType>(elTy) && lanes == 16) {
+    // Handle i32 and f32 vectors (16 lanes), f32 via bitcast to i32
+    if (elWidth == 32 && lanes == 16) {
       auto v16i32Ty = VectorType::get({16}, rewriter.getI32Type());
-      auto selResult = Sel32IntrOp::create(
-          rewriter, loc, v16i32Ty,
-          forceCastOperandsToSignature(
-              rewriter, loc, {adaptor.getLhs(), adaptor.getRhs(), selMask},
-              {v16i32Ty, v16i32Ty, i32Ty}));
-      rewriter.replaceOp(op, selResult->getResult(0));
+      auto v16f32Ty = VectorType::get({16}, rewriter.getF32Type());
+      Value lhs = adaptor.getLhs(), rhs = adaptor.getRhs();
+      // (flat first: an LLVM bitcast takes rank-1 vectors only)
+      if (isa<FloatType>(elTy)) {
+        lhs = LLVM::BitcastOp::create(
+            rewriter, loc, v16i32Ty,
+            forceCastValueToType(rewriter, loc, lhs, v16f32Ty));
+        rhs = LLVM::BitcastOp::create(
+            rewriter, loc, v16i32Ty,
+            forceCastValueToType(rewriter, loc, rhs, v16f32Ty));
+      }
+      Value result = Sel32IntrOp::create(rewriter, loc, v16i32Ty,
+                                         forceCastOperandsToSignature(
+                                             rewriter, loc, {lhs, rhs, selMask},
+                                             {v16i32Ty, v16i32Ty, i32Ty}))
+                         ->getResult(0);
+      if (isa<FloatType>(elTy))
+        result = forceCastValueToType(
+            rewriter, loc,
+            LLVM::BitcastOp::create(rewriter, loc, v16f32Ty, result),
+            resultType);
+      rewriter.replaceOp(op, result);
       return success();
     }
 
@@ -5515,34 +5535,38 @@ public:
   }
 };
 
-// Convert math.rsqrt (scalar f32 or vector f32) to xllvm.intr.aie2p.invsqrt
-// Scalar f32: direct conversion to xllvm.intr.aie2p.invsqrt
-// Vector f32: unroll into scalar xllvm.intr.aie2p.invsqrt operations
-class RsqrtOpAIE2pConversion
-    : public mlir::ConvertOpToLLVMPattern<math::RsqrtOp> {
+// Convert math.rsqrt or math.sqrt (scalar f32 or vector f32) to the AIE2P
+// scalar intrinsic of the same function (xllvm.intr.aie2p.invsqrt, sqrtf).
+// Scalar f32: direct conversion to the intrinsic
+// Vector f32: unroll into scalar intrinsic operations
+template <typename MathOpTy, typename IntrOpTy>
+class ScalarNLFOpAIE2pConversion
+    : public mlir::ConvertOpToLLVMPattern<MathOpTy> {
 public:
-  using ConvertOpToLLVMPattern<math::RsqrtOp>::ConvertOpToLLVMPattern;
+  using ConvertOpToLLVMPattern<MathOpTy>::ConvertOpToLLVMPattern;
+  using OpAdaptor = typename MathOpTy::Adaptor;
 
   LogicalResult
-  matchAndRewrite(math::RsqrtOp rsqrtOp, OpAdaptor adaptor,
+  matchAndRewrite(MathOpTy op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto loc = rsqrtOp.getLoc();
+    auto loc = op.getLoc();
     auto operandType = adaptor.getOperand().getType();
 
-    // Handle scalar f32 rsqrt
+    // Handle scalar f32
     if (operandType.isF32()) {
-      auto rsqrtResult = xllvm::InvsqrtAIE2pIntrOp::create(
-          rewriter, loc, rewriter.getF32Type(), adaptor.getOperand());
-      rewriter.replaceOp(rsqrtOp, rsqrtResult);
+      auto result = IntrOpTy::create(rewriter, loc, rewriter.getF32Type(),
+                                     adaptor.getOperand());
+      rewriter.replaceOp(op, result);
       return success();
     }
 
-    // Handle vector<N x f32> rsqrt
+    // Handle vector<N x f32>, fixed and rank 1
     auto vecType = dyn_cast<VectorType>(operandType);
-    if (!vecType || !vecType.getElementType().isF32())
+    if (!vecType || !vecType.getElementType().isF32() || vecType.isScalable() ||
+        vecType.getRank() != 1)
       return failure();
 
-    // Unroll vector rsqrt into scalar operations
+    // Unroll the vector op into scalar operations
     int numElements = getVectorLaneSize(vecType);
     Value result = LLVM::PoisonOp::create(rewriter, loc, vecType);
 
@@ -5553,19 +5577,24 @@ public:
       auto extractedElem = LLVM::ExtractElementOp::create(
           rewriter, loc, adaptor.getOperand(), indexCst);
 
-      // Call xllvm.intr.aie2p.invsqrt on the scalar
-      auto rsqrtResult = xllvm::InvsqrtAIE2pIntrOp::create(
-          rewriter, loc, rewriter.getF32Type(), extractedElem);
+      // Call the intrinsic on the scalar
+      auto scalarResult =
+          IntrOpTy::create(rewriter, loc, rewriter.getF32Type(), extractedElem);
 
       // Insert result back into vector
       result = LLVM::InsertElementOp::create(rewriter, loc, vecType, result,
-                                             rsqrtResult, indexCst);
+                                             scalarResult, indexCst);
     }
 
-    rewriter.replaceOp(rsqrtOp, result);
+    rewriter.replaceOp(op, result);
     return success();
   }
 };
+
+using RsqrtOpAIE2pConversion =
+    ScalarNLFOpAIE2pConversion<math::RsqrtOp, xllvm::InvsqrtAIE2pIntrOp>;
+using SqrtOpAIE2pConversion =
+    ScalarNLFOpAIE2pConversion<math::SqrtOp, xllvm::SqrtfAIE2pIntrOp>;
 
 // A one-element vector built from a scalar is lowered to llvm.bitcast. As an
 // insertelement, LLVM folds it with the extract of a lane into a shufflevector
@@ -5978,6 +6007,102 @@ class LinearApproxOpAIE2pConversion
   }
 };
 
+// Lowers aievec.parallel_lookup to the integer conversion and parallel lookup
+// that aie::parallel_lookup<uint16, aie::lut<4, bfloat16, bfloat16>> does on
+// bfloat16_to_int(x, fixed_bits).
+class ParallelLookupOpAIE2pConversion
+    : public mlir::ConvertOpToLLVMPattern<aievec::ParallelLookupOp> {
+  using ConvertOpToLLVMPattern<
+      aievec::ParallelLookupOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::ParallelLookupOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    Type i32 = rewriter.getI32Type();
+    auto v8i32 = VectorType::get({8}, i32);
+    auto v16i32 = VectorType::get({16}, i32);
+    auto v16bf16 = VectorType::get({16}, rewriter.getBF16Type());
+    auto v16i16 = VectorType::get({16}, rewriter.getI16Type());
+    auto v16i64 = VectorType::get({16}, rewriter.getI64Type());
+    auto constant = [&](int32_t v) -> Value {
+      return LLVM::ConstantOp::create(rewriter, loc, i32,
+                                      rewriter.getI32IntegerAttr(v));
+    };
+    auto lanes = [](int64_t from, int64_t n) {
+      return llvm::to_vector(llvm::seq<int64_t>(from, from + n));
+    };
+
+    // An entry and its copy take four bytes; indices are byte offsets of
+    // the low 16 bits of the integer, shifted, wrapped to the table.
+    int64_t entries = op.getLutAb().getType().getNumElements() / 2;
+    int32_t step = op.getStepBits();
+    // The low 16 bits of each lane's integer: an i16 source is the integer.
+    Value low = adaptor.getSource();
+    if (op.getSource().getType().getElementType().isBF16()) {
+      // Ops are created one statement at a time: argument evaluation order is
+      // unspecified, and the IR's order should not depend on the compiler.
+      Value fixed = xllvm::Vector16BF16ToV16I32AIE2pIntrOp::create(
+          rewriter, loc, v16i32, low, constant(op.getFixedBits()));
+      low = xllvm::VectorShuffleAIE2pIntrOp::create(
+          rewriter, loc, v16i32, fixed, fixed,
+          constant(static_cast<int32_t>(aievec::ShuffleMode::T16_32X2_LO)));
+      low = vector::ShuffleOp::create(rewriter, loc, low, low, lanes(0, 8));
+      low = vector::BitCastOp::create(rewriter, loc, v16i16, low);
+    }
+    // Only the bits that make the index, so that the shift below drops none
+    // and the rounding mode cannot move it.
+    auto bits = static_cast<int16_t>(((entries - 1) << step) & 0xFFFF);
+    Value index = LLVM::AndOp::create(
+        rewriter, loc, low,
+        LLVM::ConstantOp::create(rewriter, loc, v16i16,
+                                 DenseElementsAttr::get(v16i16, bits)));
+    Value unsignedArg = constant(0);
+    Value acc = xllvm::Acc64V16I256UpsAIE2pIntrOp::create(
+        rewriter, loc, v16i64, index, constant(0), unsignedArg);
+    index = xllvm::I512V16Acc64SrsAIE2pIntrOp::create(
+        rewriter, loc, v16i32, acc, constant(step - 2), unsignedArg);
+
+    // The address of a table's first entry, in every lane.
+    auto origin = [&](Value desc) -> Value {
+      MemRefDescriptor d(desc);
+      Value base = d.alignedPtr(rewriter, loc), off = d.offset(rewriter, loc);
+      Value ptr = LLVM::GEPOp::create(rewriter, loc, base.getType(),
+                                      rewriter.getBF16Type(), base, off,
+                                      LLVM::GEPNoWrapFlags::inbounds);
+      Value addr = LLVM::PtrToIntOp::create(rewriter, loc, i32, ptr);
+      return vector::BroadcastOp::create(rewriter, loc, v16i32, addr);
+    };
+    // Lanes take the two copies of the table in alternating pairs.
+    Value ab = origin(adaptor.getLutAb());
+    Value cd = origin(adaptor.getLutCd());
+    Value pairs = constant(0xCCCC);
+    Value address =
+        LLVM::AddOp::create(rewriter, loc,
+                            xllvm::VectorSel32AIE2pIntrOp::create(
+                                rewriter, loc, v16i32, ab, cd, pairs),
+                            index);
+    auto lookup = [&](int64_t half) -> Value {
+      Value ptrs = vector::ShuffleOp::create(rewriter, loc, address, address,
+                                             lanes(half * 8, 8));
+      Value lo =
+          xllvm::Load4x16LoAIE2pIntrOp::create(rewriter, loc, v8i32, ptrs);
+      Value hi =
+          xllvm::Load4x16HiAIE2pIntrOp::create(rewriter, loc, v8i32, ptrs);
+      return vector::ShuffleOp::create(rewriter, loc, lo, hi, lanes(0, 16));
+    };
+    Value first = lookup(0);
+    Value second = lookup(1);
+    Value m = constant(static_cast<int32_t>(aievec::ShuffleMode::T16_16X4_LO));
+    Value values = xllvm::VectorShuffleAIE2pIntrOp::create(
+        rewriter, loc, v16i32, first, second, m);
+    values =
+        vector::ShuffleOp::create(rewriter, loc, values, values, lanes(0, 8));
+    rewriter.replaceOpWithNewOp<vector::BitCastOp>(op, v16bf16, values);
+    return success();
+  }
+};
+
 void populateAIEVecToLLVMAIE2pConversionPatterns(
     mlir::LLVMTypeConverter &converter, mlir::RewritePatternSet &patterns) {
   // Take precedence over the common patterns.
@@ -6018,8 +6143,9 @@ void populateAIEVecToLLVMAIE2pConversionPatterns(
       converter);
   patterns.add<InvOpAIE2pConversion>(converter);
   patterns.add<LinearApproxOpAIE2pConversion>(converter);
+  patterns.add<ParallelLookupOpAIE2pConversion>(converter);
   patterns.add<BroadcastScalarOpAIE2pConversion>(converter);
-  patterns.add<RsqrtOpAIE2pConversion>(converter);
+  patterns.add<RsqrtOpAIE2pConversion, SqrtOpAIE2pConversion>(converter);
   patterns.add<FdivOpConversion>(converter, "aie2p");
   patterns.add<FoldAIECastOpsAIE2p>(converter);
   patterns.add<OneLaneBroadcastOpConversion, OneLaneInsertOpConversion>(
