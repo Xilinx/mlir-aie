@@ -2292,6 +2292,34 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "sa-placer",
+   "id": "52242458454",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/52242458454",
+   "date": "2026-12-28T06:48:40+00:00",
+   "commit": {
+    "id": "8433b9a0035a870e1d4f71caeb511d66c39302e6",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/8433b9a0035a870e1d4f71caeb511d66c39302e6",
+    "message": "[AIEVec] Lower a vector math.copysign on AIE2P with sign masks (#4273)",
+    "timestamp": "2026-12-26T23:08:14Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V45 96-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "8433b9a003",
+    "fixtures": "9b6b41d42657",
+    "cpu": "AMD EPYC 9V45 96-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 12,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
