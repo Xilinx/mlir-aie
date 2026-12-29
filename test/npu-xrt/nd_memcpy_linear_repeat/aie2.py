@@ -52,21 +52,22 @@ def design():
             # To/from AIE-array data movement
             @runtime_sequence(a_ty, a_ty, c_ty)
             def sequence(A, _B, C):
-                npu_dma_memcpy_nd(
-                    metadata=fifo_a,
-                    bd_id=1,
-                    mem=A,
+                a_task = shim_dma_single_bd_task(
+                    fifo_a,
+                    A,
                     sizes=[repeat_count, 1, 1, a_len],
                     strides=[0, 0, 0, 1],
                 )
-                npu_dma_memcpy_nd(
-                    metadata=fifo_c,
-                    bd_id=0,
-                    mem=C,
+                c_task = shim_dma_single_bd_task(
+                    fifo_c,
+                    C,
                     sizes=[1, 1, 1, c_len],
                     strides=[0, 0, 0, 1],
+                    issue_token=True,
                 )
-                dma_wait(fifo_c)
+                dma_start_task(a_task, c_task)
+                dma_free_task(a_task)
+                dma_await_task(c_task)
 
     print(ctx.module)
 

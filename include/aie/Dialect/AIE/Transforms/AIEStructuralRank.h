@@ -27,6 +27,8 @@ struct StructuralGraph {
   llvm::DenseMap<mlir::Operation *,
                  llvm::SmallVector<std::pair<std::string, mlir::Operation *>>>
       links;
+  /// Each attribute as the features print it.
+  llvm::DenseMap<mlir::Attribute, std::string> printed;
 
   /// Add `op` as a node whose features are its name and attributes, symbol
   /// names and references left out. Returns the features to extend.

@@ -63,9 +63,16 @@ from kernel_cases import CASES
 from ml_dtypes import bfloat16
 
 
-def _param(case):
+def _marks(case):
+    """The case's device restriction, and a skip where the bound device refuses it."""
     marks = [pytest.mark.supported_devices(*case.devices)] if case.devices else []
-    return pytest.param(case, marks=marks, id=case.name)
+    if case.refused:
+        marks.append(pytest.mark.skip(reason=case.refused))
+    return marks
+
+
+def _param(case):
+    return pytest.param(case, marks=_marks(case), id=case.name)
 
 
 def _run_case(case, data_case: str, seed: int, report_error=None, params_of=None):
@@ -106,11 +113,11 @@ def pytest_generate_tests(metafunc):
                 c,
                 dc,
                 seed,
-                marks=[pytest.mark.supported_devices(*c.devices)] if c.devices else [],
+                marks=_marks(c),
                 id=f"{c.name}/{dc}/s{seed}",
             )
             for c in CASES
-            for dc in c.data_policy()
+            for dc in (("random",) if c.refused else c.data_policy())
             for seed in range(seeds if dc == "random" else 1)
         ]
         metafunc.parametrize("case,data_case,seed", params)
@@ -492,7 +499,13 @@ def _after_a_kernel_design(
 @pytest.mark.parametrize(
     "first, kept, odd_below",
     [
-        ("conv2dk1", "conv_even", False),
+        # conv2dk1 has no AIE4 build.
+        pytest.param(
+            "conv2dk1",
+            "conv_even",
+            False,
+            marks=pytest.mark.supported_devices("npu1", "npu2"),
+        ),
         ("mm_fused_k_step", "conv_even", True),
         ("grid_decode", "floor", True),
     ],
@@ -741,10 +754,10 @@ def _cascade_design(
 
 
 def _cascade_device_marks(combo):
-    # The bf16 chains have only been run on npu2.
+    # The bf16 chains have only been run on npu2; AIE4 has no cascade_mm.
     if combo.startswith("bf16"):
         return [pytest.mark.supported_devices("npu2")]
-    return []
+    return [pytest.mark.supported_devices("npu1", "npu2")]
 
 
 def _cascade_cases():
@@ -777,11 +790,12 @@ def _cascade_cases():
         )
     for combo in ("i16_i16", "i16_i32"):
         # K = 24 tiles, but in K steps of 8 rather than 16.
+        marks = extensive + _cascade_device_marks(combo)
         yield pytest.param(
-            combo, (16, 24, 16), 3, False, marks=extensive, id=f"{combo}-16x24x16-3"
+            combo, (16, 24, 16), 3, False, marks=marks, id=f"{combo}-16x24x16-3"
         )
         yield pytest.param(
-            combo, (64,) * 3, 3, True, marks=extensive, id=f"{combo}-64-3-full_range"
+            combo, (64,) * 3, 3, True, marks=marks, id=f"{combo}-64-3-full_range"
         )
 
 

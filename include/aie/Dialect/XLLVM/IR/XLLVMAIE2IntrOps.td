@@ -465,6 +465,12 @@ def VectorShuffleAIE2pIntrOp
       Arguments<(ins VectorOfLengthAndType<[16], [I32]>:$lhs,
           VectorOfLengthAndType<[16], [I32]>:$rhs, I32:$mode)>;
 
+def VectorExtractBroadcast128I512AIE2pIntrOp
+    : AIEVec2p_IntrOp<"vextract.broadcast128.I512",
+                      [Pure,
+                       TypeIs<"res", VectorOfLengthAndType<[16], [I32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[16], [I32]>:$src, I32:$idx)>;
+
 // ----- UNDEF -----
 
 def UndefV16I32IntrOp
@@ -601,6 +607,17 @@ def Load4x64HiAIE2pIntrOp
           "load.4x64.hi", [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
       Arguments<(ins VectorOfLengthAndType<[8], [I32]>:$ptrs)>;
 
+// As load.4x64.lo / hi, for a table of 16-bit entries.
+def Load4x16LoAIE2pIntrOp
+    : AIEVec2p_IntrOp<
+          "load.4x16.lo", [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[8], [I32]>:$ptrs)>;
+
+def Load4x16HiAIE2pIntrOp
+    : AIEVec2p_IntrOp<
+          "load.4x16.hi", [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[8], [I32]>:$ptrs)>;
+
 def Vector32BF16ToV32AccFloatAIE2pIntrOp
     : AIEVec2p_IntrOp<"v32bf16.to.v32accfloat",
                       [Pure,
@@ -625,6 +642,11 @@ def TanhAIE2pIntrOp
 
 def InvsqrtAIE2pIntrOp : AIEVec2p_IntrOp<"invsqrt", [Pure, TypeIs<"res", F32>]>,
                          Arguments<(ins F32:$src)>;
+
+// ----- SQRTF (Square Root) -----
+
+def SqrtfAIE2pIntrOp : AIEVec2p_IntrOp<"sqrtf", [Pure, TypeIs<"res", F32>]>,
+                       Arguments<(ins F32:$src)>;
 
 // ----- INV (Reciprocal) -----
 

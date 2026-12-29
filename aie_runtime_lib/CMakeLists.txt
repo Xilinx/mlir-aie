@@ -9,7 +9,8 @@ add_custom_target(aie-runtime-libs ALL)
 
 function(add_aie_runtime_libs arch)
   # Precompile the intrinsic wrapper when chess-clang and AIETools are available.
-  if(AIE_BUILD_CHESS_CLANG AND DEFINED VITIS_AIETOOLS_DIR AND arch IN_LIST AIE_VITIS_COMPONENTS)
+  if(AIE_BUILD_CHESS_CLANG AND DEFINED VITIS_AIETOOLS_DIR AND arch IN_LIST AIE_VITIS_COMPONENTS
+     AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/chess_intrinsic_wrapper.cpp)
     string(TOLOWER ${arch} aiearch)
     add_custom_target(${arch}_chess_intrinsic_wrapper ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/chess_intrinsic_wrapper.ll)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/chess_intrinsic_wrapper.ll
@@ -49,13 +50,15 @@ function(add_aie_runtime_libs arch)
 
   install(FILES ${INSTALLS} DESTINATION ${CMAKE_INSTALL_PREFIX}/aie_runtime_lib/${arch})
 
-  add_subdirectory(aiesim)
+  if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/aiesim/CMakeLists.txt)
+    add_subdirectory(aiesim)
+  endif()
 
 endfunction()
 
 # Peano needs the runtime helper payload for every architecture.
 # Chess wrapper generation remains gated on xchesscc_wrapper and AIETools.
-foreach(_aie_arch AIE AIE2 AIE2P)
+foreach(_aie_arch AIE AIE2 AIE2P AIE4)
   if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${_aie_arch}/CMakeLists.txt)
     add_subdirectory(${_aie_arch})
   endif()

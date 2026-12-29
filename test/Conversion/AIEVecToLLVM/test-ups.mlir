@@ -245,3 +245,27 @@ func.func @multidim_ups_i8_to_i32(%arg0 : vector<4x8xi8>) -> vector<4x8xi32> {
   %0 = aievec.ups %arg0 {shift = 0 : i8} : vector<4x8xi8>, vector<4x8xi32>
   return %0 : vector<4x8xi32>
 }
+
+// -----
+
+// The i8 ups takes 32 lanes: 16 lanes of i8 are padded with poison, and the
+// low 16 lanes of the result are kept. AIE2 packs the result into 16 x i64.
+func.func @v16i32_ups_v16i8(%arg0 : vector<16xi8>) -> vector<16xi32> {
+  %0 = aievec.ups %arg0 {shift = 0 : i8} : vector<16xi8>, vector<16xi32>
+  return %0 : vector<16xi32>
+}
+
+// CHECK-LABEL: @v16i32_ups_v16i8
+// CHECK-SAME: %[[ARG0:.*]]: vector<16xi8>
+// CHECK-NEXT: %[[SIGN:.*]] = llvm.mlir.constant(1 : i32) : i32
+// CHECK-NEXT: %[[SHIFT:.*]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK-NEXT: %[[PAD:.*]] = vector.shuffle %[[ARG0]], %[[ARG0]] [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1] : vector<16xi8>, vector<16xi8>
+// CHECK-NEXT: %[[UPS:.*]] = "xllvm.intr.aie2.acc32.v32.I256.ups"(
+// CHECK-SAME: %[[PAD]], %[[SHIFT]], %[[SIGN]]) :
+// CHECK-SAME: (vector<32xi8>, i32, i32) -> vector<16xi64>
+// CHECK-NEXT: %[[CAST:.*]] = llvm.bitcast %[[UPS]] : vector<16xi64> to vector<32xi32>
+// CHECK-NEXT: %[[RES:.*]] = vector.shuffle %[[CAST]], %[[CAST]] [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] : vector<32xi32>, vector<32xi32>
+// CHECK-NEXT: return %[[RES]] : vector<16xi32>
+
+// AIE2P-LABEL: @v16i32_ups_v16i8
+// AIE2P: xllvm.intr.aie2p.acc32.v32.I256.ups

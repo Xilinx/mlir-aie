@@ -5,9 +5,12 @@
 
 // Shapes no AIE4 pattern claims stay legal and reach generic lowering.
 // Marking them illegal with nothing to rewrite them aborts the conversion.
+// An op on fewer than 32 lanes (but more than one) is computed on 32 lanes,
+// where the bf16 rule claims it and Peano selects the f32 one.
 
 // CHECK-LABEL: @addf_f32_16
-// CHECK: arith.addf {{.*}} : vector<16xf32>
+// CHECK: %[[S:.*]] = arith.addf {{.*}} : vector<32xf32>
+// CHECK: vector.extract_strided_slice %[[S]] offsets = [0], sizes = [16], strides = [1] : vector<32xf32> to vector<16xf32>
 func.func @addf_f32_16(%a: vector<16xf32>, %b: vector<16xf32>) -> vector<16xf32> {
   %r = arith.addf %a, %b : vector<16xf32>
   return %r : vector<16xf32>
@@ -16,7 +19,9 @@ func.func @addf_f32_16(%a: vector<16xf32>, %b: vector<16xf32>) -> vector<16xf32>
 // -----
 
 // CHECK-LABEL: @addf_bf16_16
-// CHECK: arith.addf {{.*}} : vector<16xbf16>
+// CHECK: arith.addf {{.*}} : vector<32xf32>
+// CHECK: %[[T:.*]] = arith.truncf {{.*}} : vector<32xf32> to vector<32xbf16>
+// CHECK: vector.extract_strided_slice %[[T]] offsets = [0], sizes = [16], strides = [1] : vector<32xbf16> to vector<16xbf16>
 func.func @addf_bf16_16(%a: vector<16xbf16>, %b: vector<16xbf16>) -> vector<16xbf16> {
   %r = arith.addf %a, %b : vector<16xbf16>
   return %r : vector<16xbf16>
@@ -35,7 +40,8 @@ func.func @addf_bf16_1(%a: vector<1xbf16>, %b: vector<1xbf16>) -> vector<1xbf16>
 // -----
 
 // CHECK-LABEL: @subf_f32_16
-// CHECK: arith.subf {{.*}} : vector<16xf32>
+// CHECK: %[[D:.*]] = arith.subf {{.*}} : vector<32xf32>
+// CHECK: vector.extract_strided_slice %[[D]] offsets = [0], sizes = [16], strides = [1] : vector<32xf32> to vector<16xf32>
 func.func @subf_f32_16(%a: vector<16xf32>, %b: vector<16xf32>) -> vector<16xf32> {
   %r = arith.subf %a, %b : vector<16xf32>
   return %r : vector<16xf32>
@@ -44,7 +50,9 @@ func.func @subf_f32_16(%a: vector<16xf32>, %b: vector<16xf32>) -> vector<16xf32>
 // -----
 
 // CHECK-LABEL: @subf_bf16_16
-// CHECK: arith.subf {{.*}} : vector<16xbf16>
+// CHECK: arith.subf {{.*}} : vector<32xf32>
+// CHECK: %[[T:.*]] = arith.truncf {{.*}} : vector<32xf32> to vector<32xbf16>
+// CHECK: vector.extract_strided_slice %[[T]] offsets = [0], sizes = [16], strides = [1] : vector<32xbf16> to vector<16xbf16>
 func.func @subf_bf16_16(%a: vector<16xbf16>, %b: vector<16xbf16>) -> vector<16xbf16> {
   %r = arith.subf %a, %b : vector<16xbf16>
   return %r : vector<16xbf16>

@@ -183,20 +183,29 @@ def AIEVec_AIE4ReduceKindAttr
 //===----------------------------------------------------------------------===//
 //
 // Encodings differ from AIE2's and match XLLVM AIE4ShuffleMode. T32_4X4 and
-// T8_8X8 transpose one 512-bit vector; T32_2X16_LO/HI interleave the
-// lower/upper eight lanes of two 16-lane vectors.
+// T8_8X8 transpose one 512-bit vector; T<w>_2X<n>_LO/HI interleave the
+// lower/upper halves of the lanes of two n-lane vectors of w-bit elements.
 def AIE4_ShuffleMode_T32_4X4 : I32EnumAttrCase<"T32_4X4", 90, "t32_4x4">;
 def AIE4_ShuffleMode_T8_8X8 : I32EnumAttrCase<"T8_8X8", 72, "t8_8x8">;
 def AIE4_ShuffleMode_T32_2X16_LO
     : I32EnumAttrCase<"T32_2X16_LO", 66, "t32_2x16_lo">;
 def AIE4_ShuffleMode_T32_2X16_HI
     : I32EnumAttrCase<"T32_2X16_HI", 67, "t32_2x16_hi">;
+def AIE4_ShuffleMode_T16_2X32_LO
+    : I32EnumAttrCase<"T16_2X32_LO", 82, "t16_2x32_lo">;
+def AIE4_ShuffleMode_T16_2X32_HI
+    : I32EnumAttrCase<"T16_2X32_HI", 83, "t16_2x32_hi">;
+def AIE4_ShuffleMode_T8_2X64_LO
+    : I32EnumAttrCase<"T8_2X64_LO", 98, "t8_2x64_lo">;
+def AIE4_ShuffleMode_T8_2X64_HI
+    : I32EnumAttrCase<"T8_2X64_HI", 99, "t8_2x64_hi">;
 
 def AIE4ShuffleMode
     : I32EnumAttr<"AIE4ShuffleMode", "AIE4 vector shuffle/transpose mode",
                   [AIE4_ShuffleMode_T32_4X4, AIE4_ShuffleMode_T8_8X8,
-                   AIE4_ShuffleMode_T32_2X16_LO,
-                   AIE4_ShuffleMode_T32_2X16_HI]> {
+                   AIE4_ShuffleMode_T32_2X16_LO, AIE4_ShuffleMode_T32_2X16_HI,
+                   AIE4_ShuffleMode_T16_2X32_LO, AIE4_ShuffleMode_T16_2X32_HI,
+                   AIE4_ShuffleMode_T8_2X64_LO, AIE4_ShuffleMode_T8_2X64_HI]> {
   let cppNamespace = "::xilinx::aievec";
   let genSpecializedAttr = 0;
 }
@@ -222,6 +231,80 @@ def AIE4MatrixFormat
 
 def AIEVec_AIE4MatrixFormatAttr
     : EnumAttr<AIEVec_Dialect, AIE4MatrixFormat, "aie4_matrix_format"> {
+  let assemblyFormat = "$value";
+}
+
+//===----------------------------------------------------------------------===//
+// AIE4 rounding and saturation modes (crRnd, crVecRnd / crSat, crVecSat)
+//===----------------------------------------------------------------------===//
+//
+// Floor, Ceil, SymFloor and SymCeil discard the fraction (toward -inf, +inf,
+// zero and away from zero); the others round to nearest with different
+// tie-breaking. Stochastic rounding (16, crRnd on AIE4b only) needs a seed
+// and is not exposed.
+def AIE4_Rnd_Floor : I32EnumAttrCase<"Floor", 0, "floor">;
+def AIE4_Rnd_Ceil : I32EnumAttrCase<"Ceil", 1, "ceil">;
+def AIE4_Rnd_SymFloor : I32EnumAttrCase<"SymFloor", 2, "sym_floor">;
+def AIE4_Rnd_SymCeil : I32EnumAttrCase<"SymCeil", 3, "sym_ceil">;
+def AIE4_Rnd_NegInf : I32EnumAttrCase<"NegInf", 8, "neg_inf">;
+def AIE4_Rnd_PosInf : I32EnumAttrCase<"PosInf", 9, "pos_inf">;
+def AIE4_Rnd_SymZero : I32EnumAttrCase<"SymZero", 10, "sym_zero">;
+def AIE4_Rnd_SymInf : I32EnumAttrCase<"SymInf", 11, "sym_inf">;
+def AIE4_Rnd_ConvEven : I32EnumAttrCase<"ConvEven", 12, "conv_even">;
+def AIE4_Rnd_ConvOdd : I32EnumAttrCase<"ConvOdd", 13, "conv_odd">;
+def AIE4RoundingMode
+    : I32EnumAttr<"AIE4RoundingMode",
+                  "AIE4 rounding mode (crRnd and crVecRnd encoding)",
+                  [AIE4_Rnd_Floor, AIE4_Rnd_Ceil, AIE4_Rnd_SymFloor,
+                   AIE4_Rnd_SymCeil, AIE4_Rnd_NegInf, AIE4_Rnd_PosInf,
+                   AIE4_Rnd_SymZero, AIE4_Rnd_SymInf, AIE4_Rnd_ConvEven,
+                   AIE4_Rnd_ConvOdd]> {
+  let cppNamespace = "::xilinx::aievec";
+  let genSpecializedAttr = 0;
+}
+
+def AIEVec_AIE4RoundingModeAttr
+    : EnumAttr<AIEVec_Dialect, AIE4RoundingMode, "aie4_rnd">;
+
+// 0 truncates the most significant bits; 2 is not a valid encoding.
+def AIE4_Sat_Truncate : I32EnumAttrCase<"Truncate", 0, "truncate">;
+def AIE4_Sat_Saturate : I32EnumAttrCase<"Saturate", 1, "saturate">;
+def AIE4_Sat_Symmetric : I32EnumAttrCase<"Symmetric", 3, "symmetric">;
+def AIE4SaturationMode
+    : I32EnumAttr<"AIE4SaturationMode",
+                  "AIE4 saturation mode (crSat and crVecSat encoding)",
+                  [AIE4_Sat_Truncate, AIE4_Sat_Saturate, AIE4_Sat_Symmetric]> {
+  let cppNamespace = "::xilinx::aievec";
+  let genSpecializedAttr = 0;
+}
+
+def AIEVec_AIE4SaturationModeAttr
+    : EnumAttr<AIEVec_Dialect, AIE4SaturationMode, "aie4_sat">;
+
+//===----------------------------------------------------------------------===//
+// AIE4 mode registers
+//===----------------------------------------------------------------------===//
+//
+// The values are the ids that llvm.aie4.get.ctrl.reg and
+// llvm.aie4.set.ctrl.reg take.
+def AIE4_ModeReg_CrVecSat : I32EnumAttrCase<"crVecSat", 23>;
+def AIE4_ModeReg_CrVecRnd : I32EnumAttrCase<"crVecRnd", 24>;
+def AIE4_ModeReg_CrFPConvSat : I32EnumAttrCase<"crFPConvSat", 44>;
+def AIE4_ModeReg_CrSat : I32EnumAttrCase<"crSat", 45>;
+def AIE4_ModeReg_CrRnd : I32EnumAttrCase<"crRnd", 46>;
+def AIE4_ModeReg_CrFPOrder : I32EnumAttrCase<"crFPOrder", 47>;
+def AIE4ModeRegister
+    : I32EnumAttr<"AIE4ModeRegister",
+                  "AIE4 rounding, saturation or float mode register",
+                  [AIE4_ModeReg_CrVecSat, AIE4_ModeReg_CrVecRnd,
+                   AIE4_ModeReg_CrFPConvSat, AIE4_ModeReg_CrSat,
+                   AIE4_ModeReg_CrRnd, AIE4_ModeReg_CrFPOrder]> {
+  let cppNamespace = "::xilinx::aievec";
+  let genSpecializedAttr = 0;
+}
+
+def AIEVec_AIE4ModeRegisterAttr
+    : EnumAttr<AIEVec_Dialect, AIE4ModeRegister, "aie4_mode_reg"> {
   let assemblyFormat = "$value";
 }
 

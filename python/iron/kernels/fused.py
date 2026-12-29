@@ -97,7 +97,7 @@ def fused_mm(
             checkpoint's weights, with an ``(r, 8, 8)`` mmul (r 8 on bfp16
             macs): each k chunk holds k panels of ``s`` rows, every n row of
             a panel ``s`` contiguous k, which a DMA builds from ``(n, k)``
-            storage in 16-byte runs.
+            storage in 16-byte runs. Not available on aie4.
         emulate_bf16_mmul_with_bfp16: (aie2p) Multiply on bfp16 macs, as
             aie_api's emulated bf16 mmul does: the core converts A and B to
             bfp16ebs8, each shared exponent spanning 8 consecutive k. The
@@ -108,8 +108,9 @@ def fused_mm(
             ``epilogue``. On aie2 an activation links the tanh tables, 5 KB
             of L1.
         rounding: The core's rounding mode for every f32 -> bf16 and bf16 ->
-            bfp16 conversion: ``conv_even``, or ``floor``, the mode a core
-            powers up in.
+            bfp16 conversion: ``conv_even``, or ``floor``, the mode an AIE2
+            or AIE2P core keeps from reset (an AIE4 core may be entered in
+            ``conv_even``).
         gelu: ``fp32`` applies gelu to the f32 accumulator and rounds once;
             ``bf16_steps`` rounds to bf16 and again after each step of ``x *
             sigmoid(1.702x)``, as FastFlowLM's shipped mm overlay does (bit
@@ -179,6 +180,11 @@ def fused_mm(
         if len(clamp) != 2 or not np.isfinite(clamp).all() or clamp[0] > clamp[1]:
             raise ValueError("clamp must be a finite (min, max) pair with min <= max")
         clamp = (float(clamp[0]), float(clamp[1]))
+    if b_col_maj and arch == "aie4":
+        raise NotImplementedError(
+            "fused_mm: b_col_maj takes mm_fused_mmul.h's AIE2 form, bf16 "
+            "aie::mmul<r, 8, 4>, which aie_api's AIE4 backend does not provide"
+        )
 
     def pack_a(a):
         return (

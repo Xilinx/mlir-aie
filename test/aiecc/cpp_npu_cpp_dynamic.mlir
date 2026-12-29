@@ -27,19 +27,34 @@ module {
     aie.runtime_sequence @dynamic(%a: memref<64xi32>, %b: memref<64xi32>, %c: memref<64xi32>, %d: memref<64xi32>, %e: memref<64xi32>, %f: memref<64xi32>, %value: i32) {
       %address = arith.constant 256 : i32
       aiex.npu.write32(%address, %value) : i32, i32
-      aiex.npu.dma_memcpy_nd(%f[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 0 : i64, metadata = @input} : memref<64xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @input {
+        aie.dma_bd(%f : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
     aie.runtime_sequence @static17(%a: memref<64xi32>, %b: memref<64xi32>, %c: memref<64xi32>, %d: memref<64xi32>, %e: memref<64xi32>, %f: memref<64xi32>) {
       %address = arith.constant 256 : i32
       %value = arith.constant 17 : i32
       aiex.npu.write32(%address, %value) : i32, i32
-      aiex.npu.dma_memcpy_nd(%f[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 0 : i64, metadata = @input} : memref<64xi32>
+      %mcpy_task_1 = aiex.dma_configure_task_for @input {
+        aie.dma_bd(%f : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_1)
     }
     aie.runtime_sequence @static29(%a: memref<64xi32>, %b: memref<64xi32>, %c: memref<64xi32>, %d: memref<64xi32>, %e: memref<64xi32>, %f: memref<64xi32>) {
       %address = arith.constant 256 : i32
       %value = arith.constant 29 : i32
       aiex.npu.write32(%address, %value) : i32, i32
-      aiex.npu.dma_memcpy_nd(%f[0, 0, 0, 0][1, 1, 1, 64][0, 0, 0, 1]) {id = 0 : i64, metadata = @input} : memref<64xi32>
+      %mcpy_task_2 = aiex.dma_configure_task_for @input {
+        aie.dma_bd(%f : memref<64xi32> offset = 0 len = 64) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_2)
     }
   }
 }

@@ -6,10 +6,10 @@
 //===----------------------------------------------------------------------===//
 //
 // Maps int8 values through a 256-entry int8 table indexed by value + 128 (a
-// quantized activation such as SiLU). On AIE2P the 4-way LUT read takes 32
-// lookups a fetch; elsewhere each byte is a lane extract and a table load,
-// four of them packed into a word store, as byte stores issue only every few
-// cycles.
+// quantized activation such as SiLU). On AIE2P and AIE4 the 4-way LUT read
+// takes 32 lookups a fetch; elsewhere each byte is a lane extract and a table
+// load, four of them packed into a word store, as byte stores issue only every
+// few cycles.
 //
 //===----------------------------------------------------------------------===//
 
@@ -31,17 +31,22 @@
 static_assert(TABLE_I8_COPIES == 1 || TABLE_I8_COPIES == 2,
               "the table map keeps one or two copies of the table");
 
-// The table as the LUT read takes it: an int16 per entry, and each run of 16
-// entries twice over, as the read takes a lane's parity for address bit 5. A
-// stack array is not reachable by the LUT read, so it lives here. The read
-// fetches its two halves from two tables: copies in two banks are read in
-// parallel, one copy twice serially, for 1 KB less. Every table kernel on a
-// core shares its copies, as each call writes them before it reads them.
+// The table as the LUT read takes it: an int16 per entry, and each run of
+// table_i8_run entries (one hardware bank's word: 16 on AIE2P, 32 on AIE4)
+// twice over, as the read takes a lane's parity for the address bit above the
+// run. A run's two copies fill the span the read aligns a pointer down to, so
+// the runs are aligned to it. A stack array is not reachable by the LUT read,
+// so it lives here. The read fetches its two halves from two tables: copies in
+// two banks are read in parallel, one copy twice serially, for 1 KB less. Every
+// table kernel on a core shares its copies, as each call writes them before it
+// reads them.
+constexpr unsigned table_i8_run = AIE_LUT_16B_RUN;
+static_assert(table_i8_run > 0, "aie_arch.h gives no LUT run for this arch");
 #if TABLE_I8_COPIES == 2
-AIE_BANK_A alignas(64) inline int16_t table_i8_runs[512];
-AIE_BANK_B alignas(64) inline int16_t table_i8_runs_b[512];
+AIE_BANK_A alignas(4 * table_i8_run) inline int16_t table_i8_runs[512];
+AIE_BANK_B alignas(4 * table_i8_run) inline int16_t table_i8_runs_b[512];
 #else
-alignas(64) inline int16_t table_i8_runs_one[512];
+alignas(4 * table_i8_run) inline int16_t table_i8_runs_one[512];
 #endif
 
 // The entries for 32 int8 indices from runs whose entry 128 is at `base` and
@@ -102,21 +107,31 @@ map_table_i8(int8_t *data, const int8_t *__restrict table) {
 #else
   int16_t *runs[1] = {table_i8_runs_one};
 #endif
+  constexpr unsigned R = table_i8_run;
   AIE_LOOP_UNROLL_FULL
-  for (unsigned r = 0; r < 16; r++) {
-    const aie::vector<int16, 16> run = aie::load_v<16>(table + 16 * r).unpack();
+  for (unsigned r = 0; r < 256 / R; r++) {
+    const aie::vector<int16, R> run = aie::load_v<R>(table + R * r).unpack();
     AIE_LOOP_UNROLL_FULL
     for (unsigned c = 0; c < TABLE_I8_COPIES; c++) {
-      aie::store_v(runs[c] + 32 * r, run);
-      aie::store_v(runs[c] + 32 * r + 16, run);
+      aie::store_v(runs[c] + 2 * R * r, run);
+      aie::store_v(runs[c] + 2 * R * r + R, run);
     }
   }
   int8_t *base = reinterpret_cast<int8_t *>(runs[0]) + 512;
   int8_t *base_b = reinterpret_cast<int8_t *>(runs[TABLE_I8_COPIES - 1]) + 512;
   for (unsigned i = 0; i < N / 128 * 128; i += 128)
     map_runs_i8<4>(data + i, base, base_b);
-  if constexpr (N % 128)
+  if constexpr (N % 128) {
+#if AIE_ARCH_AIE4
+    // Peano's AIE4 backend folds a constant offset of 256 bytes or more into
+    // a packing store's immediate, which cannot encode it; read through a
+    // volatile, the tail's pointer stays in a register.
+    int8_t *volatile tail = data + N / 128 * 128;
+    map_runs_i8<N % 128 / 32>(tail, base, base_b);
+#else
     map_runs_i8<N % 128 / 32>(data + N / 128 * 128, base, base_b);
+#endif
+  }
 }
 #else
 // `dst` 4-byte aligned.

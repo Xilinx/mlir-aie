@@ -19,9 +19,12 @@
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "mlir/IR/Matchers.h"
+#include "mlir/IR/TypeUtilities.h"
 
 #include <cassert>
 #include <numeric>
+#include <optional>
 
 namespace xilinx::aievec {
 
@@ -249,6 +252,91 @@ inline bool isAssumingNoImplicitBroadcastOfDynamicSizes(mlir::Block *block) {
 inline bool
 isAssumingNoImplicitBroadcastOfDynamicSizes(mlir::OpBuilder &builder) {
   return isAssumingNoImplicitBroadcastOfDynamicSizes(builder.getBlock());
+}
+
+// The value at the bottom of a chain of vector.shape_casts that ends at the
+// type it started from, or `v` itself. Flattening an op to rank 1 leaves such
+// round trips between it and the ops that use it.
+inline mlir::Value skipShapeCastRoundTrip(mlir::Value v) {
+  mlir::Value src = v;
+  while (auto castOp = src.getDefiningOp<mlir::vector::ShapeCastOp>())
+    src = castOp.getSource();
+  return src.getType() == v.getType() ? src : v;
+}
+
+// Given a Value, if it is defined by a widening op (arith:ExtSIOp,
+// arith::ExtUIOp, arith::ExtFOp, aievec::UPSOp + aievec::SRSOp,
+// aievec::UPSOp + aievec::CastOp), return the source of the widening op.
+inline std::optional<mlir::Value> getSourceOfWideningOp(mlir::Value src) {
+  src = skipShapeCastRoundTrip(src);
+  if (auto extSIOp = src.getDefiningOp<mlir::arith::ExtSIOp>())
+    return extSIOp.getIn();
+  if (auto extUIOp = src.getDefiningOp<mlir::arith::ExtUIOp>())
+    return extUIOp.getIn();
+  if (auto extFOp = src.getDefiningOp<mlir::arith::ExtFOp>())
+    return extFOp.getIn();
+  if (auto srsOp = src.getDefiningOp<aievec::SRSOp>()) {
+    // Conversion through AIE intrinsics takes two steps:
+    //     1) Load to accumulator: aievec.ups
+    //     2) Move from accumulator: aievec.srs
+    auto srsSource = srsOp.getSource();
+    if (srsSource)
+      if (auto upsOp = srsSource.getDefiningOp<aievec::UPSOp>())
+        return upsOp.getSource();
+  }
+  if (auto castOp = src.getDefiningOp<aievec::CastOp>()) {
+    // Conversion through AIE intrinsics can also take the following two steps:
+    //     1) Load to accumulator: aievec.ups
+    //     2) Move from accumulator: aievec.cast
+    auto castSource = castOp.getSource();
+    if (castSource)
+      if (auto upsOp = castSource.getDefiningOp<aievec::UPSOp>())
+        return upsOp.getSource();
+  }
+  return std::optional<mlir::Value>();
+}
+
+// The bf16 scalar that the f32 vector `src` splats, where `src` is a splat
+// of a scalar widened from bf16, possibly already lowered to aievec
+// broadcasts; else null.
+inline mlir::Value getSplatOfWidenedBF16(mlir::Value src) {
+  src = skipShapeCastRoundTrip(src);
+  if (auto concatOp = src.getDefiningOp<aievec::ConcatOp>()) {
+    auto parts = concatOp.getSources();
+    if (parts.empty() || !llvm::all_equal(parts))
+      return {};
+    src = parts.front();
+  }
+  mlir::Value scalar;
+  if (auto bcastOp = src.getDefiningOp<mlir::vector::BroadcastOp>())
+    scalar = bcastOp.getSource();
+  else if (auto bcastOp = src.getDefiningOp<aievec::BroadcastScalarOp>())
+    scalar = bcastOp.getSource();
+  if (!scalar || llvm::isa<mlir::VectorType>(scalar.getType()))
+    return {};
+  if (auto extFOp = scalar.getDefiningOp<mlir::arith::ExtFOp>())
+    if (extFOp.getIn().getType().isBF16())
+      return extFOp.getIn();
+  return {};
+}
+
+// Whether the f32 vector `src` holds bf16 values: it is widened from bf16, a
+// splat of a scalar widened from bf16, or a constant that is exact in bf16.
+inline bool holdsBF16(mlir::Value src) {
+  if (getSplatOfWidenedBF16(src))
+    return true;
+  if (auto wideSrc = getSourceOfWideningOp(src))
+    return mlir::getElementTypeOrSelf(wideSrc->getType()).isBF16();
+  mlir::DenseFPElementsAttr dense;
+  if (!mlir::matchPattern(src, mlir::m_Constant(&dense)) ||
+      !dense.getElementType().isF32())
+    return false;
+  return llvm::all_of(dense.getValues<llvm::APFloat>(), [](llvm::APFloat v) {
+    bool losesInfo = false;
+    v.convert(llvm::APFloat::BFloat(), llvm::APFloat::rmNearestTiesToEven,
+              &losesInfo);
+    return !losesInfo;
+  });
 }
 
 } // namespace xilinx::aievec

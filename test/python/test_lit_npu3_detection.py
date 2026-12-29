@@ -9,6 +9,7 @@ xrt-smi, llc and clang are stand-in scripts, so no hardware or Peano is needed.
 
 import os
 import stat
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -85,7 +86,7 @@ def _detect(helper, bin_dir, **kwargs):
 
 @pytest.mark.parametrize("name", ["RyzenAI-npu9", "RyzenAI-npu3"])
 def test_npu3_with_aie4_peano(helper, tmp_path, name):
-    config = _detect(helper, _xrt_bin(tmp_path, name), can_use_peano_aie4=True)
+    config = _detect(helper, _xrt_bin(tmp_path, name), peano_found=True)
     assert config.features == ["ryzen_ai_npu3"]
     run_on_npu3 = config.substitutions["%run_on_npu3%"]
     assert "run_on_npu.py" in run_on_npu3 and run_on_npu3.endswith('"npu3"')
@@ -95,12 +96,19 @@ def test_npu3_with_aie4_peano(helper, tmp_path, name):
 
 
 def test_npu3_without_aie4_backend(helper, tmp_path):
-    # An AIE2-only Peano (the generic gate) does not enable npu3 tests.
-    config = _detect(
-        helper, _xrt_bin(tmp_path, "RyzenAI-npu9"), can_use_peano_feature_gate=True
-    )
+    config = _detect(helper, _xrt_bin(tmp_path, "RyzenAI-npu9"))
     assert config.features == []
     assert config.substitutions["%run_on_npu3%"] == "echo"
+
+
+@pytest.mark.parametrize(
+    "model, features", [("RyzenAI-npu9", ["ryzen_ai_npu3"]), ("RyzenAI-npu4", [])]
+)
+def test_peano_with_chess_without_device_component(helper, tmp_path, model, features):
+    config = _detect(
+        helper, _xrt_bin(tmp_path, model), peano_found=True, chess_found=True
+    )
+    assert config.features == features
 
 
 def test_npu3_with_aie4_vitis_component(helper, tmp_path):
@@ -115,8 +123,7 @@ def test_npu2_is_unchanged(helper, tmp_path):
     config = _detect(
         helper,
         _xrt_bin(tmp_path, "RyzenAI-npu4"),
-        can_use_peano_feature_gate=True,
-        can_use_peano_aie4=True,
+        peano_found=True,
     )
     assert config.features == ["ryzen_ai", "ryzen_ai_npu2"]
     assert config.substitutions["%run_on_npu3%"] == "echo"
@@ -131,7 +138,7 @@ def test_no_xrt_still_substitutes_npu3(helper):
 def test_expected_npu3(helper, tmp_path, monkeypatch):
     monkeypatch.setenv("AIE_EXPECTED_NPU", "npu3")
     bin_dir = _xrt_bin(tmp_path, "RyzenAI-npu9")
-    config = _detect(helper, bin_dir, can_use_peano_aie4=True)
+    config = _detect(helper, bin_dir, peano_found=True)
     assert config.features == ["ryzen_ai_npu3"]
     with pytest.raises(_Fatal, match="AIE_EXPECTED_NPU=npu3"):
         _detect(helper, bin_dir)
@@ -160,10 +167,21 @@ def _peano(tmp_path, llc_rc, clang_rc) -> Path:
     "llc_rc, clang_rc, expected",
     [(0, 0, True), (1, 0, False), (0, 1, False)],
 )
-def test_peano_supports_aie4(helper, tmp_path, llc_rc, clang_rc, expected):
+def test_configure_peano(tmp_path, llc_rc, clang_rc, expected):
     bin_dir = _peano(tmp_path, llc_rc, clang_rc)
-    assert helper.peano_supports_aie4(str(bin_dir)) is expected
-
-
-def test_peano_supports_aie4_without_peano(helper, tmp_path):
-    assert helper.peano_supports_aie4(str(tmp_path / "missing")) is False
+    result = subprocess.run(
+        [
+            "cmake",
+            f"-DPEANO_LLC={bin_dir / 'llc'}",
+            f"-DPEANO_CLANG={bin_dir / 'clang'}",
+            "-P",
+            str(_REPO_ROOT / "cmake/check_peano.cmake"),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is expected, result.stderr
+    if not expected:
+        assert "AIE4 support is required for Peano" in result.stderr
+        assert "utils/peano-requirements.txt" in result.stderr

@@ -3,7 +3,7 @@
 //
 // Each AIE4 elementwise, SRS/UPS and conversion op compiles with Peano to its
 // native instruction.
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf ewise_aie4_peano && mkdir -p ewise_aie4_peano
 // RUN: aie-opt %s --convert-aievec-to-llvm="aie-target=aie4" --convert-to-llvm \
 // RUN:   --reconcile-unrealized-casts \

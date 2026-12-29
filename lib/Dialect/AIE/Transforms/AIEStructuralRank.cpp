@@ -9,7 +9,9 @@
 
 #include "mlir/IR/SymbolTable.h"
 
-#include <map>
+#include "llvm/ADT/StringMap.h"
+
+#include <numeric>
 
 using namespace mlir;
 using namespace xilinx;
@@ -25,7 +27,8 @@ static bool isSymbolReference(Attribute value) {
 /// what a reference names enters through a link instead, and a fifo name
 /// only says whether there is one. A consumed_by proof is left out too, so
 /// whether verification ran never moves a channel.
-static void describe(Operation *op, llvm::raw_ostream &os) {
+static void describe(Operation *op, llvm::raw_ostream &os,
+                     DenseMap<Attribute, std::string> &printed) {
   os << op->getName();
   for (NamedAttribute attr : op->getAttrs()) {
     if (isSymbolReference(attr.getValue()) ||
@@ -33,15 +36,20 @@ static void describe(Operation *op, llvm::raw_ostream &os) {
         attr.getName() == "consumed_by")
       continue;
     os << ' ' << attr.getName();
-    if (attr.getName() != "fifoName")
-      os << '=' << attr.getValue();
+    if (attr.getName() == "fifoName")
+      continue;
+    // Attributes are uniqued, so each prints once.
+    auto [it, fresh] = printed.try_emplace(attr.getValue());
+    if (fresh)
+      llvm::raw_string_ostream(it->second) << attr.getValue();
+    os << '=' << it->second;
   }
 }
 
 std::string &StructuralGraph::add(Operation *op) {
   nodes.push_back(op);
   llvm::raw_string_ostream os(features[op]);
-  describe(op, os);
+  describe(op, os, printed);
   return features[op];
 }
 
@@ -51,40 +59,85 @@ void StructuralGraph::link(Operation *from, Operation *to, StringRef label) {
 }
 
 DenseMap<Operation *, unsigned> StructuralGraph::rank() const {
-  DenseMap<Operation *, unsigned> rank;
+  // Nodes by index; strings by their rank among the distinct ones, so that
+  // comparing two numbers compares the strings.
+  SmallVector<Operation *> ops;
+  DenseMap<Operation *, unsigned> index;
+  for (Operation *op : nodes)
+    if (index.try_emplace(op, ops.size()).second)
+      ops.push_back(op);
+  unsigned n = ops.size();
+  auto rankStrings = [](llvm::StringMap<unsigned> &ids) {
+    SmallVector<StringRef> sorted;
+    for (auto &entry : ids)
+      sorted.push_back(entry.getKey());
+    llvm::sort(sorted);
+    for (auto [i, key] : llvm::enumerate(sorted))
+      ids[key] = i;
+  };
+  llvm::StringMap<unsigned> featureIds, labelIds;
+  for (Operation *op : ops)
+    featureIds.try_emplace(features.lookup(op), 0);
+  for (const auto &entry : links)
+    for (const auto &[label, other] : entry.second)
+      labelIds.try_emplace(label, 0);
+  rankStrings(featureIds);
+  rankStrings(labelIds);
+  // A link to an op that is not a node sees rank 0, and the op is given it.
+  constexpr unsigned notANode = ~0u;
+  SmallVector<Operation *> others;
+  SmallVector<SmallVector<std::pair<unsigned, unsigned>>> around(n);
+  for (unsigned i = 0; i < n; ++i) {
+    auto linked = links.find(ops[i]);
+    if (linked == links.end())
+      continue;
+    for (const auto &[label, other] : linked->second) {
+      auto it = index.find(other);
+      if (it == index.end())
+        others.push_back(other);
+      around[i].push_back(
+          {labelIds[label], it == index.end() ? notANode : it->second});
+    }
+  }
+
+  // Each node's class: how many distinct keys sort before its own.
+  SmallVector<unsigned> rank(n);
   unsigned classes = 0;
-  auto rerank = [&](auto &signature) {
-    SmallVector<Operation *> order(nodes);
-    llvm::stable_sort(order, [&](Operation *a, Operation *b) {
-      return signature.at(a) < signature.at(b);
-    });
+  auto rerank = [&](auto less) {
+    SmallVector<unsigned> order(n);
+    std::iota(order.begin(), order.end(), 0);
+    llvm::stable_sort(order, less);
     classes = 0;
-    for (auto [index, op] : llvm::enumerate(order)) {
-      if (index && signature.at(order[index - 1]) < signature.at(op))
+    for (unsigned k = 0; k < n; ++k) {
+      if (k && less(order[k - 1], order[k]))
         ++classes;
-      rank[op] = classes;
+      rank[order[k]] = classes;
     }
     ++classes;
   };
-  std::map<Operation *, std::string> initial;
-  for (Operation *op : nodes)
-    initial[op] = features.lookup(op);
-  rerank(initial);
+  SmallVector<unsigned> initial(n);
+  for (unsigned i = 0; i < n; ++i)
+    initial[i] = featureIds[features.lookup(ops[i])];
+  rerank([&](unsigned a, unsigned b) { return initial[a] < initial[b]; });
   for (unsigned previous = 0; classes != previous;) {
     previous = classes;
-    std::map<Operation *,
-             std::pair<unsigned, SmallVector<std::pair<std::string, unsigned>>>>
-        signature;
-    for (Operation *op : nodes) {
-      auto &[own, around] = signature[op];
-      own = rank[op];
-      for (const auto &[label, other] : links.lookup(op))
-        around.push_back({label, rank[other]});
-      llvm::sort(around);
+    SmallVector<std::pair<unsigned, SmallVector<std::pair<unsigned, unsigned>>>>
+        signature(n);
+    for (unsigned i = 0; i < n; ++i) {
+      auto &[own, linked] = signature[i];
+      own = rank[i];
+      for (auto [label, other] : around[i])
+        linked.push_back({label, other == notANode ? 0 : rank[other]});
+      llvm::sort(linked);
     }
-    rerank(signature);
+    rerank([&](unsigned a, unsigned b) { return signature[a] < signature[b]; });
   }
-  return rank;
+  DenseMap<Operation *, unsigned> result;
+  for (Operation *other : others)
+    result[other] = 0;
+  for (unsigned i = 0; i < n; ++i)
+    result[ops[i]] = rank[i];
+  return result;
 }
 
 StructuralGraph StructuralGraph::of(DeviceOp device) {
@@ -100,7 +153,7 @@ StructuralGraph StructuralGraph::of(DeviceOp device) {
       position[nested] = {&op, index++};
       if (nested != &op) {
         os << " {";
-        describe(nested, os);
+        describe(nested, os, graph.printed);
         os << '}';
       }
     });

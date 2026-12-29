@@ -77,10 +77,11 @@ CASES = {
     for case in NPU2_CASES
 }
 assert len(CASES) == len(NPU2_CASES), "two device cases map to one host id"
+# The devices the kernel case suite runs on (test_kernel_device_coverage.py's
+# DEVICES). AIE4 builds carry contracts, but no npu3 run measures them yet.
+CASE_SUITE_DEVICES = ("npu1", "npu2")
 CASE_DEVICES = {
-    _case_id(case): {
-        t.device for t in ARCH_TRAITS.values() if case.supported_on(t.device)
-    }
+    _case_id(case): {d for d in CASE_SUITE_DEVICES if case.supported_on(d)}
     for case in NPU2_CASES
 }
 # A check of the contract alone sees the factory and its arguments, so it
@@ -2713,18 +2714,15 @@ def test_bf16_exp_clamp_matches_the_kernel_headers():
     from aie.utils import config
 
     pattern = re.compile(r"constexpr\s+float\s+EXP_BF16_CLAMP\s*=\s*([0-9.]+)f")
-    checked = []
-    for arch in ("AIE2", "AIE2P"):
+    # Every architecture with kernels builds bf16_exp against its own header.
+    for arch in (a.upper() for a in ARCH_TRAITS):
         header = Path(config.aie_runtime_lib_dir()) / arch / "lut_based_ops.h"
-        if not header.exists():
-            continue
+        assert header.exists(), f"{header}: missing; bf16_exp builds against it"
         found = pattern.search(header.read_text())
         assert found, f"{header}: no EXP_BF16_CLAMP definition"
         assert (
             float(found.group(1)) == _EXP_BF16_CLAMP
         ), f"{header} clamps at {found.group(1)} but bf16_exp_ref uses {_EXP_BF16_CLAMP}; the reference no longer matches the kernel"
-        checked.append(arch)
-    assert checked, "no lut_based_ops.h found to check the clamp against"
 
 
 _CONSTANT_BOUND_KERNELS = [

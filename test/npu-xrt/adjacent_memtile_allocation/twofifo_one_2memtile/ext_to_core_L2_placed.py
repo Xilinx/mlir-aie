@@ -70,20 +70,16 @@ def external_mem_to_core_L2():
             # To/from AIE-array data movement
             @runtime_sequence(data_ty, data_ty, data_ty)
             def sequence(inTensor, notUsed, outTensor):
-                npu_dma_memcpy_nd(
-                    metadata=of_in0,
-                    bd_id=1,
-                    mem=inTensor,
-                    sizes=[1, 1, 1, mem_tile_size],
-                )
-                npu_dma_memcpy_nd(
-                    metadata=of_out0,
-                    bd_id=0,
-                    mem=outTensor,
-                    sizes=[1, 1, 1, mem_tile_size],
+                in_task = shim_dma_single_bd_task(
+                    of_in0, inTensor, sizes=[1, 1, 1, mem_tile_size]
                 )
                 # of_out0 will only complete after of_in0 completes, so we just wait on of_out0 instead of both
-                dma_wait(of_out0)
+                out_task = shim_dma_single_bd_task(
+                    of_out0, outTensor, sizes=[1, 1, 1, mem_tile_size], issue_token=True
+                )
+                dma_start_task(in_task, out_task)
+                dma_free_task(in_task)
+                dma_await_task(out_task)
 
     res = ctx.module.operation.verify()
     if res == True:

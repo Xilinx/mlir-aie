@@ -47,6 +47,7 @@ declare_mlir_python_sources(AIEPythonSources.Utils
     utils/bfp.py
     utils/coded.py
     utils/config.py
+    utils/migrate_npu_memcpy.py
     utils/probe.py
     utils/readable_ir/__init__.py
     utils/readable_ir/__main__.py

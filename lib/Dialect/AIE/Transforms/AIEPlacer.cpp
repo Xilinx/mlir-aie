@@ -2247,12 +2247,12 @@ Placer::PinnedChannelUse::heldAt(TileID at,
 DenseMap<StringAttr, SmallVector<ShimTransferSpans::Gate>>
 Placer::provenShimGates(DeviceOp device) {
   // A context of its own: the passes below cannot run nested in this one's.
-  // Printing just this device, not its whole module, keeps the roundtrip's
-  // cost to this device's size on a module with several; the parse skips
-  // reverifying IR this context already verified once.
+  // Printing just this device in its own scope, not its whole module, keeps
+  // the roundtrip's cost to this device's size on a module with several; the
+  // parse skips reverifying IR this context already verified once.
   std::string text;
   llvm::raw_string_ostream os(text);
-  device->print(os, OpPrintingFlags().printGenericOpForm());
+  device->print(os, OpPrintingFlags().printGenericOpForm().useLocalScope());
   MLIRContext context(device.getContext()->getDialectRegistry(),
                       MLIRContext::Threading::DISABLED);
   ScopedDiagnosticHandler quiet(&context,
@@ -3264,14 +3264,6 @@ Placer::RuntimeBdIds::RuntimeBdIds(DeviceOp device,
           configure(shim, op->getResult(0), cfg.getBody());
         return;
       }
-      if (auto copy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op)) {
-        if (Operation *shim = shimOf(AIEX::getRuntimeDmaTile(op, symbols))) {
-          events.push_back({tasks.size(), true});
-          tasks.push_back(
-              {shim, {static_cast<uint32_t>(copy.getId())}, 1, true});
-        }
-        return;
-      }
       Value released;
       if (auto await = dyn_cast<AIEX::DMAAwaitTaskOp>(op))
         released = await.getTask();
@@ -3395,7 +3387,6 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
     SmallVector<uint32_t> pinned, allocated;
   };
   DenseMap<unsigned, Held> held;
-  DenseSet<uint32_t> copied;
   for (auto [sequence, events] : llvm::enumerate(sequences)) {
     BdIdGenerator ids(tile.col, tile.row, *targetModel);
     for (uint32_t id : staticIds)
@@ -3410,21 +3401,9 @@ int Placer::RuntimeBdIds::shortfall(ArrayRef<Operation *> onTile,
       std::swap(mine, merged);
     }
     held.clear();
-    copied.clear();
     for (unsigned at : mine) {
       auto [index, configured] = events[at];
       const Task &task = tasks[index];
-      if (task.copy) {
-        // Copies reprogram their id at once, so they share it.
-        uint32_t id = *task.bdIds.front();
-        if (!copied.insert(id).second)
-          continue;
-        if (ids.bdIdAlreadyAssigned(id))
-          ++missing;
-        else
-          ids.assignBdId(id);
-        continue;
-      }
       if (!configured) {
         Held released = held.lookup(index);
         for (uint32_t id : released.pinned)

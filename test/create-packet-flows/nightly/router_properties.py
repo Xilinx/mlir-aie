@@ -628,23 +628,7 @@ class Design:
             for ei, ev in enumerate(events):
                 indent = "      "
                 lines = []
-                if ev[0] == "memcpy":
-                    _, sym, pkt, nbytes, in_loop, runs = ev
-                    a = len(args)
-                    n = nbytes // 4
-                    run = n // runs
-                    args.append(f"%a{a}: memref<{n}xi32>")
-                    pk = (
-                        f", packet = <pkt_id = {pkt}, pkt_type = 0>"
-                        if pkt is not None
-                        else ""
-                    )
-                    lines.append(
-                        f"aiex.npu.dma_memcpy_nd(%a{a}[0, 0, 0, 0][{runs}, 1, 1, {run}]"
-                        f"[{run}, 0, 0, 1]{pk}) {{ metadata = @{sym}, id = {a} : i64, "
-                        f"issue_token = true }} : memref<{n}xi32>"
-                    )
-                elif ev[0] == "start":
+                if ev[0] == "start":
                     in_loop = ev[2]
                     lines.append(
                         f"aiex.dma_start_task(%task{ntask[id(by_prog[ev[1]])]})"
@@ -654,9 +638,6 @@ class Design:
                     lines.append(
                         f"aiex.dma_await_task(%task{ntask[id(by_prog[ev[1]])]})"
                     )
-                elif ev[0] == "wait":
-                    in_loop = False
-                    lines.append(f"aiex.npu.dma_wait {{symbol = @{ev[1]}}}")
                 elif ev[0] == "chain":
                     _, key, alloc, in_loop = ev
                     a = len(args)
@@ -958,26 +939,7 @@ def load_design(text):
                     for i, init in enumerate(list(x.operands)[3:]):
                         forward(init, body.arguments[i + 1])
                         forward(init, x.results[i])
-                if x.name == "aiex.npu.dma_memcpy_nd":
-                    sym = str(a["metadata"]).lstrip("@")
-                    ty = str(x.operands[0].type)
-                    bits = _elem_bits(ty)
-                    sizes = [
-                        int(v)
-                        for v in re.findall(
-                            r"-?\d+", str(a["static_sizes"]).split(":")[-1]
-                        )
-                    ]
-                    dynamic = any(v < 0 for v in sizes) or bits is None
-                    n = 1
-                    for v in sizes:
-                        n *= v
-                    nbytes = None if dynamic else n * bits // 8
-                    pkt = _pkt(a["packet"]) if "packet" in a else None
-                    # Each run of the BD's outermost dimension sends a header.
-                    runs = None if dynamic else sizes[0]
-                    events.append(("memcpy", sym, pkt, nbytes, in_loop, runs))
-                elif x.name in (
+                if x.name in (
                     "aiex.dma_configure_task",
                     "aiex.dma_configure_task_for",
                 ):
@@ -1048,8 +1010,6 @@ def load_design(text):
                         events.append(("await_chain", p[1]))
                     elif kind == "await":
                         events.append(("await_any",))
-                elif x.name == "aiex.npu.dma_wait":
-                    events.append(("wait", str(a["symbol"]).lstrip("@")))
                 elif x.name in (
                     "aiex.dma_start_bd_chain",
                     "aiex.dma_start_bd_chain_for",
@@ -1296,11 +1256,6 @@ def sent_packet_ids(d):
     for a in d.allocs.values():
         if a["pkt"] is not None:
             ids[(*a["tile"], a["dir"], a["ch"])].add(a["pkt"])
-    for events in d.sequences:
-        for ev in events:
-            if ev[0] == "memcpy" and ev[2] is not None and ev[1] in d.allocs:
-                a = d.allocs[ev[1]]
-                ids[(*a["tile"], a["dir"], a["ch"])].add(ev[2])
     return {k: sorted(v) for k, v in ids.items()}
 
 
@@ -1402,11 +1357,6 @@ class Volumes:
         self.programs = defaultdict(list)
         for p in d.programs:
             self.programs[d.program_key(p)].append(p)
-        self.memcpys = []
-        for events in d.sequences:
-            for ev in events:
-                if ev[0] == "memcpy":
-                    self.memcpys.append(ev)
 
     def send_volume(self, s):
         if s.src[2] != DMA:
@@ -1445,18 +1395,6 @@ class Volumes:
                         return None
                     runs += p["repeat"] + 1
             total += nbytes * runs
-        for _, sym, pkt, nbytes, in_loop, runs in self.memcpys:
-            a = self.d.allocs.get(sym)
-            if a is None or (*a["tile"], a["dir"], a["ch"]) != key:
-                continue
-            if pkt is None:
-                pkt = a["pkt"]
-            if not carries(pkt):
-                continue
-            if in_loop or nbytes is None:
-                return None
-            known = True
-            total += nbytes + runs * header(pkt)
         return total if known else None
 
     def looped_volume(self, p, bytes_of):
@@ -1515,10 +1453,6 @@ class Volumes:
         progs = self.programs.get(key, [])
         if len(progs) != 1 or progs[0]["kind"] != "start":
             return None
-        for _, sym, _, _, _, _ in self.memcpys:
-            a = self.d.allocs.get(sym)
-            if a is not None and (*a["tile"], a["dir"], a["ch"]) == key:
-                return None
         p = progs[0]
         sent = after = False
 
@@ -1772,9 +1706,7 @@ class WaitGraph:
             def keys_of(ev):
                 if ev[0] == "host_alts":
                     return list(ev[2])
-                if ev[0] in ("memcpy", "wait"):
-                    key = by_symbol(ev[1])
-                elif ev[0] in ("start", "await"):
+                if ev[0] in ("start", "await"):
                     key = d.program_key(d.programs[ev[1]])
                 elif ev[0] == "chain":
                     key = chain_key(ev)
@@ -1785,7 +1717,7 @@ class WaitGraph:
                 return [] if key is None or key[2] is None else [key]
 
             def issues(ev):
-                return ev[0] in ("memcpy", "start", "chain") or ev[0:2] == (
+                return ev[0] in ("start", "chain") or ev[0:2] == (
                     "host_alts",
                     "start",
                 )
@@ -1828,7 +1760,6 @@ class WaitGraph:
                                     if w != a:
                                         self.add_edge(a, w, self.HOST)
                 elif ev[0] in (
-                    "wait",
                     "await",
                     "await_chain",
                     "await_any",
@@ -4140,9 +4071,9 @@ def add_shim_programs(rng, d, tile, srcs, dsts, ids_of):
 
 
 def add_host(rng, d):
-    """A runtime sequence driving the shim DMA endpoints: memcpys (some with
-    packet ids, some in loops), configured tasks, bd chains, and waits after
-    them in varied orders. AIE1 devices have no runtime sequence."""
+    """A runtime sequence driving the shim DMA endpoints: configured tasks,
+    bd chains, and awaits after them in varied orders. AIE1 devices have no
+    runtime sequence."""
     t = d.target
     if t.aie1:
         return
@@ -4185,26 +4116,49 @@ def add_host(rng, d):
         if rng.random() < 0.1:
             events.append(("chain", None, sym, False))
         else:
+            k = len(d.programs)
+            pkt = rng.choice(ids * 2 + [None]) if ids else None
+            p = dict(
+                tile=ep[:2],
+                kind="task_for",
+                alloc=sym,
+                dir=MM2S,
+                ch=ep[3],
+                seq=[[("bd", rng.choice([64, 128, 256]), pkt)]],
+                loops=False,
+                repeat=rng.choice([0, 0, 1]),
+                dyn_repeat=False,
+                users=[],
+                sequence=0,
+            )
+            d.programs.append(p)
             for _ in range(rng.choice([1, 1, 2])):
-                pkt = rng.choice(ids * 2 + [None]) if ids else None
-                events.append(
-                    (
-                        "memcpy",
-                        sym,
-                        pkt,
-                        rng.choice([64, 128, 256]),
-                        rng.random() < 0.15,
-                        rng.choice([1, 1, 2, 4]),
-                    )
-                )
-        waits.append(("wait", sym))
+                in_loop = rng.random() < 0.15
+                p["users"].append(in_loop)
+                events.append(("start", k, in_loop))
+            waits.append(("await", k))
     for ep in sorted(dsts):
         if t.kind(ep[:2]) != "shim":
             continue
         sym = f"out{ep[0]}_{ep[3]}"
         d.allocs[sym] = dict(tile=ep[:2], dir=S2MM, ch=ep[3], pkt=None)
-        events.append(("memcpy", sym, None, rng.choice([64, 128, 256]), False, 1))
-        waits.append(("wait", sym))
+        k = len(d.programs)
+        p = dict(
+            tile=ep[:2],
+            kind="task_for",
+            alloc=sym,
+            dir=S2MM,
+            ch=ep[3],
+            seq=[[("bd", rng.choice([64, 128, 256]), None)]],
+            loops=False,
+            repeat=0,
+            dyn_repeat=False,
+            users=[False],
+            sequence=0,
+        )
+        d.programs.append(p)
+        events.append(("start", k, False))
+        waits.append(("await", k))
     if not events:
         return
     rng.shuffle(events)
@@ -4214,12 +4168,7 @@ def add_host(rng, d):
             continue
 
         def issues(ev):
-            if w[0] == "await":
-                return ev[0] == "start" and ev[1] == w[1]
-            return (
-                ev[0] in ("memcpy", "chain")
-                and (ev[1] if ev[0] == "memcpy" else ev[2]) == w[1]
-            )
+            return ev[0] == "start" and ev[1] == w[1]
 
         last = max(i for i, ev in enumerate(events) if issues(ev))
         events.insert(rng.randint(last + 1, len(events)), w)
@@ -5230,7 +5179,6 @@ ID_SETS = (
     "priority-shares-id",
     "sent-by-bd",
     "sent-by-alloc",
-    "sent-by-memcpy",
     "sender-unknown-id",
     "sender-extra-id",
 )
@@ -5418,8 +5366,6 @@ def id_sets(d):
             out.add("sent-by-bd")
     if any(a["pkt"] is not None for a in d.allocs.values()):
         out.add("sent-by-alloc")
-    if any(ev[0] == "memcpy" and ev[2] is not None for s in d.sequences for ev in s):
-        out.add("sent-by-memcpy")
     sent = sent_packet_ids(d)
     for src, flow_ids in by_src.items():
         if src[2] != DMA:

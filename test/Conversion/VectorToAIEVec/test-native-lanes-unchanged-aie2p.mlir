@@ -272,7 +272,8 @@ func.func @cmpf_unordered_select_v64bf16(%a: vector<64xbf16>, %b: vector<64xbf16
 // is left whole for the SRS pattern, which takes the chain.
 // CHECK-LABEL: func.func @clamp_v64i16_srs
 // CHECK-SAME: (%[[A:.*]]: vector<64xi16>)
-// CHECK: %[[U:.*]] = aievec.ups %[[A]] {{.*}} : vector<64xi16>, vector<64xi32>
+// CHECK: %[[M:.*]] = arith.andi %[[A]], %{{.*}} : vector<64xi16>
+// CHECK: %[[U:.*]] = aievec.ups %[[M]] {{.*}} : vector<64xi16>, vector<64xi32>
 // CHECK: %[[S:.*]] = aievec.srs %[[U]], %{{.*}} : vector<64xi32>, i32, vector<64xi8>
 // CHECK: return %[[S]]
 // CHECK-NOT: aievec.min

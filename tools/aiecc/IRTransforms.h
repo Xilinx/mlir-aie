@@ -35,11 +35,13 @@
 #include "mlir/Conversion/Passes.h"
 #include "mlir/Conversion/UBToLLVM/UBToLLVM.h"
 #include "mlir/Conversion/VectorToLLVM/ConvertVectorToLLVMPass.h"
+#include "mlir/Conversion/VectorToSCF/VectorToSCF.h"
 #include "mlir/Dialect/Arith/Transforms/Passes.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/MemRef/Transforms/Passes.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Threading.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
@@ -53,6 +55,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
@@ -887,11 +890,131 @@ inline std::string upgradeIRFromPeano(llvm::StringRef ir) {
   return result;
 }
 
+// LLVM 23 prints a special float literal with its sign and kind: '+inf',
+// '-qnan', '+snan(0x1)', '+nan(0x123)' (a quiet NaN with that payload).
+// Peano's opt reads none of these, only hex: a float or a double as the
+// double's bits, a half as 0xH and a bfloat as 0xR, each followed by its own
+// bits. The literal's type is the last float type keyword before it on its
+// line, as in 'store float +inf', 'fcmp oeq float %x, +inf',
+// '<2 x float> <float +inf, float -qnan>' and 'phi float [ -inf, %bb ]'; a
+// literal with none is left as it is. Strings, comments and names ('%half',
+// '%-qnan', '@"float +inf"') are copied as they are.
+inline std::string rewriteSpecialFloatLiterals(llvm::StringRef ir) {
+  auto isWordChar = [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.';
+  };
+  auto isNameChar = [&](char c) {
+    return isWordChar(c) || c == '-' || c == '$';
+  };
+  // The literal at the start of `text` (its sign included), its length, and
+  // the string LLVM's lexer hands APFloat::convertFromString for it.
+  auto lexLiteral = [&](llvm::StringRef text)
+      -> std::optional<std::pair<size_t, std::string>> {
+    llvm::StringRef sign = text.take_front(1);
+    llvm::StringRef rest = text.drop_front();
+    size_t len = 0;
+    while (len < rest.size() && isWordChar(rest[len]))
+      ++len;
+    llvm::StringRef label = rest.take_front(len);
+    if (label == "inf")
+      return std::make_pair(1 + len, (sign + label).str());
+    if (label == "qnan")
+      return std::make_pair(1 + len, (sign == "-" ? "-nan(0)" : "nan(0)"));
+    if ((label == "nan" || label == "snan") &&
+        rest.drop_front(len).starts_with("(0x")) {
+      size_t close = rest.find(')', len);
+      if (close == llvm::StringRef::npos)
+        return std::nullopt;
+      std::string lit = rest.take_front(close + 1).str();
+      return std::make_pair(2 + close, sign == "-" ? "-" + lit : lit);
+    }
+    return std::nullopt;
+  };
+  // `lit` of `type` in the hex LLVM printed every literal in before: a float
+  // widened to a double (a signaling NaN kept signaling), a half or bfloat as
+  // its own bits. "" if `type` is not a float type.
+  auto toHex = [](llvm::StringRef lit, llvm::StringRef type) -> std::string {
+    const llvm::fltSemantics *sem =
+        llvm::StringSwitch<const llvm::fltSemantics *>(type)
+            .Case("half", &llvm::APFloat::IEEEhalf())
+            .Case("bfloat", &llvm::APFloat::BFloat())
+            .Case("float", &llvm::APFloat::IEEEsingle())
+            .Case("double", &llvm::APFloat::IEEEdouble())
+            .Default(nullptr);
+    if (!sem)
+      return "";
+    llvm::APFloat value(*sem);
+    if (!value.convertFromString(lit, llvm::APFloat::rmNearestTiesToEven))
+      return "";
+    if (type == "half" || type == "bfloat")
+      return (type == "half" ? "0xH" : "0xR") +
+             llvm::utohexstr(value.bitcastToAPInt().getZExtValue(),
+                             /*LowerCase=*/false, /*Width=*/4);
+    if (type == "float") {
+      bool snan = value.isSignaling();
+      bool losesInfo;
+      value.convert(llvm::APFloat::IEEEdouble(),
+                    llvm::APFloat::rmNearestTiesToEven, &losesInfo);
+      if (snan) {
+        llvm::APInt payload = value.bitcastToAPInt();
+        value = llvm::APFloat::getSNaN(llvm::APFloat::IEEEdouble(),
+                                       value.isNegative(), &payload);
+      }
+    }
+    return "0x" + llvm::utohexstr(value.bitcastToAPInt().getZExtValue(),
+                                  /*LowerCase=*/false, /*Width=*/16);
+  };
+  std::string out;
+  out.reserve(ir.size());
+  llvm::StringRef type;
+  for (size_t i = 0; i < ir.size();) {
+    char c = ir[i];
+    size_t end = i + 1;
+    if (c == '"') {
+      // A string (LLVM escapes a quote in one as \22).
+      end = ir.find('"', end);
+      end = end == llvm::StringRef::npos ? ir.size() : end + 1;
+    } else if (c == ';') {
+      end = ir.find('\n', end);
+      end = end == llvm::StringRef::npos ? ir.size() : end;
+    } else if (c == '%' || c == '@' || c == '!' || c == '#' || c == '$') {
+      if (end < ir.size() && ir[end] == '"') {
+        end = ir.find('"', end + 1);
+        end = end == llvm::StringRef::npos ? ir.size() : end + 1;
+      } else {
+        while (end < ir.size() && isNameChar(ir[end]))
+          ++end;
+      }
+    } else if (isWordChar(c)) {
+      while (end < ir.size() && isWordChar(ir[end]))
+        ++end;
+      llvm::StringRef word = ir.slice(i, end);
+      if (word == "half" || word == "bfloat" || word == "float" ||
+          word == "double")
+        type = word;
+    } else if (c == '\n') {
+      type = "";
+    } else if (c == '+' || c == '-') {
+      if (auto lexed = lexLiteral(ir.substr(i))) {
+        std::string hex = toHex(lexed->second, type);
+        if (!hex.empty()) {
+          out += hex;
+          i += lexed->first;
+          continue;
+        }
+      }
+    }
+    out += ir.slice(i, end);
+    i = end;
+  }
+  return out;
+}
+
 // Strip newer-LLVM features Peano's older opt/llc can't parse. aiecc's LLVM is
 // 24; Peano's is 21, so the text handed between them needs the gap patched.
 inline std::string downgradeIRForPeano(llvm::StringRef ir,
                                        bool stripAlign = true) {
-  std::string result = ir.str();
+  std::string result = rewriteSpecialFloatLiterals(ir);
   auto erasePattern = [&](llvm::StringRef pat, auto trail) {
     for (size_t p = 0; (p = result.find(pat.str(), p)) != std::string::npos;) {
       size_t end = p + pat.size();
@@ -1548,22 +1671,39 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
     unsigned optLevel, bool loadPdiToCtrlPkt = false,
     bool skipObjectFifoVerify = false, bool assignAddresses = true,
     llvm::ArrayRef<int> coverColumns = {}, bool adaptiveOverlay = true,
-    bool checkQueueSpace = true, unsigned multicastSpan = 0) {
+    bool checkQueueSpace = true, unsigned multicastSpan = 0,
+    bool aie4Vectorization = false) {
   using namespace xilinx::AIE;
   namespace X = xilinx::AIEX;
   auto pm = std::make_unique<mlir::PassManager>(ctx);
   std::string target = detectAIETarget(mod);
-  if (target == "aie2" || target == "aieml" || target == "aie2p") {
+  bool isAie4 = target == "aie4";
+  if (target == "aie2" || target == "aieml" || target == "aie2p" ||
+      (isAie4 && aie4Vectorization)) {
     // Operates on scf.for loops inside aie.core, so it must run before
     // SCF-to-CF lowering.
-    if (optLevel >= 3) {
+    if (optLevel >= 3 && !isAie4) {
       pm->addPass(createAIEHoistVectorTransferPointersPass());
     }
+    // Nested under DeviceOp, where every core is, so that the devices convert
+    // in parallel. Code outside the devices, such as a module-level function
+    // that the cores' modules copy, needs the whole module.
+    bool codeOutsideDevices =
+        llvm::any_of(mod.getBody()->getOperations(), [](mlir::Operation &op) {
+          return !llvm::isa<DeviceOp>(op) &&
+                 llvm::any_of(op.getRegions(),
+                              [](mlir::Region &r) { return !r.empty(); });
+        });
+    std::string options;
+    if (isAie4)
+      options = " aie4-flush-subnormals=true";
+    else if (bf16Emulation)
+      options = " bf16-emulation=true";
     if (mlir::failed(mlir::parsePassPipeline(
             llvm::formatv("convert-vector-to-aievec{{aie-target={0}{1}}",
-                          target, bf16Emulation ? " bf16-emulation=true" : "")
+                          target, options)
                 .str(),
-            *pm))) {
+            codeOutsideDevices ? *pm : pm->nest<DeviceOp>()))) {
       return nullptr;
     }
   }
@@ -1572,6 +1712,15 @@ inline std::unique_ptr<mlir::PassManager> getInputWithAddressesPipeline(
   X::addLoweringStage(*pm, dynamicObjFifos, packetSwObjFifos, ctrlPktOverlay,
                       loadPdiToCtrlPkt, skipObjectFifoVerify, coverColumns,
                       adaptiveOverlay, checkQueueSpace, multicastSpan);
+
+  // AIE4 keeps transfers wider than a vector register n-D (see
+  // canonicalize-vector-for-aievec); split them into one per row. Over the
+  // whole module, since code outside the devices was vectorized too.
+  if (isAie4) {
+    mlir::VectorTransferToSCFOptions toScf;
+    toScf.enableFullUnroll().setTargetRank(1);
+    pm->addPass(mlir::createConvertVectorToSCFPass(toScf));
+  }
 
   mlir::OpPassManager &dpm2 = pm->nest<DeviceOp>();
   if (assignAddresses) {
@@ -1839,7 +1988,7 @@ struct SplitConcatStoresPass
 inline std::unique_ptr<mlir::PassManager>
 getCoreLLVMLoweringPipeline(mlir::MLIRContext *ctx, llvm::StringRef deviceName,
                             int col, int row, llvm::StringRef aieTarget,
-                            unsigned optLevel) {
+                            unsigned optLevel, bool aie4FlushSubnormals) {
   auto pm = std::make_unique<mlir::PassManager>(ctx);
   mlir::OpPassManager &devicePm = pm->nest<xilinx::AIE::DeviceOp>();
   devicePm.addPass(xilinx::AIE::createAIELocalizeLocksPass());
@@ -1864,6 +2013,7 @@ getCoreLLVMLoweringPipeline(mlir::MLIRContext *ctx, llvm::StringRef deviceName,
 
   xilinx::ConvertAIEVecToLLVMOptions aievecOpts;
   aievecOpts.aieTarget = llvm::StringRef(aieTarget).lower();
+  aievecOpts.aie4FlushSubnormals = aie4FlushSubnormals;
   pm->addPass(xilinx::aievec::createConvertAIEVecToLLVMPass(aievecOpts));
 
   pm->addPass(mlir::createCanonicalizerPass());
@@ -1948,14 +2098,31 @@ cloneWithOnlyDevice(mlir::ModuleOp src, llvm::StringRef devName) {
     });
   }
 
+  // Two passes, as in `Region::cloneInto`: an op may use a value defined below
+  // it, and its clone must not use `src`'s, which other threads are cloning.
   mlir::OwningOpRef<mlir::ModuleOp> clone(
       mlir::cast<mlir::ModuleOp>(src->cloneWithoutRegions()));
   clone->getBodyRegion().emplaceBlock();
-  mlir::OpBuilder builder = mlir::OpBuilder::atBlockEnd(clone->getBody());
   mlir::IRMapping mapping;
+  mlir::Operation::CloneOptions shallow = mlir::Operation::CloneOptions::all();
+  shallow.cloneRegions(false).cloneOperands(false);
+  llvm::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>> cloned;
   for (mlir::Operation &op : *src.getBody()) {
     if (keep.contains(&op)) {
-      builder.clone(op, mapping);
+      mlir::Operation *copy = op.clone(mapping, shallow);
+      clone->getBody()->push_back(copy);
+      cloned.emplace_back(&op, copy);
+    }
+  }
+  llvm::SmallVector<mlir::Value> operands;
+  for (auto [op, copy] : cloned) {
+    operands.clear();
+    for (mlir::Value operand : op->getOperands()) {
+      operands.push_back(mapping.lookup(operand));
+    }
+    copy->setOperands(operands);
+    for (auto [from, to] : llvm::zip(op->getRegions(), copy->getRegions())) {
+      from.cloneInto(&to, mapping);
     }
   }
   return clone;
@@ -1965,12 +2132,12 @@ cloneWithOnlyDevice(mlir::ModuleOp src, llvm::StringRef devName) {
 // "all cores" (unified mode); otherwise the named core's body.
 inline mlir::LogicalResult
 loweringPipeline(mlir::ModuleOp src, llvm::StringRef devName, int col, int row,
-                 unsigned optLevel,
+                 unsigned optLevel, bool aie4FlushSubnormals,
                  Item<mlir::OwningOpRef<mlir::ModuleOp>> &out) {
   mlir::OwningOpRef<mlir::ModuleOp> clone = cloneWithOnlyDevice(src, devName);
-  auto pm =
-      getCoreLLVMLoweringPipeline(clone->getContext(), devName, col, row,
-                                  detectAIETarget(src, devName), optLevel);
+  auto pm = getCoreLLVMLoweringPipeline(clone->getContext(), devName, col, row,
+                                        detectAIETarget(src, devName), optLevel,
+                                        aie4FlushSubnormals);
   if (mlir::failed(runPasses(*pm, *clone))) {
     return mlir::failure();
   }
@@ -1992,7 +2159,7 @@ loweringPipeline(mlir::ModuleOp src, llvm::StringRef devName, int col, int row,
 inline mlir::LogicalResult appendLoweredCores(
     mlir::ModuleOp mod, xilinx::AIE::DeviceOp dev,
     llvm::function_ref<bool(xilinx::AIE::CoreOp)> shouldCompile,
-    unsigned optLevel,
+    unsigned optLevel, bool aie4FlushSubnormals,
     std::vector<std::pair<std::string, mlir::OwningOpRef<mlir::ModuleOp>>>
         &out) {
   std::string devName = dev.getSymName().str();
@@ -2018,7 +2185,8 @@ inline mlir::LogicalResult appendLoweredCores(
   });
 
   Item<mlir::OwningOpRef<mlir::ModuleOp>> lowered;
-  if (mlir::failed(loweringPipeline(mod, devName, -1, -1, optLevel, lowered))) {
+  if (mlir::failed(loweringPipeline(mod, devName, -1, -1, optLevel,
+                                    aie4FlushSubnormals, lowered))) {
     return mlir::failure();
   }
 
@@ -2081,24 +2249,47 @@ inline mlir::LogicalResult appendLoweredCores(
   return mlir::success();
 }
 
-// `appendLoweredCores` over every device `lowerDevice` accepts.
+// `appendLoweredCores` over every device `lowerDevice` accepts. Each device
+// lowers on its own clone, so the devices lower in parallel.
 inline mlir::FailureOr<
     std::vector<std::pair<std::string, mlir::OwningOpRef<mlir::ModuleOp>>>>
 splitLoweredCores(mlir::ModuleOp mod,
                   llvm::function_ref<bool(xilinx::AIE::DeviceOp)> lowerDevice,
                   llvm::function_ref<bool(xilinx::AIE::CoreOp)> shouldCompile,
-                  unsigned optLevel) {
+                  unsigned optLevel, bool aie4FlushSubnormals) {
+  using Lowered =
+      std::vector<std::pair<std::string, mlir::OwningOpRef<mlir::ModuleOp>>>;
   llvm::SmallVector<xilinx::AIE::DeviceOp> devices;
   mod.walk([&](xilinx::AIE::DeviceOp dev) {
     if (lowerDevice(dev)) {
       devices.push_back(dev);
     }
   });
-  std::vector<std::pair<std::string, mlir::OwningOpRef<mlir::ModuleOp>>> out;
-  for (xilinx::AIE::DeviceOp dev : devices) {
-    if (mlir::failed(
-            appendLoweredCores(mod, dev, shouldCompile, optLevel, out))) {
+  if (devices.empty()) {
+    return Lowered{};
+  }
+  // A pass manager loads the dialects its passes depend on when it starts,
+  // which the context cannot do while other threads are using it, so the
+  // devices lower in parallel once one has lowered alone.
+  std::vector<Lowered> perDevice(devices.size());
+  auto lower = [&](size_t i) {
+    return appendLoweredCores(mod, devices[i], shouldCompile, optLevel,
+                              aie4FlushSubnormals, perDevice[i]);
+  };
+  size_t next = 0;
+  do {
+    if (mlir::failed(lower(next))) {
       return mlir::failure();
+    }
+  } while (perDevice[next++].empty() && next < devices.size());
+  if (mlir::failed(mlir::failableParallelForEachN(mod.getContext(), next,
+                                                  devices.size(), lower))) {
+    return mlir::failure();
+  }
+  Lowered out;
+  for (Lowered &lowered : perDevice) {
+    for (auto &core : lowered) {
+      out.push_back(std::move(core));
     }
   }
   return out;
@@ -2295,6 +2486,7 @@ getAie4CertPipeline(mlir::MLIRContext *ctx, llvm::StringRef entryDevice) {
       ("aie.device(convert-aie-to-transaction), "
        "aie-npu-to-cert{device-name=" +
        entryDevice +
+       " config-uc-dma=" + (cli::noConfigUcDma ? "false" : "true") +
        "}, aie.device(cert-legalize-pages{fill-pages=true}, "
        "aie-cert-per-site-sections, aie-cert-assign-pdi-ids, "
        "aie-cert-verify)")

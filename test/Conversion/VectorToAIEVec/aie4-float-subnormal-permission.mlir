@@ -10,7 +10,7 @@
 // 2^-126 + 1 * 2^-127 gives 2^-126 instead of 1.5 * 2^-126. Neither IEEE
 // arith nor `contract` allows that, so the lowering needs
 // aie4-flush-subnormals in addition to `contract` for fusion, and leaves ops
-// with a non-default rounding mode alone.
+// with an explicit rounding mode alone.
 //
 // RUN: aie-opt %s -split-input-file --convert-vector-to-aievec="aie-target=aie4b" | FileCheck %s --check-prefixes=CHECK,STRICT
 // RUN: aie-opt %s -split-input-file --convert-vector-to-aievec="aie-target=aie4b aie4-flush-subnormals" | FileCheck %s --check-prefixes=CHECK,FLUSH
@@ -110,11 +110,11 @@ func.func @bf16_mac_contract(%a : vector<32xbf16>, %b : vector<32xbf16>,
 
 // -----
 
-// The native ops round to nearest even, which an explicit to_nearest_even
-// matches.
+// crVecRnd may differ from nearest-even even when flushing is permitted.
 // CHECK-LABEL: func.func @mac_nearest_even
-// STRICT-NOT: aievec.aie4
-// FLUSH: aievec.aie4.mac_ewise_f32 %arg0, %arg1, %arg2 : vector<32xf32>
+// CHECK: arith.mulf %arg0, %arg1 to_nearest_even
+// CHECK: arith.addf %arg2, %{{.*}} to_nearest_even
+// CHECK-NOT: aievec.aie4.mac_ewise_f32
 func.func @mac_nearest_even(%a : vector<32xf32>, %b : vector<32xf32>,
                             %acc : vector<32xf32>) -> vector<32xf32> {
   %m = arith.mulf %a, %b to_nearest_even fastmath<contract> : vector<32xf32>

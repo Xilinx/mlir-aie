@@ -198,9 +198,15 @@ memref::GlobalOp AIEX::BlockwriteData::getOrCreate(OpBuilder &builder,
   memref::GlobalOp &global = byValue[initVal];
   if (global && global.getType() == memrefType)
     return global;
-  global = memref::GlobalOp::create(
-      builder, loc, prefix + std::to_string(nextId++),
-      builder.getStringAttr("private"), memrefType, initVal, true, nullptr);
+  // The device's own name is taken too: on AIE4 it names the entry's
+  // configuration section.
+  std::string name;
+  do
+    name = prefix + std::to_string(nextId++);
+  while (name == dev.getSymName());
+  global = memref::GlobalOp::create(builder, loc, name,
+                                    builder.getStringAttr("private"),
+                                    memrefType, initVal, true, nullptr);
   return global;
 }
 
@@ -575,8 +581,6 @@ AIEX::DMAConfigureTaskOp AIEX::getUniqueReachableConfigure(Value task) {
 static StringAttr runtimeDmaSymbol(Operation *op) {
   if (auto task = dyn_cast<AIEX::DMAConfigureTaskForOp>(op))
     return task.getAlloc().getRootReference();
-  if (auto copy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op))
-    return copy.getMetadata().getRootReference();
   return {};
 }
 
@@ -643,10 +647,6 @@ void AIEX::forEachRuntimePinnedBdId(
                    runtimeDmaSymbol(op))) {
       channel = alloc.getChannelIndex();
       dir = alloc.getChannelDir();
-    }
-    if (auto copy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op)) {
-      pinned(op, tile, channel, dir, static_cast<int32_t>(copy.getId()));
-      return;
     }
     cast<AIEX::DMAConfigureTaskLike>(op).getBody().walk([&](AIE::DMABDOp bd) {
       if (std::optional<int32_t> id = bd.getBdId())

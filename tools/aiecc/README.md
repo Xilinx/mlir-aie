@@ -91,6 +91,12 @@ An AIE4 design has no xclbin, PDI, CDO or instruction stream, so
 `--get-xclbin`, `--get-pdi`, `--get-cdo`, `--get-npu-insts` and `--get-elf`
 are refused.
 
+An AIE4 core's vector code is converted to AIEVec only with
+`--enable-aie4-vectorization`, which also lets native float operations flush
+subnormals (`aie4-flush-subnormals`). A floating-point `vector.contract` uses
+the matrix MAC only if it carries `afn`. The option is off by default and
+refused for a design with no AIE4 device.
+
 ### Full-ELF entries of a reconfiguring design
 
 Each runtime sequence is a full-ELF entry named `<device>:<sequence>`, e.g.
@@ -113,6 +119,10 @@ requires a full ELF:
   hardware context, and again whenever another context ran in between, since
   that may have reset the array. IRON's host runtime does so itself; a host
   that shares the NPU with another process runs it before each entry.
+
+On AIE4 the generated configuration is written through uC-DMA chains (see
+`docs/AIE4ConfigurationDelivery.md`); `--no-config-uc-dma` writes it with one
+CERT register write per write, for debugging and bisecting.
 
 For the two configurations of `test/npu-xrt/reconfigure_loadpdi/aie.mlir`:
 

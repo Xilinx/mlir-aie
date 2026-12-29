@@ -5,6 +5,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "ShimTileHoist.h"
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 #include "aie/Dialect/AIEX/Transforms/AIEXPasses.h"
@@ -102,6 +103,7 @@ struct DMAStartBdChainForOpPattern : RewritePattern {
                << (i + 1) << " types mismatch: expected " << expectedArgTypes[i]
                << " but got " << actualArgTypes[i];
 
+    hoistTileIfNeeded(rewriter, tile, op);
     inlineBDChain(rewriter, op, chain, op.getArgs(), tile.getResult(),
                   alloc_op.getChannelDir(), (int32_t)alloc_op.getChannelIndex(),
                   op.getIssueToken(), op.getRepeatCount(), op.getAllocAttr());

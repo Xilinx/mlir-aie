@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// REQUIRES: ryzen_ai_npu3, peano_aie4, aiebu_aie4
+// REQUIRES: ryzen_ai_npu3, peano, aiebu_aie4
 //
 // Run A, B, A with an in-line partition reset before each configuration.
 // Check the reset readback for core (0, 2) at all three sites and validate

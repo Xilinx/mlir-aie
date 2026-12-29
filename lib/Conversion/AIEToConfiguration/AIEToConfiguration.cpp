@@ -1264,7 +1264,9 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
   return success();
 }
 
-LogicalResult xilinx::AIE::inlineWriteConfigs(ModuleOp module) {
+LogicalResult
+xilinx::AIE::inlineWriteConfigs(ModuleOp module,
+                                llvm::function_ref<void()> afterInsert) {
   SmallVector<std::pair<Operation *, DeviceOp>> sites;
   WalkResult walk = module.walk([&](Operation *write) {
     // A reset writes the partition of the device that holds the sequence.
@@ -1290,6 +1292,8 @@ LogicalResult xilinx::AIE::inlineWriteConfigs(ModuleOp module) {
   if (walk.wasInterrupted() ||
       failed(insertConfigOps(sites, AIEToConfigurationOutputType::Transaction)))
     return failure();
+  if (afterInsert)
+    afterInsert();
   for (auto [write, configured] : sites)
     write->erase();
   return success();

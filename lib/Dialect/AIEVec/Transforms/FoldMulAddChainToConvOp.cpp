@@ -43,8 +43,6 @@ namespace xilinx::aievec {
 //
 // We build this chain recursively, climbing up the
 struct LongestConvMACChainAnalysis {
-  static AnalysisManager *am;
-
   struct ConvMac {
     // If there's a non-accumulating convolution upchain,
     // store it here temorarily.
@@ -82,6 +80,8 @@ struct LongestConvMACChainAnalysis {
 
   std::unique_ptr<ConvMacChain> convMacChain;
   ConvMacChainGroupList groupsInChain;
+  // The MAC of this add, until `get` puts it in a chain.
+  std::unique_ptr<ConvMac> unchainedMac;
 
   /// Sort the chain of MACs by sources. When two MACs share the same sources,
   /// sort them by the broadcast index. If they don't, sort them by the order
@@ -365,35 +365,44 @@ struct LongestConvMACChainAnalysis {
     return convMac;
   }
 
-  explicit LongestConvMACChainAnalysis(arith::AddIOp addOp) {
-    std::unique_ptr<ConvMac> macConvChainElem = getConvMacFromAddOp(addOp);
+  explicit LongestConvMACChainAnalysis(arith::AddIOp addOp)
+      : unchainedMac(getConvMacFromAddOp(addOp)) {}
+
+  /// The analysis of `addOp`, with the longest MAC chain that ends at it: the
+  /// chain of the add that accumulates into it, taken over, then its own MAC.
+  /// `am` is the analysis manager of the operation the pass runs on; an
+  /// analysis is only given the manager of its own add, which cannot reach
+  /// the other adds of the chain.
+  static LongestConvMACChainAnalysis &get(AnalysisManager &am,
+                                          arith::AddIOp addOp) {
+    auto &analysis = am.getChildAnalysis<LongestConvMACChainAnalysis>(addOp);
+    std::unique_ptr<ConvMac> macConvChainElem =
+        std::move(analysis.unchainedMac);
     if (!macConvChainElem)
-      return;
+      return analysis;
 
     if (macConvChainElem->acc) {
       auto upChainAddOp = macConvChainElem->acc.getDefiningOp<arith::AddIOp>();
       if (upChainAddOp) {
-        auto &upChainChainAnalysis =
-            am->getChildAnalysis<LongestConvMACChainAnalysis>(upChainAddOp);
+        auto &upChainChainAnalysis = get(am, upChainAddOp);
         if (upChainChainAnalysis.convMacChain) {
-          convMacChain = std::move(upChainChainAnalysis.convMacChain);
-          convMacChain->push_back(std::move(macConvChainElem));
-          return;
+          analysis.convMacChain = std::move(upChainChainAnalysis.convMacChain);
+          analysis.convMacChain->push_back(std::move(macConvChainElem));
+          return analysis;
         }
       }
     }
-    if (convMacChain)
+    if (analysis.convMacChain)
       llvm::reportFatalInternalError(
           "Convolution MAC chain unexpectedly not empty");
-    convMacChain = std::make_unique<ConvMacChain>();
+    analysis.convMacChain = std::make_unique<ConvMacChain>();
     if (macConvChainElem->topOfChainMulConv)
-      convMacChain->push_back(std::move(macConvChainElem->topOfChainMulConv));
-    convMacChain->push_back(std::move(macConvChainElem));
+      analysis.convMacChain->push_back(
+          std::move(macConvChainElem->topOfChainMulConv));
+    analysis.convMacChain->push_back(std::move(macConvChainElem));
+    return analysis;
   }
 };
-// The analysis manager is not directly accessible from within an analysis, but
-// it is needed to build the MAC chain recursively, so it is held here.
-AnalysisManager *LongestConvMACChainAnalysis::am = nullptr;
 
 // This conversion pattern folds a MAC chain into mul_conv and mac_conv
 // ops. We can handle the mul MAC with a random order.
@@ -409,8 +418,7 @@ struct FoldMulAddChainToConvOpPattern
   LogicalResult
   matchAndRewrite(arith::AddIOp srcOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto &convMacChainAnalysis =
-        am.getChildAnalysis<LongestConvMACChainAnalysis>(srcOp);
+    auto &convMacChainAnalysis = LongestConvMACChainAnalysis::get(am, srcOp);
     auto &convMacChain = convMacChainAnalysis.convMacChain;
     if (!convMacChain)
       return failure();
@@ -507,12 +515,11 @@ namespace xilinx::aievec {
 
 void configureAIEVecConvOpTransformationLegalizations(ConversionTarget &target,
                                                       AnalysisManager &am) {
-  LongestConvMACChainAnalysis::am = &am;
   target.addLegalDialect<AIEVecDialect>();
   target.addLegalDialect<arith::ArithDialect>();
   target.addLegalDialect<ub::UBDialect>();
   target.addDynamicallyLegalOp<arith::AddIOp>([&am](arith::AddIOp op) {
-    auto &convAnalysis = am.getChildAnalysis<LongestConvMACChainAnalysis>(op);
+    auto &convAnalysis = LongestConvMACChainAnalysis::get(am, op);
     return !convAnalysis.canChainBeReplacedWithConvOps();
   });
 }
@@ -534,20 +541,18 @@ struct AIEVecConvAnalysis
   void runOnOperation() override {
     markAllAnalysesPreserved();
     AnalysisManager am = getAnalysisManager();
-    LongestConvMACChainAnalysis::am = &am;
     Operation *op = getOperation();
 
     // Compute all the chains
     op->walk([&](arith::AddIOp addOp) {
       if (isa<VectorType>(addOp.getResult().getType()))
-        am.getChildAnalysis<LongestConvMACChainAnalysis>(addOp);
+        LongestConvMACChainAnalysis::get(am, addOp);
     });
 
     // Sort the chains, ready to split by group
     op->walk([&](arith::AddIOp addOp) {
       if (isa<VectorType>(addOp.getResult().getType())) {
-        auto &analysis =
-            am.getChildAnalysis<LongestConvMACChainAnalysis>(addOp);
+        auto &analysis = LongestConvMACChainAnalysis::get(am, addOp);
         if (analysis.convMacChain)
           analysis.sortChain();
       }
@@ -556,8 +561,7 @@ struct AIEVecConvAnalysis
     if (printResult) {
       op->walk([&](arith::AddIOp addOp) {
         if (isa<VectorType>(addOp.getResult().getType())) {
-          auto &macChainAnalysis =
-              am.getChildAnalysis<LongestConvMACChainAnalysis>(addOp);
+          auto &macChainAnalysis = LongestConvMACChainAnalysis::get(am, addOp);
           if (macChainAnalysis.canChainBeReplacedWithConvOps()) {
             addOp.print(llvm::outs());
             llvm::outs() << " is at the end of a convolution MAC Chain:\n";

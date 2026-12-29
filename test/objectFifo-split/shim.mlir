@@ -15,8 +15,12 @@ module @shim {
     aie.objectfifo @of_in (%shim, {%tile02}, 2 : i32) : !aie.objectfifo<memref<16xi32>>
 
     aie.runtime_sequence(%arg0: memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd (%arg0[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {id = 0 : i64, metadata = @of_in} : memref<16xi32>
-      aiex.npu.dma_wait { symbol = @of_in }
+      %mcpy_task_0 = aiex.dma_configure_task_for @of_in {
+        aie.dma_bd(%arg0 : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }
@@ -31,5 +35,6 @@ module @shim {
 // CHECK:   aie.objectfifo.dma_endpoint @of_in__cons__dma(%[[T02]]) fills @of_in__cons__pool
 // CHECK:   aie.route from @of_in__prod__dma to [@of_in__cons__dma]
 // CHECK:   aie.runtime_sequence
-// CHECK:     aiex.npu.dma_memcpy_nd({{.*}}metadata = @of_in__prod__dma
-// CHECK:     aiex.npu.dma_wait {symbol = @of_in__prod__dma}
+// CHECK:     %[[TASK:.*]] = aiex.dma_configure_task_for @of_in__prod__dma {
+// CHECK:     aiex.dma_start_task(%[[TASK]])
+// CHECK:     aiex.dma_await_task(%[[TASK]])

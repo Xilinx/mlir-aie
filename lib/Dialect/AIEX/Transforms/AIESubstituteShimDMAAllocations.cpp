@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <iterator>
 
+#include "ShimTileHoist.h"
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIEX/IR/AIEXDialect.h"
 #include "aie/Dialect/AIEX/Transforms/AIEXPasses.h"
@@ -55,6 +56,7 @@ struct AIESubstituteShimDMAAllocationsPass
         return signalPassFailure();
       }
 
+      hoistTileIfNeeded(rewriter, tile, op);
       rewriter.setInsertionPoint(op);
       DMAConfigureTaskOp new_op = DMAConfigureTaskOp::create(
           rewriter, op.getLoc(), rewriter.getIndexType(), tile.getResult(),

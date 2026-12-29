@@ -16,10 +16,10 @@
 // RUN: aie-opt --aie-npu-to-cert %s | aie-opt --cert-legalize-pages | FileCheck %s
 
 // CHECK:      aiex.cert.uc_dma_chain @[[C0:[a-zA-Z0-9_]+]] {
-// CHECK-COUNT-22: aiex.cert.uc_dma_bd
+// CHECK-COUNT-45: aiex.cert.uc_dma_bd
 // CHECK-NEXT: }
 // CHECK:      aiex.cert.uc_dma_chain @[[C1:[a-zA-Z0-9_]+]] {
-// CHECK-COUNT-26: aiex.cert.uc_dma_bd
+// CHECK-COUNT-3: aiex.cert.uc_dma_bd
 // CHECK-NEXT: }
 // CHECK:      aiex.cert.page {
 // CHECK-NEXT:   aiex.cert.job
@@ -28,7 +28,7 @@
 // CHECK-NEXT:   aiex.cert.job
 // CHECK-NEXT:     aiex.cert.uc_dma_write_des_sync(@[[C1]])
 
-aie.device(npu2) {
+aie.device(xcve3858) {
   memref.global "private" constant @data_0 : memref<40xi32> = dense<1>
   memref.global "private" constant @data_1 : memref<40xi32> = dense<2>
   memref.global "private" constant @data_2 : memref<40xi32> = dense<3>

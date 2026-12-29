@@ -29,14 +29,20 @@
 
 module {
   aie.device(npu3) {
-    aiex.cert.job(1) {
-      aiex.cert.load_pdi(11, @a)
+    aiex.cert.page {
+      aiex.cert.job(1) {
+        aiex.cert.load_pdi(11, @a)
+      }
     }
-    aiex.cert.job(2) {
-      aiex.cert.load_pdi(12, @b)
+    aiex.cert.page {
+      aiex.cert.job(2) {
+        aiex.cert.load_pdi(12, @b)
+      }
     }
-    aiex.cert.job(3) {
-      aiex.cert.load_pdi(11, @a)
+    aiex.cert.page {
+      aiex.cert.job(3) {
+        aiex.cert.load_pdi(11, @a)
+      }
     }
     aiex.cert.section @a {
       aiex.cert.page {

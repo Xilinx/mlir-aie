@@ -87,3 +87,30 @@ module {
     }
   }
 }
+
+// -----
+
+// On AIE4 the tagged sequence is written through uC-DMA chains (a block write
+// of 0x22222222); the user's `configure` stays as written.
+
+// CHECK-LABEL: aie.device(npu3)
+// CHECK: aiex.cert.uc_dma_bd @[[DATA:config_[0-9]+]], 4096, 1, false
+// CHECK: memref.global "private" constant @[[DATA]] : memref<1xi32> = dense<572662306>
+// CHECK: aiex.cert.job(2) {
+// CHECK-NEXT: aiex.cert.write32(4096, 286331153)
+// CHECK-NEXT: }{{$}}
+// CHECK-NOT: aiex.cert.write32(4096, 572662306)
+module {
+  aie.device(npu3) @main {
+    aie.runtime_sequence @configure() {
+      %a = arith.constant 4096 : i32
+      %v = arith.constant 0x11111111 : i32
+      aiex.npu.write32(%a, %v) : i32, i32
+    }
+    aie.runtime_sequence @configure0() attributes {aie.generated_configure} {
+      %a = arith.constant 4096 : i32
+      %v = arith.constant 0x22222222 : i32
+      aiex.npu.write32(%a, %v) : i32, i32
+    }
+  }
+}

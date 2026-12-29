@@ -21,6 +21,7 @@
 // CHECK-DAG: func.func private @llvm.aie4.getl.wss(i32) -> vector<16xi32>
 // CHECK-DAG: func.func private @llvm.aie4.mcd.write.vec(vector<16xi32>, i32)
 // CHECK-DAG: func.func private @llvm.aie4.scd.read.vec(i32) -> vector<16xi32>
+// CHECK-DAG: func.func private @llvm.aie4.set.ctrl.reg(i32, i32)
 // CHECK-NOT: llvm.aie2
 // CHECK-LABEL: func.func @core_0_2()
 module @intrinsics {
@@ -122,26 +123,15 @@ module @dma_lock {
 
 // -----
 
-// AIE4 rounding/saturation modes are not set by this lowering, so relying on
-// them is diagnosed.
+// aievec.srs is an AIE2-family op. AIE4 cores set their own modes at entry
+// and leave it to convert-aievec-to-llvm, which has no AIE4 lowering for it.
+// CHECK-LABEL: module @srs
+// CHECK:       func.func private @kernel()
+// CHECK:         aievec.srs
+// CHECK:       func.func @core_0_2()
+// CHECK:         call @llvm.aie4.set.ctrl.reg
+// CHECK:         aievec.srs
 module @srs {
-  aie.device(npu3) {
-    %tile = aie.tile(0, 2)
-    // expected-error@+2 {{'aie.core' op needs the rounding and saturation modes set for aievec.srs or bf16 matmul, which has no lowering for AIE4}}
-    // expected-error@+1 {{failed to legalize operation 'aie.core' that was explicitly marked illegal}}
-    %c = aie.core(%tile) {
-      %c0 = arith.constant 0 : i32
-      %v = arith.constant dense<1.0> : vector<16xf32>
-      %srs = aievec.srs %v, %c0 : vector<16xf32>, i32, vector<16xbf16>
-      aie.end
-    }
-  }
-}
-
-// -----
-
-// The same holds for an aievec.srs in a function the core calls.
-module @srs_in_callee {
   aie.device(npu3) {
     %tile = aie.tile(0, 2)
     func.func private @kernel() {
@@ -150,9 +140,10 @@ module @srs_in_callee {
       %srs = aievec.srs %v, %c0 : vector<16xf32>, i32, vector<16xbf16>
       return
     }
-    // expected-error@+2 {{'aie.core' op needs the rounding and saturation modes set for aievec.srs or bf16 matmul, which has no lowering for AIE4}}
-    // expected-error@+1 {{failed to legalize operation 'aie.core' that was explicitly marked illegal}}
     %c = aie.core(%tile) {
+      %c0 = arith.constant 0 : i32
+      %v = arith.constant dense<1.0> : vector<16xf32>
+      %srs = aievec.srs %v, %c0 : vector<16xf32>, i32, vector<16xbf16>
       func.call @kernel() : () -> ()
       aie.end
     }

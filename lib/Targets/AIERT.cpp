@@ -1141,6 +1141,9 @@ xilinx::AIE::AIERTControl::addInitConfig(DeviceOp &targetOp,
   if (failed(verifyDMAChannelsResolved(targetOp)))
     return failure();
 
+  // aie-npu-to-cert's AIE4 configuration chains rely on this order: all that
+  // another tile's DMA or core can depend on is written before the first queue
+  // push.
   if (failed(initLocks(targetOp))) {
     return failure();
   }
@@ -1389,6 +1392,20 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
         "database");
   uint32_t coreHeld = *coreAssert | *coreDisabled;
   uint32_t coreReleased = *coreRelease | *coreDisabled;
+  // Enable_Events selects an event that sets Core_Control's Enable and one
+  // that clears it. Nothing else in the reset returns it to its reset value
+  // (0: no event), so a selector left by an earlier design would survive: if
+  // its event fired while a core is held, the core would be enabled in reset
+  // and its readback would never pass. It is written 0 ahead of each hold.
+  const RegisterInfo *coreEnableEvents =
+      targetModel.lookupRegister("Enable_Events", *coreTile, /*isMem=*/false);
+  uint64_t enableEventsReset;
+  if (!coreEnableEvents || coreEnableEvents->width != 32 ||
+      StringRef(coreEnableEvents->reset).getAsInteger(0, enableEventsReset) ||
+      enableEventsReset != 0)
+    return targetOp.emitOpError(
+        "register database has no 32-bit Enable_Events that resets to 0 for "
+        "core tiles");
 
   // Data channels counted from DMA_{S2MM,MM2S}_<n>_Ctrl. aie-codegen numbers
   // the shim's control-packet and trace channels after them.
@@ -1575,10 +1592,15 @@ LogicalResult xilinx::AIE::AIERTControl::addPartitionReset(DeviceOp &targetOp,
   auto tileAddress = [&](XAie_LocType tile) {
     return targetModel.getTileAddress(tile.Col, tile.Row);
   };
-  // Hold every core in reset, disabled (Core_Control written whole).
-  for (XAie_LocType tile : coreTiles)
+  // Hold every core in reset, disabled (Core_Control written whole), after
+  // clearing its enable events so that no event enables it before the
+  // readback.
+  for (XAie_LocType tile : coreTiles) {
+    TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_Write32, &aiert->devInst,
+                            tileAddress(tile) + coreEnableEvents->offset, 0);
     TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_Write32, &aiert->devInst,
                             tileAddress(tile) + coreCtl->offset, coreHeld);
+  }
   // Read back Core_Control so core resets land before channel resets.
   for (XAie_LocType tile : coreTiles)
     TRY_XAIE_API_EMIT_ERROR(targetOp, XAie_MaskPoll, &aiert->devInst,

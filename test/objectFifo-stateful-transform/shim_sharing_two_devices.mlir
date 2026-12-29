@@ -44,13 +44,28 @@ module {
       aie.end
     }
     aie.runtime_sequence @run_a(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_a, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @in_a {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
     aie.runtime_sequence @run_b(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_b, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_1 = aiex.dma_configure_task_for @in_b {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_1)
     }
     aie.runtime_sequence @run_c(%in : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%in[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @in_c, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_2 = aiex.dma_configure_task_for @in_c {
+        aie.dma_bd(%in : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_2)
     }
   }
   aie.device(npu2_1col) @second {

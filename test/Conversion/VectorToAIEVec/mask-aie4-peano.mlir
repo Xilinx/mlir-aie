@@ -6,7 +6,7 @@
 // scalar accesses. No llvm.masked.* intrinsic, which Peano cannot select,
 // remains. The buffers are 128-byte aligned globals, as core buffers are.
 //
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf mask_aie4_peano && mkdir -p mask_aie4_peano
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4" --lower-affine \
 // RUN:   --convert-scf-to-cf --convert-aievec-to-llvm="aie-target=aie4" \

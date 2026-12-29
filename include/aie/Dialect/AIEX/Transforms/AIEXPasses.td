@@ -31,7 +31,7 @@ def AIEDecomposeLargeDmaBd
     : Pass<"aie-decompose-large-dma-bd", "AIE::DeviceOp"> {
   let summary = "Decompose oversized non-contiguous ND DMA transfers";
   let description = [{
-    Splits `aiex.npu.dma_memcpy_nd` ops and task-path `aie.dma_bd` ops (inside
+    Splits task-path `aie.dma_bd` ops (inside
     `aiex.dma_configure_task` / `aiex.dma_configure_task_for`) whose constant
     ND wrap/stride encoding exceeds the hardware buffer-descriptor field limits
     (and that cannot be linearized because the access is non-contiguous) into
@@ -182,8 +182,8 @@ def AIELowerMemcpy : Pass<"aie-lower-memcpy", "AIE::DeviceOp"> {
 def AIEDmaToNpu : Pass<"aie-dma-to-npu", "AIE::DeviceOp"> {
   let summary = "Lower runtime-sequence DMA operations to NPU register writes";
   let description = [{
-    Lowers `aiex.npu.dma_memcpy_nd`, `aiex.npu.dma_wait`, RTP and buffer
-    descriptor writes, and `aiex.npu.push_queue` to register writes and syncs.
+    Lowers RTP and buffer descriptor writes, and `aiex.npu.push_queue` to
+    register writes and syncs.
 
     Every path's pushes and syncs meet here, so the pass checks two things
     on all of them: it guards task-queue depth (`enforce-queue-depth`), and
@@ -196,7 +196,7 @@ def AIEDmaToNpu : Pass<"aie-dma-to-npu", "AIE::DeviceOp"> {
   let options = [Option<
       "enforceQueueDepth", "enforce-queue-depth", "bool",
       /*default=*/"true",
-      "Insert an aiex.npu.maskpoll before any npu.dma_memcpy_nd that could "
+      "Insert an aiex.npu.maskpoll before any npu.push_queue that could "
       "push onto a full DMA task queue. Mirrors the option of the same "
       "name on aie-assign-runtime-sequence-bd-ids, which covers the "
       "dma_start_task path.">];
@@ -236,7 +236,14 @@ def AIENpuToCert : Pass<"aie-npu-to-cert", "mlir::ModuleOp"> {
   let options = [Option<"deviceName", "device-name", "std::string",
                         /*default=*/"\"main\"",
                         "Name of the main device to emit (other devices are "
-                        "removed after absorption)">];
+                        "removed after absorption)">,
+                 Option<"configUcDma", "config-uc-dma", "bool",
+                        /*default=*/"true",
+                        "On AIE4, write the generated configuration through "
+                        "uC-DMA chains: plain writes, and masked writes "
+                        "whose result the writes before them determine. Off "
+                        "keeps one CERT register write each (for debugging "
+                        "and bisecting)">];
 
   let constructor = "xilinx::AIEX::createAIENpuToCertPass()";
   let dependentDialects = ["mlir::arith::ArithDialect",
@@ -248,23 +255,23 @@ def AIENpuToCert : Pass<"aie-npu-to-cert", "mlir::ModuleOp"> {
 }
 
 def AIECertPages : Pass<"cert-legalize-pages", "AIE::DeviceOp"> {
-  let summary = "Split cert jobs to fit into 8k pages";
+  let summary = "Legalize CERT pages";
   let description = [{
-    This pass splits cert jobs into smaller jobs that fit into 8k pages.
-    It is used to ensure that the generated code does not exceed the page size
-    limit of the aiebu tools and cert firmware. After splitting, it moves job
-    IDs that collide modulo 64 on a page to unused slots. A page with more
-    than 64 jobs is an error.
+    This pass lays out CERT jobs in pages and enforces the 8 KiB page size
+    limit of the aiebu tools and CERT firmware. It can split an oversized
+    single-job page at a safe boundary. Jobs sharing a page cooperate, so
+    the pass requires explicit boundaries when a multi-job page exceeds
+    the limit, contains load_pdi or preempt, or would place two jobs waiting
+    on the same TCT actor together in an implicit page. It rejects a
+    `cert.apply_offset_57` with more than one entry.
 
-    By default a page over the limit is cut about in half. With `fill-pages`
-    the earlier page is filled as far as fits, minimising the page count.
+    After layout, the pass moves job IDs that collide modulo 64 on a page
+    to unused slots. A page with more than 64 jobs is an error.
   }];
 
-  let options =
-      [Option<
-           "fillPages", "fill-pages", "bool", /*default=*/"false",
-           "Cut an oversized page where the earlier page is as full as fits, "
-           "instead of about in half">,
+  let options = [Option<"fillPages", "fill-pages", "bool", /*default=*/"false",
+                        "Has no effect: a split always fills the earlier page "
+                        "as far as fits">,
   ];
 
   let constructor = "xilinx::AIEX::createAIECertPagesPass()";
@@ -468,13 +475,11 @@ def AIEAssignRuntimeSequenceBDIDs
     The pipeline unrolls constant loops and folds constant branches before
     this pass. The allocator rejects runtime-valued `scf` ops.
 
-    An await (`aiex.dma_await_task`, `aiex.npu.sync`, `aiex.npu.dma_wait`)
+    An await (`aiex.dma_await_task`, `aiex.npu.sync`)
     takes the oldest completion token on its channel, which proves that push
     and every push queued ahead of it finished. `aiex.dma_free_task` releases
     a task's ids without waiting; reusing ids a free released with nothing
-    proving the task finished is a warning (`warn-unsafe-bd-reuse`), as is an
-    `aiex.npu.dma_memcpy_nd` that reprograms an id an earlier copy on the tile
-    may still have in flight.
+    proving the task finished is a warning (`warn-unsafe-bd-reuse`).
 
     An await on an output also finishes the input pushes its
     `#aie.consumed_by` proofs cover; a task carries its allocation's proofs
@@ -517,15 +522,13 @@ def AIEAssignRuntimeSequenceBDIDs
            "only happens where the DMA cannot drain ahead of the pushes, which "
            "is exactly where the alternative is a dropped transfer. Targets "
            "that report no pollable occupancy register fall back to warning.">,
-       Option<
-           "warnUnsafeBdReuse", "warn-unsafe-bd-reuse", "bool",
-           /*default=*/"true",
-           "Warn when a BD id released by aiex.dma_free_task without any "
-           "completion guarantee is later reused on the same tile, or an "
-           "aiex.npu.dma_memcpy_nd reprograms an id an earlier copy may still "
-           "have in flight. On by default; disable when completion is "
-           "guaranteed through the compute core or another tile, which the "
-           "runtime sequence cannot see.">,
+       Option<"warnUnsafeBdReuse", "warn-unsafe-bd-reuse", "bool",
+              /*default=*/"true",
+              "Warn when a BD id released by aiex.dma_free_task without any "
+              "completion guarantee is later reused on the same tile. On by "
+              "default; disable when completion is "
+              "guaranteed through the compute core or another tile, which the "
+              "runtime sequence cannot see.">,
        Option<"warnUnreleasedTransfers", "warn-unreleased-transfers", "bool",
               /*default=*/"true",
               "Warn when a straight-line runtime sequence leaves DMA transfers "
@@ -589,8 +592,7 @@ def AIEReserveRuntimeBDIDs
   let description = [{
     Records the compile-time BD ids the runtime sequence pins, per tile, on
     each `aie.tile`: the `bd_id`s of `aiex.dma_configure_task` and
-    `aiex.dma_configure_task_for` BDs, and the `id` of each
-    `aiex.npu.dma_memcpy_nd`. An id goes in `aiex.reserved_bd_ids` when it is
+    `aiex.dma_configure_task_for` BDs. An id goes in `aiex.reserved_bd_ids` when it is
     reserved in every BD pool of the tile that holds it, which is the case on
     tiles with a single pool, for ids only one pool holds (an AIE4 shim bank),
     and for ids whose channel is unknown. An id only

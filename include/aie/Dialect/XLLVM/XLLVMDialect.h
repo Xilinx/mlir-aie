@@ -113,6 +113,13 @@ llvm::CallInst *createAIE4ConfIntrinsicCall(
     mlir::LLVM::ModuleTranslation &moduleTranslation, mlir::Operation *intrOp,
     llvm::StringRef intrinsicName, llvm::ArrayRef<uint32_t> trailingArgs);
 
+/// Calls llvm.aie4.set.ctrl.reg(reg, value), where `intrOp` supplies the
+/// value; the register id comes first.
+llvm::CallInst *
+createAIE4SetCtrlRegCall(llvm::IRBuilderBase &builder,
+                         mlir::LLVM::ModuleTranslation &moduleTranslation,
+                         mlir::Operation *intrOp, uint32_t reg);
+
 /// Calls native float min/max/compare through an opaque helper so crFPOrder
 /// reads survive optimization; Peano's intrinsics omit that dependency.
 llvm::Value *

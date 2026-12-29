@@ -88,3 +88,102 @@ func.func @splat_i8(%a: vector<64xi8>) -> vector<64xi8> {
   %0 = arith.shrsi %a, %c : vector<64xi8>
   return %0 : vector<64xi8>
 }
+
+// -----
+
+// A shift and trunci become one SRS, which also needs the dropped bits cleared.
+// CHECK-LABEL: func.func @shift_trunc_i32_i16
+// CHECK-SAME: (%[[A:.*]]: vector<16xi32>)
+// CHECK-DAG: %[[S:.*]] = arith.constant 3 : i32
+// CHECK-DAG: %[[K:.*]] = arith.constant -8 : i32
+// CHECK: %[[M:.*]] = aievec.broadcast_scalar %[[K]] : i32, vector<16xi32>
+// CHECK: %[[C:.*]] = arith.andi %[[A]], %[[M]] : vector<16xi32>
+// CHECK: %[[U:.*]] = aievec.cast %[[C]] {isResAcc = true}
+// CHECK: aievec.srs %[[U]], %[[S]] : vector<16xi32>, i32, vector<16xi16>
+// CHECK-NOT: arith.shrsi
+func.func @shift_trunc_i32_i16(%a: vector<16xi32>) -> vector<16xi16> {
+  %c = arith.constant dense<3> : vector<16xi32>
+  %0 = arith.shrsi %a, %c : vector<16xi32>
+  %1 = arith.trunci %0 : vector<16xi32> to vector<16xi16>
+  return %1 : vector<16xi16>
+}
+
+// -----
+
+// The same with a clamp, on 1024 bits: the mask is built for all 32 lanes.
+// CHECK-LABEL: func.func @shift_clamp_trunc_v32i32
+// CHECK-SAME: (%[[A:.*]]: vector<32xi32>)
+// CHECK-DAG: %[[K:.*]] = arith.constant -4 : i32
+// CHECK: %[[M:.*]] = aievec.broadcast_scalar %[[K]] : i32, vector<16xi32>
+// CHECK: %[[M2:.*]] = aievec.concat %[[M]], %[[M]] : vector<16xi32>, vector<32xi32>
+// CHECK: %[[C:.*]] = arith.andi %[[A]], %[[M2]] : vector<32xi32>
+// CHECK: %[[U:.*]] = aievec.cast %[[C]] {isResAcc = true}
+// CHECK: aievec.srs %[[U]], %{{.*}}vector<32xi32>, i32, vector<32xi16>
+// CHECK-NOT: arith.shrsi
+func.func @shift_clamp_trunc_v32i32(%a: vector<32xi32>) -> vector<32xi16> {
+  %c = arith.constant dense<2> : vector<32xi32>
+  %lo = arith.constant dense<-32768> : vector<32xi32>
+  %hi = arith.constant dense<32767> : vector<32xi32>
+  %0 = arith.shrsi %a, %c : vector<32xi32>
+  %1 = arith.maxsi %0, %lo : vector<32xi32>
+  %2 = arith.minsi %1, %hi : vector<32xi32>
+  %3 = arith.trunci %2 : vector<32xi32> to vector<32xi16>
+  return %3 : vector<32xi16>
+}
+
+// -----
+
+// The scalar form clears the bits before broadcasting the value.
+// CHECK-LABEL: func.func @scalar_shift_trunc
+// CHECK-SAME: (%[[A:.*]]: i32)
+// CHECK-DAG: %[[K:.*]] = arith.constant -16 : i32
+// CHECK: %[[C:.*]] = arith.andi %[[A]], %[[K]] : i32
+// CHECK: aievec.broadcast_scalar %[[C]] : i32, vector<16xi32>
+// CHECK: aievec.srs
+func.func @scalar_shift_trunc(%a: i32) -> i8 {
+  %c = arith.constant 4 : i32
+  %0 = arith.shrsi %a, %c : i32
+  %1 = arith.trunci %0 : i32 to i8
+  return %1 : i8
+}
+
+// -----
+
+// i64 lanes are wider than the i32 shift and have no broadcast: the mask is a
+// constant, applied to the vector as i32 lanes. A shift of 40 clears the low
+// half of each lane and the low 8 bits of the high half.
+// CHECK-LABEL: func.func @shift_trunc_i64_i32
+// CHECK-SAME: (%[[A:.*]]: vector<16xi64>)
+// CHECK-DAG: %[[K:.*]] = arith.constant dense<[0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256, 0, -256]> : vector<32xi32>
+// CHECK-DAG: %[[S:.*]] = arith.constant 40 : i32
+// CHECK: %[[B:.*]] = vector.bitcast %[[A]] : vector<16xi64> to vector<32xi32>
+// CHECK: %[[M:.*]] = arith.andi %[[B]], %[[K]] : vector<32xi32>
+// CHECK: %[[C:.*]] = vector.bitcast %[[M]] : vector<32xi32> to vector<16xi64>
+// CHECK: %[[U:.*]] = aievec.cast %[[C]] {isResAcc = true}
+// CHECK: aievec.srs %[[U]], %[[S]] : vector<16xi64>, i32, vector<16xi32>
+// CHECK-NOT: arith.shrsi
+func.func @shift_trunc_i64_i32(%a: vector<16xi64>) -> vector<16xi32> {
+  %c = arith.constant dense<40> : vector<16xi64>
+  %0 = arith.shrsi %a, %c : vector<16xi64>
+  %1 = arith.trunci %0 : vector<16xi64> to vector<16xi32>
+  return %1 : vector<16xi32>
+}
+
+// -----
+
+// A shift below 32 keeps the high half of each i64 lane whole.
+// CHECK-LABEL: func.func @shift_trunc_i64_i32_low
+// CHECK-SAME: (%[[A:.*]]: vector<16xi64>)
+// CHECK-DAG: %[[K:.*]] = arith.constant dense<[-8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1, -8, -1]> : vector<32xi32>
+// CHECK: %[[B:.*]] = vector.bitcast %[[A]] : vector<16xi64> to vector<32xi32>
+// CHECK: %[[M:.*]] = arith.andi %[[B]], %[[K]] : vector<32xi32>
+// CHECK: %[[C:.*]] = vector.bitcast %[[M]] : vector<32xi32> to vector<16xi64>
+// CHECK: %[[U:.*]] = aievec.cast %[[C]] {isResAcc = true}
+// CHECK: aievec.srs %[[U]], %{{.*}} : vector<16xi64>, i32, vector<16xi32>
+// CHECK-NOT: arith.shrsi
+func.func @shift_trunc_i64_i32_low(%a: vector<16xi64>) -> vector<16xi32> {
+  %c = arith.constant dense<3> : vector<16xi64>
+  %0 = arith.shrsi %a, %c : vector<16xi64>
+  %1 = arith.trunci %0 : vector<16xi64> to vector<16xi32>
+  return %1 : vector<16xi32>
+}

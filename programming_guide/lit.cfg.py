@@ -97,9 +97,6 @@ chess_config = LitConfigHelper.detect_chess(
     config.vitis_root, config.enable_chess_tests, llvm_config
 )
 
-# Peano may gate Ryzen AI features only when it is the active fallback backend.
-can_use_peano_feature_gate = early_peano_config.found and not chess_config.found
-
 # Detect XRT and Ryzen AI NPU devices
 xrt_config = LitConfigHelper.detect_xrt(
     config.xrt_lib_dir,
@@ -108,8 +105,8 @@ xrt_config = LitConfigHelper.detect_xrt(
     config.aie_src_root,
     llvm_config,
     config.vitis_components,
-    can_use_peano_feature_gate=can_use_peano_feature_gate,
-    can_use_peano_aie4="peano_aie4" in early_peano_config.features,
+    peano_found=peano_config.found,
+    chess_found=chess_config.found,
 )
 
 # Apply all hardware/tool configurations

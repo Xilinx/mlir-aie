@@ -72,6 +72,13 @@ inline cl::opt<bool> dmaChainBds(
     "dma-chain-bds", cl::init(true),
     cl::desc("Chain eligible runtime DMA tasks with deferrable completion"));
 
+// On AIE4 the generated configuration goes through uC-DMA chains; this keeps
+// one CERT register write for each of its writes, for debugging and bisecting.
+inline cl::opt<bool> noConfigUcDma(
+    "no-config-uc-dma",
+    cl::desc("On AIE4, write the generated configuration with one CERT "
+             "register write each, not through uC-DMA chains"));
+
 inline cl::opt<bool> allowDeadlockProneRouting(
     "allow-deadlock-prone-routing",
     cl::desc("Warn of, rather than fail on, flows the router finds can "
@@ -93,8 +100,7 @@ inline cl::opt<bool> reclaimRuntimeBds(
 inline cl::opt<bool> warnUnsafeBdReuse(
     "warn-unsafe-bd-reuse",
     cl::desc("Warn when a BD id a dma_free_task released with no completion "
-             "guarantee is later reused on the same tile, or a dma_memcpy_nd "
-             "reprograms an id an earlier copy may still have in flight "
+             "guarantee is later reused on the same tile "
              "(enabled by default)"),
     cl::init(true));
 
@@ -195,6 +201,10 @@ inline cl::opt<bool>
     ctrlPktOverlay("generate-ctrl-pkt-overlay",
                    cl::desc("Route shim-to-tile control overlay"));
 inline cl::opt<bool> bf16Emulation("bf16-emulation", cl::desc("Emulate bf16"));
+inline cl::opt<bool> enableAIE4Vectorization(
+    "enable-aie4-vectorization",
+    cl::desc("Lower an AIE4 device's vector code to AIEVec, letting native "
+             "float operations flush subnormals"));
 inline cl::opt<std::string> peanoInstallDir("peano",
                                             cl::desc("Peano install dir"));
 // Optimization level (0-3), default 2. The peano compile flow caps the

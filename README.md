@@ -261,7 +261,9 @@ Below steps replicate what the install script does.
       git checkout <version>
       ```
 
-1. Install the Peano compiler (the `llvm-aie` wheels) and dependencies:
+1. Install the Peano compiler (the `llvm-aie` wheels) and dependencies.
+   If you set `PEANO_INSTALL_DIR` for a source build, CMake requires a Peano
+   installation with AIE2, AIE2P and AIE4 support.
    ```bash
    # Install Peano from the llvm-aie wheel, pinned to the tested nightly in
    # utils/peano-requirements.txt (the same pin CI uses; bumped by the update-peano

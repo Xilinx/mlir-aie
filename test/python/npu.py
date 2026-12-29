@@ -20,7 +20,13 @@ from aie.dialects.aie import (
     object_fifo_link,
     tile,
 )
-from aie.dialects.aiex import dma_wait, npu_dma_memcpy_nd, runtime_sequence
+from aie.dialects.aiex import (
+    dma_await_task,
+    dma_free_task,
+    dma_start_task,
+    runtime_sequence,
+    shim_dma_single_bd_task,
+)
 from aie.iron.controlflow import forever_, range_
 from util import construct_and_print_module
 
@@ -69,9 +75,13 @@ def my_vector_scalar(module):
 
         @runtime_sequence(N_ty, N_ty, N_ty)
         def sequence(A, B, C):
-            npu_dma_memcpy_nd(metadata=of_in, bd_id=1, mem=A, sizes=[1, 1, 1, N])
-            npu_dma_memcpy_nd(metadata=of_out, bd_id=0, mem=C, sizes=[1, 1, 1, N])
-            dma_wait(of_out)
+            in_task = shim_dma_single_bd_task(of_in, A, sizes=[1, 1, 1, N])
+            out_task = shim_dma_single_bd_task(
+                of_out, C, sizes=[1, 1, 1, N], issue_token=True
+            )
+            dma_start_task(in_task, out_task)
+            dma_free_task(in_task)
+            dma_await_task(out_task)
 
     assert module.operation.verify()
 
@@ -171,6 +181,7 @@ def my_matmul(module):
                 num_tile_rows = min(
                     [rows_per_block, M_div_m - tile_row_block * rows_per_block]
                 )
+                in_tasks = []
                 for tile_row in range(num_tile_rows):
                     A_row_offset_in_i32s = (
                         ((tile_row_block * rows_per_block) + tile_row)
@@ -179,30 +190,33 @@ def my_matmul(module):
                         * word_size_in
                         // 4
                     )
-                    npu_dma_memcpy_nd(
-                        metadata=of_inA,
-                        bd_id=2 * tile_row + 1,
-                        mem=A,
-                        offsets=[0, 0, 0, A_row_offset_in_i32s],
+                    a_task = shim_dma_single_bd_task(
+                        of_inA,
+                        A,
+                        offset=A_row_offset_in_i32s,
                         sizes=[N_div_n, K_div_k, m, k_in_i32s],
                         strides=[0, k_in_i32s, K_in_i32s, 1],
                     )
-                    npu_dma_memcpy_nd(
-                        metadata=of_inB,
-                        bd_id=2 * tile_row + 2,
-                        mem=B,
+                    b_task = shim_dma_single_bd_task(
+                        of_inB,
+                        B,
                         sizes=[N_div_n, K_div_k, k, n_in_i32s],
                         strides=[n_in_i32s, k_x_N_in_i32s, N_in_i32s, 1],
                     )
-                npu_dma_memcpy_nd(
-                    metadata=of_outC,
-                    bd_id=0,
-                    mem=C,
-                    offsets=[0, 0, 0, C_row_offset_in_i32s],
+                    dma_start_task(a_task, b_task)
+                    in_tasks += [a_task, b_task]
+                c_task = shim_dma_single_bd_task(
+                    of_outC,
+                    C,
+                    offset=C_row_offset_in_i32s,
                     sizes=[num_tile_rows, N_div_n, m, n_in_i32s_out],
                     strides=[m_x_N_in_i32s_out, n_in_i32s_out, N_in_i32s_out, 1],
+                    issue_token=True,
                 )
-                dma_wait(of_outC)
+                dma_start_task(c_task)
+                dma_await_task(c_task)
+                # Free the inputs only once C is done, so no BD is reused in flight.
+                dma_free_task(*in_tasks)
 
     assert module.operation.verify()
 
@@ -390,21 +404,22 @@ def edge_detect(module):
             np.ndarray[(2304,), np.dtype[np.int32]],
         )
         def sequence(I, B, O):
-            npu_dma_memcpy_nd(
-                metadata=inOF_L3L2,
-                bd_id=1,
-                mem=I,
+            in_task = shim_dma_single_bd_task(
+                inOF_L3L2,
+                I,
                 sizes=[1, 1, 36, 64],
                 strides=[0, 0, 64, 1],
             )
-            npu_dma_memcpy_nd(
-                metadata=outOF_L2L3,
-                bd_id=0,
-                mem=O,
+            out_task = shim_dma_single_bd_task(
+                outOF_L2L3,
+                O,
                 sizes=[1, 1, 36, 64],
                 strides=[0, 0, 64, 1],
+                issue_token=True,
             )
-            dma_wait(outOF_L2L3)
+            dma_start_task(in_task, out_task)
+            dma_free_task(in_task)
+            dma_await_task(out_task)
 
     assert module.operation.verify()
 
@@ -446,12 +461,12 @@ def my_add_one_objFifo(module):
             np.ndarray[(64,), np.dtype[np.int32]],
         )
         def sequence(inTensor, notUsed, outTensor):
-            npu_dma_memcpy_nd(
-                metadata=of_in0, bd_id=1, mem=inTensor, sizes=[1, 1, 1, 64]
+            in_task = shim_dma_single_bd_task(of_in0, inTensor, sizes=[1, 1, 1, 64])
+            out_task = shim_dma_single_bd_task(
+                of_out0, outTensor, sizes=[1, 1, 1, 64], issue_token=True
             )
-            npu_dma_memcpy_nd(
-                metadata=of_out0, bd_id=0, mem=outTensor, sizes=[1, 1, 1, 64]
-            )
-            dma_wait(of_out0)
+            dma_start_task(in_task, out_task)
+            dma_free_task(in_task)
+            dma_await_task(out_task)
 
     assert module.operation.verify()

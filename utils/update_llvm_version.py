@@ -278,71 +278,77 @@ def find_closest_eudsl_version(target_llvm_hash, target_llvm_date, target_major=
     return best_major if best_major is not None else best_any
 
 
-MLIR_DISTRO_RELEASE_URL = (
-    "https://api.github.com/repos/Xilinx/mlir-aie/releases/tags/mlir-distro"
-)
+RELEASES_URL = "https://api.github.com/repos/Xilinx/mlir-aie/releases"
+# Release wheels are built on the no-assertions MLIR, CI on the assertions one;
+# a pin is only usable once both have it.
+MLIR_DISTRO_RELEASES = ("mlir-distro", "mlir-distro-no-assert")
 
 
-def find_wheel_in_distro(commit_hash):
-    """Query the mlir-distro GitHub release for a wheel matching this LLVM commit.
+def _release_wheel_versions(tag, commit_hash):
+    """The (major.minor.patch, datetime) of every base ``mlir-`` wheel for this
+    LLVM commit in the given release.
 
     The mlirDistro.yml workflow stamps wheels with the CI runner's wall-clock
     time (``date +"%Y%m%d%H"``), and reads the LLVM major.minor.patch version
     from ``LLVMVersion.cmake``.  Both values are baked into the wheel filename.
     Since neither can be derived from the LLVM commit metadata alone, we look
-    up the actual wheel to get the correct version string.
+    up the actual wheels to get the correct version string.
 
     Uses the paginated release assets endpoint to handle releases with many
-    assets (the mlir-distro release accumulates wheels over time).
-
-    Returns (major_minor_patch, datetime_str) or None.
+    assets (the releases accumulate wheels over time).
     """
     commit_short = commit_hash[:8]
     # Match base 'mlir-' wheels (not mlir_no_rtti or mlir_native_tools).
     # The optional `-<digits>(_<digits>)?` segment tolerates the PEP 427 build
     # tag that mlirDistro.yml stamps on non-canonical (PR / cron) uploads to
-    # keep their asset names unique. Canonical workflow_dispatch wheels in the
-    # mlir-distro release have no build tag, so this remains a noop for them.
+    # keep their asset names unique. Canonical workflow_dispatch wheels have
+    # no build tag, so this remains a noop for them.
     pattern = re.compile(
         rf"^mlir-(\d+\.\d+\.\d+)\.(\d{{10}})\+{re.escape(commit_short)}"
         rf"(?:-\d+(?:_\d+)?)?-py3-none-"
     )
+    found = set()
+    with get_request_simple(f"{RELEASES_URL}/tags/{tag}") as response:
+        release_id = json.loads(response.read().decode("utf-8"))["id"]
+    page = 1
+    while True:
+        assets_url = f"{RELEASES_URL}/{release_id}/assets?per_page=100&page={page}"
+        with get_request_simple(assets_url) as response:
+            assets = json.loads(response.read().decode("utf-8"))
+        for asset in assets:
+            m = pattern.match(asset["name"])
+            if m:
+                found.add((m.group(1), m.group(2)))
+        if len(assets) < 100:
+            break
+        page += 1
+    return found
+
+
+def find_wheel_in_distro(commit_hash):
+    """The newest (major.minor.patch, datetime) that every release in
+    MLIR_DISTRO_RELEASES has an MLIR wheel for, or None.
+    """
+    commit_short = commit_hash[:8]
     try:
-        # First, get the release ID.
-        with get_request_simple(MLIR_DISTRO_RELEASE_URL) as response:
-            release_data = json.loads(response.read().decode("utf-8"))
-        release_id = release_data["id"]
-
-        # Paginate through the release assets endpoint.
-        page = 1
-        while True:
-            assets_url = (
-                f"https://api.github.com/repos/Xilinx/mlir-aie"
-                f"/releases/{release_id}/assets?per_page=100&page={page}"
-            )
-            with get_request_simple(assets_url) as response:
-                assets = json.loads(response.read().decode("utf-8"))
-            if not assets:
-                break
-            for asset in assets:
-                m = pattern.match(asset["name"])
-                if m:
-                    version, datetime_str = m.group(1), m.group(2)
-                    print(
-                        f"Found wheel in mlir-distro: "
-                        f"mlir-{version}.{datetime_str}+{commit_short}"
-                    )
-                    return version, datetime_str
-            if len(assets) < 100:
-                break
-            page += 1
-
-        print(
-            f"Warning: No wheel found in mlir-distro for commit {commit_short}.",
-            file=sys.stderr,
-        )
+        per_release = {
+            tag: _release_wheel_versions(tag, commit_hash)
+            for tag in MLIR_DISTRO_RELEASES
+        }
     except Exception as e:
-        print(f"Error querying mlir-distro release: {e}", file=sys.stderr)
+        print(f"Error querying the MLIR wheel releases: {e}", file=sys.stderr)
+        return None
+    common = set.intersection(*per_release.values())
+    if common:
+        version, datetime_str = max(common, key=lambda v: v[1])
+        print(f"Found wheels: mlir-{version}.{datetime_str}+{commit_short}")
+        return version, datetime_str
+    have = [tag for tag, found in per_release.items() if found]
+    print(
+        f"Warning: no MLIR wheel version for commit {commit_short} is in all of "
+        f"{', '.join(MLIR_DISTRO_RELEASES)} (found in: {', '.join(have) or 'none'}).",
+        file=sys.stderr,
+    )
     return None
 
 
@@ -499,8 +505,9 @@ def main():
     wheel_info = find_wheel_in_distro(target_commit)
     if not wheel_info:
         print(
-            f"Error: No mlir-distro wheel exists for target commit "
-            f"{target_commit[:8]}. The mlir-distro build pipeline may be "
+            f"Error: No MLIR wheel version for target commit "
+            f"{target_commit[:8]} is in every release the builds take MLIR "
+            "from. The mlirDistro build pipeline may be "
             "broken or lagging behind upstream. Aborting to avoid creating "
             "a PR that cannot pass CI.",
             file=sys.stderr,

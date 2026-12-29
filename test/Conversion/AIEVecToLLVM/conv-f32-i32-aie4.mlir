@@ -7,8 +7,8 @@
 
 // RUN: aie-opt %s -split-input-file -convert-aievec-to-llvm="aie-target=aie4b" | FileCheck %s
 
-// One instruction, no control-register writes: rounding is the ambient crRnd,
-// since a write here would not survive Peano's vst.conv fusion.
+// One instruction, no control-register writes: the op rounds by the current
+// crRnd.
 
 // CHECK-LABEL: @conv_signed
 // CHECK-NOT: xllvm.intr.aie4.set.ctrl.reg

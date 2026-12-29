@@ -5,26 +5,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-// Diagnostics when auto-splitting an oversized page.
-//  - splitting an implicit page (formed from contiguous top-level jobs)
-//    into sequential pages emits a remark;
-//  - if no split keeps a local_barrier group intact, splitting is refused.
-//    Leaving the page whole is the safer of two bad options -- severing a
-//    barrier hangs the firmware -- but that only holds while the page still
-//    fits, so it is an error once the page passes the 8192-byte limit. Fires
-//    for implicit and explicit pages alike; only the remedy differs.
-//  - Same 8192-byte rule when the page offers no split point at all, which
-//    happens when its bulk sits in a single one-op job.
-//
-// Note the two thresholds: 8000 triggers a split attempt, 8192 is the hardware
-// page limit and the only thing worth erroring about. A page between them trips
-// the trigger yet loads fine, so failing to split it is not a diagnostic.
-
 // RUN: aie-opt -cert-legalize-pages --split-input-file --verify-diagnostics %s
 
-// Remark: an oversized implicit page with no blocking barrier splits into two
-// sequential pages -> remark on the implicit page.
-aie.device(npu2) {
+// A sole sequential job can be packed when it exceeds hardware capacity.
+aie.device(xcve3858) {
   memref.global "private" constant @d1 : memref<1300xi32> = dense<0>
   memref.global "private" constant @d2 : memref<1300xi32> = dense<0>
   aiex.cert.uc_dma_chain @c1 {
@@ -33,7 +17,6 @@ aie.device(npu2) {
   aiex.cert.uc_dma_chain @c2 {
     aiex.cert.uc_dma_bd @d2, 0, 1300, false
   }
-  // expected-remark@+1 {{auto-split of implicit cert.page serializes cooperatively-scheduled jobs}}
   aiex.cert.job(1) {
     aiex.cert.uc_dma_write_des_sync(@c1)
     aiex.cert.uc_dma_write_des_sync(@c2)
@@ -42,14 +25,8 @@ aie.device(npu2) {
 
 // -----
 
-// No remark: the same oversized job, but tagged {cert.configure}. That page is
-// synthesized by the compiler from the @configure runtime sequence, so the
-// remark's advice -- add an explicit cert.page boundary -- is not something the
-// user can act on, and config transactions are routinely large enough to split.
-// formImplicitPagesInBlock therefore isolates it WITHOUT the cert.implicit tag.
-// --verify-diagnostics fails on an unexpected remark, so this case passing is
-// the assertion. It still splits; it just splits quietly.
-aie.device(npu2) {
+// Compiler configuration uses the same size rule.
+aie.device(xcve3858) {
   memref.global "private" constant @d1 : memref<1300xi32> = dense<0>
   memref.global "private" constant @d2 : memref<1300xi32> = dense<0>
   aiex.cert.uc_dma_chain @c1 {
@@ -66,9 +43,8 @@ aie.device(npu2) {
 
 // -----
 
-// Error: an oversized implicit page whose only local_barrier group spans the
-// whole page cannot be split without separating the participants -> error.
-aie.device(npu2) {
+// Barrier operations require author-defined boundaries.
+aie.device(xcve3858) {
   memref.global "private" constant @d1 : memref<1300xi32> = dense<0>
   memref.global "private" constant @d2 : memref<1300xi32> = dense<0>
   aiex.cert.uc_dma_chain @c1 {
@@ -77,7 +53,7 @@ aie.device(npu2) {
   aiex.cert.uc_dma_chain @c2 {
     aiex.cert.uc_dma_bd @d2, 0, 1300, false
   }
-  // expected-error@+1 {{over the 8192-byte microcontroller page limit, and cannot be split without separating a local_barrier participant set across pages; insert an explicit cert.page boundary}}
+  // expected-error@+1 {{that a page split cannot carry}}
   aiex.cert.job(1) {
     aiex.cert.local_barrier(lb0, 2)
     aiex.cert.uc_dma_write_des_sync(@c1)
@@ -88,12 +64,8 @@ aie.device(npu2) {
 
 // -----
 
-// Error: same situation, but the oversized page is an EXPLICIT user-authored
-// cert.page. There is still no legal lowering, so it must not pass silently --
-// the remedy is to shrink the page or regroup the participants, since the user
-// already chose this boundary. Compare page_split_localbar.mlir, where an
-// explicit page of the same shape DOES have a legal cut and splits cleanly.
-aie.device(npu2) {
+// An explicit page with barriers also needs author-defined boundaries.
+aie.device(xcve3858) {
   memref.global "private" constant @d1 : memref<1300xi32> = dense<0>
   memref.global "private" constant @d2 : memref<1300xi32> = dense<0>
   aiex.cert.uc_dma_chain @c1 {
@@ -102,7 +74,7 @@ aie.device(npu2) {
   aiex.cert.uc_dma_chain @c2 {
     aiex.cert.uc_dma_bd @d2, 0, 1300, false
   }
-  // expected-error@+1 {{over the 8192-byte microcontroller page limit, and cannot be split without separating a local_barrier participant set across pages; reduce the page's contents or regroup its local_barrier participants}}
+  // expected-error@+1 {{that a page split cannot carry}}
   aiex.cert.page {
     aiex.cert.job(1) {
       aiex.cert.local_barrier(lb0, 2)
@@ -115,16 +87,13 @@ aie.device(npu2) {
 
 // -----
 
-// Error: an oversized page whose bulk is a single one-op job. Every cut has to
-// leave at least one op on each side and this page holds exactly one op, so it
-// offers no split point at all -- no barrier is involved. Over the 8192-byte
-// limit, so it is an error rather than a silent oversized page.
-aie.device(npu2) {
+// An individual DMA push is larger than one page.
+aie.device(xcve3858) {
   memref.global "private" constant @d1 : memref<2500xi32> = dense<0>
   aiex.cert.uc_dma_chain @c1 {
     aiex.cert.uc_dma_bd @d1, 0, 2500, false
   }
-  // expected-error@+1 {{offers no split point (a split must leave at least one op on each page); break the oversized job into smaller jobs}}
+  // expected-error@+1 {{no complete configuration chunk fits}}
   aiex.cert.job(1) {
     aiex.cert.uc_dma_write_des_sync(@c1)
   }
@@ -132,12 +101,8 @@ aie.device(npu2) {
 
 // -----
 
-// Remark, not an error: two one-op jobs, each individually fine and jointly over
-// the limit, grouped into one implicit page. The only cut available is the
-// boundary between them, which is a real split -- so this takes the ordinary
-// implicit-page serialization remark and not the "offers no split point" error.
-// See page_split_job_boundary.mlir for the explicit-page form of this shape.
-aie.device(npu2) {
+// Two concurrent jobs cannot be moved onto sequential pages.
+aie.device(xcve3858) {
   memref.global "private" constant @d1 : memref<1200xi32> = dense<0>
   memref.global "private" constant @d2 : memref<1200xi32> = dense<1>
   aiex.cert.uc_dma_chain @c1 {
@@ -146,7 +111,7 @@ aie.device(npu2) {
   aiex.cert.uc_dma_chain @c2 {
     aiex.cert.uc_dma_bd @d2, 0, 1200, false
   }
-  // expected-remark@+1 {{auto-split of implicit cert.page serializes cooperatively-scheduled jobs}}
+  // expected-error@+1 {{insert explicit page boundaries to preserve cooperation between jobs}}
   aiex.cert.job(1) {
     aiex.cert.uc_dma_write_des_sync(@c1)
   }
@@ -157,18 +122,32 @@ aie.device(npu2) {
 
 // -----
 
-// The 8192 boundary, both sides. These two cases were validated end to end
-// against the real toolchain -- aie-translate --aie-cert-to-asm piped into
-// `aiebu-asm` -- and the assembler's own accounting agrees with
-// estimateCost byte for byte: it accepts 2032 and rejects 2034 with
-// "text and data section size 8200 > pagesize(8192)". Both text and chain data
-// count toward the page, which is why data_cost is charged to the page budget.
-//
-// Under the limit: estimate is exactly 8192 (32 page + 8 START_JOB + 4
-// write_des_sync + 4 END_JOB + 16 BD + 2032 x 4 data). It trips the 8000 split
-// trigger and has no split point, but it fits, so it must pass silently. This
-// is the case that keeps the two thresholds from collapsing into one.
-aie.device(npu2) {
+// AIEBU charges a payload to every job without a shared local barrier that
+// pushes it, so this page is over the limit even though it holds one copy.
+aie.device(xcve3858) {
+  memref.global "private" constant @p : memref<1100xi32> = dense<0>
+  aiex.cert.uc_dma_chain @c1 {
+    aiex.cert.uc_dma_bd @p, 0, 1100, false
+  }
+  aiex.cert.uc_dma_chain @c2 {
+    aiex.cert.uc_dma_bd @p, 0, 1100, false
+  }
+  // expected-error@+1 {{insert explicit page boundaries to preserve cooperation between jobs}}
+  aiex.cert.page {
+    aiex.cert.job(1) {
+      aiex.cert.wait_tcts(0, 0, 1)
+      aiex.cert.uc_dma_write_des_sync(@c1)
+    }
+    aiex.cert.job(2) {
+      aiex.cert.uc_dma_write_des_sync(@c2)
+    }
+  }
+}
+
+// -----
+
+// A single operation at the hardware limit fits.
+aie.device(xcve3858) {
   memref.global "private" constant @d1 : memref<2032xi32> = dense<0>
   aiex.cert.uc_dma_chain @c1 {
     aiex.cert.uc_dma_bd @d1, 0, 2032, false
@@ -180,13 +159,13 @@ aie.device(npu2) {
 
 // -----
 
-// Two elements over: estimate 8200, past the limit, no split point -> error.
-aie.device(npu2) {
+// The size estimate includes the job header and trailer.
+aie.device(xcve3858) {
   memref.global "private" constant @d1 : memref<2034xi32> = dense<0>
   aiex.cert.uc_dma_chain @c1 {
     aiex.cert.uc_dma_bd @d1, 0, 2034, false
   }
-  // expected-error@+1 {{cert.page is an estimated 8200 bytes, over the 8192-byte microcontroller page limit, and offers no split point}}
+  // expected-error@+1 {{estimated 8200 bytes}}
   aiex.cert.job(1) {
     aiex.cert.uc_dma_write_des_sync(@c1)
   }
@@ -194,10 +173,7 @@ aie.device(npu2) {
 
 // -----
 
-// Patches accumulate across pushes, including through a second chain that
-// shares the payload, so @tA's first patch must share a page with its last
-// push. That span covers the whole page, which is over the 8192-byte limit
-// even with @tA's data counted once.
+// A patch and its last consumer cannot span pages.
 aie.device(xcve3858) {
   memref.global "private" constant @tA : memref<980xi32> = dense<0>
   memref.global "private" constant @tB : memref<1200xi32> = dense<0>
@@ -210,7 +186,7 @@ aie.device(xcve3858) {
   aiex.cert.uc_dma_chain @chainTA2 {
     aiex.cert.uc_dma_bd @tA, 4096, 980, false
   }
-  // expected-error@+1 {{cannot be split without separating a cert.apply_offset_57 from a uC-DMA push of the payload it patches across pages; reduce the page's contents or regroup its apply_offset_57 ops and their pushes}}
+  // expected-error@+1 {{a payload patch must stay with its DMA pushes}}
   aiex.cert.page {
     aiex.cert.job(1) {
       aiex.cert.apply_offset_57(@tA, 1, 0)
@@ -225,9 +201,7 @@ aie.device(xcve3858) {
 
 // -----
 
-// Every job holds one op, so no cut is interior to a job, and the patch span
-// on @oA blocks every job boundary. The diagnostic must name the span, not ask
-// for the jobs to be broken up.
+// Jobs sharing a patched payload cannot be serialized implicitly.
 aie.device(xcve3858) {
   memref.global "private" constant @oA : memref<1000xi32> = dense<0>
   memref.global "private" constant @oB : memref<1000xi32> = dense<0>
@@ -242,7 +216,7 @@ aie.device(xcve3858) {
     aiex.cert.uc_dma_bd @oC, 0, 1000, true
     aiex.cert.uc_dma_bd @oA, 4096, 1000, false
   }
-  // expected-error@+1 {{cannot be split without separating a cert.apply_offset_57 from a uC-DMA push of the payload it patches across pages}}
+  // expected-error@+1 {{insert explicit page boundaries to preserve cooperation between jobs}}
   aiex.cert.page {
     aiex.cert.job(1) {
       aiex.cert.apply_offset_57(@oA, 1, 0)
@@ -261,8 +235,7 @@ aie.device(xcve3858) {
 
 // -----
 
-// The only job uses a local register, so it offers no cut, and the page is
-// over the limit. The diagnostic names the job and the register constraint.
+// Job-private register values need the same job.
 aie.device(xcve3858) {
   memref.global "private" constant @rA : memref<1200xi32> = dense<0>
   memref.global "private" constant @rB : memref<1200xi32> = dense<0>
@@ -272,7 +245,7 @@ aie.device(xcve3858) {
   aiex.cert.uc_dma_chain @chainRB {
     aiex.cert.uc_dma_bd @rB, 0, 1200, false
   }
-  // expected-error@+1 {{cannot be split: job 1 uses local registers r0..r7, which do not survive a split}}
+  // expected-error@+1 {{uses job-private local registers r0..r7}}
   aiex.cert.page {
     aiex.cert.job(1) {
       aiex.cert.uc_dma_write_des(1, @chainRA)

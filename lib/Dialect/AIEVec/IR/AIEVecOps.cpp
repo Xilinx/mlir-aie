@@ -17,6 +17,7 @@
 #include "mlir/Transforms/FoldUtils.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/CheckedArithmetic.h"
+#include "llvm/Support/MathExtras.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
 #include "aie/Dialect/AIEVec/AIEVecUtils.h"
@@ -256,6 +257,14 @@ OpFoldResult SRSOp::fold(FoldAdaptor adaptor) {
   if (!intAttr || intAttr.getInt() != 0)
     return nullptr;
 
+  // nor one whose ups shifted left
+  if (upsOp.getShift() != 0)
+    return nullptr;
+
+  // nor an unsigned saturation, which clamps a negative x
+  if (getSaturate() && getSign() == 0)
+    return nullptr;
+
   if (upsOp.getSource().getType() != getResult().getType())
     return nullptr;
 
@@ -371,15 +380,21 @@ ParseResult SRSOp::parse(OpAsmParser &parser, OperationState &result) {
 
 // UPS fold method. It will fold with a preceding SRS operation.
 OpFoldResult UPSOp::fold(FoldAdaptor adaptor) {
-  // TODO: Both UPS and SRS have an aditional parameter (shift) that's being
-  // TODO: ignored here. Somebody should take a careful look at it.
-  // TODO: In next llvm version: auto srsDefOp =
-  // adaptor.getSource().getDefiningOp();
+  // ups(srs(acc)) -> acc only where neither shifts.
+  if (getShift() != 0)
+    return nullptr;
   auto *srcDefOp = getSource().getDefiningOp();
   if (!srcDefOp)
     return nullptr;
   auto srsOp = llvm::dyn_cast<SRSOp>(srcDefOp);
   if (!srsOp)
+    return nullptr;
+  APInt srsShift;
+  if (!matchPattern(srsOp.getShift(), m_ConstantInt(&srsShift)) ||
+      !srsShift.isZero())
+    return nullptr;
+  // A saturating SRS clamps the accumulator.
+  if (srsOp.getSaturate())
     return nullptr;
   // An SRS to a float narrower than the accumulator rounds; the value it
   // feeds back is not the accumulator it came from.
@@ -2011,6 +2026,28 @@ LogicalResult LinearApproxOp::verify() {
   return success();
 }
 
+LogicalResult ParallelLookupOp::verify() {
+  if (getSource().getType().getRank() != 1 ||
+      getResult().getType().getRank() != 1)
+    return emitOpError("source and result must be 1-D vectors");
+  MemRefType ab = getLutAb().getType();
+  if (ab != getLutCd().getType())
+    return emitOpError("lut_ab and lut_cd must have the same type");
+  // Each 16 entries are stored twice; the index wraps to the entries.
+  int64_t words = ab.hasStaticShape() ? ab.getNumElements() : 0;
+  if (words < 32 || words % 32 != 0 || !llvm::isPowerOf2_64(words / 2))
+    return emitOpError("tables must have a static number of bf16 that is "
+                       "twice a power of two, at least 32");
+  if (!ab.isLastDimUnitStride())
+    return emitOpError("tables must be contiguous");
+  if (getStepBits() < 0 || getStepBits() > 15)
+    return emitOpError("step_bits must be in [0, 16)");
+  if (getSource().getType().getElementType().isInteger(16) &&
+      getFixedBits() != 0)
+    return emitOpError("an integer source takes fixed_bits 0");
+  return success();
+}
+
 //===----------------------------------------------------------------------===//
 // AIE4 min/max/compare/select
 //===----------------------------------------------------------------------===//
@@ -2091,6 +2128,60 @@ LogicalResult AIE4ReduceOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// AIE4SRSOp
+//===----------------------------------------------------------------------===//
+
+// The source and result types are each one of two shapes; they must pair up.
+LogicalResult AIE4SRSOp::verify() {
+  auto src = cast<VectorType>(getSource().getType());
+  auto res = cast<VectorType>(getResult().getType());
+  if (src.getNumElements() != res.getNumElements())
+    return emitOpError("result must have as many lanes as the source: "
+                       "vector<64xi32> -> vector<64xi8> or "
+                       "vector<32xi32> -> vector<32xi16>, got ")
+           << src << " -> " << res;
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// AIE4GetCtrlRegOp / AIE4SetCtrlRegOp
+//===----------------------------------------------------------------------===//
+
+// The resource the AIEVec ops that read `reg` name.
+static SideEffects::Resource *
+getAIE4ModeRegisterResource(AIE4ModeRegister reg) {
+  switch (reg) {
+  case AIE4ModeRegister::crVecSat:
+    return xllvm::AIE4CRVecSatResource::get();
+  case AIE4ModeRegister::crVecRnd:
+    return xllvm::AIE4CRVecRndResource::get();
+  case AIE4ModeRegister::crFPConvSat:
+    return xllvm::AIE4CRFPConvSatResource::get();
+  case AIE4ModeRegister::crSat:
+    return xllvm::AIE4CRSatResource::get();
+  case AIE4ModeRegister::crRnd:
+    return xllvm::AIE4CRRndResource::get();
+  case AIE4ModeRegister::crFPOrder:
+    return xllvm::AIE4CRFPOrderResource::get();
+  }
+  llvm_unreachable("unknown AIE4 mode register");
+}
+
+void AIE4GetCtrlRegOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  effects.emplace_back(MemoryEffects::Read::get(),
+                       getAIE4ModeRegisterResource(getReg()));
+}
+
+void AIE4SetCtrlRegOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  effects.emplace_back(MemoryEffects::Write::get(),
+                       getAIE4ModeRegisterResource(getReg()));
+}
+
+//===----------------------------------------------------------------------===//
 // AIE4ShuffleOp
 //===----------------------------------------------------------------------===//
 
@@ -2111,6 +2202,16 @@ LogicalResult AIE4ShuffleOp::verify() {
   case AIE4ShuffleMode::T32_2X16_LO:
   case AIE4ShuffleMode::T32_2X16_HI:
     modeBitWidth = 32;
+    requireRhs = true;
+    break;
+  case AIE4ShuffleMode::T16_2X32_LO:
+  case AIE4ShuffleMode::T16_2X32_HI:
+    modeBitWidth = 16;
+    requireRhs = true;
+    break;
+  case AIE4ShuffleMode::T8_2X64_LO:
+  case AIE4ShuffleMode::T8_2X64_HI:
+    modeBitWidth = 8;
     requireRhs = true;
     break;
   }

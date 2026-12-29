@@ -6,6 +6,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "aie/Dialect/AIE/Transforms/AIEChannelTurns.h"
+#include "aie/Dialect/AIE/Transforms/AIEFoldEvaluate.h"
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h"
 
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -139,23 +140,8 @@ LogicalResult CoreTurns::read(CoreOp core, ArrayRef<StringAttr> names,
 
   // The counters of the unrolled loops, so that branches on them fold.
   DenseMap<Value, Attribute> counters;
-  std::function<Attribute(Value)> evaluate = [&](Value value) -> Attribute {
-    Attribute attr = counters.lookup(value);
-    Operation *def = value.getDefiningOp();
-    if (attr || !def || matchPattern(value, m_Constant(&attr)))
-      return attr;
-    if (!isPure(def) || def->getNumResults() != 1)
-      return {};
-    SmallVector<Attribute> operands;
-    for (Value operand : def->getOperands())
-      if (!operands.emplace_back(evaluate(operand)))
-        return {};
-    SmallVector<OpFoldResult> folded;
-    if (failed(def->fold(operands, folded)) || folded.size() != 1)
-      return {};
-    if (auto result = dyn_cast<Attribute>(folded.front()))
-      return result;
-    return evaluate(cast<Value>(folded.front()));
+  auto evaluate = [&](Value value) {
+    return foldToConstant(value, [&](Value v) { return counters.lookup(v); });
   };
 
   std::function<LogicalResult(Block &)> unroll = [&](Block &block) {

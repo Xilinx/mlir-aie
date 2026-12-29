@@ -16,7 +16,7 @@
 
 # The LLVM commit to use.
 LLVM_PROJECT_COMMIT=22f299a62c1e91f23bef9aad84e4ff23ea5a393b
-DATETIME=2026110106
+DATETIME=2026121607
 WHEEL_VERSION=24.0.0.$DATETIME+${LLVM_PROJECT_COMMIT:0:8}
 
 ############################################################################################

@@ -5,7 +5,7 @@
 // selected instructions. llc accepts unknown llvm.aie4.* names as external
 // calls, so the checks also reject any residual call.
 //
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf aievec_aie4_flat_peano && mkdir -p aievec_aie4_flat_peano
 // RUN: aie-opt %s -convert-aievec-to-llvm="aie-target=aie4" -convert-scf-to-cf -convert-to-llvm | aie-translate --mlir-to-llvmir -o aievec_aie4_flat_peano/in.ll
 // RUN: %PEANO_INSTALL_DIR/bin/llc -O2 -mtriple=aie4 -mcpu=aie4b -filetype=obj aievec_aie4_flat_peano/in.ll -o aievec_aie4_flat_peano/out.o

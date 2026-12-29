@@ -18,7 +18,6 @@ sweep and the performance checks all read the same table.
 
 from __future__ import annotations
 
-import functools
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -27,7 +26,7 @@ from aie.iron import In, kernels
 from aie.iron.algorithms import kernel_design as kd
 from aie.iron.device import from_name
 from aie.iron.kernels import Param
-from aie.iron.kernels._common import ARCH_TRAITS
+from aie.iron.kernels._common import ARCH_TRAITS, _detect_arch
 from aie.utils import bfp, get_current_device
 from aie.utils.accuracy import all_bf16, error_stats
 from aie.utils.compile.utils import resolve_target_arch
@@ -111,6 +110,8 @@ class Case:
     data_cases: tuple[str, ...] | None = None  # None: derived from the contract
     devices: tuple[str, ...] = ()
     arg_byte_offsets: tuple = ()
+    # refused and name, per architecture the factory builds for.
+    _by_arch: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def fn(self):
         with device_for(self.devices):
@@ -141,16 +142,52 @@ class Case:
         }
     )
 
-    @functools.cached_property
+    def _arch(self) -> str:
+        """The architecture the factory builds this case for."""
+        with device_for(self.devices):
+            return _detect_arch()
+
+    def _cached(self, what, compute):
+        key = (what, self._arch())
+        if key not in self._by_arch:
+            self._by_arch[key] = compute()
+        return self._by_arch[key]
+
+    @property
+    def refused(self) -> str | None:
+        """Why the bound device's factory refuses this case, or ``None``."""
+
+        def refusal():
+            try:
+                self.fn()
+            except NotImplementedError as e:
+                return str(e)
+            return None
+
+        return self._cached("refused", refusal)
+
+    @property
     def name(self) -> str:
         """Stable series key: ``factory/<dims>/<in dtype>[_<out dtype>][/k=v...][/tag]``.
 
         The dtype segment names the input dtype, and the output dtype too when
         it differs (``mm/256x256x256/int8_int32``). Factory kwargs the dims
         and dtypes do not encode (``subtile=8``, ``skip_dtype=int8``) are
-        appended, so two cases of one factory never share a series. Cached:
-        building the kernel is the expensive part.
+        appended, so two cases of one factory never share a series. Cached per
+        architecture: building the kernel is the expensive part. A case the
+        bound device's factory refuses is named by its kwargs and call count
+        instead.
         """
+        return self._cached("name", self._name)
+
+    def _name(self) -> str:
+        if self.refused:
+            extra = [
+                f"{k}={bfp.dtype_name(v) if isinstance(v, type) else v}"
+                for k, v in sorted(self.kwargs.items())
+            ]
+            parts = [self.factory, "refused", f"x{self.calls}", *extra]
+            return "/".join(parts + ([self.tag] if self.tag else []))
         fn = self.fn()
         types = fn.arg_types()
         primary = (

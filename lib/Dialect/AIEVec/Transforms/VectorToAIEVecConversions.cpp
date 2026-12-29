@@ -28,12 +28,16 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
+#include "mlir/Dialect/Vector/Transforms/LoweringPatterns.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
 #include <bitset>
 #include <optional>
@@ -214,89 +218,6 @@ static bool scalarClampInCompoundSRS(Operation *op) {
     }
   }
   return false;
-}
-
-// The value at the bottom of a chain of vector.shape_casts that ends at the
-// type it started from, or `v` itself. Flattening an op to rank 1 leaves such
-// round trips between it and the ops that use it.
-static Value skipShapeCastRoundTrip(Value v) {
-  Value src = v;
-  while (auto castOp = src.getDefiningOp<vector::ShapeCastOp>())
-    src = castOp.getSource();
-  return src.getType() == v.getType() ? src : v;
-}
-
-// Given a Value, if it is defined by a widening op (arith:ExtSIOp,
-// arith::ExtUIOp, arith::ExtFOp, aievec::UPSOp + aievec::SRSOp,
-// aievec::UPSOp + aievec::CastOp), return the source of the widening op.
-static std::optional<Value> getSourceOfWideningOp(Value src) {
-  src = skipShapeCastRoundTrip(src);
-  if (auto extSIOp = src.getDefiningOp<arith::ExtSIOp>())
-    return extSIOp.getIn();
-  if (auto extUIOp = src.getDefiningOp<arith::ExtUIOp>())
-    return extUIOp.getIn();
-  if (auto extFOp = src.getDefiningOp<arith::ExtFOp>())
-    return extFOp.getIn();
-  if (auto srsOp = src.getDefiningOp<aievec::SRSOp>()) {
-    // Conversion through AIE intrinsics takes two steps:
-    //     1) Load to accumulator: aievec.ups
-    //     2) Move from accumulator: aievec.srs
-    auto srsSource = srsOp.getSource();
-    if (srsSource)
-      if (auto upsOp = srsSource.getDefiningOp<aievec::UPSOp>())
-        return upsOp.getSource();
-  }
-  if (auto castOp = src.getDefiningOp<aievec::CastOp>()) {
-    // Conversion through AIE intrinsics can also take the following two steps:
-    //     1) Load to accumulator: aievec.ups
-    //     2) Move from accumulator: aievec.cast
-    auto castSource = castOp.getSource();
-    if (castSource)
-      if (auto upsOp = castSource.getDefiningOp<aievec::UPSOp>())
-        return upsOp.getSource();
-  }
-  return std::optional<Value>();
-}
-
-// The bf16 scalar that the f32 vector `src` splats, where `src` is a splat
-// of a scalar widened from bf16, possibly already lowered to aievec
-// broadcasts; else null.
-static Value getSplatOfWidenedBF16(Value src) {
-  src = skipShapeCastRoundTrip(src);
-  if (auto concatOp = src.getDefiningOp<aievec::ConcatOp>()) {
-    auto parts = concatOp.getSources();
-    if (parts.empty() || !llvm::all_equal(parts))
-      return {};
-    src = parts.front();
-  }
-  Value scalar;
-  if (auto bcastOp = src.getDefiningOp<vector::BroadcastOp>())
-    scalar = bcastOp.getSource();
-  else if (auto bcastOp = src.getDefiningOp<aievec::BroadcastScalarOp>())
-    scalar = bcastOp.getSource();
-  if (!scalar || isa<VectorType>(scalar.getType()))
-    return {};
-  if (auto extFOp = scalar.getDefiningOp<arith::ExtFOp>())
-    if (extFOp.getIn().getType().isBF16())
-      return extFOp.getIn();
-  return {};
-}
-
-// Whether the f32 vector `src` holds bf16 values: it is widened from bf16, a
-// splat of a scalar widened from bf16, or a constant that is exact in bf16.
-static bool holdsBF16(Value src) {
-  if (getSplatOfWidenedBF16(src))
-    return true;
-  if (auto wideSrc = getSourceOfWideningOp(src))
-    return getElementTypeOrSelf(wideSrc->getType()).isBF16();
-  DenseFPElementsAttr dense;
-  if (!matchPattern(src, m_Constant(&dense)) || !dense.getElementType().isF32())
-    return false;
-  return llvm::all_of(dense.getValues<APFloat>(), [](APFloat v) {
-    bool losesInfo = false;
-    v.convert(APFloat::BFloat(), APFloat::rmNearestTiesToEven, &losesInfo);
-    return !losesInfo;
-  });
 }
 
 // The bf16 values held by `src`, which must satisfy holdsBF16. A constant is
@@ -819,20 +740,20 @@ static aievec::CmpOp createCmpOpAIE2(ConversionPatternRewriter &rewriter,
   return nullptr;
 }
 
+// Folds `curValue` in halves with DstOpTy until lane 0 holds the result of
+// the whole vector. A min/max compares integers as signed unless `isSigned`
+// is false.
 template <typename DstOpTy>
-static aievec::ExtElemOp
-generateAIEVecOpsForReductionOp(ConversionPatternRewriter &rewriter,
-                                vector::ReductionOp srcOp, int shiftIndex,
-                                Value curValue) {
+static Value reduceToLaneZero(ConversionPatternRewriter &rewriter,
+                              vector::ReductionOp srcOp, int shiftIndex,
+                              Value curValue, bool isSigned = true) {
   if (shiftIndex <= 0 || (shiftIndex & (shiftIndex - 1)) != 0)
     llvm::reportFatalInternalError("shiftIndex must be power of 2");
 
   Location loc = srcOp.getLoc();
   auto vType = cast<VectorType>(curValue.getType());
-  Type scalarType = vType.getElementType();
   Type vecType = curValue.getType();
-  DstOpTy curOp = nullptr;
-  unsigned elWidth = scalarType.getIntOrFloatBitWidth();
+  unsigned elWidth = vType.getElementType().getIntOrFloatBitWidth();
 
   for (int id = shiftIndex; id > 0; id /= 2) {
     auto constOp = arith::ConstantOp::create(
@@ -841,16 +762,33 @@ generateAIEVecOpsForReductionOp(ConversionPatternRewriter &rewriter,
     auto shiftBytesOp = aievec::ShiftOp::create(
         rewriter, loc, vecType, curValue, curValue, constOp.getResult());
 
-    curOp = DstOpTy::create(rewriter, loc, vecType, curValue,
-                            shiftBytesOp.getResult());
+    auto curOp = DstOpTy::create(rewriter, loc, vecType, curValue,
+                                 shiftBytesOp.getResult());
+    if constexpr (std::is_same_v<DstOpTy, aievec::MinOp> ||
+                  std::is_same_v<DstOpTy, aievec::MaxOp>)
+      curOp.setIsSigned(isSigned);
 
     curValue = curOp.getResult();
   }
+  return curValue;
+}
 
-  auto zeroConstOp =
-      arith::ConstantOp::create(rewriter, loc, rewriter.getI32IntegerAttr(0));
-  return aievec::ExtElemOp::create(rewriter, loc, scalarType, curOp,
-                                   zeroConstOp.getResult());
+static aievec::ExtElemOp extractLaneZero(OpBuilder &b, Location loc,
+                                         Value vec) {
+  auto zero = arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(0));
+  return aievec::ExtElemOp::create(
+      b, loc, cast<VectorType>(vec.getType()).getElementType(), vec,
+      zero.getResult());
+}
+
+template <typename DstOpTy>
+static aievec::ExtElemOp
+generateAIEVecOpsForReductionOp(ConversionPatternRewriter &rewriter,
+                                vector::ReductionOp srcOp, int shiftIndex,
+                                Value curValue) {
+  return extractLaneZero(
+      rewriter, srcOp.getLoc(),
+      reduceToLaneZero<DstOpTy>(rewriter, srcOp, shiftIndex, curValue));
 }
 
 // Helper to pad a v16bf16 vector to v32bf16 by concatenating with a splat of
@@ -894,6 +832,20 @@ static Value padV16ToV32WithZeros(ConversionPatternRewriter &rewriter,
   auto zeroVec = arith::ConstantOp::create(rewriter, loc, zeroAttr);
   return aievec::ConcatOp::create(rewriter, loc, v32Type,
                                   ValueRange{inputVec, zeroVec.getResult()});
+}
+
+// Includes `header` once in the nearest symbol table above `op`. For a core
+// that is its device, which aiecc converts in parallel with the other devices.
+static void getOrInsertInclude(ConversionPatternRewriter &rewriter,
+                               Operation *op, StringRef header) {
+  Operation *symbolTableOp = op->getParentWithTrait<OpTrait::SymbolTable>();
+  Block &body = symbolTableOp->getRegion(0).front();
+  for (auto include : body.getOps<emitc::IncludeOp>())
+    if (include.getInclude() == header)
+      return;
+  OpBuilder::InsertionGuard guard(rewriter);
+  rewriter.setInsertionPointToStart(&body);
+  emitc::IncludeOp::create(rewriter, symbolTableOp->getLoc(), header, false);
 }
 
 static func::FuncOp getOrInsertFuncDecl(ConversionPatternRewriter &rewriter,
@@ -1164,6 +1116,9 @@ struct ConvertSplatToAIEBroadcast : OpConversionPattern<vector::BroadcastOp> {
     auto resultType = bcastOp.getResult().getType();
     auto flatResultType = getFlattenedVectorType(resultType);
     Type scalarType = resultType.getElementType();
+    // (an index vector is left to the LLVM lowering, which gives index a width)
+    if (!scalarType.isIntOrFloat())
+      return failure();
     unsigned elWidth = scalarType.getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(resultType);
     auto src = bcastOp.getSource();
@@ -2107,8 +2062,11 @@ struct LowerVectorMulIOpToAIEVecMulOp : OpConversionPattern<arith::MulIOp> {
 template <typename SrcOpTy, typename DstOpTy>
 struct LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp
     : OpConversionPattern<SrcOpTy> {
-  using OpConversionPattern<SrcOpTy>::OpConversionPattern;
   using OpAdaptor = typename SrcOpTy::Adaptor;
+
+  explicit LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp(
+      MLIRContext *context, bool aie2p = false, PatternBenefit benefit = 1)
+      : OpConversionPattern<SrcOpTy>(context, benefit), aie2p(aie2p) {}
 
   LogicalResult
   matchAndRewrite(SrcOpTy srcOp, OpAdaptor adaptor,
@@ -2270,8 +2228,9 @@ struct LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp
     }
     // Float types
     else {
-      // f32 at 64 lanes, the width of the accumulator, as one op.
-      if (laneSize == 64 && scalarType.isF32())
+      // f32 as one op: 64 lanes fill the accumulator, and AIE2P pads 32 to
+      // it.
+      if (scalarType.isF32() && (laneSize == 64 || (aie2p && laneSize == 32)))
         return genAddElemAIE2<SrcOpTy, DstOpTy>(rewriter, lhs, rhs, resultType,
                                                 srcOp);
       if (laneSize != 16 && laneSize != 32)
@@ -2426,6 +2385,8 @@ struct LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp
 
     return failure();
   }
+
+  bool aie2p;
 };
 
 using LowerVectorAddIOpToAIEVecAddElemOp =
@@ -2441,7 +2402,7 @@ using LowerVectorSubFOpToAIEVecSubElemOp =
     LowerVectorAddOrSubOpToAIEVecAddElemOrSubElemOp<arith::SubFOp,
                                                     aievec::SubElemOp>;
 
-template <typename SrcOpTy, typename DstOpTy>
+template <typename SrcOpTy, typename DstOpTy, bool IsSigned = true>
 struct LowerVectorMinMaxOpToAIEVecMinMaxOp : OpConversionPattern<SrcOpTy> {
   using OpConversionPattern<SrcOpTy>::OpConversionPattern;
   using OpAdaptor = typename SrcOpTy::Adaptor;
@@ -2477,13 +2438,15 @@ struct LowerVectorMinMaxOpToAIEVecMinMaxOp : OpConversionPattern<SrcOpTy> {
       Value rhsPad =
           padV16ToV32WithZeros(rewriter, loc, adaptor.getRhs(), scalarType);
       auto wideOp = DstOpTy::create(rewriter, loc, wideType, lhsPad, rhsPad);
+      wideOp.setIsSigned(IsSigned);
       rewriter.replaceOpWithNewOp<aievec::ExtOp>(srcOp, resultType,
                                                  wideOp.getResult(), 0);
       return success();
     }
 
-    rewriter.replaceOpWithNewOp<DstOpTy>(srcOp, srcOp.getType(),
-                                         adaptor.getLhs(), adaptor.getRhs());
+    auto newOp = rewriter.replaceOpWithNewOp<DstOpTy>(
+        srcOp, srcOp.getType(), adaptor.getLhs(), adaptor.getRhs());
+    newOp.setIsSigned(IsSigned);
     return success();
   }
 };
@@ -2493,32 +2456,12 @@ using LowerVectorMinSIOpToAIEVecMinOp =
 using LowerVectorMaxSIOpToAIEVecMaxOp =
     LowerVectorMinMaxOpToAIEVecMinMaxOp<arith::MaxSIOp, aievec::MaxOp>;
 
-// aievec.min/aievec.max are signed-only, so unsigned integer min/max have no
-// direct AIE intrinsic. Re-expand them into cmp+select, which the aievec
-// cmp/sel lowerings turn into aievec.cmp/aievec.sel.
-template <typename SrcOpTy, arith::CmpIPredicate Pred>
-struct LowerVectorUMinMaxOpToCmpSelOp : OpConversionPattern<SrcOpTy> {
-  using OpConversionPattern<SrcOpTy>::OpConversionPattern;
-  using OpAdaptor = typename SrcOpTy::Adaptor;
-
-  LogicalResult
-  matchAndRewrite(SrcOpTy srcOp, OpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const override {
-    if (!isa<VectorType>(srcOp.getType()))
-      return failure();
-    Value lhs = adaptor.getLhs();
-    Value rhs = adaptor.getRhs();
-    auto cmpOp =
-        arith::CmpIOp::create(rewriter, srcOp.getLoc(), Pred, lhs, rhs);
-    rewriter.replaceOpWithNewOp<arith::SelectOp>(srcOp, cmpOp, lhs, rhs);
-    return success();
-  }
-};
-
-using LowerVectorMinUIOpToCmpSelOp =
-    LowerVectorUMinMaxOpToCmpSelOp<arith::MinUIOp, arith::CmpIPredicate::ult>;
-using LowerVectorMaxUIOpToCmpSelOp =
-    LowerVectorUMinMaxOpToCmpSelOp<arith::MaxUIOp, arith::CmpIPredicate::ugt>;
+using LowerVectorMinUIOpToAIEVecMinOp =
+    LowerVectorMinMaxOpToAIEVecMinMaxOp<arith::MinUIOp, aievec::MinOp,
+                                        /*IsSigned=*/false>;
+using LowerVectorMaxUIOpToAIEVecMaxOp =
+    LowerVectorMinMaxOpToAIEVecMinMaxOp<arith::MaxUIOp, aievec::MaxOp,
+                                        /*IsSigned=*/false>;
 
 // Promote scalar arith.maxsi/arith.minsi to vector aievec.max/aievec.min
 // to avoid the AIE2 G_SELECT legalizer crash on scalar i32 select.
@@ -2748,13 +2691,25 @@ struct LowerVectorReductionMinOp : OpConversionPattern<vector::ReductionOp> {
           rewriter, loc, srcOp.getVector(), scalarType, /*negativeInf=*/false);
     }
 
+    bool isSigned = srcOp.getKind() != vector::CombiningKind::MINUI;
     int shiftIndex = laneSize / 2;
-    auto reduceResultOp = generateAIEVecOpsForReductionOp<aievec::MinOp>(
-        rewriter, srcOp, shiftIndex, inputVec);
+    Value reduced = reduceToLaneZero<aievec::MinOp>(rewriter, srcOp, shiftIndex,
+                                                    inputVec, isSigned);
+    // An integer accumulator joins in the vector unit too, broadcast and
+    // folded into lane 0 before it is extracted.
+    Value acc = srcOp.getAcc();
+    if (acc && isa<IntegerType>(acc.getType())) {
+      auto accVec = aievec::BroadcastScalarOp::create(rewriter, loc,
+                                                      reduced.getType(), acc);
+      auto combined = aievec::MinOp::create(rewriter, loc, reduced.getType(),
+                                            reduced, accVec);
+      combined.setIsSigned(isSigned);
+      reduced = combined.getResult();
+      acc = nullptr;
+    }
+    Value reduceResult = extractLaneZero(rewriter, loc, reduced).getResult();
 
-    if (srcOp.getAcc()) {
-      Value reduceResult = reduceResultOp.getResult();
-      Value acc = srcOp.getAcc();
+    if (acc) {
 
       // If accumulator is bf16, use the high-level helper for bf16->f32->bf16
       if (acc.getType().isBF16()) {
@@ -2771,7 +2726,7 @@ struct LowerVectorReductionMinOp : OpConversionPattern<vector::ReductionOp> {
         performBF16BinaryOpInF32(reduceResult, acc, srcOp, srcOp.getLoc(),
                                  rewriter, minOpBuilder);
       } else {
-        // Non-bf16 path: perform min using cmpf and select
+        // Other floats: min using cmpf and select
         auto cmpOp =
             arith::CmpFOp::create(rewriter, srcOp.getLoc(),
                                   arith::CmpFPredicate::OLT, reduceResult, acc);
@@ -2779,7 +2734,7 @@ struct LowerVectorReductionMinOp : OpConversionPattern<vector::ReductionOp> {
                                                      acc);
       }
     } else {
-      rewriter.replaceOp(srcOp, reduceResultOp);
+      rewriter.replaceOp(srcOp, reduceResult);
     }
     return success();
   }
@@ -2817,13 +2772,25 @@ struct LowerVectorReductionMaxOp : OpConversionPattern<vector::ReductionOp> {
           rewriter, loc, srcOp.getVector(), scalarType, /*negativeInf=*/true);
     }
 
+    bool isSigned = srcOp.getKind() != vector::CombiningKind::MAXUI;
     int shiftIndex = laneSize / 2;
-    auto reduceResultOp = generateAIEVecOpsForReductionOp<aievec::MaxOp>(
-        rewriter, srcOp, shiftIndex, inputVec);
+    Value reduced = reduceToLaneZero<aievec::MaxOp>(rewriter, srcOp, shiftIndex,
+                                                    inputVec, isSigned);
+    // An integer accumulator joins in the vector unit too, broadcast and
+    // folded into lane 0 before it is extracted.
+    Value acc = srcOp.getAcc();
+    if (acc && isa<IntegerType>(acc.getType())) {
+      auto accVec = aievec::BroadcastScalarOp::create(rewriter, loc,
+                                                      reduced.getType(), acc);
+      auto combined = aievec::MaxOp::create(rewriter, loc, reduced.getType(),
+                                            reduced, accVec);
+      combined.setIsSigned(isSigned);
+      reduced = combined.getResult();
+      acc = nullptr;
+    }
+    Value reduceResult = extractLaneZero(rewriter, loc, reduced).getResult();
 
-    if (srcOp.getAcc()) {
-      Value reduceResult = reduceResultOp.getResult();
-      Value acc = srcOp.getAcc();
+    if (acc) {
 
       // If accumulator is bf16, use the high-level helper for bf16->f32->bf16
       if (acc.getType().isBF16()) {
@@ -2840,7 +2807,7 @@ struct LowerVectorReductionMaxOp : OpConversionPattern<vector::ReductionOp> {
         performBF16BinaryOpInF32(reduceResult, acc, srcOp, srcOp.getLoc(),
                                  rewriter, maxOpBuilder);
       } else {
-        // Non-bf16 path: perform max directly
+        // Other floats: max using cmpf and select
         auto cmpOp =
             arith::CmpFOp::create(rewriter, srcOp.getLoc(),
                                   arith::CmpFPredicate::OGT, reduceResult, acc);
@@ -2848,7 +2815,7 @@ struct LowerVectorReductionMaxOp : OpConversionPattern<vector::ReductionOp> {
                                                      acc);
       }
     } else {
-      rewriter.replaceOp(srcOp, reduceResultOp);
+      rewriter.replaceOp(srcOp, reduceResult);
     }
     return success();
   }
@@ -3397,13 +3364,15 @@ struct ConvertMathToAIEVecAccFloatUnaryOpPattern
   }
 };
 
-// Convert math.erf to aievec.tanh for AIE2P, using
-//
-//   erf(x) ~= tanh(a * x + b * x^3),  a = 2/sqrt(pi),  b = 2 * a * 0.044715
-//
-// (the constants of the tanh form of GELU). The tanh argument is accumulated
-// in f32 from bf16 multiplies. `a` is split into bf16 high and low parts so
-// the linear term keeps f32 precision; x^2, x^3 and `b` are rounded to bf16.
+// erf(x) ~= tanh(a * x + b * x^3), with the constants of the tanh form of
+// GELU: a = 2/sqrt(pi), b = 2 * a * 0.044715.
+static constexpr double kErfTanhA = 1.1283791670955126;
+static constexpr double kErfTanhB = 0.10091092485409293;
+
+// Convert math.erf to aievec.tanh for AIE2P (see kErfTanhA). The tanh argument
+// is accumulated in f32 from bf16 multiplies. `a` is split into bf16 high and
+// low parts so the linear term keeps f32 precision; x^2, x^3 and `b` are
+// rounded to bf16.
 struct ComputeErfOpAIE2PPattern : OpConversionPattern<math::ErfOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -3414,9 +3383,6 @@ struct ComputeErfOpAIE2PPattern : OpConversionPattern<math::ErfOp> {
     if (!srcType || srcType.getRank() != 1 ||
         !isAIE2PAccFloatUnaryType(srcType))
       return failure();
-
-    constexpr double a = 1.1283791670955126;  // 2/sqrt(pi)
-    constexpr double b = 0.10091092485409293; // 2 * a * 0.044715
 
     Location loc = erfOp.getLoc();
     auto bf16Type = VectorType::get(srcType.getShape(), rewriter.getBF16Type());
@@ -3438,9 +3404,9 @@ struct ComputeErfOpAIE2PPattern : OpConversionPattern<math::ErfOp> {
     if (srcType.getElementType().isF32())
       x = toBF16(x);
 
-    auto [aHi, aHiValue] = splatBF16(a);
-    Value aLo = splatBF16(a - aHiValue).first;
-    Value bSplat = splatBF16(b).first;
+    auto [aHi, aHiValue] = splatBF16(kErfTanhA);
+    Value aLo = splatBF16(kErfTanhA - aHiValue).first;
+    Value bSplat = splatBF16(kErfTanhB).first;
 
     Value x2 = toBF16(aievec::MulElemOp::create(rewriter, loc, f32Type, x, x));
     Value x3 = toBF16(aievec::MulElemOp::create(rewriter, loc, f32Type, x2, x));
@@ -3576,13 +3542,7 @@ struct ComputeExpOpByLUTPattern : OpConversionPattern<math::ExpOp> {
     if (!matchExpOpForAIE2LUT(adaptor))
       return failure();
     auto srcType = dyn_cast<VectorType>(adaptor.getOperand().getType());
-    StringRef includeName = "lut_based_ops.h";
-    auto moduleOp = expOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(expOp);
+    getOrInsertInclude(rewriter, expOp, "lut_based_ops.h");
 
     auto v16bf16OpaqueTy =
         emitc::OpaqueType::get(rewriter.getContext(), "v16bfloat16");
@@ -3700,13 +3660,7 @@ struct ComputeTanhOpByLUTPattern : OpConversionPattern<math::TanhOp> {
     if (elWidth != 16 || laneSize != 16)
       return failure();
 
-    StringRef includeName = "lut_based_ops.h";
-    auto moduleOp = tanhOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(tanhOp);
+    getOrInsertInclude(rewriter, tanhOp, "lut_based_ops.h");
     Type v16bf16OpaqueTy =
         emitc::OpaqueType::get(rewriter.getContext(), "v16bfloat16");
     auto opaquedOperand =
@@ -3745,13 +3699,7 @@ struct ComputeSqrtOpAIE2Pattern : OpConversionPattern<math::SqrtOp> {
     if (elWidth != 16 || (laneSize != 16 && laneSize != 32))
       return failure();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = sqrtOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(sqrtOp);
+    getOrInsertInclude(rewriter, sqrtOp, "vec_math.h");
     Type vLNbf16OpaqueTy;
     if (laneSize == 16)
       vLNbf16OpaqueTy =
@@ -3837,13 +3785,7 @@ struct ComputeRsqrtOpPattern : OpConversionPattern<math::RsqrtOp> {
     if (elWidth != 16 || (laneSize != 16 && laneSize != 32))
       return failure();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = rsqrtOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(rsqrtOp);
+    getOrInsertInclude(rewriter, rsqrtOp, "vec_math.h");
     Type vLNbf16OpaqueTy;
     if (laneSize == 16)
       vLNbf16OpaqueTy =
@@ -3887,13 +3829,7 @@ struct ComputeErfOpPattern : OpConversionPattern<math::ErfOp> {
     if (elWidth != 16 || (laneSize != 16 && laneSize != 32))
       return failure();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = erfOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(erfOp);
+    getOrInsertInclude(rewriter, erfOp, "vec_math.h");
     Type vLNbf16OpaqueTy;
     if (laneSize == 16)
       vLNbf16OpaqueTy =
@@ -3935,13 +3871,7 @@ struct ComputeAbsOpPattern : OpConversionPattern<SrcOpTy> {
     unsigned laneSize = getVectorLaneSize(vecTy);
     unsigned elWidth = elemTy.getIntOrFloatBitWidth();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = absOp->template getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(absOp);
+    getOrInsertInclude(rewriter, absOp, "vec_math.h");
     std::ostringstream typeName;
     typeName << "v" << laneSize;
     if (isa<FloatType>(elemTy)) {
@@ -3971,15 +3901,48 @@ struct ComputeAbsOpPattern : OpConversionPattern<SrcOpTy> {
 using ComputeAbsFOpPattern = ComputeAbsOpPattern<math::AbsFOp>;
 using ComputeAbsIOpPattern = ComputeAbsOpPattern<math::AbsIOp>;
 
-// math.absf of a bf16 or f32 vector, for AIE2P, as a bitwise and on 32-bit
-// lanes that clears each element's sign bit.
-static bool isAIE2PAbsFType(Type type) {
+// A bf16 or f32 vector whose sign bits AIE2P sets with bitwise ops on integer
+// lanes (math.absf, math.copysign).
+static bool isAIE2PSignBitType(Type type) {
   auto vecTy = dyn_cast<VectorType>(type);
   return vecTy && !vecTy.isScalable() && vecTy.getRank() == 1 &&
          (vecTy.getElementType().isBF16() || vecTy.getElementType().isF32()) &&
          vecTy.getNumElements() * vecTy.getElementTypeBitWidth() % 32 == 0;
 }
 
+// `vecTy` (isAIE2PSignBitType) as lanes of `laneW` bits, and the mask of its
+// elements' sign bits on each lane (an f32's is in the upper of its two
+// 16-bit lanes).
+static std::pair<VectorType, SmallVector<APInt>>
+getSignBitLanes(Builder &b, VectorType vecTy, unsigned laneW) {
+  unsigned w = vecTy.getElementTypeBitWidth();
+  unsigned lanes = vecTy.getNumElements() * w / laneW;
+  SmallVector<APInt> sign;
+  for (unsigned i = 0; i < lanes; ++i) {
+    APInt lane = APInt::getZero(laneW);
+    for (unsigned bit = 0; bit < laneW; ++bit)
+      if ((i * laneW + bit) % w == w - 1)
+        lane.setBit(bit);
+    sign.push_back(lane);
+  }
+  return {VectorType::get({lanes}, b.getIntegerType(laneW)), sign};
+}
+
+// The bits of `vec` on `lanesTy`, and'd with `mask`.
+static Value maskLanes(OpBuilder &b, Location loc, Value vec,
+                       VectorType lanesTy, ArrayRef<APInt> mask) {
+  Value bits = vector::BitCastOp::create(b, loc, lanesTy, vec);
+  Value m =
+      arith::ConstantOp::create(b, loc, DenseElementsAttr::get(lanesTy, mask));
+  return arith::AndIOp::create(b, loc, bits, m);
+}
+
+static SmallVector<APInt> complement(ArrayRef<APInt> mask) {
+  return llvm::map_to_vector(mask, [](const APInt &m) { return ~m; });
+}
+
+// math.absf as an and that clears the sign bits, on 32-bit lanes (on 16-bit
+// ones LLVM would fold it back into an fabs).
 struct LowerAbsFToSignMaskAIE2PPattern : OpConversionPattern<math::AbsFOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -3987,19 +3950,39 @@ struct LowerAbsFToSignMaskAIE2PPattern : OpConversionPattern<math::AbsFOp> {
   matchAndRewrite(math::AbsFOp absOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto vecTy = dyn_cast<VectorType>(absOp.getType());
-    if (!isAIE2PAbsFType(vecTy))
+    if (!isAIE2PSignBitType(vecTy))
       return failure();
-    unsigned w = vecTy.getElementTypeBitWidth();
-    auto intTy = VectorType::get({vecTy.getNumElements() * w / 32},
-                                 rewriter.getI32Type());
-    uint32_t mask = w == 16 ? 0x7fff7fffu : 0x7fffffffu;
-    Location loc = absOp.getLoc();
-    Value bits =
-        vector::BitCastOp::create(rewriter, loc, intTy, adaptor.getOperand());
-    Value m = arith::ConstantOp::create(
-        rewriter, loc, DenseElementsAttr::get(intTy, APInt(32, mask)));
-    Value magnitude = arith::AndIOp::create(rewriter, loc, bits, m);
+    auto [lanesTy, sign] = getSignBitLanes(rewriter, vecTy, 32);
+    Value magnitude = maskLanes(rewriter, absOp.getLoc(), adaptor.getOperand(),
+                                lanesTy, complement(sign));
     rewriter.replaceOpWithNewOp<vector::BitCastOp>(absOp, vecTy, magnitude);
+    return success();
+  }
+};
+
+// math.copysign likewise: the magnitude bits of the first operand, or'd with
+// the sign bits of the second, on lanes of the other width than the
+// elements' (16 bits for f32, 32 for bf16). On lanes of the elements' width
+// LLVM folds the masks back into a copysign, which the backend has no vector
+// form of.
+struct LowerCopySignToSignMaskAIE2PPattern
+    : OpConversionPattern<math::CopySignOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(math::CopySignOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto vecTy = dyn_cast<VectorType>(op.getType());
+    if (!isAIE2PSignBitType(vecTy))
+      return failure();
+    unsigned laneW = vecTy.getElementTypeBitWidth() == 16 ? 32 : 16;
+    auto [lanesTy, sign] = getSignBitLanes(rewriter, vecTy, laneW);
+    Location loc = op.getLoc();
+    Value magnitude =
+        maskLanes(rewriter, loc, adaptor.getLhs(), lanesTy, complement(sign));
+    Value signs = maskLanes(rewriter, loc, adaptor.getRhs(), lanesTy, sign);
+    Value bits = arith::OrIOp::create(rewriter, loc, magnitude, signs);
+    rewriter.replaceOpWithNewOp<vector::BitCastOp>(op, vecTy, bits);
     return success();
   }
 };
@@ -4040,6 +4023,11 @@ struct LowerExtOpPattern : OpConversionPattern<SrcOpTy> {
 using LowerExtFOpPattern = LowerExtOpPattern<arith::ExtFOp>;
 using LowerExtSIOpPattern = LowerExtOpPattern<arith::ExtSIOp>;
 
+static Value getAIE2PZextBytes(Location loc, Value src, Value in,
+                               ConversionPatternRewriter *rewriter);
+static Value interleaveBytesAIE2P(OpBuilder &b, Location loc, Value bytes,
+                                  uint8_t high);
+
 // Vector arith.sitofp i16 -> bf16 on AIE2P via the classic "magic number"
 // trick that aie_api uses in detail/aie2p/elementary.hpp:
 //
@@ -4060,7 +4048,8 @@ using LowerExtSIOpPattern = LowerExtOpPattern<arith::ExtSIOp>;
 //
 // arith.uitofp takes u ^ 0x8000, which as a signed value is u - 32768,
 // through the same sequence, and subtracts a magic constant 32768 smaller,
-// 2^23 + 32768, as an f32 vector (bf16 has no such value).
+// 2^23 + 32768, as an f32 vector (bf16 has no such value). Its i8 and i4
+// lanes are zero-extended to i16 first, below 2^15, and take the signed form.
 template <typename SrcOpTy>
 struct LowerVectorIntToFPI16BF16AIE2pPattern : OpConversionPattern<SrcOpTy> {
   using OpAdaptor = typename SrcOpTy::Adaptor;
@@ -4077,7 +4066,7 @@ struct LowerVectorIntToFPI16BF16AIE2pPattern : OpConversionPattern<SrcOpTy> {
   bool accumulatorAdd;
 
   Value emitMagicSiToFp(ConversionPatternRewriter &rewriter, Location loc,
-                        Value srcI16, unsigned lanes) const {
+                        Value srcI16, unsigned lanes, bool fromSigned) const {
     Type i16Ty = rewriter.getI16Type();
     Type i32Ty = rewriter.getI32Type();
     Type bf16Ty = rewriter.getBF16Type();
@@ -4097,7 +4086,7 @@ struct LowerVectorIntToFPI16BF16AIE2pPattern : OpConversionPattern<SrcOpTy> {
         aievec::UPSOp::create(rewriter, loc, vecF32, magicBF16Vec);
     Value magicAccI = aievec::CastOp::create(rewriter, loc, vecI32, magicAccF,
                                              /*isResAcc=*/true);
-    if (!isSigned) {
+    if (!fromSigned) {
       Value flip = arith::ConstantOp::create(
           rewriter, loc, vecI16,
           DenseElementsAttr::get(vecI16, rewriter.getI16IntegerAttr(
@@ -4114,7 +4103,7 @@ struct LowerVectorIntToFPI16BF16AIE2pPattern : OpConversionPattern<SrcOpTy> {
     Value vSumAccF = aievec::CastOp::create(rewriter, loc, vecF32, vSumI,
                                             /*isResAcc=*/true);
     Value subtrahend = magicAccF;
-    if (!isSigned)
+    if (!fromSigned)
       subtrahend = arith::ConstantOp::create(
           rewriter, loc, vecF32,
           DenseElementsAttr::get(vecF32, rewriter.getF32FloatAttr(8421376.0f)));
@@ -4133,17 +4122,33 @@ struct LowerVectorIntToFPI16BF16AIE2pPattern : OpConversionPattern<SrcOpTy> {
     auto dstTy = dyn_cast<VectorType>(op.getType());
     if (!srcTy || !dstTy || srcTy.getRank() != 1 || dstTy.getRank() != 1)
       return failure();
-    if (!srcTy.getElementType().isInteger(16))
-      return failure();
     if (!dstTy.getElementType().isBF16())
       return failure();
     unsigned lanes = srcTy.getNumElements();
+    Location loc = op.getLoc();
+    Value in = adaptor.getIn();
+    bool fromSigned = isSigned;
+    if (isSigned && srcTy.getElementType().isInteger(8)) {
+      // Signed bytes are sign-extended to 16 bits, which bf16 holds exactly
+      // too.
+      in = arith::ExtSIOp::create(
+               rewriter, loc, VectorType::get({lanes}, rewriter.getI16Type()),
+               in)
+               .getResult();
+    } else if (!srcTy.getElementType().isInteger(16)) {
+      Value bytes = isSigned
+                        ? nullptr
+                        : getAIE2PZextBytes(loc, op.getIn(), in, &rewriter);
+      if (!bytes)
+        return failure();
+      in = interleaveBytesAIE2P(rewriter, loc, bytes, /*high=*/0);
+      fromSigned = true;
+    }
     if (lanes != 16 && lanes != 32 && lanes != 64)
       return failure();
 
-    Location loc = op.getLoc();
     if (lanes == 16 || lanes == 32) {
-      Value out = emitMagicSiToFp(rewriter, loc, adaptor.getIn(), lanes);
+      Value out = emitMagicSiToFp(rewriter, loc, in, lanes, fromSigned);
       rewriter.replaceOp(op, out);
       return success();
     }
@@ -4157,14 +4162,12 @@ struct LowerVectorIntToFPI16BF16AIE2pPattern : OpConversionPattern<SrcOpTy> {
       hiMask.push_back(i);
     for (int64_t i = 0; i < 64; ++i)
       catMask.push_back(i);
-    Value lo = vector::ShuffleOp::create(rewriter, loc, adaptor.getIn(),
-                                         adaptor.getIn(), loMask)
-                   .getResult();
-    Value hi = vector::ShuffleOp::create(rewriter, loc, adaptor.getIn(),
-                                         adaptor.getIn(), hiMask)
-                   .getResult();
-    Value loBF16 = emitMagicSiToFp(rewriter, loc, lo, 32);
-    Value hiBF16 = emitMagicSiToFp(rewriter, loc, hi, 32);
+    Value lo =
+        vector::ShuffleOp::create(rewriter, loc, in, in, loMask).getResult();
+    Value hi =
+        vector::ShuffleOp::create(rewriter, loc, in, in, hiMask).getResult();
+    Value loBF16 = emitMagicSiToFp(rewriter, loc, lo, 32, fromSigned);
+    Value hiBF16 = emitMagicSiToFp(rewriter, loc, hi, 32, fromSigned);
     Value cat =
         vector::ShuffleOp::create(rewriter, loc, loBF16, hiBF16, catMask)
             .getResult();
@@ -4177,15 +4180,24 @@ using LowerVectorSIToFPI16BF16AIE2pPattern =
 using LowerVectorUIToFPI16BF16AIE2pPattern =
     LowerVectorIntToFPI16BF16AIE2pPattern<arith::UIToFPOp>;
 
-// Match `arith.extui (vector.bitcast %x : vector<Mxi8> to vector<2Mxi4>)
-// to vector<2Mxi8>` and replace with `aievec.unpack %x` directly on the
-// byte-packed source. The vector<...xi4> intermediate never reaches Peano
-// llc, which cannot legalize llvm.bitcast on i4 vectors.
-//
-// This recognises the canonical standard-MLIR encoding of an AWQ int4
-// unpack: byte load of packed nibbles -> bitcast to i4 vector -> extui to
-// i8 vector. The aievec.unpack op then lowers to the AIE2P intrinsic
-// llvm.aie2p.unpack.I512.I8.I4 (or the I1024 variant) directly.
+// An i4 -> i8 zero extension of 64 or 128 lanes whose nibbles are a rank-1
+// vector.bitcast. aievec.unpack widens the bitcast's source directly, so no
+// i4 vector reaches llc, which cannot legalize a bitcast to one.
+static bool isUnpackableI4ExtUI(arith::ExtUIOp op) {
+  auto srcTy = dyn_cast<VectorType>(op.getIn().getType());
+  auto dstTy = dyn_cast<VectorType>(op.getType());
+  if (!srcTy || !dstTy || srcTy.isScalable() || dstTy.isScalable() ||
+      srcTy.getRank() != 1 || dstTy.getRank() != 1 ||
+      !srcTy.getElementType().isInteger(4) ||
+      !dstTy.getElementType().isInteger(8))
+    return false;
+  int64_t lanes = srcTy.getNumElements();
+  auto bitcast = op.getIn().getDefiningOp<vector::BitCastOp>();
+  return (lanes == 64 || lanes == 128) && bitcast &&
+         bitcast.getSource().getType().getRank() == 1;
+}
+
+// See isUnpackableI4ExtUI.
 struct LowerExtUIOfBitcastI4ToUnpackPattern
     : OpConversionPattern<arith::ExtUIOp> {
   using OpConversionPattern<arith::ExtUIOp>::OpConversionPattern;
@@ -4193,33 +4205,187 @@ struct LowerExtUIOfBitcastI4ToUnpackPattern
   LogicalResult
   matchAndRewrite(arith::ExtUIOp extOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto srcTy = dyn_cast<VectorType>(adaptor.getIn().getType());
-    auto dstTy = dyn_cast<VectorType>(extOp.getType());
-    if (!srcTy || !dstTy)
+    if (!isUnpackableI4ExtUI(extOp))
       return failure();
-    if (srcTy.getRank() != 1 || dstTy.getRank() != 1)
-      return failure();
-    if (!srcTy.getElementType().isInteger(4) ||
-        !dstTy.getElementType().isInteger(8))
-      return failure();
-    unsigned lanes = srcTy.getNumElements();
-    if (lanes != dstTy.getNumElements())
-      return failure();
-    if (lanes != 64 && lanes != 128)
-      return failure();
-
+    auto dstTy = cast<VectorType>(extOp.getType());
+    int64_t lanes = dstTy.getNumElements();
     auto bitcastOp = adaptor.getIn().getDefiningOp<vector::BitCastOp>();
     if (!bitcastOp)
       return failure();
-    auto bitcastSrcTy = bitcastOp.getSource().getType();
-    if (!bitcastSrcTy || bitcastSrcTy.getRank() != 1 ||
-        !bitcastSrcTy.getElementType().isInteger(8))
-      return failure();
-    if (bitcastSrcTy.getNumElements() * 2 != lanes)
-      return failure();
+    auto bytesTy = VectorType::get({lanes / 2}, rewriter.getI8Type());
+    Value bytes = bitcastOp.getSource();
+    if (bytes.getType() != bytesTy)
+      bytes =
+          vector::BitCastOp::create(rewriter, extOp.getLoc(), bytesTy, bytes);
+    rewriter.replaceOpWithNewOp<aievec::UnpackOp>(extOp, dstTy, bytes);
+    return success();
+  }
+};
 
-    rewriter.replaceOpWithNewOp<aievec::UnpackOp>(extOp, dstTy,
-                                                  bitcastOp.getSource());
+// The i8 lanes an extui to i16 widens on AIE2P, or null if it has none:
+// 32 or 64 i8 lanes, or 32 or 64 nibbles widened to i8 first (32 of them
+// fill half of the 256-bit operand). Without a rewriter it only matches.
+static Value getAIE2PExtUIBytes(arith::ExtUIOp op, Value in,
+                                ConversionPatternRewriter *rewriter) {
+  auto dstTy = dyn_cast<VectorType>(op.getType());
+  if (!dstTy || dstTy.isScalable() || dstTy.getRank() != 1 ||
+      !dstTy.getElementType().isInteger(16))
+    return nullptr;
+  return getAIE2PZextBytes(op.getLoc(), op.getIn(), in, rewriter);
+}
+
+// getAIE2PExtUIBytes for any zero-extended value: `src` as it was before the
+// conversion, `in` as remapped.
+static Value getAIE2PZextBytes(Location loc, Value src, Value in,
+                               ConversionPatternRewriter *rewriter) {
+  auto srcTy = dyn_cast<VectorType>(src.getType());
+  if (!srcTy || srcTy.isScalable() || srcTy.getRank() != 1)
+    return nullptr;
+  int64_t lanes = srcTy.getNumElements();
+  if (srcTy.getElementType().isInteger(8))
+    return lanes == 32 || lanes == 64 ? (in ? in : src) : nullptr;
+  if (!srcTy.getElementType().isInteger(4) || (lanes != 32 && lanes != 64))
+    return nullptr;
+  auto bitcast = src.getDefiningOp<vector::BitCastOp>();
+  if (!bitcast || bitcast.getSource().getType().getRank() != 1)
+    return nullptr;
+  if (!rewriter)
+    return src;
+  // The packed bytes, whatever type they were loaded as.
+  auto i8 = rewriter->getI8Type();
+  Value packed = rewriter->getRemappedValue(bitcast.getSource());
+  auto bytesTy = VectorType::get({lanes / 2}, i8);
+  if (lanes == 64 && packed.getType() != bytesTy)
+    packed = vector::BitCastOp::create(*rewriter, loc, bytesTy, packed);
+  int64_t half = -1;
+  if (lanes == 32) {
+    // Half of a 256-bit run: unpack the whole run, whose low or high 32 bytes
+    // the interleave then takes as they are.
+    if (auto shuf = bitcast.getSource().getDefiningOp<vector::ShuffleOp>()) {
+      VectorType runTy = shuf.getV1().getType();
+      ArrayRef<int64_t> mask = shuf.getMask();
+      int64_t n = mask.size();
+      if (runTy.getNumElements() == 2 * n &&
+          runTy.getElementTypeBitWidth() * 2 * n == 256 &&
+          (mask[0] == 0 || mask[0] == n) &&
+          llvm::all_of(llvm::seq<int64_t>(0, n),
+                       [&](int64_t i) { return mask[i] == mask[0] + i; })) {
+        half = mask[0] ? 1 : 0;
+        packed =
+            vector::BitCastOp::create(*rewriter, loc, VectorType::get({32}, i8),
+                                      rewriter->getRemappedValue(shuf.getV1()));
+      }
+    }
+    if (half < 0) {
+      packed = vector::BitCastOp::create(*rewriter, loc,
+                                         VectorType::get({16}, i8), packed);
+      SmallVector<int64_t> pad = llvm::to_vector(llvm::seq<int64_t>(0, 16));
+      pad.append(16, vector::ShuffleOp::kPoisonIndex);
+      packed = vector::ShuffleOp::create(*rewriter, loc, packed, packed, pad);
+    }
+  }
+  Value unpacked = aievec::UnpackOp::create(*rewriter, loc,
+                                            VectorType::get({64}, i8), packed);
+  if (lanes == 64)
+    return unpacked;
+  SmallVector<int64_t> keep = llvm::to_vector(
+      llvm::seq<int64_t>(half > 0 ? 32 : 0, half > 0 ? 64 : 32));
+  return vector::ShuffleOp::create(*rewriter, loc, unpacked, unpacked, keep);
+}
+
+// `bytes` (32 or 64 x i8) widened to i16 with `high` as each lane's upper
+// byte: a t8_2x64 interleave with a splat of `high` per 32 lanes.
+static Value interleaveBytesAIE2P(OpBuilder &b, Location loc, Value bytes,
+                                  uint8_t high) {
+  auto i8 = b.getI8Type();
+  auto v64i8 = VectorType::get({64}, i8);
+  auto v32i16 = VectorType::get({32}, b.getI16Type());
+  int64_t lanes = cast<VectorType>(bytes.getType()).getNumElements();
+  // 32 bytes that are the low or high half of 64 interleave from the 64
+  // with the matching mode.
+  auto mode32 = aievec::ShuffleMode::T8_2X64_LO;
+  if (lanes == 32) {
+    auto shuf = bytes.getDefiningOp<vector::ShuffleOp>();
+    ArrayRef<int64_t> mask = shuf ? shuf.getMask() : ArrayRef<int64_t>();
+    if (shuf && shuf.getV1().getType().getNumElements() == 64 &&
+        (mask[0] == 0 || mask[0] == 32) &&
+        llvm::all_of(llvm::seq<int64_t>(0, 32),
+                     [&](int64_t i) { return mask[i] == mask[0] + i; })) {
+      if (mask[0])
+        mode32 = aievec::ShuffleMode::T8_2X64_HI;
+      bytes = shuf.getV1();
+    } else {
+      SmallVector<int64_t> pad = llvm::to_vector(llvm::seq<int64_t>(0, 32));
+      pad.append(32, vector::ShuffleOp::kPoisonIndex);
+      bytes = vector::ShuffleOp::create(b, loc, bytes, bytes, pad);
+    }
+  }
+  Value upper = arith::ConstantOp::create(
+      b, loc, DenseElementsAttr::get(v64i8, APInt(8, high)));
+  auto half = [&](aievec::ShuffleMode mode) -> Value {
+    Value zipped = aievec::ShuffleOp::create(b, loc, v64i8, bytes, upper, mode);
+    return vector::BitCastOp::create(b, loc, v32i16, zipped);
+  };
+  if (lanes == 32)
+    return half(mode32);
+  Value lo = half(aievec::ShuffleMode::T8_2X64_LO);
+  Value hi = half(aievec::ShuffleMode::T8_2X64_HI);
+  return vector::ShuffleOp::create(b, loc, lo, hi,
+                                   llvm::to_vector(llvm::seq<int64_t>(0, 64)));
+}
+
+// Zero extension of i8 (or unpacked i4) lanes to i16 on AIE2P: an
+// interleave with zero bytes.
+struct LowerExtUIToI16AIE2PPattern : OpConversionPattern<arith::ExtUIOp> {
+  using OpConversionPattern<arith::ExtUIOp>::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::ExtUIOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Value bytes = getAIE2PExtUIBytes(op, adaptor.getIn(), &rewriter);
+    if (!bytes)
+      return failure();
+    rewriter.replaceOp(op, interleaveBytesAIE2P(rewriter, op.getLoc(), bytes,
+                                                /*high=*/0));
+    return success();
+  }
+};
+
+// An ori of a zero extension to i16 with a splat whose low byte is zero
+// only sets the upper bytes, so it is the same interleave with the splat's
+// upper byte in place of zero (e.g. 0x4300 | q, the bf16 bits of 128 + q).
+static std::optional<std::pair<arith::ExtUIOp, uint8_t>>
+matchOrOfExtUIAIE2P(arith::OrIOp op) {
+  for (auto [ext, other] : {std::pair{op.getLhs(), op.getRhs()},
+                            std::pair{op.getRhs(), op.getLhs()}}) {
+    auto extOp = ext.getDefiningOp<arith::ExtUIOp>();
+    if (!extOp || !getAIE2PExtUIBytes(extOp, nullptr, nullptr))
+      continue;
+    DenseIntElementsAttr splat;
+    if (!matchPattern(other, m_Constant(&splat)) || !splat.isSplat())
+      continue;
+    uint64_t v = splat.getSplatValue<APInt>().getZExtValue();
+    if (v & 0xff)
+      continue;
+    return std::pair{extOp, static_cast<uint8_t>(v >> 8)};
+  }
+  return std::nullopt;
+}
+
+struct LowerOrOfExtUIToI16AIE2PPattern : OpConversionPattern<arith::OrIOp> {
+  using OpConversionPattern<arith::OrIOp>::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::OrIOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto match = matchOrOfExtUIAIE2P(op);
+    if (!match)
+      return failure();
+    auto [extOp, high] = *match;
+    Value bytes = getAIE2PExtUIBytes(
+        extOp, rewriter.getRemappedValue(extOp.getIn()), &rewriter);
+    rewriter.replaceOp(
+        op, interleaveBytesAIE2P(rewriter, op.getLoc(), bytes, high));
     return success();
   }
 };
@@ -4495,13 +4661,7 @@ struct ComputeSigmoidOpPattern : OpConversionPattern<arith::DivFOp> {
     if (!hasSigmoidComputationChain(adaptor, negOp))
       return failure();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = divfOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(divfOp);
+    getOrInsertInclude(rewriter, divfOp, "vec_math.h");
     Type vecOpaqueTy;
     if (laneSize == 16)
       vecOpaqueTy =
@@ -4544,13 +4704,7 @@ struct ComputeCeilOpPattern : OpConversionPattern<math::CeilOp> {
     if (elWidth != 16 || (laneSize != 16 && laneSize != 32))
       return failure();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = ceilOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(ceilOp);
+    getOrInsertInclude(rewriter, ceilOp, "vec_math.h");
     Type vecOpaqueTy;
     if (laneSize == 16)
       vecOpaqueTy =
@@ -4593,13 +4747,7 @@ struct ComputeFloorOpPattern : OpConversionPattern<math::FloorOp> {
     if (elWidth != 16 || (laneSize != 16 && laneSize != 32))
       return failure();
 
-    StringRef includeName = "vec_math.h";
-    auto moduleOp = floorOp->getParentOfType<mlir::ModuleOp>();
-    rewriter.setInsertionPointToStart(
-        &moduleOp.getRegion().getBlocks().front());
-    emitc::IncludeOp::create(rewriter, moduleOp.getLoc(), includeName, false);
-
-    rewriter.setInsertionPoint(floorOp);
+    getOrInsertInclude(rewriter, floorOp, "vec_math.h");
     Type vecOpaqueTy;
     if (laneSize == 16)
       vecOpaqueTy =
@@ -4789,10 +4937,38 @@ static std::optional<Value> getShiftValue(Value rhs, OpBuilder &rewriter,
 
 // SRS rounds by the core's rounding mode. With the bits a right shift drops
 // cleared it has nothing to round, so it gives the floor shrsi defines.
+// Returns a null value if the mask cannot be built: an element wider than the
+// i32 shift needs a constant shift.
 static Value clearShiftedOutBits(OpBuilder &rewriter, Location loc, Value vec,
                                  Value shift) {
   auto vecType = cast<VectorType>(vec.getType());
   Type elType = vecType.getElementType();
+  unsigned elWidth = elType.getIntOrFloatBitWidth();
+  unsigned shiftWidth = shift.getType().getIntOrFloatBitWidth();
+  if (elWidth > shiftWidth) {
+    // An i32 shli cannot build the mask for a shift of 32 or more, and neither
+    // aievec.broadcast_scalar nor the vector AND takes elements this wide:
+    // apply a constant mask to the vector as i32 lanes.
+    APInt shiftCst;
+    if (elWidth % shiftWidth != 0 ||
+        !matchPattern(shift, m_ConstantInt(&shiftCst)))
+      return nullptr;
+    // A shift of the whole width or more is poison: any mask will do.
+    APInt keep = APInt::getHighBitsSet(
+        elWidth, elWidth - shiftCst.getLimitedValue(elWidth));
+    unsigned parts = elWidth / shiftWidth;
+    unsigned lanes = getVectorLaneSize(vecType);
+    SmallVector<APInt> keepParts;
+    for (unsigned i = 0; i < lanes * parts; ++i)
+      keepParts.push_back(
+          keep.extractBits(shiftWidth, (i % parts) * shiftWidth));
+    VectorType partsType = createVectorType(lanes * parts, shift.getType());
+    Value keepCst = arith::ConstantOp::create(
+        rewriter, loc, DenseElementsAttr::get(partsType, keepParts));
+    Value vecParts = vector::BitCastOp::create(rewriter, loc, partsType, vec);
+    Value cleared = arith::AndIOp::create(rewriter, loc, vecParts, keepCst);
+    return vector::BitCastOp::create(rewriter, loc, vecType, cleared);
+  }
   Value keep = arith::ShLIOp::create(
       rewriter, loc,
       arith::ConstantOp::create(rewriter, loc,
@@ -4800,8 +4976,12 @@ static Value clearShiftedOutBits(OpBuilder &rewriter, Location loc, Value vec,
       shift);
   if (keep.getType() != elType)
     keep = arith::TruncIOp::create(rewriter, loc, elType, keep);
-  auto keepBcast =
-      aievec::BroadcastScalarOp::create(rewriter, loc, vecType, keep);
+  Value keepBcast =
+      getVectorSizeInBits(vecType) == 512
+          ? aievec::BroadcastScalarOp::create(rewriter, loc, vecType, keep)
+                .getResult()
+          : vector::BroadcastOp::create(rewriter, loc, vecType, keep)
+                .getResult();
   return arith::AndIOp::create(rewriter, loc, vec, keepBcast);
 }
 
@@ -4830,6 +5010,8 @@ struct ComputeSignedIntRightShiftOpPattern
     if (!shift)
       return failure();
     Value lhs = clearShiftedOutBits(rewriter, loc, adaptor.getLhs(), *shift);
+    if (!lhs)
+      return failure();
 
     // The vector with v64int8 type can be divided into two v32int8 vectors and
     // be processed individually and be concatenated at the end.
@@ -4887,12 +5069,62 @@ static std::optional<int64_t> getConstantSplatValue(Value val) {
   return denseAttr.getSplatValue<APInt>().getSExtValue();
 }
 
+// The shift of a vector arith.shrui that is lowered: of a 512-bit vector of
+// lanes up to 32 bits (UPS has no accumulator wider than i64 lanes), by a
+// constant splat less than the lane width.
+static std::optional<int64_t> getLoweredShRUIShift(arith::ShRUIOp op) {
+  auto type = dyn_cast<VectorType>(op.getLhs().getType());
+  if (!type || !type.getElementType().isInteger())
+    return std::nullopt;
+  unsigned width = type.getElementTypeBitWidth();
+  if (width > 32 || getVectorLaneSize(type) * width != 512)
+    return std::nullopt;
+  std::optional<int64_t> shift = getConstantSplatValue(op.getRhs());
+  if (!shift || *shift <= 0 || *shift >= static_cast<int64_t>(width))
+    return std::nullopt;
+  return shift;
+}
+
+// A logical right shift by s of w-bit lanes is the arithmetic one with its
+// low w - s bits kept: AIE2P has no vector logical shift (a float's exponent
+// taken from its bits needs one).
+struct ComputeUnsignedIntRightShiftOpPattern
+    : OpConversionPattern<arith::ShRUIOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::ShRUIOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    std::optional<int64_t> shift = getLoweredShRUIShift(op);
+    if (!shift)
+      return failure();
+    auto type = cast<VectorType>(op.getLhs().getType());
+    unsigned width = type.getElementTypeBitWidth();
+    Location loc = op.getLoc();
+    Value shifted = arith::ShRSIOp::create(rewriter, loc, adaptor.getLhs(),
+                                           adaptor.getRhs());
+    Value mask = arith::ConstantOp::create(
+        rewriter, loc,
+        DenseElementsAttr::get(type,
+                               APInt::getLowBitsSet(width, width - *shift)));
+    rewriter.replaceOpWithNewOp<arith::AndIOp>(op, shifted, mask);
+    return success();
+  }
+};
+
 // What matchShiftClampTrunc finds (the clamp ops are both set or both null).
+// Under a clamp the shift may instead be a left one of a value widened from
+// the destination type (`shliOp`, by `leftShift`), or there may be none; then
+// `accSource` is what goes into the accumulator, that narrow value or the
+// unshifted one.
 struct ShiftClampTrunc {
   arith::MinSIOp minOp;
   arith::MaxSIOp maxOp;
   arith::ShRSIOp shrsiOp;
   int32_t sign;
+  arith::ShLIOp shliOp = nullptr;
+  int8_t leftShift = 0;
+  Value accSource = nullptr;
 };
 
 // The chain that ends with a trunci of `in` to `dstType`, if
@@ -4949,8 +5181,38 @@ static std::optional<ShiftClampTrunc> matchShiftClampTrunc(Value in,
     }
   }
 
-  // Now source should be the shrsi result
+  // Now source should be the shrsi result. A clamped chain may instead be
+  // unshifted, or shifted left from the destination type: an srs saturates as
+  // the clamp does, and an ups shifts left exactly.
   m.shrsiOp = source.getDefiningOp<arith::ShRSIOp>();
+  if (!m.shrsiOp && m.minOp) {
+    auto srcType = dyn_cast<VectorType>(source.getType());
+    // (into an accumulator of 32 or more bits)
+    if (!srcType || !isa<IntegerType>(srcType.getElementType()) ||
+        srcType.getElementType().getIntOrFloatBitWidth() <=
+            dstScalarType.getIntOrFloatBitWidth() ||
+        srcType.getElementType().getIntOrFloatBitWidth() < 32)
+      return std::nullopt;
+    if (auto shli = source.getDefiningOp<arith::ShLIOp>()) {
+      // (a shift that cannot overflow the wide type, as the ups does not, of
+      // a 16-bit value, the one an ups widens)
+      std::optional<Value> narrow = getSourceOfWideningOp(shli.getLhs());
+      auto shift = getConstantSplatValue(shli.getRhs());
+      int64_t room = srcType.getElementType().getIntOrFloatBitWidth() -
+                     dstScalarType.getIntOrFloatBitWidth();
+      if (!narrow || narrow->getType() != dstType ||
+          dstScalarType.getIntOrFloatBitWidth() != 16 ||
+          getSignednessOfWideningOp(shli.getLhs()) != std::optional(true) ||
+          !shift || *shift < 0 || *shift > room || m.sign != 1)
+        return std::nullopt;
+      m.shliOp = shli;
+      m.leftShift = static_cast<int8_t>(*shift);
+      m.accSource = *narrow;
+      return m;
+    }
+    m.accSource = source;
+    return m;
+  }
   if (!m.shrsiOp)
     return std::nullopt;
 
@@ -4996,19 +5258,27 @@ struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
     arith::MaxSIOp maxOp = chain->maxOp;
     arith::ShRSIOp shrsiOp = chain->shrsiOp;
     int32_t sign = chain->sign;
-    auto srcType = cast<VectorType>(shrsiOp.getLhs().getType());
-    Type srcScalarType = srcType.getElementType();
-    Type dstScalarType = dstType.getElementType();
-
     Location loc = truncOp.getLoc();
 
-    // Extract the shift amount
-    auto shiftVal = getShiftValue(shrsiOp.getRhs(), rewriter, loc);
-    if (!shiftVal)
-      return failure();
-
-    // Get the wide input (pre-shift)
-    Value wideInput = shrsiOp.getLhs();
+    // The wide input (pre-shift), without the bits the shift drops; with no
+    // right shift, the chain's own value and a shift of 0.
+    Value wideInput = chain->accSource;
+    std::optional<Value> shiftVal;
+    if (shrsiOp) {
+      shiftVal = getShiftValue(shrsiOp.getRhs(), rewriter, loc);
+      if (!shiftVal)
+        return failure();
+      wideInput =
+          clearShiftedOutBits(rewriter, loc, shrsiOp.getLhs(), *shiftVal);
+      if (!wideInput)
+        return failure();
+    } else {
+      shiftVal = arith::ConstantOp::create(rewriter, loc,
+                                           rewriter.getI32IntegerAttr(0));
+    }
+    auto srcType = cast<VectorType>(wideInput.getType());
+    Type srcScalarType = srcType.getElementType();
+    Type dstScalarType = dstType.getElementType();
 
     unsigned laneSize = getVectorLaneSize(srcType);
     bool needsPadding = (laneSize % 16 != 0);
@@ -5042,8 +5312,9 @@ struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
     Value accValue;
     if (accElWidth == 16) {
       Type accType = getVectorOpDestType(paddedSrcType, /*AIE2=*/true);
-      accValue =
-          aievec::UPSOp::create(rewriter, loc, accType, wideInput).getResult();
+      accValue = aievec::UPSOp::create(rewriter, loc, accType, wideInput,
+                                       chain->leftShift)
+                     .getResult();
     } else {
       // For i32/i64: CastOp with isResAcc=true marks as accumulator
       accValue = aievec::CastOp::create(rewriter, loc, paddedSrcType, wideInput,
@@ -5078,8 +5349,9 @@ struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
       opsToErase.push_back(minOp);
     if (maxOp && maxOp->use_empty())
       opsToErase.push_back(maxOp);
-    if (shrsiOp->use_empty())
-      opsToErase.push_back(shrsiOp);
+    for (Operation *op : {shrsiOp.getOperation(), chain->shliOp.getOperation()})
+      if (op && op->use_empty())
+        opsToErase.push_back(op);
     for (Operation *op : opsToErase)
       rewriter.eraseOp(op);
 
@@ -5122,8 +5394,15 @@ struct LowerScalarShiftClampTruncToSRS : OpConversionPattern<arith::TruncIOp> {
       // Verify shrsi operand types
       if (!isa<IntegerType>(shrsiOp.getLhs().getType()))
         return failure();
-      preShiftVal = shrsiOp.getLhs();
       shiftVal = shrsiOp.getRhs();
+      // Without the bits the shift drops, the SRS has nothing to round.
+      Value keep = arith::ShLIOp::create(
+          rewriter, loc,
+          arith::ConstantOp::create(
+              rewriter, loc, rewriter.getIntegerAttr(shiftVal.getType(), -1)),
+          shiftVal);
+      preShiftVal =
+          arith::AndIOp::create(rewriter, loc, shrsiOp.getLhs(), keep);
     } else {
       // No shrsi found: treat as identity shift (shift=0).
       // This handles clamp+trunci patterns without a preceding shift,
@@ -5248,6 +5527,15 @@ struct LowerScalarShRSIToAIEVecUPSSRS : OpConversionPattern<arith::ShRSIOp> {
   }
 };
 
+// `v` shape_cast to `shape`, or `v` itself if it already has that shape.
+static Value reshape(OpBuilder &b, Value v, ArrayRef<int64_t> shape) {
+  auto vecTy = cast<VectorType>(v.getType());
+  auto newTy = VectorType::get(shape, vecTy.getElementType());
+  if (newTy == vecTy)
+    return v;
+  return vector::ShapeCastOp::create(b, v.getLoc(), newTy, v).getResult();
+}
+
 // A `vector.contract` read as one matmul tile: the sizes of its m, n and k
 // dims, and the order each operand stores them in once its unit dims are
 // dropped. An m (n) dim indexes lhs (rhs) and acc, a k dim indexes lhs and
@@ -5348,14 +5636,6 @@ struct LowerVectorContractionOpToAIEVecMatMulPattern
 
   static constexpr bool isAIE2P =
       std::is_same_v<MatMulOpTy, aievec::MatMulOp_AIE2P>;
-
-  static Value reshape(OpBuilder &b, Value v, ArrayRef<int64_t> shape) {
-    auto vecTy = cast<VectorType>(v.getType());
-    auto newTy = VectorType::get(shape, vecTy.getElementType());
-    if (newTy == vecTy)
-      return v;
-    return vector::ShapeCastOp::create(b, v.getLoc(), newTy, v).getResult();
-  }
 
   LogicalResult
   matchAndRewrite(vector::ContractionOp contractOp, OpAdaptor adaptor,
@@ -5625,6 +5905,7 @@ populateAIEVecV2CommonConversionPatterns(RewritePatternSet &patterns) {
       ComputeFloorOpPattern,
       ComputeNegOpPattern,
       ComputeSignedIntRightShiftOpPattern,
+      ComputeUnsignedIntRightShiftOpPattern,
       LowerScalarShRSIToAIEVecUPSSRS,
       ConvertMulIToAIEVecMulElemOpPattern,
       ConvertMulFToAIEVecMulElemOpPattern,
@@ -5635,8 +5916,8 @@ populateAIEVecV2CommonConversionPatterns(RewritePatternSet &patterns) {
       LowerScalarMaxSIOpToAIEVecMaxOp,
       LowerVectorMaximumFOpToAIEVecMaxOp,
       LowerVectorMaxNumFFOpToAIEVecMaxOp,
-      LowerVectorMinUIOpToCmpSelOp,
-      LowerVectorMaxUIOpToCmpSelOp,
+      LowerVectorMinUIOpToAIEVecMinOp,
+      LowerVectorMaxUIOpToAIEVecMaxOp,
       LowerVectorCmpIOpToAIEVecCmpOp,
       LowerVectorCmpFOpToAIEVecCmpOp,
       LowerVectorSelectOpToAIEVecSelOp,
@@ -5681,6 +5962,9 @@ struct ConvertSplatToAIEBroadcastAIE2p
     auto resultType = bcastOp.getResult().getType();
     auto flatResultType = getFlattenedVectorType(resultType);
     Type scalarType = resultType.getElementType();
+    // (an index vector is left to the LLVM lowering, which gives index a width)
+    if (!scalarType.isIntOrFloat())
+      return failure();
     unsigned elWidth = scalarType.getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(resultType);
     auto src = bcastOp.getSource();
@@ -5817,19 +6101,11 @@ static bool isVecBf16x32(Type ty) {
 /// The native f32 multiply, MAC and MSC treat subnormal inputs as zero and
 /// return zero for subnormal results, keeping the sign. arith promises IEEE
 /// behavior, and `contract` permits only fusion, so the caller must accept the
-/// flushing separately (`aie4-flush-subnormals`). The native ops round as
-/// crVecRnd selects, and this lowering assumes round-to-nearest-even, so an
-/// op that names any other rounding mode stays generic. Ops that stay generic
-/// reach Peano as generic <32 x float> arithmetic, which it cannot yet select
-/// for fmul.
+/// flushing separately (`aie4-flush-subnormals`). These patterns read the
+/// ambient crVecRnd, which can differ even from explicit nearest-even.
 static bool allowsNativeFloat(Operation *op, bool flushSubnormals) {
-  if (!flushSubnormals)
-    return false;
   auto rmOp = dyn_cast<arith::ArithRoundingModeInterface>(op);
-  if (!rmOp)
-    return false;
-  arith::RoundingModeAttr rm = rmOp.getRoundingModeAttr();
-  return !rm || rm.getValue() == arith::RoundingMode::to_nearest_even;
+  return flushSubnormals && rmOp && !rmOp.getRoundingModeAttr();
 }
 
 static bool hasContract(arith::FastMathFlagsAttr fmf) {
@@ -6273,6 +6549,98 @@ struct ConvertExtFToAIE4ConvPattern : OpConversionPattern<arith::ExtFOp> {
     return success();
   }
 };
+
+// fptosi/fptoui of vector<32xf32> to vector<32xi32>, in any mode: integer ops
+// clear the fraction (truncating toward zero), and the native conversion of
+// the integral result is exact in any crRnd. With biased exponent e in
+// [127, 150], the fraction is the low 150 - e bits, and their mask comes from
+// converting the integral 2^(150 - e): Peano has no per-lane vector shift.
+// |x| < 1 keeps only its sign; e >= 150 is integral. The signed conversion's
+// symmetric clipping (see aievec.aie4.conv_f32_i32) turns -2^31 into
+// -2^31 + 1, which no other in-range input gives, so that is mapped back.
+// Out-of-range inputs are poison. The compares and selects are native ops,
+// which LLVM cannot turn into float compares.
+template <typename FPToIntOp>
+struct ConvertFPToIntToAIE4ConvPattern : OpConversionPattern<FPToIntOp> {
+  using OpConversionPattern<FPToIntOp>::OpConversionPattern;
+  using OpAdaptor = typename FPToIntOp::Adaptor;
+
+  static bool matches(FPToIntOp op) {
+    return isVecF32x32(op.getIn().getType()) &&
+           isVecOfIntN(op.getOut().getType(), 32, 32);
+  }
+
+  // The original input still names a producer that another pattern replaced;
+  // missing one only costs the truncation.
+  static bool hasIntegralInput(FPToIntOp op) {
+    Operation *def = op.getIn().getDefiningOp();
+    return isa_and_present<math::RoundEvenOp, math::RoundOp, math::FloorOp,
+                           math::CeilOp, math::TruncOp, arith::SIToFPOp,
+                           arith::UIToFPOp>(def);
+  }
+
+  LogicalResult
+  matchAndRewrite(FPToIntOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(op))
+      return failure();
+    constexpr bool isSigned = std::is_same_v<FPToIntOp, arith::FPToSIOp>;
+    Location loc = op.getLoc();
+    auto intTy = cast<VectorType>(op.getType());
+    auto floatTy = cast<VectorType>(op.getIn().getType());
+    // One mask bit per lane.
+    Type maskTy = rewriter.getIntegerType(32, /*isSigned=*/false);
+    auto splat = [&](uint32_t value) -> Value {
+      return arith::ConstantOp::create(
+          rewriter, loc,
+          DenseElementsAttr::get(
+              intTy, rewriter.getI32IntegerAttr(static_cast<int32_t>(value))));
+    };
+    auto signedLess = [&](Value a, Value b) -> Value {
+      return aievec::AIE4CmpOp::create(rewriter, loc, maskTy, a, b,
+                                       aievec::AIE4CmpPredicate::Lt,
+                                       /*isSigned=*/true);
+    };
+    auto convert = [&](Value x, bool isSignedConv) -> Value {
+      return aievec::AIE4ConvF32I32Op::create(rewriter, loc, intTy, x,
+                                              isSignedConv);
+    };
+
+    Value x = adaptor.getIn();
+    if (!hasIntegralInput(op)) {
+      Value bits = vector::BitCastOp::create(rewriter, loc, intTy, x);
+      Value exp = arith::AndIOp::create(rewriter, loc, bits, splat(0x7f800000));
+      Value capped = aievec::AIE4MinMaxOp::create(
+          rewriter, loc, intTy, exp, splat(150u << 23),
+          aievec::AIE4MinMaxKind::Min, /*isSigned=*/true);
+      // The f32 2^(150 - e) has biased exponent 277 - e; |x| < 1 takes 2^31.
+      Value power =
+          arith::SubIOp::create(rewriter, loc, splat(277u << 23), capped);
+      Value belowOne = signedLess(exp, splat(127u << 23));
+      power = aievec::AIE4SelOp::create(rewriter, loc, intTy, power,
+                                        splat(158u << 23), belowOne);
+      Value scale = convert(
+          vector::BitCastOp::create(rewriter, loc, floatTy, power), false);
+      // -2^k sets the bits from k up.
+      Value keep = arith::SubIOp::create(rewriter, loc, splat(0), scale);
+      Value truncated = arith::AndIOp::create(rewriter, loc, bits, keep);
+      x = vector::BitCastOp::create(rewriter, loc, floatTy, truncated);
+    }
+    Value result = convert(x, isSigned);
+    if (isSigned) {
+      Value clipped = signedLess(result, splat(0x80000002u));
+      result = aievec::AIE4SelOp::create(rewriter, loc, intTy, result,
+                                         splat(0x80000000u), clipped);
+    }
+    rewriter.replaceOp(op, result);
+    return success();
+  }
+};
+
+using ConvertFPToSIToAIE4ConvPattern =
+    ConvertFPToIntToAIE4ConvPattern<arith::FPToSIOp>;
+using ConvertFPToUIToAIE4ConvPattern =
+    ConvertFPToIntToAIE4ConvPattern<arith::FPToUIOp>;
 
 // Integer shapes of the native min/max, compare and select.
 static bool isAIE4VAddShape(VectorType vecTy) {
@@ -6953,7 +7321,7 @@ struct LowerVectorShuffleOpToAIE4ShuffleOpPattern
 };
 
 //===----------------------------------------------------------------------===//
-// AIE4 bf16 add, subtract and fma through f32
+// AIE4 bf16 add, subtract, multiply and fma through f32
 //===----------------------------------------------------------------------===//
 
 static bool isAIE4BF16x32(VectorType vecTy) {
@@ -6961,20 +7329,19 @@ static bool isAIE4BF16x32(VectorType vecTy) {
          vecTy.getShape()[0] == 32 && vecTy.getElementType().isBF16();
 }
 
-// No bf16 vector add/sub: widen (exact), operate in f32, narrow. f32 has more
-// than twice bf16's precision, so with round-to-nearest-even f32 ops
-// (crVecRnd = 12, set at core entry) the result is correctly rounded.
+// No bf16 vector add/sub/mul: widen (exact), operate in f32, narrow. f32 has
+// more than twice bf16's precision, so with round-to-nearest-even f32 ops (the
+// default crVecRnd, see aie.core) the result is correctly rounded; a product of
+// two bf16 values is exact in f32.
 template <typename SrcOpTy>
 struct ConvertBF16ArithToAIE4F32Pattern : OpConversionPattern<SrcOpTy> {
   using OpConversionPattern<SrcOpTy>::OpConversionPattern;
   using OpAdaptor = typename SrcOpTy::Adaptor;
 
-  // See allowsNativeFloat for the rounding-mode rule; the narrowing follows
-  // it too.
+  // Widening and narrowing must not discard an explicit rounding mode.
   static bool matches(SrcOpTy op) {
-    arith::RoundingModeAttr rm = op.getRoundingmodeAttr();
     return isAIE4BF16x32(dyn_cast<VectorType>(op.getType())) &&
-           (!rm || rm.getValue() == arith::RoundingMode::to_nearest_even);
+           !op.getRoundingmodeAttr();
   }
 
   LogicalResult
@@ -6998,6 +7365,8 @@ using ConvertBF16AddFToAIE4F32Pattern =
     ConvertBF16ArithToAIE4F32Pattern<arith::AddFOp>;
 using ConvertBF16SubFToAIE4F32Pattern =
     ConvertBF16ArithToAIE4F32Pattern<arith::SubFOp>;
+using ConvertBF16MulFToAIE4F32Pattern =
+    ConvertBF16ArithToAIE4F32Pattern<arith::MulFOp>;
 
 // A bf16 fma rounds once; a * b + c in f32 then narrowed would round twice.
 // So the f32 sum is rounded to odd, which narrows to nearest even correctly
@@ -7162,13 +7531,13 @@ struct ConvertBF16FMAToAIE4F32Pattern : AIE4FloatPattern<vector::FMAOp> {
 };
 
 //===----------------------------------------------------------------------===//
-// AIE4 approximate exp, exp2 and tanh
+// AIE4 approximate exp, exp2, tanh and erf
 //===----------------------------------------------------------------------===//
 
 // VEXP2 and VTANH are approximations, so only afn ops use them. VTANH has up
 // to ~8% relative error; exp/exp2 ~2^-10 relative with an f32 result, about
 // one ULP with bf16. The biases assume the log2(e) multiply and bias add
-// round to nearest even (crVecRnd = 12, set at core entry).
+// round to nearest even (the default crVecRnd, see aie.core).
 
 static constexpr int64_t kAIE4NlfLanes = 32;
 // VEXP2 subtracts 895 and floors to a 2^-11 grid. For an f32 result, the
@@ -7186,6 +7555,10 @@ struct LowerAIE4ApproxMathOp : OpConversionPattern<MathOpTy> {
   // exp has no instruction of its own: exp(x) = exp2(x * log2(e)), with the
   // product formed in f32 so that a bf16 input does not also round log2(e).
   static constexpr bool isExp = std::is_same_v<MathOpTy, math::ExpOp>;
+  // erf(x) ~= tanh(x * (a + b * x^2)) (see kErfTanhA), the argument in f32. The
+  // native multiplies read a subnormal x as zero, which for erf, unlike exp,
+  // loses the whole result, so erf needs aie4-flush-subnormals.
+  static constexpr bool isErf = std::is_same_v<MathOpTy, math::ErfOp>;
 
   static bool matches(MathOpTy op) {
     if (!arith::bitEnumContainsAll(op.getFastmath(), arith::FastMathFlags::afn))
@@ -7218,7 +7591,7 @@ struct LowerAIE4ApproxMathOp : OpConversionPattern<MathOpTy> {
     };
 
     Value bias;
-    if constexpr (!isTanh)
+    if constexpr (!isTanh && !isErf)
       bias = f32Splat(elemTy.isF32() ? kAIE4Exp2BiasF32 : kAIE4Exp2BiasBF16);
 
     auto lowerChunk = [&](Value chunk) -> Value {
@@ -7226,7 +7599,17 @@ struct LowerAIE4ApproxMathOp : OpConversionPattern<MathOpTy> {
       if (elemTy.isBF16())
         x = arith::ExtFOp::create(rewriter, loc, f32ChunkTy, x,
                                   /*fastmath=*/nullptr);
-      if constexpr (isTanh) {
+      if constexpr (isTanh || isErf) {
+        if constexpr (isErf) {
+          Value x2 = aievec::AIE4MulEwiseF32Op::create(rewriter, loc,
+                                                       f32ChunkTy, x, x);
+          Value poly = aievec::AIE4MacEwiseF32Op::create(
+              rewriter, loc, f32ChunkTy, x2,
+              f32Splat(static_cast<float>(kErfTanhB)),
+              f32Splat(static_cast<float>(kErfTanhA)));
+          x = aievec::AIE4MulEwiseF32Op::create(rewriter, loc, f32ChunkTy, x,
+                                                poly);
+        }
         Value r = aievec::AIE4TanhOp::create(rewriter, loc, bf16ChunkTy, x);
         if (elemTy.isF32())
           r = arith::ExtFOp::create(rewriter, loc, f32ChunkTy, r,
@@ -7267,6 +7650,7 @@ struct LowerAIE4ApproxMathOp : OpConversionPattern<MathOpTy> {
 using LowerAIE4ExpOp = LowerAIE4ApproxMathOp<math::ExpOp>;
 using LowerAIE4Exp2Op = LowerAIE4ApproxMathOp<math::Exp2Op>;
 using LowerAIE4TanhOp = LowerAIE4ApproxMathOp<math::TanhOp>;
+using LowerAIE4ErfOp = LowerAIE4ApproxMathOp<math::ErfOp>;
 
 //===----------------------------------------------------------------------===//
 // AIE4 approximate scalar reciprocal
@@ -7306,9 +7690,9 @@ struct LowerAIE4ReciprocalOp : AIE4FloatPattern<arith::DivFOp> {
 
 /// A vector.contract that computes exactly one aievec.aie4.matmul.
 struct AIE4MatMulContractMatch {
-  Value lhs;          // narrow A, vector<M x K x elem>
-  Value rhs;          // narrow B tile, vector<K x 64 x elem>, or its transpose
-  bool rhsTransposed; // rhs is stored N x K (the contraction reads B^T)
+  Value lhs; // narrow A, M x K once its unit dims are dropped
+  Value rhs; // narrow B tile, K x 64 (or its transpose) likewise
+  ContractionTile tile;
   std::optional<bool> lhsSigned, rhsSigned; // set for integer formats only
 };
 
@@ -7340,42 +7724,30 @@ peelAIE4MatMulWidening(Value wide) {
   return std::nullopt;
 }
 
-/// Match an unmasked MxK * Kx64 contraction over directly widened native
-/// operands, with B row-major (k, n) or column-major (n, k). Float formats
-/// need `afn` for hardware rounding and subnormal flushing. Contractions in a
-/// matrix_region or a scope with flat matrix state stay generic: a matmul
-/// stages its own B tile and would replace their active matrix.
+/// Match an unmasked M x K * K x 64 contraction over directly widened native
+/// operands, with A stored (m, k), B stored (k, n) or (n, k), and the
+/// accumulator stored (m, n). Unit dims may sit anywhere, as
+/// `analyzeContraction` allows. Float formats need `afn` for hardware
+/// rounding and subnormal flushing. Contractions in a matrix_region or a
+/// scope with flat matrix state stay generic: a matmul stages its own B tile
+/// and would replace their active matrix.
 static std::optional<AIE4MatMulContractMatch>
 matchAIE4MatMulContract(vector::ContractionOp op, bool flushSubnormals) {
   if (op->getParentOfType<aievec::AIE4MatrixRegionOp>() ||
       aievec::hasAIE4FlatMatrixState(op))
-    return std::nullopt;
-  if (op.getKind() != vector::CombiningKind::ADD)
     return std::nullopt;
   if (cast<vector::MaskableOpInterface>(op.getOperation()).isMasked())
     return std::nullopt;
 
   auto accTy = dyn_cast<VectorType>(op.getAccType());
   VectorType lhsTy = op.getLhsType(), rhsTy = op.getRhsType();
-  if (!accTy || lhsTy.isScalable() || rhsTy.isScalable() ||
-      accTy.isScalable() || lhsTy.getRank() != 2 || rhsTy.getRank() != 2 ||
-      accTy.getRank() != 2)
+  if (!accTy || lhsTy.isScalable() || rhsTy.isScalable() || accTy.isScalable())
     return std::nullopt;
 
-  // With these maps the contraction verifier ties the M, K and N sizes.
-  MLIRContext *ctx = op.getContext();
-  AffineExpr m, n, k;
-  bindDims(ctx, m, n, k);
-  using MapList = ArrayRef<ArrayRef<AffineExpr>>;
-  SmallVector<AffineMap> maps = op.getIndexingMapsArray();
-  bool rhsTransposed;
-  if (maps ==
-      AffineMap::inferFromExprList(MapList{{m, k}, {k, n}, {m, n}}, ctx))
-    rhsTransposed = false;
-  else if (maps ==
-           AffineMap::inferFromExprList(MapList{{m, k}, {n, k}, {m, n}}, ctx))
-    rhsTransposed = true;
-  else
+  ContractionTile tile;
+  std::string why;
+  if (failed(analyzeContraction(op, tile, why)) || tile.lhsTransposed ||
+      tile.accTransposed)
     return std::nullopt;
 
   auto lhsPeel = peelAIE4MatMulWidening(op.getLhs());
@@ -7397,8 +7769,7 @@ matchAIE4MatMulContract(vector::ContractionOp op, bool flushSubnormals) {
     return std::nullopt;
   bool isInteger = isa<IntegerType>(narrowTy);
 
-  if (lhsTy.getDimSize(1) != kDim || accTy.getDimSize(1) != 64 ||
-      lhsTy.getDimSize(0) > aievec::kAIE4MatMulMaxRows)
+  if (tile.k != kDim || tile.n != 64 || tile.m > aievec::kAIE4MatMulMaxRows)
     return std::nullopt;
 
   if (!isInteger &&
@@ -7406,7 +7777,7 @@ matchAIE4MatMulContract(vector::ContractionOp op, bool flushSubnormals) {
        !arith::bitEnumContainsAll(op.getFastmath(), arith::FastMathFlags::afn)))
     return std::nullopt;
 
-  return AIE4MatMulContractMatch{lhs, rhs, rhsTransposed, lhsSigned, rhsSigned};
+  return AIE4MatMulContractMatch{lhs, rhs, tile, lhsSigned, rhsSigned};
 }
 
 // A column-major B becomes an explicit transpose of the narrow tile, which
@@ -7428,13 +7799,22 @@ struct LowerAIE4ContractToMatMulPattern
     auto boolAttr = [&](std::optional<bool> v) -> BoolAttr {
       return v ? rewriter.getBoolAttr(*v) : BoolAttr();
     };
+    const ContractionTile &t = match->tile;
+    Value lhs =
+        reshape(rewriter, rewriter.getRemappedValue(match->lhs), {t.m, t.k});
     Value rhs = rewriter.getRemappedValue(match->rhs);
-    if (match->rhsTransposed)
-      rhs = vector::TransposeOp::create(rewriter, op.getLoc(), rhs, {1, 0});
-    rewriter.replaceOpWithNewOp<aievec::AIE4MatMulOp>(
-        op, adaptor.getAcc().getType(), rewriter.getRemappedValue(match->lhs),
-        rhs, adaptor.getAcc(), boolAttr(match->lhsSigned),
-        boolAttr(match->rhsSigned));
+    if (t.rhsTransposed)
+      rhs = vector::TransposeOp::create(
+          rewriter, op.getLoc(), reshape(rewriter, rhs, {t.n, t.k}), {1, 0});
+    else
+      rhs = reshape(rewriter, rhs, {t.k, t.n});
+    Value acc = reshape(rewriter, adaptor.getAcc(), {t.m, t.n});
+    Value product = aievec::AIE4MatMulOp::create(
+        rewriter, op.getLoc(), acc.getType(), lhs, rhs, acc,
+        boolAttr(match->lhsSigned), boolAttr(match->rhsSigned));
+    rewriter.replaceOp(op,
+                       reshape(rewriter, product,
+                               cast<VectorType>(op.getAccType()).getShape()));
     return success();
   }
 };
@@ -7458,7 +7838,17 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
       LowerAIE4VectorReductionOp, LowerVectorTransposeOpToAIE4ShuffleOpPattern,
       LowerVectorShuffleOpToAIE4ShuffleOpPattern, LowerAIE4ExpOp,
       LowerAIE4Exp2Op, LowerAIE4TanhOp, ConvertBF16AddFToAIE4F32Pattern,
-      ConvertBF16SubFToAIE4F32Pattern>(patterns.getContext());
+      ConvertBF16SubFToAIE4F32Pattern, ConvertBF16MulFToAIE4F32Pattern,
+      // AIE4 has no vector int <-> float conversion other than the native
+      // shape below, and Peano legalizes only the scalar forms (libcalls).
+      ScalarizeVectorSIToFPOpPattern, ScalarizeVectorUIToFPOpPattern,
+      ScalarizeVectorFPToSIOpPattern, ScalarizeVectorFPToUIOpPattern>(
+      patterns.getContext());
+  if (flushSubnormals)
+    patterns.add<LowerAIE4ErfOp>(patterns.getContext());
+  // Ahead of the scalarize patterns, which also match this shape.
+  patterns.add<ConvertFPToSIToAIE4ConvPattern, ConvertFPToUIToAIE4ConvPattern>(
+      patterns.getContext(), /*benefit=*/2);
 }
 
 static void configureAIEVecV4Legalizations(ConversionTarget &target,
@@ -7470,6 +7860,8 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
   target.addLegalOp<scf::IfOp, scf::YieldOp>();
 
   target.addDynamicallyLegalOp<arith::MulFOp>([=](arith::MulFOp mulOp) {
+    if (ConvertBF16MulFToAIE4F32Pattern::matches(mulOp))
+      return false;
     if (!isVecF32x32(mulOp.getType()) ||
         !allowsNativeFloat(mulOp, flushSubnormals))
       return true;
@@ -7508,11 +7900,24 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
     return !ConvertExtFToAIE4ConvPattern::matches(op);
   });
 
-  // Narrowing stays arithmetic. SRS and the f32 -> bf16 conversion read the
-  // mutable rounding and saturation modes, which the source ops do not
-  // depend on; they could only be used by a lowering that establishes the
-  // modes it needs and restores the caller's.
+  // Integer narrowing stays arith: SRS rounds and saturates by the current
+  // modes, which the source ops do not name. convert-aievec-to-llvm lowers
+  // the <32xf32> -> <32xbf16> truncf.
   target.addLegalOp<arith::ShRSIOp, arith::TruncIOp, arith::TruncFOp>();
+
+  auto isFixedRank1Vector = [](Type t) {
+    auto vt = dyn_cast<VectorType>(t);
+    return vt && vt.getRank() == 1 && !vt.isScalable();
+  };
+  target.addDynamicallyLegalOp<arith::SIToFPOp>(
+      [=](arith::SIToFPOp op) { return !isFixedRank1Vector(op.getType()); });
+  target.addDynamicallyLegalOp<arith::UIToFPOp>(
+      [=](arith::UIToFPOp op) { return !isFixedRank1Vector(op.getType()); });
+  target.addDynamicallyLegalOp<arith::FPToSIOp>(
+      [=](arith::FPToSIOp op) { return !isFixedRank1Vector(op.getType()); });
+  target.addDynamicallyLegalOp<arith::FPToUIOp>(
+      [=](arith::FPToUIOp op) { return !isFixedRank1Vector(op.getType()); });
+  target.addLegalOp<vector::InsertOp>();
 
   // Mask packing and unpacking and the float-lane bitcasts use generic vector
   // ops; LLVM type conversion erases the signedness of the mask carriers.
@@ -7567,6 +7972,9 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
       [](math::Exp2Op op) { return !LowerAIE4Exp2Op::matches(op); });
   target.addDynamicallyLegalOp<math::TanhOp>(
       [](math::TanhOp op) { return !LowerAIE4TanhOp::matches(op); });
+  target.addDynamicallyLegalOp<math::ErfOp>([=](math::ErfOp op) {
+    return !flushSubnormals || !LowerAIE4ErfOp::matches(op);
+  });
   target.addLegalOp<vector::ExtractStridedSliceOp, vector::InsertStridedSliceOp,
                     ub::PoisonOp>();
 
@@ -7655,8 +8063,8 @@ static SmallVector<int64_t, 5> getAIE2PNativeLanes(Operation *op) {
   }
   // The tanh and exp2 intrinsics take 16 lanes of accfloat, which f32 maps
   // onto as well as bf16; 32 lanes are taken as two halves. erf is computed
-  // with tanh.
-  if (isa<math::TanhOp, math::ErfOp, math::Exp2Op>(op)) {
+  // with tanh, exp with exp2 on 16 or 32 lanes of bf16 (f32 rounded to it).
+  if (isa<math::TanhOp, math::ErfOp, math::Exp2Op, math::ExpOp>(op)) {
     if (elemType.isF32() || elemType.isBF16())
       return {16, 32};
     return {};
@@ -7708,18 +8116,21 @@ static Operation *getSelectCompare(arith::SelectOp op) {
 }
 
 // aievec.ext numbers the parts of its source with an i8.
-constexpr int64_t kAIE2PMaxParts = 128;
+constexpr int64_t kMaxLaneParts = 128;
 
-// The lanes of each part an elementwise op is rewritten into when the AIE2P
-// lowering does not take its lane count, or none. Lanes are counted over all
-// dimensions. A vector is split into parts of the widest native width that
-// divides it or, if none does, repeated to the narrowest native width that
-// holds a whole number of copies.
+using NativeLanesFn = SmallVector<int64_t, 5> (*)(Operation *);
+
+// The lanes of each part an elementwise op is rewritten into when the
+// target's lowering, whose lane counts `nativeLanes` gives, does not take its
+// lane count, or none. Lanes are counted over all dimensions. A vector is split
+// into parts of the widest native width that divides it or, if none does,
+// repeated to the narrowest native width that holds a whole number of copies.
 //
 // A compare is split together with the select that uses it, as the parts of
 // its mask cannot be put back together; the parts are as wide as both the
 // compare and the select take.
-static std::optional<int64_t> getAIE2PPartLanes(Operation *op) {
+static std::optional<int64_t> getPartLanes(Operation *op,
+                                           NativeLanesFn nativeLanes) {
   if (op->getNumResults() != 1 || isa<arith::CmpIOp, arith::CmpFOp>(op))
     return std::nullopt;
   auto type = dyn_cast<VectorType>(op->getResult(0).getType());
@@ -7734,12 +8145,12 @@ static std::optional<int64_t> getAIE2PPartLanes(Operation *op) {
                        }))
     return std::nullopt;
 
-  SmallVector<int64_t, 5> native = getAIE2PNativeLanes(op);
+  SmallVector<int64_t, 5> native = nativeLanes(op);
   if (auto selOp = dyn_cast<arith::SelectOp>(op)) {
     Operation *cmp = getSelectCompare(selOp);
     if (!cmp)
       return std::nullopt;
-    SmallVector<int64_t, 5> cmpNative = getAIE2PNativeLanes(cmp);
+    SmallVector<int64_t, 5> cmpNative = nativeLanes(cmp);
     llvm::erase_if(
         native, [&](int64_t n) { return !llvm::is_contained(cmpNative, n); });
   }
@@ -7750,10 +8161,10 @@ static std::optional<int64_t> getAIE2PPartLanes(Operation *op) {
     return std::nullopt;
 
   for (int64_t part : llvm::reverse(native))
-    if (part < lanes && lanes % part == 0 && lanes / part <= kAIE2PMaxParts)
+    if (part < lanes && lanes % part == 0 && lanes / part <= kMaxLaneParts)
       return part;
   // LLVM cannot lower a select narrower than its native widths: it is repeated
-  // to the smallest native width it divides, and getAIE2PMaskPart builds its
+  // to the smallest native width it divides, and getMaskPart builds its
   // compare on the repeated operands.
   for (int64_t part : native)
     if (part > lanes && part % lanes == 0)
@@ -7761,12 +8172,130 @@ static std::optional<int64_t> getAIE2PPartLanes(Operation *op) {
   return std::nullopt;
 }
 
+// AIE2P builds parts with aievec.ext and aievec.concat. The part of a
+// concatenation of such parts is taken from it directly.
+struct AIE2PLaneParts {
+  static SmallVector<int64_t, 5> nativeLanes(Operation *op) {
+    return getAIE2PNativeLanes(op);
+  }
+  static Value extract(RewriterBase &rewriter, Location loc,
+                       VectorType partType, Value v, int64_t index) {
+    if (auto concatOp = v.getDefiningOp<aievec::ConcatOp>())
+      if (concatOp.getSources().front().getType() == partType)
+        return concatOp.getSources()[index];
+    return aievec::ExtOp::create(rewriter, loc, partType, v, index);
+  }
+  static Value repeat(RewriterBase &rewriter, Location loc, VectorType partType,
+                      Value v) {
+    int64_t lanes = cast<VectorType>(v.getType()).getNumElements();
+    SmallVector<Value> copies(partType.getNumElements() / lanes, v);
+    return aievec::ConcatOp::create(rewriter, loc, partType, copies);
+  }
+  static Value join(RewriterBase &rewriter, Location loc, VectorType type,
+                    ValueRange parts) {
+    return aievec::ConcatOp::create(rewriter, loc, type, parts);
+  }
+};
+
+// Whether `shuffle` repeats one `lanes`-lane value, as AIE4LaneParts::repeat
+// builds.
+static bool isAIE4Repeat(vector::ShuffleOp shuffle, int64_t lanes) {
+  if (shuffle.getV1() != shuffle.getV2() ||
+      shuffle.getV1VectorType().getNumElements() != lanes)
+    return false;
+  return llvm::all_of(llvm::enumerate(shuffle.getMask()), [&](auto it) {
+    return it.value() % lanes == static_cast<int64_t>(it.index()) % lanes;
+  });
+}
+
+// Whether every lane i of `v` equals lane i % `lanes`: a repeat, a splat, or
+// an elementwise op of such values.
+static bool isPeriodic(Value v, int64_t lanes, unsigned depth = 0) {
+  if (depth > 8)
+    return false;
+  Operation *def = v.getDefiningOp();
+  if (!def)
+    return false;
+  if (auto shuffle = dyn_cast<vector::ShuffleOp>(def))
+    return isAIE4Repeat(shuffle, lanes);
+  if (auto constant = dyn_cast<arith::ConstantOp>(def))
+    if (auto dense = dyn_cast<DenseElementsAttr>(constant.getValue()))
+      return dense.isSplat();
+  if (OpTrait::hasElementwiseMappableTraits(def) && def->getNumResults() == 1)
+    return llvm::all_of(def->getOperands(), [&](Value operand) {
+      return isPeriodic(operand, lanes, depth + 1);
+    });
+  return false;
+}
+
+// AIE4 takes a floating-point elementwise op at 32 lanes, and an f32 compare,
+// select, minimum or maximum also at 16. An op on fewer lanes is repeated to
+// one of those; wider ones are left to the AIE4 rules, and n-D ones, which
+// AIE4 does not flatten, stay generic. For a compare the lanes are those of its
+// operands.
+static SmallVector<int64_t, 5> getAIE4NativeLanes(Operation *op) {
+  Value v = isa<arith::CmpFOp>(op) ? op->getOperand(0) : op->getResult(0);
+  auto type = dyn_cast<VectorType>(v.getType());
+  if (!type || type.isScalable() || type.getRank() != 1 ||
+      !isa<FloatType>(type.getElementType()) ||
+      type.getNumElements() >= kAIE4NlfLanes)
+    return {};
+  if (type.getElementType().isF32() &&
+      isa<arith::CmpFOp, arith::SelectOp, arith::MinimumFOp, arith::MaximumFOp,
+          arith::MinNumFOp, arith::MaxNumFOp>(op))
+    return {16, kAIE4NlfLanes};
+  return {kAIE4NlfLanes};
+}
+
+// AIE4 builds parts with vector shuffles and slices. A repeat is one shuffle
+// whose mask names lanes of both operands, so that neither is unused. Between
+// two repeated ops the slice and repeat cancel: the first op's result already
+// repeats.
+struct AIE4LaneParts {
+  static SmallVector<int64_t, 5> nativeLanes(Operation *op) {
+    return getAIE4NativeLanes(op);
+  }
+  static Value extract(RewriterBase &rewriter, Location loc,
+                       VectorType partType, Value v, int64_t index) {
+    int64_t partLanes = partType.getNumElements();
+    return vector::ExtractStridedSliceOp::create(
+        rewriter, loc, v, ArrayRef<int64_t>{index * partLanes},
+        ArrayRef<int64_t>{partLanes}, ArrayRef<int64_t>{1});
+  }
+  static Value repeat(RewriterBase &rewriter, Location loc, VectorType partType,
+                      Value v) {
+    int64_t lanes = cast<VectorType>(v.getType()).getNumElements();
+    if (auto slice = v.getDefiningOp<vector::ExtractStridedSliceOp>())
+      if (slice.getSourceVectorType() == partType &&
+          cast<IntegerAttr>(slice.getOffsets()[0]).getInt() == 0 &&
+          isPeriodic(slice.getSource(), lanes))
+        return slice.getSource();
+    SmallVector<int64_t> mask(partType.getNumElements());
+    for (auto [i, lane] : llvm::enumerate(mask))
+      lane = static_cast<int64_t>(i) % (2 * lanes);
+    return vector::ShuffleOp::create(rewriter, loc, v, v, mask);
+  }
+  static Value join(RewriterBase &rewriter, Location loc, VectorType type,
+                    ValueRange parts) {
+    Value result = parts.front();
+    for (Value part : parts.drop_front()) {
+      auto resultType = cast<VectorType>(result.getType());
+      int64_t n = resultType.getNumElements() +
+                  cast<VectorType>(part.getType()).getNumElements();
+      SmallVector<int64_t> mask(n);
+      std::iota(mask.begin(), mask.end(), 0);
+      result = vector::ShuffleOp::create(rewriter, loc, result, part, mask);
+    }
+    return result;
+  }
+};
+
 // Part `index` of `partLanes` lanes of `v`, or `v` repeated to `partLanes`
 // lanes when it has fewer. A splat is built again at the width of the part,
-// which keeps the parts of a splat equal, and the part of a concatenation of
-// such parts is taken from it directly.
-static Value getAIE2PPart(ConversionPatternRewriter &rewriter, Location loc,
-                          Value v, int64_t partLanes, int64_t index) {
+// which keeps the parts of a splat equal.
+template <typename Parts>
+static Value getLanePart(ConversionPatternRewriter &rewriter, Location loc,
+                         Value v, int64_t partLanes, int64_t index) {
   auto type = cast<VectorType>(v.getType());
   auto partType = VectorType::get({partLanes}, type.getElementType());
   int64_t lanes = type.getNumElements();
@@ -7780,39 +8309,34 @@ static Value getAIE2PPart(ConversionPatternRewriter &rewriter, Location loc,
     if (!isa<VectorType>(bcastOp.getSourceType()))
       return vector::BroadcastOp::create(rewriter, loc, partType,
                                          bcastOp.getSource());
-  if (partLanes < lanes) {
-    if (auto concatOp = v.getDefiningOp<aievec::ConcatOp>())
-      if (concatOp.getSources().front().getType() == partType)
-        return concatOp.getSources()[index];
-    return aievec::ExtOp::create(rewriter, loc, partType, v, index);
-  }
-  SmallVector<Value> copies(partLanes / lanes, v);
-  return aievec::ConcatOp::create(rewriter, loc, partType, copies);
+  if (partLanes < lanes)
+    return Parts::extract(rewriter, loc, partType, v, index);
+  return Parts::repeat(rewriter, loc, partType, v);
 }
 
 // Part `index` of the mask of `selOp`. The mask is not cut apart: its compare
 // is built again on the parts of the compare's operands. The compare is taken
 // from `selOp` itself, as the mask it is converted to may not be a vector.
-static Value getAIE2PMaskPart(ConversionPatternRewriter &rewriter, Location loc,
-                              arith::SelectOp selOp, int64_t partLanes,
-                              int64_t index) {
+template <typename Parts>
+static Value getMaskPart(ConversionPatternRewriter &rewriter, Location loc,
+                         arith::SelectOp selOp, int64_t partLanes,
+                         int64_t index) {
   Operation *cmp = getSelectCompare(selOp);
   OperationState state(loc, cmp->getName());
   for (Value operand : cmp->getOperands())
-    state.addOperands(getAIE2PPart(
+    state.addOperands(getLanePart<Parts>(
         rewriter, loc, rewriter.getRemappedValue(operand), partLanes, index));
   state.addTypes(VectorType::get({partLanes}, rewriter.getI1Type()));
   state.addAttributes(cmp->getAttrs());
   return rewriter.create(state)->getResult(0);
 }
 
-// Rewrite a rank-1 elementwise op whose lane count the AIE2P lowering does
+// Rewrite a rank-1 elementwise op whose lane count the target's lowering does
 // not take into the same op on parts of a lane count it does take (see
-// getAIE2PPartLanes): ops on the parts joined by aievec.concat, or one op on
-// the repeated operands followed by aievec.ext of the lanes wanted. A select
-// takes its compare along.
-template <typename OpTy>
-struct NormalizeLanesAIE2PPattern : OpConversionPattern<OpTy> {
+// getPartLanes): ops on the parts joined, or one op on the repeated operands
+// followed by a slice of the lanes wanted. A select takes its compare along.
+template <typename OpTy, typename Parts>
+struct NormalizeLanesPattern : OpConversionPattern<OpTy> {
   using OpConversionPattern<OpTy>::OpConversionPattern;
   using OpAdaptor = typename OpTy::Adaptor;
 
@@ -7822,7 +8346,7 @@ struct NormalizeLanesAIE2PPattern : OpConversionPattern<OpTy> {
     auto type = dyn_cast<VectorType>(op->getResult(0).getType());
     if (!type || type.getRank() != 1)
       return failure();
-    std::optional<int64_t> partLanes = getAIE2PPartLanes(op);
+    std::optional<int64_t> partLanes = getPartLanes(op, Parts::nativeLanes);
     if (!partLanes)
       return failure();
     int64_t lanes = type.getNumElements();
@@ -7834,12 +8358,12 @@ struct NormalizeLanesAIE2PPattern : OpConversionPattern<OpTy> {
         if constexpr (std::is_same_v<OpTy, arith::SelectOp>) {
           if (operands.empty()) {
             operands.push_back(
-                getAIE2PMaskPart(rewriter, loc, op, *partLanes, index));
+                getMaskPart<Parts>(rewriter, loc, op, *partLanes, index));
             continue;
           }
         }
         operands.push_back(
-            getAIE2PPart(rewriter, loc, operand, *partLanes, index));
+            getLanePart<Parts>(rewriter, loc, operand, *partLanes, index));
       }
       return OpTy::create(rewriter, loc, TypeRange{partType}, operands,
                           op.getProperties(),
@@ -7848,13 +8372,14 @@ struct NormalizeLanesAIE2PPattern : OpConversionPattern<OpTy> {
     };
 
     if (*partLanes > lanes) {
-      rewriter.replaceOpWithNewOp<aievec::ExtOp>(op, type, createPart(0), 0);
+      rewriter.replaceOp(op, Parts::extract(rewriter, loc, type, createPart(0),
+                                            /*index=*/0));
       return success();
     }
     SmallVector<Value> parts;
     for (int64_t i = 0; i < lanes / *partLanes; ++i)
       parts.push_back(createPart(i));
-    rewriter.replaceOpWithNewOp<aievec::ConcatOp>(op, type, parts);
+    rewriter.replaceOp(op, Parts::join(rewriter, loc, type, parts));
     return success();
   }
 };
@@ -7923,46 +8448,58 @@ struct NormalizeReductionLanesAIE2PPattern
   }
 };
 
-// The elementwise ops AIE2P flattens to rank 1 and, for those with an entry
-// in getAIE2PNativeLanes, brings to a lane count its lowering takes. An n-D
-// op the rank-1 patterns would leave alone is flattened all the same: the
-// LLVM lowering cannot take an n-D vector either.
-template <typename... OpTys>
-struct AIE2PElementwiseOps {
+// Elementwise ops a target brings to a lane count its lowering takes (see
+// getPartLanes) and, with `flatten`, first flattens to rank 1. AIE2P flattens
+// an n-D op the rank-1 patterns would leave alone all the same: its LLVM
+// lowering cannot take an n-D vector either.
+template <typename Parts, bool flatten, typename... OpTys>
+struct ElementwiseLaneOps {
   static void addPatterns(RewritePatternSet &patterns, PatternBenefit benefit) {
-    patterns.add<FlattenElementwiseVectorToRank1Pattern<OpTys>...,
-                 NormalizeLanesAIE2PPattern<OpTys>...>(patterns.getContext(),
-                                                       benefit);
+    if constexpr (flatten)
+      patterns.add<FlattenElementwiseVectorToRank1Pattern<OpTys>...>(
+          patterns.getContext(), benefit);
+    patterns.add<NormalizeLanesPattern<OpTys, Parts>...>(patterns.getContext(),
+                                                         benefit);
   }
   static void markIllegal(ConversionTarget &target, MLIRContext *ctx) {
     (markIllegal<OpTys>(target, ctx), ...);
   }
-  // An n-D op to flatten, or one to bring to another lane count, is illegal.
-  // An op that is already illegal stays so; a dynamically legal one keeps its
-  // predicate for the rest.
+  static bool needsRewrite(Operation *op) {
+    return (flatten && isFlattenableElementwise(op)) ||
+           getPartLanes(op, Parts::nativeLanes);
+  }
+  // An op to rewrite is illegal. An op that is already illegal stays so; a
+  // dynamically legal one keeps its predicate for the rest.
   template <typename OpTy>
   static void markIllegal(ConversionTarget &target, MLIRContext *ctx) {
     std::optional<ConversionTarget::LegalizationAction> action =
         target.getOpAction(OperationName(OpTy::getOperationName(), ctx));
     if (action == ConversionTarget::LegalizationAction::Legal)
-      target.addDynamicallyLegalOp<OpTy>([](Operation *op) {
-        return !isFlattenableElementwise(op) && !getAIE2PPartLanes(op);
-      });
+      target.addDynamicallyLegalOp<OpTy>(
+          [](Operation *op) { return !needsRewrite(op); });
     else if (action == ConversionTarget::LegalizationAction::Dynamic)
       target.addDynamicallyLegalOp<OpTy>(
           [](Operation *op) -> std::optional<bool> {
-            if (isFlattenableElementwise(op) || getAIE2PPartLanes(op))
+            if (needsRewrite(op))
               return false;
             return std::nullopt;
           });
   }
 };
-using AIE2PElementwise = AIE2PElementwiseOps<
-    arith::MulFOp, arith::DivFOp, arith::AddFOp, arith::SubFOp, arith::NegFOp,
-    arith::TruncFOp, arith::ExtFOp, math::ExpOp, math::TanhOp, math::ErfOp,
-    math::Exp2Op, arith::MaximumFOp, arith::MaxNumFOp, arith::MinimumFOp,
-    arith::CmpFOp, arith::CmpIOp, arith::SelectOp, arith::AddIOp, arith::SubIOp,
-    arith::MulIOp, arith::IndexCastOp, arith::MaxSIOp, arith::MinSIOp>;
+using AIE2PElementwise = ElementwiseLaneOps<
+    AIE2PLaneParts, /*flatten=*/true, arith::MulFOp, arith::DivFOp,
+    arith::AddFOp, arith::SubFOp, arith::NegFOp, arith::TruncFOp, arith::ExtFOp,
+    math::ExpOp, math::TanhOp, math::ErfOp, math::Exp2Op, arith::MaximumFOp,
+    arith::MaxNumFOp, arith::MinimumFOp, arith::CmpFOp, arith::CmpIOp,
+    arith::SelectOp, arith::AddIOp, arith::SubIOp, arith::MulIOp,
+    arith::IndexCastOp, arith::MaxSIOp, arith::MinSIOp>;
+// Divisions, rsqrt and absf are not here: AIE4 computes them one lane at a
+// time, so more lanes cost more.
+using AIE4Elementwise = ElementwiseLaneOps<
+    AIE4LaneParts, /*flatten=*/false, arith::MulFOp, arith::AddFOp,
+    arith::SubFOp, arith::NegFOp, arith::TruncFOp, arith::ExtFOp, vector::FMAOp,
+    math::ExpOp, math::TanhOp, math::ErfOp, math::Exp2Op, arith::MaximumFOp,
+    arith::MaxNumFOp, arith::MinimumFOp, arith::MinNumFOp, arith::SelectOp>;
 
 static void populateAIEVecV2PConversionPatterns(
     RewritePatternSet &patterns, std::shared_ptr<AIE2PShufflePlanner> planner) {
@@ -7976,14 +8513,21 @@ static void populateAIEVecV2PConversionPatterns(
   // (before the common one, which does not take AIE2P's 64-lane i16 multiply)
   patterns.add<ConvertMulIToAIEVecMulElemOpPattern>(
       patterns.getContext(), /*shiftParam=*/0, /*aie2p=*/true, /*benefit=*/3);
+  // (before the common ones, which split a 32-lane f32 add or sub in two)
+  patterns.add<LowerVectorAddFOpToAIEVecAddElemOp,
+               LowerVectorSubFOpToAIEVecSubElemOp>(
+      patterns.getContext(), /*aie2p=*/true, /*benefit=*/2);
   patterns.add<LowerVectorSIToFPI16BF16AIE2pPattern,
                LowerVectorUIToFPI16BF16AIE2pPattern>(
       patterns.getContext(), /*accumulatorAdd=*/true, /*benefit=*/4);
   // AIE2p-specific broadcast pattern that handles 256-bit directly
   patterns.add<ConvertSplatToAIEBroadcastAIE2p>(patterns.getContext());
+  patterns.add<LowerExtUIToI16AIE2PPattern, LowerOrOfExtUIToI16AIE2PPattern>(
+      patterns.getContext(), /*benefit=*/3);
   // Takes precedence over the common patterns' math.absf lowering.
-  patterns.add<LowerAbsFToSignMaskAIE2PPattern>(patterns.getContext(),
-                                                /*benefit=*/2);
+  patterns.add<LowerAbsFToSignMaskAIE2PPattern,
+               LowerCopySignToSignMaskAIE2PPattern>(patterns.getContext(),
+                                                    /*benefit=*/2);
   populateAIE2PShufflePlannerPatterns(patterns, std::move(planner));
   patterns.add<LowerVectorReductionAddBfloat16OpAIE2P>(patterns.getContext());
   // For AIE2P with LLVMIR backend, use aievec.exp and aievec.inv
@@ -8116,34 +8660,11 @@ static void configureAIEVecCommonLegalizations(ConversionTarget &target) {
            (dstLaneSize != srcLaneSize);
   });
 
-  // Mark `arith.extui vector<Nxi4> to vector<Nxi8>` illegal precisely when
-  // the producer is a `vector.bitcast vector<N/2xi8> to vector<Nxi4>` of a
-  // supported lane count (64 or 128 nibbles). That is the only shape
-  // LowerExtUIOfBitcastI4ToUnpackPattern can rewrite; stray ExtUI ops
-  // (including i4 ones not fed by a bitcast) stay legal and pass through
-  // to the standard arith-to-llvm path.
-  target.addDynamicallyLegalOp<arith::ExtUIOp>([](arith::ExtUIOp extuiOp) {
-    auto srcType = dyn_cast<VectorType>(extuiOp.getIn().getType());
-    auto dstType = dyn_cast<VectorType>(extuiOp.getOut().getType());
-    if (!srcType || !dstType)
-      return true;
-    if (srcType.getRank() != 1 || dstType.getRank() != 1)
-      return true;
-    Type srcScalarType = srcType.getElementType();
-    Type dstScalarType = dstType.getElementType();
-    if (!srcScalarType.isInteger(4) || !dstScalarType.isInteger(8))
-      return true;
-    unsigned lanes = srcType.getNumElements();
-    if (lanes != 64 && lanes != 128)
-      return true;
-    auto bitcastOp = extuiOp.getIn().getDefiningOp<vector::BitCastOp>();
-    if (!bitcastOp)
-      return true;
-    auto bitcastSrcType = bitcastOp.getSource().getType();
-    return !bitcastSrcType || bitcastSrcType.getRank() != 1 ||
-           !bitcastSrcType.getElementType().isInteger(8) ||
-           bitcastSrcType.getNumElements() * 2 != lanes;
-  });
+  // An i4 -> i8 extui is illegal only where
+  // LowerExtUIOfBitcastI4ToUnpackPattern applies; any other stays for the
+  // arith-to-llvm path.
+  target.addDynamicallyLegalOp<arith::ExtUIOp>(
+      [](arith::ExtUIOp op) { return !isUnpackableI4ExtUI(op); });
 
   target.addDynamicallyLegalOp<arith::TruncFOp>([](arith::TruncFOp truncfOp) {
     auto srcType = dyn_cast<VectorType>(truncfOp.getIn().getType());
@@ -8426,7 +8947,9 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
   });
 
   target.addDynamicallyLegalOp<math::AbsFOp>(
-      [](math::AbsFOp absOp) { return !isAIE2PAbsFType(absOp.getType()); });
+      [](math::AbsFOp absOp) { return !isAIE2PSignBitType(absOp.getType()); });
+  target.addDynamicallyLegalOp<math::CopySignOp>(
+      [](math::CopySignOp op) { return !isAIE2PSignBitType(op.getType()); });
 
   target.addDynamicallyLegalOp<math::FmaOp>([](math::FmaOp fmaOp) {
     return !isAIE2PFMAElem(fmaOp.getType(), fmaOp.getA(), fmaOp.getB());
@@ -8523,6 +9046,15 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
     unsigned dstLaneSize = getVectorLaneSize(dstType);
     return (srcLaneSize % 16 != 0) || (dstLaneSize % 16 != 0);
   });
+
+  // Zero extensions to i16, and the ori that sets their upper bytes, are
+  // interleaves.
+  target.addDynamicallyLegalOp<arith::ExtUIOp>([](arith::ExtUIOp op) {
+    return !getAIE2PExtUIBytes(op, nullptr, nullptr) &&
+           !isUnpackableI4ExtUI(op);
+  });
+  target.addDynamicallyLegalOp<arith::OrIOp>(
+      [](arith::OrIOp op) { return !matchOrOfExtUIAIE2P(op); });
 
   // AIE2P-specific legalization: ExtSIOp on vector is always illegal
   target.addDynamicallyLegalOp<arith::ExtSIOp>([](arith::ExtSIOp extsiOp) {
@@ -8678,6 +9210,8 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
 static void configureAIEVecV2Legalizations(ConversionTarget &target) {
   target.addLegalOp<UnrealizedConversionCastOp>();
   target.addLegalOp<vector::ShapeCastOp>();
+  target.addDynamicallyLegalOp<arith::ShRUIOp>(
+      [](arith::ShRUIOp op) { return !getLoweredShRUIShift(op); });
 
   // A set recording the vector lane size and element width supported
   llvm::SmallSet<std::pair<unsigned, unsigned>, 16> laneSizeElWidthPairSet;
@@ -9160,6 +9694,9 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
       lowerAIE4Masks(op);
       populateAIEVecV4ConversionPatterns(patterns, aie4FlushSubnormals);
       configureAIEVecV4Legalizations(target, aie4FlushSubnormals);
+      AIE4Elementwise::addPatterns(patterns, /*benefit=*/3);
+      // Last, as it overrides the predicates above for the ops it rewrites.
+      AIE4Elementwise::markIllegal(target, &getContext());
     } else {
       populateAIEVecCommonConversionPatterns(patterns);
       configureAIEVecCommonLegalizations(target);
@@ -9174,6 +9711,11 @@ struct LowerVectorToAIEVec : PassWrapper<LowerVectorToAIEVec, OperationPass<>> {
         populateAIEVecV2PConversionPatterns(patterns, planner);
         configureAIEVecV2Legalizations(target);
         configureAIEVecV2PLegalizations(target, planner);
+        // A fixed-length vector.step becomes a constant: lowered on its own,
+        // it is llvm.stepvector, which Peano does not legalize.
+        vector::populateVectorStepLoweringPatterns(patterns);
+        target.addDynamicallyLegalOp<vector::StepOp>(
+            [](vector::StepOp op) { return op.getType().isScalable(); });
         // Last, as it overrides the predicates above for the ops it rewrites.
         AIE2PElementwise::markIllegal(target, &getContext());
         target.addDynamicallyLegalOp<vector::ReductionOp>(

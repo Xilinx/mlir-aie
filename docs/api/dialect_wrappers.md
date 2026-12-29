@@ -42,7 +42,9 @@ authoritative, op-by-op reference, use the dialect pages under
 ```python
 # Op-by-op construction with the wrappers (rarely needed directly):
 from aie.dialects.aie import tile, core, object_fifo, end
-from aie.dialects.aiex import runtime_sequence, npu_dma_memcpy_nd
+from aie.dialects.aiex import (runtime_sequence, shim_dma_single_bd_task,
+                                dma_start_task, dma_await_task, dma_free_task)
+# npu_dma_memcpy_nd is deprecated; use shim_dma_single_bd_task instead.
 ```
 
 ## Reference

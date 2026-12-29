@@ -44,6 +44,7 @@ environment-pass = [
     "PIP_FIND_LINKS",
     "PIP_NO_BUILD_ISOLATION",
     "ENABLE_RTTI",
+    "ENABLE_ASSERTIONS",
 ]
 
 [tool.cibuildwheel.macos]

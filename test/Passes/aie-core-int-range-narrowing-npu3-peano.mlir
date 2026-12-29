@@ -8,7 +8,7 @@
 // After narrowing, an AIE4 core loop reaches LLVM with an i32 counter, and
 // Peano turns the bounded vector loop into a zero-overhead loop (ls, le, lc).
 
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf aie-core-int-range-narrowing-npu3-peano
 // RUN: mkdir -p aie-core-int-range-narrowing-npu3-peano
 // RUN: aie-opt --aie-core-int-range-narrowing --aie-scf-to-control-flow \

@@ -212,25 +212,3 @@ aie.device(npu2) {
     }
   }
 }
-
-// -----
-
-// A memcpy token and wait also establish completion of a freed earlier task.
-aie.device(npu2) {
-  %tile = aie.tile(0, 0)
-  aie.shim_dma_allocation @alloc (%tile, MM2S, 0)
-  aie.runtime_sequence @free_then_memcpy_wait(%buf: memref<256xi32>) {
-    %a = aiex.dma_configure_task(%tile, MM2S, 0) {
-      aie.dma_bd(%buf : memref<256xi32> offset = 0 len = 256)
-      aie.end
-    }
-    aiex.dma_start_task(%a)
-    aiex.dma_free_task(%a)
-    aiex.npu.dma_memcpy_nd(%buf[0, 0, 0, 0][1, 1, 1, 256][0, 0, 0, 1]) {id = 7 : i64, metadata = @alloc, issue_token = true} : memref<256xi32>
-    aiex.npu.dma_wait {symbol = @alloc}
-    %reuse = aiex.dma_configure_task(%tile, MM2S, 0) {
-      aie.dma_bd(%buf : memref<256xi32> offset = 0 len = 256)
-      aie.end
-    }
-  }
-}

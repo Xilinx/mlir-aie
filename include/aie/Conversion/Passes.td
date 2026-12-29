@@ -27,6 +27,10 @@ def ConvertAIEVecToLLVM : Pass<"convert-aievec-to-llvm", "mlir::ModuleOp"> {
   let summary = "Convert AIEVec dialect to LLVM dialect";
   let description = [{
     This pass converts AIEVec dialect ops to LLVM dialect calls to builtins.
+
+    On AIE4, the pass saves and restores the rounding register when
+    lowering an explicitly rounded operation to a native intrinsic.
+    See `aievec.aie4.set_ctrl_reg` for supported operations.
   }];
   let constructor = "xilinx::aievec::createConvertAIEVecToLLVMPass()";
   let dependentDialects = ["LLVM::LLVMDialect", "mlir::arith::ArithDialect",
@@ -43,10 +47,11 @@ def ConvertAIEVecToLLVM : Pass<"convert-aievec-to-llvm", "mlir::ModuleOp"> {
               "the pass rejects any other AIEVec op.">,
        Option<"aie4FlushSubnormals", "aie4-flush-subnormals", "bool",
               /*default=*/"false",
-              "AIE4 only: accept that INV and INVSQRT treat subnormal inputs "
-              "as zero and return zero for subnormal results. Without it an "
-              "arcp+afn vector division keeps a real division, and an afn "
-              "rsqrt stays generic.">,
+              "AIE4 only: allow flushing subnormal inputs and results for "
+              "INV, INVSQRT and explicitly rounded f32 add/sub. Otherwise "
+              "these add/sub operations stay generic, which Peano may not "
+              "support. The native <32xf32> to <32xbf16> truncf always "
+              "flushes subnormals.">,
        Option<"aie2Fp32Emulation", "aie2-fp32-emulation-strategy",
               "xilinx::aievec::Aie2Fp32Emulation",
               /*default=*/"xilinx::aievec::Aie2Fp32Emulation::AccuracySafe",
@@ -87,9 +92,10 @@ def AIEVecAIE4ExpandMatrixRegion
     Rewrites each `aievec.aie4.matrix_region` into 32 `aievec.aie4.stage`
     ops that stage its B tile column pair by column pair, an
     `aievec.aie4.commit`, and its body inlined at the region's position with
-    every `aievec.aie4.mmac` replaced by `aievec.aie4.mmac_active`. Warns
-    when B is not supplied column-major, because staging then transposes it
-    element by element. It runs on the module so that matrix-state
+    every `aievec.aie4.mmac` replaced by `aievec.aie4.mmac_active`. A B
+    supplied row-major is transposed in registers by zip shuffles for 8- and
+    16-bit formats; for int4 it is transposed element by element, with a
+    warning. It runs on the module so that matrix-state
     coexistence is checked across functions before any op is expanded.
 
     `convert-aievec-to-llvm` runs the same expansion for AIE4 after

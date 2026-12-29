@@ -74,3 +74,23 @@ func.func @v32i64_ups_v32i16(%arg0 : vector<32xi16>) {
 // CHECK-NEXT: %[[UPS1:.*]] = "xllvm.intr.aie2p.acc64.v32.I512.ups"(
 // CHECK-SAME: %[[ARG0]], %[[SHIFT5]], %[[SIGN1]]) : 
 // CHECK-SAME: (vector<32xi16>, i32, i32) -> vector<32xi64>
+
+// -----
+
+// The i8 ups takes 32 lanes: 16 lanes of i8 are padded with poison, and the
+// low 16 lanes of the result are kept.
+func.func @v16i32_ups_v16i8(%arg0 : vector<16xi8>) -> vector<16xi32> {
+  %0 = aievec.ups %arg0 {shift = 0 : i8} : vector<16xi8>, vector<16xi32>
+  return %0 : vector<16xi32>
+}
+
+// CHECK-LABEL: @v16i32_ups_v16i8
+// CHECK-SAME: %[[ARG0:.*]]: vector<16xi8>
+// CHECK-NEXT: %[[SIGN:.*]] = llvm.mlir.constant(1 : i32) : i32
+// CHECK-NEXT: %[[SHIFT:.*]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK-NEXT: %[[PAD:.*]] = vector.shuffle %[[ARG0]], %[[ARG0]] [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1] : vector<16xi8>, vector<16xi8>
+// CHECK-NEXT: %[[UPS:.*]] = "xllvm.intr.aie2p.acc32.v32.I256.ups"(
+// CHECK-SAME: %[[PAD]], %[[SHIFT]], %[[SIGN]]) :
+// CHECK-SAME: (vector<32xi8>, i32, i32) -> vector<32xi32>
+// CHECK-NEXT: %[[RES:.*]] = vector.shuffle %[[UPS]], %[[UPS]] [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] : vector<32xi32>, vector<32xi32>
+// CHECK-NEXT: return %[[RES]] : vector<16xi32>

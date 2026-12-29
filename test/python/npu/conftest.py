@@ -63,6 +63,25 @@ def pytest_configure(config):
     config._error_report = {}
     config._reported_perf_rows = 0
     config._reruns = {}
+    # The case tables build their parameters, and a case's refusal and name,
+    # at import, which is before any test's fixtures run.
+    _bind_detected_device()
+
+
+def _bind_detected_device():
+    """Bind the device the runtime detects, unless one is bound already.
+
+    ``_detect_arch()`` reads the current device without probing, and reads
+    ``aie2`` when none is bound. With no device to probe (an offline
+    collection), nothing is bound and that fallback stands.
+    """
+    from aie.utils import get_current_device, set_current_device
+
+    if get_current_device(probe_runtime=False) is None:
+        try:
+            set_current_device(get_current_device(probe_runtime=True))
+        except (RuntimeError, ValueError, AttributeError):
+            pass  # No device to probe; arch guards fall back as before.
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -567,11 +586,5 @@ def bind_current_device():
     aie2p test on an aie2p board. Probing once here gives the guards the same
     answer the generator would get.
     """
-    from aie.utils import get_current_device, set_current_device
-
-    if get_current_device(probe_runtime=False) is None:
-        try:
-            set_current_device(get_current_device(probe_runtime=True))
-        except (RuntimeError, ValueError, AttributeError):
-            pass  # No device to probe; arch guards fall back as before.
+    _bind_detected_device()
     yield

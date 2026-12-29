@@ -5,23 +5,11 @@
 //
 //===----------------------------------------------------------------------===//
 
-// an oversized page must never split a local_barrier participant set
-// across an .eop (G-localbar). The two local_barrier(lb0, 2) ops are participants
-// of one barrier; the cost-based mid-split would fall between them (separating
-// the group), so the splitter retargets to a legal cut after both participants.
-// Both barriers therefore land on the SAME emitted page.
+// RUN: aie-opt -cert-legalize-pages --split-input-file --verify-diagnostics %s
 
-// RUN: aie-opt -cert-legalize-pages %s | FileCheck %s
-
-// CHECK: aiex.cert.page
-// CHECK: aiex.cert.job(1)
-// CHECK: aiex.cert.local_barrier(lb0, 2)
-// CHECK: aiex.cert.local_barrier(lb0, 2)
-// CHECK: aiex.cert.page
-// CHECK-NOT: aiex.cert.local_barrier
-
+// A local barrier needs a second job, so a single-job split cannot carry it.
 module {
-  aie.device(npu2) {
+  aie.device(xcve3858) {
     memref.global "private" constant @dataA : memref<1300xi32> = dense<0>
     memref.global "private" constant @dataB : memref<1300xi32> = dense<0>
 
@@ -32,10 +20,7 @@ module {
       aiex.cert.uc_dma_bd @dataB, 0, 1300, false
     }
 
-    // A single oversized page. Cost accumulates past the mid-split target after
-    // @chainA; the natural cut is before the second local_barrier, which would
-    // separate the barrier group. The legal alternative cut is before @chainB,
-    // keeping both local_barrier participants on the earlier page.
+    // expected-error@+1 {{that a page split cannot carry}}
     aiex.cert.page {
       aiex.cert.job(1) {
         aiex.cert.local_barrier(lb0, 2)

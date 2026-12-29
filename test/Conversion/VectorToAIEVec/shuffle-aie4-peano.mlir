@@ -3,7 +3,7 @@
 //
 // AIE4 shuffles, explicit and matched from vector.transpose and
 // vector.shuffle, compile with Peano to one vshuffle with the mode encoding.
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf shuffle_aie4_peano && mkdir -p shuffle_aie4_peano
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4" --canonicalize \
 // RUN:   --convert-aievec-to-llvm="aie-target=aie4" --convert-to-llvm \

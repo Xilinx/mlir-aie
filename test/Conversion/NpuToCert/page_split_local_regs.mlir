@@ -6,21 +6,9 @@
 // wait. An asynchronous push also reads a patched payload, like a synchronous
 // one.
 
-// RUN: aie-opt -cert-legalize-pages --split-input-file %s | FileCheck %s
+// RUN: aie-opt -cert-legalize-pages --split-input-file --verify-diagnostics %s | FileCheck %s
 
-// The cost-chosen cut falls inside job 2, between the push that writes r1 and
-// the wait that reads it. That job is kept whole; the page is cut before it.
-//
-// CHECK-LABEL: aie.device(xcve3858) @no_cut_inside
-// CHECK: aiex.cert.page
-// CHECK: aiex.cert.uc_dma_write_des_sync(@chainA)
-// CHECK-NOT: aiex.cert.uc_dma_write_des(
-// CHECK: aiex.cert.page
-// CHECK: aiex.cert.uc_dma_write_des(1, @chainB)
-// CHECK-NOT: aiex.cert.page
-// CHECK: aiex.cert.uc_dma_write_des_sync(@chainC)
-// CHECK-NOT: aiex.cert.page
-// CHECK: aiex.cert.wait_uc_dma(1)
+// An oversized cooperative page cannot be cut even at a job boundary.
 aie.device(xcve3858) @no_cut_inside {
   memref.global "private" constant @a : memref<900xi32> = dense<0>
   memref.global "private" constant @b : memref<900xi32> = dense<0>
@@ -34,6 +22,7 @@ aie.device(xcve3858) @no_cut_inside {
   aiex.cert.uc_dma_chain @chainC {
     aiex.cert.uc_dma_bd @c, 0, 300, false
   }
+  // expected-error@+1 {{insert explicit page boundaries to preserve cooperation between jobs}}
   aiex.cert.page {
     aiex.cert.job(1) {
       aiex.cert.uc_dma_write_des_sync(@chainA)
@@ -48,25 +37,23 @@ aie.device(xcve3858) @no_cut_inside {
 
 // -----
 
-// An asynchronous push in job 3 reads @qB, which job 2 patches, so the cut
-// before job 3 is rejected and the page is cut before job 2.
-//
+// All three jobs fit together, with @qB charged to both the patching and the
+// pushing job. Keep the patch and asynchronous push on the same page.
 // CHECK-LABEL: aie.device(xcve3858) @async_patched_payload
 // CHECK: aiex.cert.page
 // CHECK: aiex.cert.uc_dma_write_des_sync(@chainQA)
-// CHECK-NOT: aiex.cert.apply_offset_57(@qB
-// CHECK: aiex.cert.page
+// CHECK-NOT: aiex.cert.page
 // CHECK: aiex.cert.apply_offset_57(@qB
 // CHECK-NOT: aiex.cert.page
 // CHECK: aiex.cert.uc_dma_write_des(1, @chainQB)
 aie.device(xcve3858) @async_patched_payload {
   memref.global "private" constant @qA : memref<975xi32> = dense<0>
-  memref.global "private" constant @qB : memref<1000xi32> = dense<0>
+  memref.global "private" constant @qB : memref<500xi32> = dense<0>
   aiex.cert.uc_dma_chain @chainQA {
     aiex.cert.uc_dma_bd @qA, 0, 975, false
   }
   aiex.cert.uc_dma_chain @chainQB {
-    aiex.cert.uc_dma_bd @qB, 0, 1000, false
+    aiex.cert.uc_dma_bd @qB, 0, 500, false
   }
   aiex.cert.page {
     aiex.cert.job(1) {
@@ -115,19 +102,7 @@ aie.device(xcve3858) @isolate_ok {
 
 // -----
 
-// The same holds for a value read into a register and later written through
-// it: job 2 is kept whole.
-//
-// CHECK-LABEL: aie.device(xcve3858) @read_then_write
-// CHECK: aiex.cert.page
-// CHECK: aiex.cert.uc_dma_write_des_sync(@chainA)
-// CHECK-NOT: aiex.cert.read32(
-// CHECK: aiex.cert.page
-// CHECK: aiex.cert.read32(1, 8192)
-// CHECK-NOT: aiex.cert.page
-// CHECK: aiex.cert.uc_dma_write_des_sync(@chainB)
-// CHECK-NOT: aiex.cert.page
-// CHECK: aiex.cert.write32_d(1, 5) {address_is_reg}
+// Do not split a cooperative page even if a job boundary avoids its private registers.
 aie.device(xcve3858) @read_then_write {
   memref.global "private" constant @a : memref<900xi32> = dense<0>
   memref.global "private" constant @b : memref<1200xi32> = dense<0>
@@ -137,6 +112,7 @@ aie.device(xcve3858) @read_then_write {
   aiex.cert.uc_dma_chain @chainB {
     aiex.cert.uc_dma_bd @b, 0, 1200, false
   }
+  // expected-error@+1 {{insert explicit page boundaries to preserve cooperation between jobs}}
   aiex.cert.page {
     aiex.cert.job(1) {
       aiex.cert.uc_dma_write_des_sync(@chainA)

@@ -73,6 +73,27 @@ const RegisterInfo *AIETargetModel::lookupRegister(llvm::StringRef name,
   return reg;
 }
 
+const RegisterInfo *
+AIETargetModel::lookupRegisterByAddress(uint64_t address) const {
+  const auto *db = getRegisterDatabase();
+  if (!db || address > UINT32_MAX)
+    return nullptr;
+  TileID tile = getTileFromAddress(address);
+  if (!isValidTile(tile))
+    return nullptr;
+  uint32_t offset = getLocalAddress(address);
+  // An absolute address has no module selector: on a compute tile search the
+  // memory module, then the core module. The offset tells same-named
+  // registers of the two apart.
+  std::string memModule = getModuleForTile(*this, tile, /*isMem=*/true);
+  if (const RegisterInfo *reg = db->lookupRegisterByOffset(offset, memModule))
+    return reg;
+  std::string coreModule = getModuleForTile(*this, tile, /*isMem=*/false);
+  if (coreModule == memModule)
+    return nullptr;
+  return db->lookupRegisterByOffset(offset, coreModule);
+}
+
 bool AIETargetModel::isOrdinaryWriteAddress(TileID tile,
                                             uint32_t offset) const {
   if ((offset & 3) || !isValidTile(tile) ||

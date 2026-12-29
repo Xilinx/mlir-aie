@@ -4,7 +4,7 @@
 // afn reciprocals, arcp+afn vector divisions and afn rsqrt compile with Peano
 // to the scalar INV and INVSQRT instructions. Strict divisions keep a real
 // division, which Peano calls __divsf3 for.
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf reciprocal_aie4_peano && mkdir -p reciprocal_aie4_peano
 // RUN: aie-opt %s --convert-vector-to-aievec="aie-target=aie4 aie4-flush-subnormals" \
 // RUN:   --convert-aievec-to-llvm="aie-target=aie4 aie4-flush-subnormals" --convert-to-llvm \

@@ -3,7 +3,7 @@
 //
 // The float multiply and MAC matches compile with Peano: a fused MAC is one
 // vmac.f, and an unfused one a vmul.f and a vadd.f.
-// REQUIRES: peano_aie4
+// REQUIRES: peano
 // RUN: rm -rf macf_aie4_peano && mkdir -p macf_aie4_peano
 // RUN: aie-opt %S/../../dialect/AIEVec/target-parsing-aie4b-lower-macf.mlir \
 // RUN:   --convert-vector-to-aievec="aie-target=aie4 aie4-flush-subnormals" \

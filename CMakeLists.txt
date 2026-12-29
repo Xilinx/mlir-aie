@@ -145,13 +145,7 @@ configure_file(./utils/vitisVariables.config.in
                ${CMAKE_BINARY_DIR}/utils/vitisVariables.config @ONLY)
 find_package(XRT)
 
-# PEANO_INSTALL_DIR (set above) is an unchecked passthrough: if it is set but wrong (missing, not
-# an llvm-aie build, or missing AIE2/AIE2P target support), nothing today says so at configure time
-# -- the first symptom is normally a raw "No such file or directory" from whatever later shells out
-# to ${PEANO_INSTALL_DIR}/bin/clang (test/lit.site.cfg.py.in, programming_examples/**/Makefile).
-# Validate it now and fail loud, the same way an explicitly-requested Vitis/XRT would. A user who
-# has not asked for Peano (PEANO_INSTALL_DIR unset) is unaffected.
-#
+# Peano is optional. When configured, it must support AIE2, AIE2P and AIE4.
 # Peano ships no CMake package config and no dedicated version query, so FindPeano.cmake can only
 # assert identity + capability: is this actually Peano, and does it support the requested target.
 # The one piece of real provenance it does expose is the git repository + revision that LLVM's
@@ -183,6 +177,9 @@ if(NOT PEANO_INSTALL_DIR STREQUAL "<unset>")
       "git submodule update --init cmake/modulesXilinx.")
   endif()
 
+  # Recheck the selected installation when PEANO_INSTALL_DIR changes.
+  unset(PEANO_LLC CACHE)
+  unset(PEANO_CLANG CACHE)
   find_package(Peano QUIET)
   if(NOT Peano_FOUND)
     message(FATAL_ERROR
@@ -192,6 +189,7 @@ if(NOT PEANO_INSTALL_DIR STREQUAL "<unset>")
       "under ${PEANO_INSTALL_DIR}/include/. Fix PEANO_INSTALL_DIR, or unset it to configure without "
       "Peano.")
   else()
+    include(cmake/check_peano.cmake)
     if(PEANO_CLANG)
       execute_process(
         COMMAND ${PEANO_CLANG} --version

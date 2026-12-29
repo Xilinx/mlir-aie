@@ -11,6 +11,7 @@
 // RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=2" %s | FileCheck --check-prefix=CHECK-BF16-AIE2P %s
 // RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=3" %s | FileCheck --check-prefix=CHECK-FLOAT-AIE2P %s
 // RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=4" %s | FileCheck --check-prefix=CHECK-MIXED-AIE2P %s
+// RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=5" %s | FileCheck --check-prefix=CHECK-WIDEN-AIE2P %s
 
 // BF16 matmul_aie2p: crRnd index fixed for AIE2P (1 instead of 6).
 // crSat keeps AIE2 index (9) to preserve existing saturation behavior.
@@ -27,12 +28,20 @@
 // CHECK-FLOAT-AIE2P:    %c12_i32 = arith.constant 12 : i32
 // CHECK-FLOAT-AIE2P:    call @llvm.aie2p.set.ctrl.reg(%c1_i32_0, %c12_i32)
 
-// Float and integer SRS on one core: positive_inf (9), as for integer SRS.
+// Float and integer SRS on one core: positive_inf (9), as for an integer SRS
+// that rounds (shifts).
 // CHECK-MIXED-AIE2P:  func.func @core_0_4
 // CHECK-MIXED-AIE2P:    call @llvm.aie2p.set.ctrl.reg(%c9_i32, %c1_i32)
 // CHECK-MIXED-AIE2P:    %c1_i32_0 = arith.constant 1 : i32
 // CHECK-MIXED-AIE2P:    %c9_i32_1 = arith.constant 9 : i32
 // CHECK-MIXED-AIE2P:    call @llvm.aie2p.set.ctrl.reg(%c1_i32_0, %c9_i32_1)
+
+// Float SRS and an integer SRS by 0 (it rounds nothing): conv_even.
+// CHECK-WIDEN-AIE2P:  func.func @core_0_5
+// CHECK-WIDEN-AIE2P:    call @llvm.aie2p.set.ctrl.reg(%c9_i32, %c1_i32)
+// CHECK-WIDEN-AIE2P:    %c1_i32_0 = arith.constant 1 : i32
+// CHECK-WIDEN-AIE2P:    %c12_i32 = arith.constant 12 : i32
+// CHECK-WIDEN-AIE2P:    call @llvm.aie2p.set.ctrl.reg(%c1_i32_0, %c12_i32)
 
 module @test_aie2p_rounding {
   aie.device(npu2) {
@@ -63,10 +72,23 @@ module @test_aie2p_rounding {
     // Float and integer SRS
     %core04 = aie.core(%t04) {
       %c0 = arith.constant 0 : i32
+      %c3 = arith.constant 3 : i32
       %f = arith.constant dense<1.0> : vector<16xf32>
       %fs = aievec.srs %f, %c0 : vector<16xf32>, i32, vector<16xbf16>
       %i = arith.constant dense<42> : vector<16xi32>
-      %is = aievec.srs %i, %c0 : vector<16xi32>, i32, vector<16xi8>
+      %is = aievec.srs %i, %c3 : vector<16xi32>, i32, vector<16xi8>
+      aie.end
+    }
+
+    %t05 = aie.tile(0, 5)
+
+    // Float SRS and an integer one by 0 (a widening's way back)
+    %core05 = aie.core(%t05) {
+      %c0 = arith.constant 0 : i32
+      %f = arith.constant dense<1.0> : vector<16xf32>
+      %fs = aievec.srs %f, %c0 : vector<16xf32>, i32, vector<16xbf16>
+      %i = arith.constant dense<42> : vector<32xi32>
+      %is = aievec.srs %i, %c0 : vector<32xi32>, i32, vector<32xi16>
       aie.end
     }
   }

@@ -7,7 +7,7 @@
 # no post-incremented staging index, and no bundle reads the stream twice
 # (a fatal error on hardware).
 
-# REQUIRES: peano_aie4
+# REQUIRES: peano
 # RUN: rm -rf aievec_aie4_flat_kloop_peano && mkdir -p aievec_aie4_flat_kloop_peano
 # RUN: %python %s > aievec_aie4_flat_kloop_peano/in.mlir
 # RUN: aie-opt aievec_aie4_flat_kloop_peano/in.mlir --aievec-aie4-check-staging -o /dev/null

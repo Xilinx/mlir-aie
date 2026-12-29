@@ -930,6 +930,10 @@ public:
   const RegisterInfo *lookupRegister(llvm::StringRef name, TileID tile,
                                      bool isMem = false) const;
 
+  /// Resolve an absolute device address using this target's register database
+  /// and physical-to-logical tile mapping. Return nullptr if not found.
+  const RegisterInfo *lookupRegisterByAddress(uint64_t address) const;
+
   bool isOrdinaryWriteAddress(TileID tile, uint32_t offset) const;
 
   /// The `Stream_Switch_*` registers of `tile`, sorted by offset, excluding

@@ -67,3 +67,31 @@ func.func @vecaddf_v64f32(%arg0: vector<64xf32>, %arg1: vector<64xf32>) -> vecto
   %0 = arith.addf %arg0, %arg1 : vector<64xf32>
   return %0 : vector<64xf32>
 }
+
+// 32 lanes of f32 pad the accumulator: one add_elem, not two halves.
+// CHECK-LABEL: func @vecaddf_v32f32(
+// CHECK-SAME: %[[LHS:.*]]: vector<32xf32>,
+// CHECK-SAME: %[[RHS:.*]]: vector<32xf32>)
+// CHECK-NOT: aievec.ext
+// CHECK: %[[L:.*]] = aievec.cast %[[LHS]] {isResAcc = true} : vector<32xf32>, vector<32xf32>
+// CHECK: %[[R:.*]] = aievec.cast %[[RHS]] {isResAcc = true} : vector<32xf32>, vector<32xf32>
+// CHECK: %[[S:.*]] = aievec.add_elem %[[L]], %[[R]] : vector<32xf32>
+// CHECK: %[[RES:.*]] = aievec.cast %[[S]] {isResAcc = false} : vector<32xf32>, vector<32xf32>
+// CHECK: return %[[RES]]
+func.func @vecaddf_v32f32(%arg0: vector<32xf32>, %arg1: vector<32xf32>) -> vector<32xf32> {
+  %0 = arith.addf %arg0, %arg1 : vector<32xf32>
+  return %0 : vector<32xf32>
+}
+
+// The same with operands widened from bf16.
+// CHECK-LABEL: func @vecaddf_v32f32_from_bf16(
+// CHECK-NOT: aievec.ext
+// CHECK: aievec.add_elem %{{.*}}, %{{.*}} : vector<32xf32>
+// CHECK-NOT: aievec.add_elem
+// CHECK: return
+func.func @vecaddf_v32f32_from_bf16(%arg0: vector<32xbf16>, %arg1: vector<32xbf16>) -> vector<32xf32> {
+  %0 = arith.extf %arg0 : vector<32xbf16> to vector<32xf32>
+  %1 = arith.extf %arg1 : vector<32xbf16> to vector<32xf32>
+  %2 = arith.addf %0, %1 : vector<32xf32>
+  return %2 : vector<32xf32>
+}

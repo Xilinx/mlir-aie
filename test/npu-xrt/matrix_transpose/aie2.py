@@ -67,19 +67,13 @@ def design():
 
             @runtime_sequence(matrix_ty, matrix_ty)
             def sequence(inp, out):
-                npu_dma_memcpy_nd(
-                    metadata=fifo_in,
-                    bd_id=1,
-                    mem=inp,
-                    tap=tap_in,
+                in_task = shim_dma_single_bd_task(fifo_in, inp, tap=tap_in)
+                out_task = shim_dma_single_bd_task(
+                    fifo_out, out, tap=tap_out, issue_token=True
                 )
-                npu_dma_memcpy_nd(
-                    metadata=fifo_out,
-                    bd_id=0,
-                    mem=out,
-                    tap=tap_out,
-                )
-                dma_wait(fifo_out)
+                dma_start_task(in_task, out_task)
+                dma_free_task(in_task)
+                dma_await_task(out_task)
 
     print(ctx.module)
 
