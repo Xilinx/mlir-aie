@@ -330,6 +330,7 @@ def AIECoreToStandard : Pass<"aie-standard-lowering", "mlir::ModuleOp"> {
 
   let constructor = "xilinx::AIE::createAIECoreToStandardPass()";
   let dependentDialects = ["mlir::func::FuncDialect",
+                           "mlir::LLVM::LLVMDialect",
                            "mlir::memref::MemRefDialect",
                            "xilinx::AIE::AIEDialect",
   ];

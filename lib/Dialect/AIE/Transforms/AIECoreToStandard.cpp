@@ -369,6 +369,8 @@ static LogicalResult placeBankGlobals(ModuleOp module, uint32_t numBanks) {
   for (auto g : module.getOps<memref::GlobalOp>())
     if (g->hasAttr(bankAttr))
       globals.push_back(g);
+  if (globals.empty())
+    return success();
   MLIRContext *ctx = module.getContext();
   // The descriptor's index width is the module's, as the later lowerings'.
   LowerToLLVMOptions options(ctx, DataLayout(module));
