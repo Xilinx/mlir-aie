@@ -36,7 +36,7 @@ repos:
         )$
 
 - repo: https://github.com/psf/black
-  rev: 258e7dbf348bc23cb70b8cdf693481c04634ebcc  # frozen: 26.10.1
+  rev: d90b523343f036139c25bec90a5f3cc13945b33f  # frozen: 26.12.0
   hooks:
     - id: black
       stages: [pre-push]
