@@ -351,7 +351,7 @@ static void declareAIEIntrinsics(AIEArch arch, OpBuilder &builder) {
 // a switch inside a loop body is not kept.
 static LogicalResult setFunctionRoundingModes(
     const llvm::MapVector<func::FuncOp, arith::RoundingMode> &ownModes,
-    ModuleOp module, AIEArch arch) {
+    DeviceOp device, ModuleOp module, AIEArch arch) {
   if (ownModes.empty())
     return success();
   if (arch != AIEArch::AIE2 && arch != AIEArch::AIE2p) {
@@ -364,16 +364,28 @@ static LogicalResult setFunctionRoundingModes(
   int rndRegIdx = arch == AIEArch::AIE2p ? 1 : 6;
   MLIRContext *ctx = module.getContext();
   Type i32 = IntegerType::get(ctx, 32);
-  auto setFunc =
-      module.lookupSymbol<func::FuncOp>((prefix + ".set.ctrl.reg").str());
-  std::string getName = (prefix + ".get.ctrl.reg").str();
-  auto getFunc = module.lookupSymbol<func::FuncOp>(getName);
-  if (!getFunc) {
-    OpBuilder b = OpBuilder::atBlockBegin(module.getBody());
-    getFunc = func::FuncOp::create(b, module.getLoc(), getName,
-                                   FunctionType::get(ctx, {i32}, {i32}));
-    getFunc.setPrivate();
-  }
+  // The device's declaration, which outlining moves out, else the module's.
+  auto declare = [&](StringRef suffix,
+                     FunctionType type) -> FailureOr<func::FuncOp> {
+    std::string name = (prefix + suffix).str();
+    auto f = device.lookupSymbol<func::FuncOp>(name);
+    if (!f)
+      f = module.lookupSymbol<func::FuncOp>(name);
+    if (!f) {
+      OpBuilder b = OpBuilder::atBlockBegin(module.getBody());
+      f = func::FuncOp::create(b, module.getLoc(), name, type);
+      f.setPrivate();
+    }
+    if (f.getFunctionType() != type)
+      return f.emitOpError("is not of type ") << type;
+    return f;
+  };
+  FailureOr<func::FuncOp> getFunc =
+      declare(".get.ctrl.reg", FunctionType::get(ctx, {i32}, {i32}));
+  FailureOr<func::FuncOp> setFunc =
+      declare(".set.ctrl.reg", FunctionType::get(ctx, {i32, i32}, {}));
+  if (failed(getFunc) || failed(setFunc))
+    return failure();
   for (auto [f, mode] : ownModes) {
     if (f.isExternal())
       continue;
@@ -382,15 +394,22 @@ static LogicalResult setFunctionRoundingModes(
     Value reg =
         arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(rndRegIdx));
     Value saved =
-        func::CallOp::create(b, loc, getFunc, ValueRange{reg}).getResult(0);
+        func::CallOp::create(b, loc, *getFunc, ValueRange{reg}).getResult(0);
     Value value = arith::ConstantOp::create(
         b, loc, b.getI32IntegerAttr(aieRoundingMode(mode)));
-    func::CallOp::create(b, loc, setFunc, ValueRange{reg, value});
+    func::CallOp::create(b, loc, *setFunc, ValueRange{reg, value});
     f.walk([&](func::ReturnOp ret) {
       b.setInsertionPoint(ret);
-      func::CallOp::create(b, ret.getLoc(), setFunc, ValueRange{reg, saved});
+      func::CallOp::create(b, ret.getLoc(), *setFunc, ValueRange{reg, saved});
     });
     f->removeAttr("llvm.always_inline");
+    if (auto passthrough = f->getAttrOfType<ArrayAttr>("llvm.passthrough")) {
+      SmallVector<Attribute> kept;
+      for (Attribute a : passthrough)
+        if (auto str = dyn_cast<StringAttr>(a); !str || str != "alwaysinline")
+          kept.push_back(a);
+      f->setAttr("llvm.passthrough", ArrayAttr::get(ctx, kept));
+    }
     f->setAttr("llvm.no_inline", UnitAttr::get(ctx));
   }
   return success();
@@ -1254,8 +1273,8 @@ struct AIECoreToStandardPass
         return signalPassFailure();
       coreRounding[core] = *plan;
     }
-    if (failed(
-            setFunctionRoundingModes(ownModes, m, targetModel.getTargetArch())))
+    if (failed(setFunctionRoundingModes(ownModes, deviceOp, m,
+                                        targetModel.getTargetArch())))
       return signalPassFailure();
 
     RewritePatternSet outlinePatterns(&getContext());

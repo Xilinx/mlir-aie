@@ -13,6 +13,7 @@
 // RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=3" %s | FileCheck --check-prefix=C03 %s
 // RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=4" %s | FileCheck --check-prefix=C04 %s
 // RUN: aie-opt --aie-standard-lowering="device=npu1_dev" %s | FileCheck --check-prefix=NPU1 %s
+// RUN: aie-opt --aie-standard-lowering="device=decl_dev" %s | FileCheck --check-prefix=DECL %s
 
 // The core rounds downward (0); @even rounds to nearest even (12) and @plain,
 // called from it, in @even's mode.
@@ -65,6 +66,15 @@
 // NPU1:        call @llvm.aie2.set.ctrl.reg(%[[REG]], %{{.*}})
 // NPU1:        call @llvm.aie2.set.ctrl.reg(%[[REG]], %[[SAVED]])
 // NPU1-NEXT:   return
+
+// The device's own declaration of the getter is the one called, and a forced
+// inline in the passthrough list goes with the no_inline.
+// DECL:      func.func private @llvm.aie2p.get.ctrl.reg(i32) -> i32
+// DECL-NOT:  func.func private @llvm.aie2p.get.ctrl.reg
+// DECL-LABEL: func.func private @even2()
+// DECL-SAME:   attributes {llvm.no_inline, llvm.passthrough = ["minsize"]}
+// DECL:        call @llvm.aie2p.get.ctrl.reg
+// DECL-NOT:  func.func private @llvm.aie2p.get.ctrl.reg
 
 module @test_srs_rounding_mode_function {
   aie.device(npu2) {
@@ -122,6 +132,24 @@ module @test_srs_rounding_mode_function {
       %v = arith.constant dense<1.0> : vector<16xf32>
       %srs = aievec.srs %v, %c0 {roundingmode = 1 : i32} : vector<16xf32>, i32, vector<16xbf16>
       func.call @even1() : () -> ()
+      aie.end
+    }
+  }
+
+  aie.device(npu2) @decl_dev {
+    func.func private @llvm.aie2p.get.ctrl.reg(i32) -> i32
+    func.func private @even2() attributes {llvm.passthrough = ["alwaysinline", "minsize"]} {
+      %c0 = arith.constant 0 : i32
+      %v = arith.constant dense<1.0> : vector<16xf32>
+      %srs = aievec.srs %v, %c0 {roundingmode = 0 : i32} : vector<16xf32>, i32, vector<16xbf16>
+      return
+    }
+    %t = aie.tile(0, 2)
+    %core = aie.core(%t) {
+      %c0 = arith.constant 0 : i32
+      %v = arith.constant dense<1.0> : vector<16xf32>
+      %srs = aievec.srs %v, %c0 {roundingmode = 1 : i32} : vector<16xf32>, i32, vector<16xbf16>
+      func.call @even2() : () -> ()
       aie.end
     }
   }
