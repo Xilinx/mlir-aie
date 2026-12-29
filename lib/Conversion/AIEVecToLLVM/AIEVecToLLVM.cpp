@@ -6037,17 +6037,19 @@ class ParallelLookupOpAIE2pConversion
     // the low 16 bits of the integer, shifted, wrapped to the table.
     int64_t entries = op.getLutAb().getType().getNumElements() / 2;
     int32_t step = op.getStepBits();
-    // Ops are created one statement at a time: argument evaluation order is
-    // unspecified, and the IR's order should not depend on the compiler.
-    Value fixed = xllvm::Vector16BF16ToV16I32AIE2pIntrOp::create(
-        rewriter, loc, v16i32, adaptor.getSource(),
-        constant(op.getFixedBits()));
-    // The low 16 bits of each lane.
-    Value low = xllvm::VectorShuffleAIE2pIntrOp::create(
-        rewriter, loc, v16i32, fixed, fixed,
-        constant(static_cast<int32_t>(aievec::ShuffleMode::T16_32X2_LO)));
-    low = vector::ShuffleOp::create(rewriter, loc, low, low, lanes(0, 8));
-    low = vector::BitCastOp::create(rewriter, loc, v16i16, low);
+    // The low 16 bits of each lane's integer: an i16 source is the integer.
+    Value low = adaptor.getSource();
+    if (op.getSource().getType().getElementType().isBF16()) {
+      // Ops are created one statement at a time: argument evaluation order is
+      // unspecified, and the IR's order should not depend on the compiler.
+      Value fixed = xllvm::Vector16BF16ToV16I32AIE2pIntrOp::create(
+          rewriter, loc, v16i32, low, constant(op.getFixedBits()));
+      low = xllvm::VectorShuffleAIE2pIntrOp::create(
+          rewriter, loc, v16i32, fixed, fixed,
+          constant(static_cast<int32_t>(aievec::ShuffleMode::T16_32X2_LO)));
+      low = vector::ShuffleOp::create(rewriter, loc, low, low, lanes(0, 8));
+      low = vector::BitCastOp::create(rewriter, loc, v16i16, low);
+    }
     // Only the bits that make the index, so that the shift below drops none
     // and the rounding mode cannot move it.
     auto bits = static_cast<int16_t>(((entries - 1) << step) & 0xFFFF);
