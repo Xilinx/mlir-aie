@@ -876,12 +876,6 @@ def UnpackI512I8I4AIE2pIntrOp
                       [TypeIs<"res", VectorOfLengthAndType<[64], [I8]>>]>,
       Arguments<(ins VectorOfLengthAndType<[32], [I8]>:$src, I32:$sign)>;
 
-// AIE2P int8-unpack: 32xi8 to 32xi16, the i32 `sign` as above.
-def UnpackI512I16I8AIE2pIntrOp
-    : AIEVec2p_IntrOp<"unpack.I512.I16.I8",
-                      [TypeIs<"res", VectorOfLengthAndType<[32], [I16]>>]>,
-      Arguments<(ins VectorOfLengthAndType<[32], [I8]>:$src, I32:$sign)>;
-
 def UnpackI1024I8I4AIE2pIntrOp
     : AIEVec2p_IntrOp<"unpack.I1024.I8.I4",
                       [TypeIs<"res", VectorOfLengthAndType<[128], [I8]>>]>,

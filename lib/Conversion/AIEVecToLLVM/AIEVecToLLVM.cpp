@@ -6036,27 +6036,13 @@ class ParallelLookupOpAIE2pConversion
     // An entry and its copy take four bytes (eight for i32 entries); indices
     // are byte offsets of the low 16 bits of the integer, shifted, wrapped to
     // the table.
-    Type srcElTy = op.getSource().getType().getElementType();
-    bool wide = srcElTy.isInteger(8);
+    bool wide = op.getLutAb().getType().getElementType().isInteger(32);
     int32_t entryShift = wide ? 3 : 2;
     int64_t entries = op.getLutAb().getType().getNumElements() / 2;
     int32_t step = op.getStepBits();
-    // The low 16 bits of each lane's integer: an i16 source is the integer,
-    // an i8 one its unsigned extension.
+    // The low 16 bits of each lane's integer: an i16 source is the integer.
     Value low = adaptor.getSource();
-    if (wide) {
-      auto v32i16 = VectorType::get({32}, rewriter.getI16Type());
-      // the 16 bytes in a 32-byte vector whose upper half is never read
-      SmallVector<int64_t> pad = lanes(0, 16);
-      pad.append(16, vector::ShuffleOp::kPoisonIndex);
-      Value bytes = vector::ShuffleOp::create(rewriter, loc, low, low, pad);
-      Value halves = xllvm::UnpackI512I16I8AIE2pIntrOp::create(
-          rewriter, loc, v32i16, bytes, constant(0));
-      halves = vector::BitCastOp::create(rewriter, loc, v16i32, halves);
-      low =
-          vector::ShuffleOp::create(rewriter, loc, halves, halves, lanes(0, 8));
-      low = vector::BitCastOp::create(rewriter, loc, v16i16, low);
-    } else if (srcElTy.isBF16()) {
+    if (op.getSource().getType().getElementType().isBF16()) {
       // Ops are created one statement at a time: argument evaluation order is
       // unspecified, and the IR's order should not depend on the compiler.
       Value fixed = xllvm::Vector16BF16ToV16I32AIE2pIntrOp::create(
@@ -6068,16 +6054,12 @@ class ParallelLookupOpAIE2pConversion
       low = vector::BitCastOp::create(rewriter, loc, v16i16, low);
     }
     // Only the bits that make the index, so that the shift below drops none
-    // and the rounding mode cannot move it; an extended byte that indexes
-    // the whole table already is.
-    Value index = low;
-    if (!wide || step != 0 || entries < 256) {
-      auto bits = static_cast<int16_t>(((entries - 1) << step) & 0xFFFF);
-      index = LLVM::AndOp::create(
-          rewriter, loc, low,
-          LLVM::ConstantOp::create(rewriter, loc, v16i16,
-                                   DenseElementsAttr::get(v16i16, bits)));
-    }
+    // and the rounding mode cannot move it.
+    auto bits = static_cast<int16_t>(((entries - 1) << step) & 0xFFFF);
+    Value index = LLVM::AndOp::create(
+        rewriter, loc, low,
+        LLVM::ConstantOp::create(rewriter, loc, v16i16,
+                                 DenseElementsAttr::get(v16i16, bits)));
     Value unsignedArg = constant(0);
     Value acc = xllvm::Acc64V16I256UpsAIE2pIntrOp::create(
         rewriter, loc, v16i64, index, constant(0), unsignedArg);
