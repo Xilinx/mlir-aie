@@ -354,11 +354,12 @@ static LogicalResult setFunctionRoundingModes(
     ModuleOp module, AIEArch arch) {
   if (ownModes.empty())
     return success();
-  if (arch != AIEArch::AIE2 && arch != AIEArch::AIE2p)
-    return func::FuncOp(ownModes.front().first).emitOpError(
-               "rounds in another mode than its caller, which has no lowering "
-               "for ")
+  if (arch != AIEArch::AIE2 && arch != AIEArch::AIE2p) {
+    func::FuncOp f = ownModes.front().first;
+    return f.emitOpError("rounds in another mode than its caller, which has "
+                         "no lowering for ")
            << stringifyAIEArch(arch);
+  }
   StringRef prefix = arch == AIEArch::AIE2p ? "llvm.aie2p" : "llvm.aie2";
   int rndRegIdx = arch == AIEArch::AIE2p ? 1 : 6;
   MLIRContext *ctx = module.getContext();
