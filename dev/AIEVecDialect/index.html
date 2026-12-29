@@ -17473,9 +17473,12 @@ the form <code>aievec.to_bfp16</code> produces, and the updated state. A stream
 needs one memory load per block, whereas <code>aievec.load_bfp16</code> refills
 the FIFO for every block.</p>
 <p>A pop consumes 576 bits and loads 512, so the FIFO is refilled before
-each pop unless <code>no_fill</code> is set. One fill provides enough data for the
-8 pops that follow it, as long as nothing else uses the FIFO in
-between.</p>
+each pop unless <code>no_fill</code> is set. A fill loads the aligned 64 bytes around
+the address. In a stream that starts at a multiple of 64 bytes, one fill
+provides enough data for the 8 pops that follow it, as long as nothing
+else uses the FIFO in between. In one that starts <code>m</code> bytes after such a
+multiple, with <code>m</code> a multiple of 8, the first fill provides enough for
+<code>(64 - m) / 8</code> pops only.</p>
 <p>Interfaces: <code>MemoryEffectOpInterface (MemoryEffectOpInterface)</code></p>
 <p>Effects: <code>MemoryEffects::Effect{MemoryEffects::Read on ::mlir::SideEffects::DefaultResource}</code></p>
 <h4 id="attributes_25">Attributes:<a class="headerlink" href="#attributes_25" title="Permanent link">&para;</a></h4>

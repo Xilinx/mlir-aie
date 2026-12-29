@@ -1,9 +1,0 @@
-<map id="ConvertMulIToAIEVecMulElemOpPattern" name="ConvertMulIToAIEVecMulElemOpPattern">
-<area shape="rect" id="Node000001" title=" " alt="" coords="121,123,336,168"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,164,50"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="124,58,204,122,199,123,123,63"/>
-<area shape="rect" id="Node000003" title=" " alt="" coords="188,14,269,42"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="230,55,231,124,226,121,227,59"/>
-<area shape="rect" id="Node000004" href="$classbool.html" title=" " alt="" coords="312,14,361,42"/>
-<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="332,54,323,79,309,101,279,125,276,120,305,97,318,77,328,58"/>
-</map>
