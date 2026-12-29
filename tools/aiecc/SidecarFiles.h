@@ -245,6 +245,22 @@ inline llvm::json::Value makePartitionJson(xilinx::AIE::DeviceOp devOp,
                               llvm::json::Array{std::string("0xC1")}}}}}}}}}}};
 }
 
+// The column width of an `aie_partition` object. makePartitionJson writes a
+// number, xclbinutil dumps a string.
+inline std::optional<int64_t>
+getColumnWidth(const llvm::json::Object &partition) {
+  const llvm::json::Object *shape = partition.getObject("partition");
+  if (!shape)
+    return std::nullopt;
+  if (std::optional<int64_t> cols = shape->getInteger("column_width"))
+    return cols;
+  int64_t cols;
+  std::optional<llvm::StringRef> text = shape->getString("column_width");
+  if (!text || text->getAsInteger(10, cols))
+    return std::nullopt;
+  return cols;
+}
+
 // Patch-info JSON for external buffers (the runtime control-packet buffer).
 // Consumed by aiebu via the `patch_info_file` field in the full-ELF
 // config JSON. `ctrlPktArgIdx` is the host buffer slot the control-packet
