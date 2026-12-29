@@ -321,9 +321,11 @@ def convert_to_commands(byte_stream_list, zero=True):
     for t in range(NUM_TRACE_TYPES):
         for key, byte_stream in byte_stream_list[t].items():
             cursor = 0
+            skipped = 0
             commands[t][key] = list()
             try:
                 while True:
+                    start = cursor
                     if (byte_stream[cursor] & 0b11111011) == 0b11110000:
                         com = {"type": "Start", "timer_value": 0}
                         if not zero:
@@ -409,8 +411,16 @@ def convert_to_commands(byte_stream_list, zero=True):
                         com = {"type": "Event_Sync"}
                         commands[t][key].append(com)
                         cursor = cursor + 1
+                    if cursor == start:
+                        # Not an opcode, e.g. after the trace lost words.
+                        skipped = skipped + 1
+                        cursor = cursor + 1
             except IndexError:
                 pass
+            if skipped:
+                logger.warning(
+                    "skipped %d unknown trace bytes from tile %s", skipped, key
+                )
 
     return commands
 
