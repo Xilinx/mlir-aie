@@ -4334,14 +4334,29 @@ static Value interleaveBytesAIE2P(OpBuilder &b, Location loc, Value bytes,
                                    llvm::to_vector(llvm::seq<int64_t>(0, 64)));
 }
 
+// A zero extension of 16 i8 lanes to i16.
+static bool isAIE2PExtUIOf16Bytes(arith::ExtUIOp op) {
+  auto srcTy = dyn_cast<VectorType>(op.getIn().getType());
+  auto dstTy = dyn_cast<VectorType>(op.getType());
+  return srcTy && dstTy && !srcTy.isScalable() && srcTy.getRank() == 1 &&
+         srcTy.getNumElements() == 16 && srcTy.getElementType().isInteger(8) &&
+         dstTy.getElementType().isInteger(16);
+}
+
 // Zero extension of i8 (or unpacked i4) lanes to i16 on AIE2P: an
-// interleave with zero bytes.
+// interleave with zero bytes, or for 16 lanes an unpack, which leaves the
+// shuffle unit to the shuffles around it.
 struct LowerExtUIToI16AIE2PPattern : OpConversionPattern<arith::ExtUIOp> {
   using OpConversionPattern<arith::ExtUIOp>::OpConversionPattern;
 
   LogicalResult
   matchAndRewrite(arith::ExtUIOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    if (isAIE2PExtUIOf16Bytes(op)) {
+      rewriter.replaceOpWithNewOp<aievec::UnpackOp>(op, op.getType(),
+                                                    adaptor.getIn());
+      return success();
+    }
     Value bytes = getAIE2PExtUIBytes(op, adaptor.getIn(), &rewriter);
     if (!bytes)
       return failure();
@@ -9048,10 +9063,10 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
   });
 
   // Zero extensions to i16, and the ori that sets their upper bytes, are
-  // interleaves.
+  // interleaves or unpacks.
   target.addDynamicallyLegalOp<arith::ExtUIOp>([](arith::ExtUIOp op) {
     return !getAIE2PExtUIBytes(op, nullptr, nullptr) &&
-           !isUnpackableI4ExtUI(op);
+           !isAIE2PExtUIOf16Bytes(op) && !isUnpackableI4ExtUI(op);
   });
   target.addDynamicallyLegalOp<arith::OrIOp>(
       [](arith::OrIOp op) { return !matchOrOfExtUIAIE2P(op); });

@@ -3205,6 +3205,43 @@ public:
   }
 };
 
+// AIE2P unpack of 16 or 32 i8 lanes to i16, zero-extending: the 32-byte
+// llvm.aie2p.unpack.I512.I16.I8, 16 lanes padded to 32 and the low half kept.
+class UnpackI8I16OpAIE2pConversion
+    : public mlir::ConvertOpToLLVMPattern<aievec::UnpackOp> {
+public:
+  using ConvertOpToLLVMPattern<aievec::UnpackOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::UnpackOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    auto srcTy = op.getSource().getType();
+    auto dstTy = op.getResult().getType();
+    int64_t lanes = getVectorLaneSize(srcTy);
+    if (!srcTy.getElementType().isInteger(8) ||
+        !dstTy.getElementType().isInteger(16) || (lanes != 16 && lanes != 32))
+      return failure();
+    Value bytes = adaptor.getSource();
+    if (lanes == 16) {
+      SmallVector<int64_t> pad = llvm::to_vector(llvm::seq<int64_t>(0, 16));
+      pad.append(16, vector::ShuffleOp::kPoisonIndex);
+      bytes = vector::ShuffleOp::create(rewriter, loc, bytes, bytes, pad);
+    }
+    auto sign = LLVM::ConstantOp::create(rewriter, loc, rewriter.getI32Type(),
+                                         rewriter.getI32IntegerAttr(0));
+    Value wide = xllvm::UnpackI512I16I8AIE2pIntrOp::create(
+        rewriter, loc, VectorType::get({32}, rewriter.getI16Type()), bytes,
+        sign);
+    if (lanes == 16)
+      wide =
+          vector::ShuffleOp::create(rewriter, loc, wide, wide,
+                                    llvm::to_vector(llvm::seq<int64_t>(0, 16)));
+    rewriter.replaceOp(op, wide);
+    return success();
+  }
+};
+
 class BroadcastOpConversion
     : public mlir::ConvertOpToLLVMPattern<aievec::BroadcastOp> {
 public:
@@ -6054,12 +6091,20 @@ class ParallelLookupOpAIE2pConversion
       low = vector::BitCastOp::create(rewriter, loc, v16i16, low);
     }
     // Only the bits that make the index, so that the shift below drops none
-    // and the rounding mode cannot move it.
-    auto bits = static_cast<int16_t>(((entries - 1) << step) & 0xFFFF);
-    Value index = LLVM::AndOp::create(
-        rewriter, loc, low,
-        LLVM::ConstantOp::create(rewriter, loc, v16i16,
-                                 DenseElementsAttr::get(v16i16, bits)));
+    // and the rounding mode cannot move it; a byte unpacked (zero-extended,
+    // as above) to index a table of 256 entries or more already is.
+    auto unpacked = op.getSource().getDefiningOp<aievec::UnpackOp>();
+    bool byteIndex =
+        unpacked &&
+        unpacked.getSource().getType().getElementType().isInteger(8);
+    Value index = low;
+    if (!byteIndex || step != 0 || entries < 256) {
+      auto bits = static_cast<int16_t>(((entries - 1) << step) & 0xFFFF);
+      index = LLVM::AndOp::create(
+          rewriter, loc, low,
+          LLVM::ConstantOp::create(rewriter, loc, v16i16,
+                                   DenseElementsAttr::get(v16i16, bits)));
+    }
     Value unsignedArg = constant(0);
     Value acc = xllvm::Acc64V16I256UpsAIE2pIntrOp::create(
         rewriter, loc, v16i64, index, constant(0), unsignedArg);
@@ -6150,7 +6195,8 @@ void populateAIEVecToLLVMAIE2pConversionPatterns(
   patterns.add<ConcatOpAIE2pConversion>(converter);
   // Higher benefit so it matches before the generic stub UnpackOpConversion
   // returns failure for i4->i8 inputs.
-  patterns.add<UnpackI4OpAIE2pConversion>(converter, /*benefit=*/2);
+  patterns.add<UnpackI4OpAIE2pConversion, UnpackI8I16OpAIE2pConversion>(
+      converter, /*benefit=*/2);
   patterns.add<ExpOpAIE2pConversion>(converter);
   patterns.add<
       AccFloatUnaryOpAIE2pConversion<aievec::TanhOp, xllvm::TanhAIE2pIntrOp>,
