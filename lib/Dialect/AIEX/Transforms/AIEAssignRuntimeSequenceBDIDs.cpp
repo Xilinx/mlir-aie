@@ -43,7 +43,6 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/MathExtras.h"
-#include "llvm/Support/Threading.h"
 
 #include <array>
 #include <deque>
@@ -111,14 +110,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       : Base(options) {}
 
   llvm::DenseMap<AIE::TileID, BdIdGenerator> gens;
-
-  // How to retire a copy still holding an id, by whether it issues a token.
-  static constexpr llvm::StringLiteral kWaitForToken =
-      "wait for it (aiex.npu.sync or aiex.npu.dma_wait on its channel, "
-      "consuming its token).";
-  static constexpr llvm::StringLiteral kNoTokenAdvice =
-      "it issues no token: set issue_token = true and wait for it, or await "
-      "a later token-issuing transfer on its channel.";
 
   // The array registers an op writes raw: the addresses [first, end), or any
   // where it does not fix them.
@@ -217,9 +208,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       for (DMAConfigureTaskOp task : entry.second)
         if (pushCounts.lookup(task).running)
           pending.insert(task);
-    for (const auto &entry : loadState.holdsOn)
-      for (const auto &hold : entry.second)
-        pending.insert(hold.second.copy);
     if (!pending.empty()) {
       SmallVector<Operation *> transfers(pending.begin(), pending.end());
       llvm::sort(transfers, [](Operation *left, Operation *right) {
@@ -463,8 +451,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
 
     const AIETargetModel &targetModel =
         tile->getParentOfType<AIE::DeviceOp>().getTargetModel();
-    uint32_t pool = targetModel.getBdPoolId(tile.getCol(), tile.getRow(),
-                                            op.getChannel(), op.getDirection());
 
     // First, honor all the user-specified BD IDs.
     WalkResult result = op.walk<WalkOrder::PreOrder>([&](AIE::DMABDOp bd_op) {
@@ -499,18 +485,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                << ".";
           return WalkResult::interrupt();
         }
-        if (const HeldBy *held =
-                copyHolding(tile.getTileID(), pool, bd_op.getBdId().value())) {
-          InFlightDiagnostic diag =
-              op.emitOpError("Specified buffer descriptor ID ")
-              << bd_op.getBdId().value()
-              << " is the one an aiex.npu.dma_memcpy_nd on this tile "
-                 "programs, and that copy may still be in flight here. Give "
-                 "the task another ID, or retire the copy first: ";
-          diag << (held->issuesToken ? kWaitForToken : kNoTokenAdvice);
-          diag.attachNote(held->copy->getLoc()) << "the copy is here";
-          return WalkResult::interrupt();
-        }
         if (gen.bdIdAlreadyAssigned(op.getChannel(), op.getDirection(),
                                     bd_op.getBdId().value()) ||
             gen.isReserved(op.getChannel(), op.getDirection(),
@@ -538,20 +512,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     AIE::DMABDOp head = op.getFirstBd();
     uint32_t headAlignment = DMAStartTaskOp::headBdIdAlignment(op.getResult());
 
-    // The ids a copy reprograms while this task may run are not its to take,
-    // including any a reclaim frees on the way.
-    SmallVector<int32_t> blocked;
-    auto block = [&] {
-      auto it = forbidden.find(op);
-      if (it == forbidden.end())
-        return;
-      for (auto [id, copy] : it->second)
-        if (!gen.bdIdAlreadyAssigned(op.getChannel(), op.getDirection(), id)) {
-          gen.assignBdId(op.getChannel(), op.getDirection(), id);
-          blocked.push_back(id);
-        }
-    };
-    block();
     unsigned tookBack = 0;
 
     // Now allocate BD IDs for all unspecified BDs.
@@ -575,7 +535,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
           gen.nextBdId(op.getChannel(), op.getDirection(), alignment);
       while (!next_id && reclaimBds && succeeded(reclaimFor(op))) {
         ++tookBack;
-        block();
         next_id = gen.nextBdId(op.getChannel(), op.getDirection(), alignment);
       }
       if (!next_id) {
@@ -588,26 +547,9 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                                                op.getChannel(),
                                                op.getDirection())
             << ".";
-        SmallVector<std::tuple<int32_t, Operation *, bool>> copied;
-        if (auto it = forbidden.find(op); it != forbidden.end())
-          for (auto [id, copy] : it->second)
-            if (llvm::is_contained(blocked, id))
-              copied.push_back({id, copy, true});
-        for (auto [owner, heldPool, id] : loadState.copyOwned)
-          if (owner == tile.getTileID() && heldPool == pool)
-            copied.push_back(
-                {id, copyHolding(tile.getTileID(), pool, id)->copy, false});
-        llvm::sort(copied);
-        if (!copied.empty()) {
-          diag << " Of those, aiex.npu.dma_memcpy_nd ops program "
-               << (copied.size() > 1 ? "ids " : "id ");
-          llvm::interleaveComma(
-              copied, diag, [&](auto &entry) { diag << std::get<0>(entry); });
-          diag << " while this task may run (see the notes).";
-        }
-        // reclaimFor only ever considers a liveByTile task, never a copy, so
-        // its advice -- and the task-shaped reasons it failed -- apply only
-        // where some other task actually lives on this tile to reclaim from.
+        // reclaimFor only ever considers a liveByTile task, so its advice --
+        // and the task-shaped reasons it failed -- apply only where some other
+        // task actually lives on this tile to reclaim from.
         bool otherLiveTask = llvm::any_of(
             liveByTile[tile.getTileID()],
             [&](DMAConfigureTaskOp t) { return !releasedTasks.contains(t); });
@@ -634,33 +576,14 @@ struct AIEAssignRuntimeSequenceBDIDsPass
             diag << " Or let the compiler poll for finished tasks and take "
                     "their ids (reclaim-bds, aiecc --reclaim-runtime-bds), "
                     "provided no task depends on a push issued after it.";
-        } else if (!copied.empty()) {
-          diag << " Every id in use here is an aiex.npu.dma_memcpy_nd copy "
-                  "(reclaim-bds does not consider those); retire the ones "
-                  "the notes name, or give this task's buffer descriptors "
-                  "other ids.";
-        }
-        for (auto [id, copyOp, isForbidden] : copied) {
-          auto copy = cast<NpuDmaMemcpyNdOp>(copyOp);
-          Diagnostic &note = diag.attachNote(copy.getLoc());
-          note << "this copy " << (isForbidden ? "reprograms" : "holds")
-               << " buffer descriptor ID " << id
-               << (isForbidden ? " while the task may run; "
-                               : " until it is retired: ");
-          note << (rawQueueEffect(copy, *deviceState.symbols).issuesToken
-                       ? kWaitForToken
-                       : kNoTokenAdvice);
         }
         return WalkResult::interrupt();
       }
       checkReallocation(tile, op.getChannel(), op.getDirection(), *next_id,
                         bd_op.getLoc());
       bd_op.setBdId(next_id);
-      roundState.assignedHere.push_back(bd_op);
       return WalkResult::advance();
     });
-    for (int32_t id : blocked)
-      gen.freeBdId(op.getChannel(), op.getDirection(), id);
     if (result.wasInterrupted())
       return failure();
 
@@ -723,9 +646,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     if (opaqueLoad)
       return false;
     BdIdGenerator available = getGeneratorForTile(configure.getTileOp());
-    for (auto [id, copy] : forbidden.lookup(configure))
-      available.reserveBdId(configure.getChannel(), configure.getDirection(),
-                            id);
     return available
         .nextBdId(configure.getChannel(), configure.getDirection(),
                   DMAStartTaskOp::headBdIdAlignment(configure.getResult()))
@@ -888,10 +808,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     // a task releasing it is configured or started (see reclaimFor).
     llvm::DenseMap<Operation *, unsigned> positionOf;
     llvm::DenseMap<Value, unsigned> lastReleaseOf;
-    bool reallocate = false;
-    // What one allocation of the sequence did that the next undoes.
-    SmallVector<AIE::DMABDOp> assignedHere;
-    SmallVector<Operation *> insertedHere;
     SmallVector<TaskSchedule> schedules;
   };
   RoundState roundState;
@@ -915,43 +831,10 @@ struct AIEAssignRuntimeSequenceBDIDsPass
   // Configures allocated on each tile, in program order.
   llvm::DenseMap<AIE::TileID, SmallVector<DMAConfigureTaskOp, 16>> liveByTile;
 
-  // An aiex.npu.dma_memcpy_nd's BD id is held on its tile from its push until
-  // the queue model counts that push finished. Holds are kept per channel in
-  // push order, so they retire as a prefix; per (tile, pool, id), the copies
-  // holding it by push order, and whether they took it in the generator.
-  struct CopyHold {
-    uint64_t order;
-    AIE::TileID tile;
-    uint32_t pool;
-    int32_t id;
-  };
-  using TileBdId = std::tuple<AIE::TileID, uint32_t, int32_t>;
-  struct HeldBy {
-    NpuDmaMemcpyNdOp copy;
-    bool issuesToken;
-  };
-  // Per configure, the ids it may not take and the copy that reprograms each
-  // while it may run.
-  llvm::DenseMap<Operation *, SmallVector<std::pair<int32_t, Operation *>>>
-      forbidden;
-
-  // The oldest copy still holding (`tile`, `pool`, `id`), if any.
-  const HeldBy *copyHolding(AIE::TileID tile, uint32_t pool, int32_t id) const {
-    if (!loadState.copyOwned.contains({tile, pool, id}))
-      return nullptr;
-    return &loadState.holdsOn.find({tile, pool, id})->second.begin()->second;
-  }
-
-  // Return `task`'s id to its pool; a copy waiting for it takes it at once.
-  void releaseTaskBdId(AIE::TileID tile, BdIdGenerator &gen,
+  // Return `task`'s id to its pool.
+  void releaseTaskBdId(AIE::TileID /*tile*/, BdIdGenerator &gen,
                        DMAConfigureTaskOp task, int32_t id) {
     gen.freeBdId(task.getChannel(), task.getDirection(), id);
-    uint32_t pool = gen.targetModel.getBdPoolId(
-        gen.col, gen.row, task.getChannel(), task.getDirection());
-    if (!loadState.holdsOn.contains({tile, pool, id}))
-      return;
-    gen.assignBdId(task.getChannel(), task.getDirection(), id);
-    loadState.copyOwned.insert({tile, pool, id});
   }
 
   static DMAStartTaskOp startAfter(DMAConfigureTaskOp task, Operation *op) {
@@ -963,141 +846,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
           (!first || start->isBeforeInBlock(first)))
         first = start;
     return first;
-  }
-
-  // The copy reprograms its BD at once, so a task on that id must neither be
-  // in flight nor be started again after it.
-  LogicalResult holdCopy(NpuDmaMemcpyNdOp copy,
-                         const DmaQueueModel::ChannelKey &key, uint64_t order,
-                         bool issuesToken) {
-    AIE::ShimDMAAllocationOp allocation = allocationOf(copy);
-    AIE::TileOp tile = allocation.getTileOp();
-    AIE::TileID tileId = tile.getTileID();
-    auto id = static_cast<int32_t>(copy.getId());
-    auto staticConflict = [&]() -> LogicalResult {
-      InFlightDiagnostic diag =
-          copy.emitOpError("programs buffer descriptor ID ")
-          << id << ", which a static DMA program on tile (" << tile.getCol()
-          << "," << tile.getRow() << ") already uses; give the copy another ID";
-      SmallVector<AIE::DeviceOp, 3> devices{getOperation()};
-      for (AIE::DeviceOp device : {loadedDevice, configuredDevice})
-        if (device && !llvm::is_contained(devices, device))
-          devices.push_back(device);
-      for (AIE::DeviceOp device : devices)
-        for (AIE::DmaBody program : device.getOps<AIE::DmaBody>())
-          if (program.getTileID() == tileId)
-            program.getDmaBody().walk([&](AIE::DMABDOp bd) {
-              if (bd.getBdId() == id)
-                diag.attachNote(bd.getLoc())
-                    << "the static program's buffer descriptor is here";
-            });
-      return diag;
-    };
-    int channel = allocation.getChannelIndex();
-    AIE::DMAChannelDir dir = allocation.getChannelDir();
-    BdIdGenerator &gen = getGeneratorForTile(tile);
-    if (gen.isReserved(channel, dir, id))
-      return staticConflict();
-    uint32_t pool = gen.targetModel.getBdPoolId(gen.col, gen.row, channel, dir);
-    if (auto held = loadState.holdsOn.find({tileId, pool, id});
-        held != loadState.holdsOn.end() && warnUnsafeBdReuse) {
-      const HeldBy &earlier = held->second.begin()->second;
-      auto [entry, inserted] = copiesOverCopies.try_emplace(
-          copy.getLoc(),
-          CopyOverCopy{id, tile.getCol(), tile.getRow(), earlier.copy->getLoc(),
-                       earlier.issuesToken});
-      entry->second.tiles.insert({tile.getCol(), tile.getRow()});
-      entry->second.count++;
-    }
-    loadState.holdsByChannel[key].push_back({order, tileId, pool, id});
-    loadState.holdsOn[{tileId, pool, id}][order] = {copy, issuesToken};
-    if (!gen.bdIdAlreadyAssigned(channel, dir, id)) {
-      checkReallocation(tile, channel, dir, id, copy.getLoc());
-      gen.assignBdId(channel, dir, id);
-      loadState.copyOwned.insert({tileId, pool, id});
-      return success();
-    }
-    if (loadState.copyOwned.contains({tileId, pool, id}))
-      return success();
-    for (DMAConfigureTaskOp task : liveByTile[tileId]) {
-      if (releasedTasks.contains(task) || unloaded.contains(task))
-        continue;
-      // A task drawing from another pool holds a different BD of this id.
-      if (gen.targetModel.getBdPoolId(gen.col, gen.row, task.getChannel(),
-                                      task.getDirection()) != pool)
-        continue;
-      AIE::DMABDOp held;
-      task.walk([&](AIE::DMABDOp bd) {
-        if (bd.getBdId() == id)
-          held = bd;
-      });
-      if (!held)
-        continue;
-      bool running = pushCounts.lookup(task).running;
-      // A task not yet started even once has no prior push to its name: its
-      // only start landing after the copy is its first, not a restart.
-      bool everStarted = pushCounts.contains(task);
-      DMAStartTaskOp restart = startAfter(task, copy);
-      if (!running && !restart)
-        return success();
-      if (!llvm::is_contained(roundState.assignedHere, held)) {
-        InFlightDiagnostic diag =
-            task.emitOpError("Specified buffer descriptor ID ") << id;
-        if (running)
-          diag << " is the one an aiex.npu.dma_memcpy_nd on this tile "
-                  "programs while this task may be in flight. Give the task "
-                  "another ID, or await it before the copy.";
-        else if (everStarted)
-          diag << " is the one an aiex.npu.dma_memcpy_nd on this tile "
-                  "programs before this task is started again, so the "
-                  "restart would run the copy's descriptor. Give the task "
-                  "another ID, or configure a new task after the copy.";
-        else
-          diag << " is the one an aiex.npu.dma_memcpy_nd on this tile "
-                  "programs after this task's own configure wrote it, so "
-                  "starting the task would launch the copy's descriptor "
-                  "instead of its own. Give the task another ID, or start it "
-                  "before the copy.";
-        diag.attachNote(copy.getLoc()) << "the copy is here";
-        if (!running)
-          diag.attachNote(restart.getLoc())
-              << (everStarted ? "the task is started again here"
-                              : "the task starts here, after the copy");
-        return failure();
-      }
-      if (!llvm::none_of(forbidden[task],
-                         [&](auto &entry) { return entry.first == id; }))
-        llvm::reportFatalInternalError("a forbidden id was handed out again");
-      forbidden[task].push_back({id, copy});
-      roundState.reallocate = true;
-      return success();
-    }
-    // The id was already taken in the generator, owned by neither a copy
-    // nor a live task: only a static DMA program claims an id that way.
-    return staticConflict();
-  }
-
-  void releaseRetiredCopies(const DmaQueueModel::ChannelKey &key) {
-    auto holds = loadState.holdsByChannel.find(key);
-    if (holds == loadState.holdsByChannel.end())
-      return;
-    const ChannelPushes &channel = startedOnChannel[key];
-    std::optional<uint64_t> oldest;
-    if (channel.finished < channel.tasks.size())
-      oldest = channel.tasks[channel.finished].order;
-    while (!holds->second.empty() &&
-           (!oldest || holds->second.front().order < *oldest)) {
-      CopyHold hold = holds->second.front();
-      holds->second.pop_front();
-      auto on = loadState.holdsOn.find({hold.tile, hold.pool, hold.id});
-      on->second.erase(hold.order);
-      if (!on->second.empty())
-        continue;
-      loadState.holdsOn.erase(on);
-      if (loadState.copyOwned.erase({hold.tile, hold.pool, hold.id}))
-        gens.find(hold.tile)->second.freeBdId(
-            key[3], static_cast<AIE::DMAChannelDir>(key[2]), hold.id);
-    }
   }
 
   // BD ids released by aiex.dma_free_task while the task could still have been
@@ -1137,8 +885,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     for (const StartedTask &push :
          llvm::reverse(llvm::make_range(started.begin(), std::next(it))))
       if (AIE::ShimDMAAllocationOp output =
-              push.task ? allocationOf(push.task)
-                        : allocationOf(dyn_cast<NpuDmaMemcpyNdOp>(push.origin)))
+              push.task ? allocationOf(push.task) : AIE::ShimDMAAllocationOp{})
         if (llvm::none_of(newest,
                           [&](auto &seen) { return seen.first == output; }))
           newest.push_back({output, push.order});
@@ -1146,7 +893,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     channel.finished -= std::min(channel.finished, retired);
     for (auto [output, order] : newest)
       creditInputs(output, order);
-    releaseRetiredCopies(key);
   }
 
   // A status poll, or consumption an output proves, shows at most
@@ -1161,7 +907,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       if (DMAConfigureTaskOp task = channel.tasks[channel.finished].task)
         if (--pushCounts[task].running == 0)
           provenFinished.insert(task);
-    releaseRetiredCopies(key);
   }
 
   // The output bytes `proof` lets count: `received` rounded down to a
@@ -1245,17 +990,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     return bytes;
   }
 
-  // The bytes one push of `copy` moves, or nullopt unless all its sizes are
-  // constants.
-  static std::optional<Volume> copyVolume(NpuDmaMemcpyNdOp copy) {
-    std::optional<int64_t> bytes = copy.getStaticBytesStreamed();
-    if (!bytes)
-      return std::nullopt;
-    Volume volume;
-    volume[-1] = *bytes;
-    return volume;
-  }
-
   // An op of a runtime sequence that stretchesUnbalanced acts on, with what it
   // reads of the op: a load, or one whose allocation, pushed channel or raw
   // write can count toward or void a proof. It passes over every other op.
@@ -1267,7 +1001,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     AIE::DeviceOp loads;
     DMAStartTaskOp start;
     DMAConfigureTaskOp cfg;
-    NpuDmaMemcpyNdOp copy;
     AIE::ShimDMAAllocationOp allocation;
     std::optional<DmaQueueModel::ChannelKey> channel;
     std::optional<RawWrite> write;
@@ -1318,9 +1051,8 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       }
       entry.start = dyn_cast<DMAStartTaskOp>(op);
       entry.cfg = entry.start ? entry.start.getTaskOp() : nullptr;
-      entry.copy = dyn_cast<NpuDmaMemcpyNdOp>(op);
       entry.allocation =
-          entry.cfg ? allocationOf(entry.cfg) : allocationOf(entry.copy);
+          entry.cfg ? allocationOf(entry.cfg) : AIE::ShimDMAAllocationOp{};
       if (entry.cfg)
         entry.channel = DmaQueueModel::keyOf(entry.cfg);
       else if (QueueEffect raw = rawQueueEffect(op, *deviceState.symbols);
@@ -1341,15 +1073,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     return alloc ? deviceState.symbols->lookup<AIE::ShimDMAAllocationOp>(
                        alloc.getAttr())
                  : nullptr;
-  }
-
-  // The shim allocation `copy` moves through.
-  AIE::ShimDMAAllocationOp allocationOf(NpuDmaMemcpyNdOp copy) {
-    if (!copy)
-      return nullptr;
-    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-    return deviceState.symbols->lookup<AIE::ShimDMAAllocationOp>(
-        copy.getMetadata().getRootReference());
   }
 
   // A shim allocation's pushes since the latest load, in program order, with
@@ -1374,9 +1097,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     // already proven taken: both counts only grow, so a credit resumes there.
     llvm::DenseMap<std::pair<Operation *, Operation *>, size_t> creditedPushes;
     llvm::DenseMap<Operation *, Awaited> awaitedThrough;
-    std::map<DmaQueueModel::ChannelKey, std::deque<CopyHold>> holdsByChannel;
-    llvm::DenseMap<TileBdId, std::map<uint64_t, HeldBy>> holdsOn;
-    llvm::DenseSet<TileBdId> copyOwned;
   };
   LoadState loadState;
 
@@ -1496,10 +1216,9 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         continue;
       // A dynamic-pool sequence keeps its loops, whose trip counts these
       // counts cannot follow.
-      std::optional<Volume> moved = entry.nested ? std::nullopt
-                                    : entry.cfg
-                                        ? pushVolume(entry.start, entry.cfg)
-                                        : copyVolume(entry.copy);
+      std::optional<Volume> moved = (entry.nested || !entry.cfg)
+                                        ? std::nullopt
+                                        : pushVolume(entry.start, entry.cfg);
       if (!moved) {
         why = Unbalanced::Unsized;
         if (at)
@@ -1969,17 +1688,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     SmallVector<std::pair<Location, std::string>> notes = {};
   };
   llvm::MapVector<Location, UnsafeReuse> unsafeReuses;
-  // Copies that reprogram a BD id an earlier copy on the tile may still have
-  // in flight, reported once per copy like unsafeReuses.
-  struct CopyOverCopy {
-    int32_t id;
-    int col, row;
-    Location earlier;
-    bool earlierIssuesToken;
-    std::set<std::pair<int, int>> tiles = {};
-    int64_t count = 0;
-  };
-  llvm::MapVector<Location, CopyOverCopy> copiesOverCopies;
 
   void emitUnsafeReuses() {
     for (auto &[loc, reuse] : unsafeReuses) {
@@ -2012,27 +1720,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
       }
     }
     unsafeReuses.clear();
-    for (auto &[loc, reuse] : copiesOverCopies) {
-      auto diag = mlir::emitWarning(loc)
-                  << "reuses buffer descriptor ID " << reuse.id << " on tile ("
-                  << reuse.col << "," << reuse.row
-                  << ") while an earlier aiex.npu.dma_memcpy_nd of that ID may "
-                     "still be in flight, so this reprograms it underneath. "
-                     "Give this copy another ID, or retire the earlier copy "
-                     "first: ";
-      diag << (reuse.earlierIssuesToken ? kWaitForToken : kNoTokenAdvice);
-      diag.attachNote(reuse.earlier) << "the earlier copy is here";
-      if (reuse.count > 1) {
-        Diagnostic &note = diag.attachNote();
-        note << "and " << reuse.count - 1
-             << " more times from this copy, on tile"
-             << (reuse.tiles.size() > 1 ? "s " : " ");
-        llvm::interleaveComma(reuse.tiles, note, [&](auto tile) {
-          note << "(" << tile.first << "," << tile.second << ")";
-        });
-      }
-    }
-    copiesOverCopies.clear();
   }
 
   // Configures already completed by an aiex.dma_await_task. Awaiting a task
@@ -2063,13 +1750,7 @@ struct AIEAssignRuntimeSequenceBDIDsPass
         return WalkResult::interrupt();
       }
       if (gen.bdIdAlreadyAssigned(task_op.getChannel(), task_op.getDirection(),
-                                  bd.getBdId().value()) &&
-          !loadState.copyOwned.contains(
-              {task_op.getTileOp().getTileID(),
-               gen.targetModel.getBdPoolId(gen.col, gen.row,
-                                           task_op.getChannel(),
-                                           task_op.getDirection()),
-               bd.getBdId().value()})) {
+                                  bd.getBdId().value())) {
         releaseTaskBdId(task_op.getTileOp().getTileID(), gen, task_op,
                         bd.getBdId().value());
       } else {
@@ -2256,7 +1937,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
     auto cst = [&](uint32_t v) {
       auto constant = arith::ConstantOp::create(b, op.getLoc(), b.getI32Type(),
                                                 b.getI32IntegerAttr(v));
-      roundState.insertedHere.push_back(constant);
       return constant.getResult();
     };
     Value maskValue = cst(mask);
@@ -2269,7 +1949,6 @@ struct AIEAssignRuntimeSequenceBDIDsPass
                                       maskValue,
                                       /*buffer=*/nullptr, /*column=*/nullptr,
                                       /*row=*/nullptr);
-    roundState.insertedHere.push_back(poll);
     SmallVector<int32_t> ids;
     victim.walk([&](AIE::DMABDOp bd) { ids.push_back(*bd.getBdId()); });
     // Not poll.emitRemark(): its "see current operation" note verifies and
@@ -2446,95 +2125,56 @@ struct AIEAssignRuntimeSequenceBDIDsPass
           if (failed(recycleCompletedTasks(op)))
             return WalkResult::interrupt();
         } else if (raw.kind == QueueEffect::Kind::Push) {
-          auto copy = dyn_cast<NpuDmaMemcpyNdOp>(op);
-          AIE::ShimDMAAllocationOp allocation = allocationOf(copy);
           notePush(raw.key, DMAConfigureTaskOp{}, raw.issuesToken, op,
-                   allocation, copy ? copyVolume(copy) : std::nullopt);
-          if (copy) {
-            if (failed(holdCopy(copy, raw.key, pushCount - 1, raw.issuesToken)))
-              return WalkResult::interrupt();
-            if (roundState.reallocate)
-              return WalkResult::interrupt();
-          }
+                   AIE::ShimDMAAllocationOp{}, std::nullopt);
         }
         return WalkResult::advance();
       };
-      // A copy that meets a task in flight on its id forbids the task that id
-      // and the sequence is allocated again; each round adds one such pair.
-      // A round's diagnostics are held until it stands. Other threads' pass
-      // instances share the context, so only this thread's are held.
-      forbidden.clear();
-      auto reusesBefore = unsafeReuses;
-      auto copiesBefore = copiesOverCopies;
+      resetPerSequenceState();
+      // roundState.positionOf/roundState.lastReleaseOf only ever feed
+      // reclaimFor.
+      if (reclaimBds)
+        indexLockReleases(seq);
+      frees.clear();
       WalkResult r = WalkResult::advance();
-      std::vector<Diagnostic> held;
-      for (;;) {
-        resetPerSequenceState();
-        // roundState.positionOf/roundState.lastReleaseOf only ever feed
-        // reclaimFor.
-        if (reclaimBds)
-          indexLockReleases(seq);
-        frees.clear();
-        held.clear();
-        {
-          uint64_t thread = llvm::get_threadid();
-          ScopedDiagnosticHandler hold(&getContext(), [&](Diagnostic &diag) {
-            if (llvm::get_threadid() != thread)
-              return failure();
-            held.push_back(std::move(diag));
-            return success();
-          });
-          r = WalkResult::advance();
-          auto &body = seq.getBody().front();
-          for (auto iterator = body.begin(); iterator != body.end();) {
-            Operation *operation = &*iterator++;
-            SmallVector<TaskTriple> tasks;
-            auto triple = taskTriple(operation);
-            while (triple) {
-              tasks.push_back(*triple);
-              if (!triple->await.getDeferCompletion())
-                break;
-              triple = taskTriple(triple->await->getNextNode());
-            }
-            bool eligible =
-                tasks.size() > 1 && tasks.front().await.getDeferCompletion() &&
-                llvm::all_of(tasks, [&](TaskTriple task) {
-                  const auto &channel =
-                      startedOnChannel[DmaQueueModel::keyOf(task.configure)];
-                  return fitsNow(task.configure) &&
-                         channel.tasks.size() - channel.finished <
-                             getOperation()
-                                 .getTargetModel()
-                                 .getDmaTaskQueueDepth() &&
-                         llvm::none_of(
-                             channel.tasks,
-                             [](const StartedTask &push) {
-                               return push.issuesToken;
-                             });
-                });
-            if (eligible) {
-              iterator = std::next(tasks.back().await->getIterator());
-              if (failed(allocateDeferredTasks(tasks, visit))) {
-                r = WalkResult::interrupt();
-                break;
-              }
-            } else if (operation->walk(visit).wasInterrupted()) {
-              r = WalkResult::interrupt();
-              break;
-            }
-          }
+      auto &body = seq.getBody().front();
+      for (auto iterator = body.begin(); iterator != body.end();) {
+        Operation *operation = &*iterator++;
+        SmallVector<TaskTriple> tasks;
+        auto triple = taskTriple(operation);
+        while (triple) {
+          tasks.push_back(*triple);
+          if (!triple->await.getDeferCompletion())
+            break;
+          triple = taskTriple(triple->await->getNextNode());
         }
-        if (!roundState.reallocate)
+        bool eligible =
+            tasks.size() > 1 && tasks.front().await.getDeferCompletion() &&
+            llvm::all_of(tasks, [&](TaskTriple task) {
+              const auto &channel =
+                  startedOnChannel[DmaQueueModel::keyOf(task.configure)];
+              return fitsNow(task.configure) &&
+                     channel.tasks.size() - channel.finished <
+                         getOperation()
+                             .getTargetModel()
+                             .getDmaTaskQueueDepth() &&
+                     llvm::none_of(
+                         channel.tasks,
+                         [](const StartedTask &push) {
+                           return push.issuesToken;
+                         });
+            });
+        if (eligible) {
+          iterator = std::next(tasks.back().await->getIterator());
+          if (failed(allocateDeferredTasks(tasks, visit))) {
+            r = WalkResult::interrupt();
+            break;
+          }
+        } else if (operation->walk(visit).wasInterrupted()) {
+          r = WalkResult::interrupt();
           break;
-        for (AIE::DMABDOp bd : roundState.assignedHere)
-          bd.removeBdIdAttr();
-        for (Operation *inserted : llvm::reverse(roundState.insertedHere))
-          inserted->erase();
-        unsafeReuses = reusesBefore;
-        copiesOverCopies = copiesBefore;
+        }
       }
-      for (Diagnostic &diag : held)
-        getContext().getDiagEngine().emit(std::move(diag));
       if (r.wasInterrupted())
         return WalkResult::interrupt();
       warnLeaks(seq);

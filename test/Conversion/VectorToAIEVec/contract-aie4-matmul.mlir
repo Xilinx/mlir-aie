@@ -515,3 +515,134 @@ func.func @i8_too_many_rows(%a: vector<65x64xi8>, %b: vector<64x64xi8>, %c: vect
        %aw, %bw, %c : vector<65x64xi32>, vector<64x64xi32> into vector<65x64xi32>
   return %r : vector<65x64xi32>
 }
+
+// -----
+
+// -- Unit dims --
+
+// A packed matmul tile: A [M1, K1, m, k], B [K1, N1, k, n], C [M1, N1, m, n]
+// with M1 = N1 = K1 = 1. The unit dims are dropped around the matmul.
+// CHECK-LABEL: func.func @bf16_packed_unit_dims(
+// CHECK-SAME: %[[A:.*]]: vector<1x1x8x32xbf16>, %[[B:.*]]: vector<1x1x32x64xbf16>, %[[C:.*]]: vector<1x1x8x64xf32>
+// CHECK-DAG: %[[A2:.*]] = vector.shape_cast %[[A]] : vector<1x1x8x32xbf16> to vector<8x32xbf16>
+// CHECK-DAG: %[[B2:.*]] = vector.shape_cast %[[B]] : vector<1x1x32x64xbf16> to vector<32x64xbf16>
+// CHECK-DAG: %[[C2:.*]] = vector.shape_cast %[[C]] : vector<1x1x8x64xf32> to vector<8x64xf32>
+// CHECK: %[[R:.*]] = aievec.aie4.matmul %[[A2]], %[[B2]], %[[C2]] : vector<8x32xbf16>, vector<32x64xbf16> into vector<8x64xf32>
+// CHECK: %[[R4:.*]] = vector.shape_cast %[[R]] : vector<8x64xf32> to vector<1x1x8x64xf32>
+// CHECK-NOT: vector.contract
+// CHECK: return %[[R4]]
+func.func @bf16_packed_unit_dims(%a: vector<1x1x8x32xbf16>, %b: vector<1x1x32x64xbf16>, %c: vector<1x1x8x64xf32>) -> vector<1x1x8x64xf32> {
+  %aw = arith.extf %a : vector<1x1x8x32xbf16> to vector<1x1x8x32xf32>
+  %bw = arith.extf %b : vector<1x1x32x64xbf16> to vector<1x1x32x64xf32>
+  %r = vector.contract {indexing_maps = [
+                          affine_map<(m1, n1, k1, m, n, k) -> (m1, k1, m, k)>,
+                          affine_map<(m1, n1, k1, m, n, k) -> (k1, n1, k, n)>,
+                          affine_map<(m1, n1, k1, m, n, k) -> (m1, n1, m, n)>],
+                        iterator_types = ["parallel", "parallel", "reduction", "parallel", "parallel", "reduction"],
+                        kind = #vector.kind<add>, fastmath = #arith.fastmath<afn>}
+       %aw, %bw, %c : vector<1x1x8x32xf32>, vector<1x1x32x64xf32> into vector<1x1x8x64xf32>
+  return %r : vector<1x1x8x64xf32>
+}
+
+// -----
+
+// A unit reduction dim left over in A and B, the accumulator already 2-D.
+// CHECK-LABEL: func.func @i8_unit_reduction(
+// CHECK-SAME: %[[A:.*]]: vector<1x8x64xi8>, %[[B:.*]]: vector<1x64x64xi8>, %[[C:.*]]: vector<8x64xi32>
+// CHECK-DAG: %[[A2:.*]] = vector.shape_cast %[[A]] : vector<1x8x64xi8> to vector<8x64xi8>
+// CHECK-DAG: %[[B2:.*]] = vector.shape_cast %[[B]] : vector<1x64x64xi8> to vector<64x64xi8>
+// CHECK: %[[R:.*]] = aievec.aie4.matmul %[[A2]], %[[B2]], %[[C]] {lhs_signed = true, rhs_signed = true}
+// CHECK-NOT: vector.contract
+// CHECK: return %[[R]]
+func.func @i8_unit_reduction(%a: vector<1x8x64xi8>, %b: vector<1x64x64xi8>, %c: vector<8x64xi32>) -> vector<8x64xi32> {
+  %aw = arith.extsi %a : vector<1x8x64xi8> to vector<1x8x64xi32>
+  %bw = arith.extsi %b : vector<1x64x64xi8> to vector<1x64x64xi32>
+  %r = vector.contract {indexing_maps = [
+                          affine_map<(k1, m, n, k) -> (k1, m, k)>,
+                          affine_map<(k1, m, n, k) -> (k1, k, n)>,
+                          affine_map<(k1, m, n, k) -> (m, n)>],
+                        iterator_types = ["reduction", "parallel", "parallel", "reduction"],
+                        kind = #vector.kind<add>}
+       %aw, %bw, %c : vector<1x8x64xi32>, vector<1x64x64xi32> into vector<8x64xi32>
+  return %r : vector<8x64xi32>
+}
+
+// -----
+
+// B stored [K1, N1, n, k]: dropped to n x k, then transposed.
+// CHECK-LABEL: func.func @bf16_packed_transposed_b(
+// CHECK-SAME: %[[A:.*]]: vector<1x4x32xbf16>, %[[BT:.*]]: vector<1x64x32xbf16>
+// CHECK: %[[BT2:.*]] = vector.shape_cast %[[BT]] : vector<1x64x32xbf16> to vector<64x32xbf16>
+// CHECK: %[[B:.*]] = vector.transpose %[[BT2]], [1, 0] : vector<64x32xbf16> to vector<32x64xbf16>
+// CHECK: aievec.aie4.matmul %{{.*}}, %[[B]], %{{.*}} : vector<4x32xbf16>, vector<32x64xbf16> into vector<4x64xf32>
+// CHECK-NOT: vector.contract
+func.func @bf16_packed_transposed_b(%a: vector<1x4x32xbf16>, %bt: vector<1x64x32xbf16>, %c: vector<4x64xf32>) -> vector<4x64xf32> {
+  %aw = arith.extf %a : vector<1x4x32xbf16> to vector<1x4x32xf32>
+  %bw = arith.extf %bt : vector<1x64x32xbf16> to vector<1x64x32xf32>
+  %r = vector.contract {indexing_maps = [
+                          affine_map<(k1, m, n, k) -> (k1, m, k)>,
+                          affine_map<(k1, m, n, k) -> (k1, n, k)>,
+                          affine_map<(k1, m, n, k) -> (m, n)>],
+                        iterator_types = ["reduction", "parallel", "parallel", "reduction"],
+                        kind = #vector.kind<add>, fastmath = #arith.fastmath<afn>}
+       %aw, %bw, %c : vector<1x4x32xf32>, vector<1x64x32xf32> into vector<4x64xf32>
+  return %r : vector<4x64xf32>
+}
+
+// -----
+
+// Unit dims do not grant permission.
+// CHECK-LABEL: func.func @bf16_packed_strict(
+// CHECK-NOT: aievec.aie4.matmul
+// CHECK: vector.contract
+// CHECK-NOT: aievec.aie4.matmul
+func.func @bf16_packed_strict(%a: vector<1x8x32xbf16>, %b: vector<1x32x64xbf16>, %c: vector<8x64xf32>) -> vector<8x64xf32> {
+  %aw = arith.extf %a : vector<1x8x32xbf16> to vector<1x8x32xf32>
+  %bw = arith.extf %b : vector<1x32x64xbf16> to vector<1x32x64xf32>
+  %r = vector.contract {indexing_maps = [
+                          affine_map<(k1, m, n, k) -> (k1, m, k)>,
+                          affine_map<(k1, m, n, k) -> (k1, k, n)>,
+                          affine_map<(k1, m, n, k) -> (m, n)>],
+                        iterator_types = ["reduction", "parallel", "parallel", "reduction"],
+                        kind = #vector.kind<add>}
+       %aw, %bw, %c : vector<1x8x32xf32>, vector<1x32x64xf32> into vector<8x64xf32>
+  return %r : vector<8x64xf32>
+}
+
+// -----
+
+// A second reduction dim larger than 1 is not one matmul.
+// CHECK-LABEL: func.func @i8_two_reductions(
+// CHECK-NOT: aievec.aie4.matmul
+// CHECK: vector.contract
+// CHECK-NOT: aievec.aie4.matmul
+func.func @i8_two_reductions(%a: vector<2x8x64xi8>, %b: vector<2x64x64xi8>, %c: vector<8x64xi32>) -> vector<8x64xi32> {
+  %aw = arith.extsi %a : vector<2x8x64xi8> to vector<2x8x64xi32>
+  %bw = arith.extsi %b : vector<2x64x64xi8> to vector<2x64x64xi32>
+  %r = vector.contract {indexing_maps = [
+                          affine_map<(k1, m, n, k) -> (k1, m, k)>,
+                          affine_map<(k1, m, n, k) -> (k1, k, n)>,
+                          affine_map<(k1, m, n, k) -> (m, n)>],
+                        iterator_types = ["reduction", "parallel", "parallel", "reduction"],
+                        kind = #vector.kind<add>}
+       %aw, %bw, %c : vector<2x8x64xi32>, vector<2x64x64xi32> into vector<8x64xi32>
+  return %r : vector<8x64xi32>
+}
+
+// -----
+
+// An accumulator stored [n, m] stays generic.
+// CHECK-LABEL: func.func @bf16_transposed_acc(
+// CHECK-NOT: aievec.aie4.matmul
+// CHECK: vector.contract
+// CHECK-NOT: aievec.aie4.matmul
+func.func @bf16_transposed_acc(%a: vector<4x32xbf16>, %b: vector<32x64xbf16>, %c: vector<64x4xf32>) -> vector<64x4xf32> {
+  %aw = arith.extf %a : vector<4x32xbf16> to vector<4x32xf32>
+  %bw = arith.extf %b : vector<32x64xbf16> to vector<32x64xf32>
+  %r = vector.contract {indexing_maps = [
+                          affine_map<(m, n, k) -> (m, k)>, affine_map<(m, n, k) -> (k, n)>, affine_map<(m, n, k) -> (n, m)>],
+                        iterator_types = ["parallel", "parallel", "reduction"],
+                        kind = #vector.kind<add>, fastmath = #arith.fastmath<afn>}
+       %aw, %bw, %c : vector<4x32xf32>, vector<32x64xf32> into vector<64x4xf32>
+  return %r : vector<64x4xf32>
+}

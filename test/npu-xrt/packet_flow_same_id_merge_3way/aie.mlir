@@ -123,8 +123,12 @@ module {
       %c0_i64 = arith.constant 0 : i64
       %c1_i64 = arith.constant 1 : i64
       %ctot_i64 = arith.constant 768 : i64
-      aiex.npu.dma_memcpy_nd (%arg0[%c0_i64, %c0_i64, %c0_i64, %c0_i64][%c1_i64, %c1_i64, %c1_i64, %ctot_i64][%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 0 : i64, metadata = @out0, issue_token = true} : memref<768xi8>
-      aiex.npu.dma_wait { symbol = @out0 }
+      %mcpy_task_0 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%arg0 : memref<768xi8> offset = 0 len = 768) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }

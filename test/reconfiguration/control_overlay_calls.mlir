@@ -33,15 +33,23 @@ module @separate_configurations {
     aie.route_endpoint @a_out(%t2) Core {channelIndex = 0 : i32}
     aie.route from @a to [@a_out]
     aie.runtime_sequence @run_a(%input : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @a, id = 0 : i64, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @a}
+      %mcpy_task_0 = aiex.dma_configure_task_for @a {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
     aie.route_endpoint @b(%shim) DMA
     aie.route_endpoint @b_out(%t3) Core {channelIndex = 0 : i32}
     aie.route from @b to [@b_out]
     aie.runtime_sequence @run_b(%input : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @b, id = 0 : i64, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @b}
+      %mcpy_task_1 = aiex.dma_configure_task_for @b {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_1)
     }
   }
 }
@@ -67,15 +75,23 @@ module @one_configuration {
     aie.route_endpoint @a_out(%t2) Core {channelIndex = 0 : i32}
     aie.route from @a to [@a_out]
     aie.runtime_sequence @run_a(%input : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @a, id = 0 : i64, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @a}
+      %mcpy_task_0 = aiex.dma_configure_task_for @a {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
     aie.route_endpoint @b(%shim) DMA
     aie.route_endpoint @b_out(%t3) Core {channelIndex = 0 : i32}
     aie.route from @b to [@b_out]
     aie.runtime_sequence @run_b(%input : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%input[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @b, id = 0 : i64, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @b}
+      %mcpy_task_1 = aiex.dma_configure_task_for @b {
+        aie.dma_bd(%input : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_1)
     }
   }
 }

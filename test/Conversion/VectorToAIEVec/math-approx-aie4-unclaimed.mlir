@@ -51,13 +51,6 @@ func.func @exp2_scalar(%x: f32) -> f32 {
   return %0 : f32
 }
 
-// CHECK-LABEL: @tanh_16_lanes
-// CHECK: math.tanh %{{.*}} fastmath<afn> : vector<16xf32>
-func.func @tanh_16_lanes(%x: vector<16xf32>) -> vector<16xf32> {
-  %0 = math.tanh %x fastmath<afn> : vector<16xf32>
-  return %0 : vector<16xf32>
-}
-
 // CHECK-LABEL: @exp2_48_lanes
 // CHECK: math.exp2 %{{.*}} fastmath<afn> : vector<48xbf16>
 func.func @exp2_48_lanes(%x: vector<48xbf16>) -> vector<48xbf16> {

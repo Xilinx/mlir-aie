@@ -161,7 +161,7 @@ def dma_bd(
     **kwargs,
 ):
     """User-facing aie.dma_bd builder with a single interleaved list per
-    dimension-list, mirroring aiex.npu.dma_memcpy_nd.
+    dimension-list.
 
     ``sizes`` and ``strides`` each accept one sequence where entries may be
     Python ints (constant) or SSA Values (runtime).  ``offset`` and

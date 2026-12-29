@@ -73,9 +73,18 @@ module {
       %c0 = arith.constant 0 : i64
       %c1 = arith.constant 1 : i64
       %c16 = arith.constant 16 : i64
-      aiex.npu.dma_memcpy_nd (%a[%c0, %c0, %c0, %c0][%c1, %c1, %c1, %c16][%c0, %c0, %c0, %c1], packet = <pkt_id = 5, pkt_type = 0>) {id = 0 : i64, metadata = @pin} : memref<16xi32>
-      aiex.npu.dma_memcpy_nd (%a[%c0, %c0, %c0, %c0][%c1, %c1, %c1, %c16][%c0, %c0, %c0, %c1]) {id = 1 : i64, metadata = @pout, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @pout}
+      %mcpy_task_0 = aiex.dma_configure_task_for @pin {
+        aie.dma_bd(%a : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32, packet = #aie.packet_info<pkt_id = 5>}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @pout {
+        aie.dma_bd(%a : memref<16xi32> offset = 0 len = 16) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_0)
     }
   }
 }

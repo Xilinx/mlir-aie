@@ -290,19 +290,55 @@ module {
       %c4096_i64 = arith.constant 4096 : i64
       %c64_i64 = arith.constant 64 : i64
       aiex.configure @main {
-        aiex.npu.dma_memcpy_nd (%arg0[%c0_i64, %c0_i64, %c0_i64, %c0_i64][%c1_i64, %c1_i64, %c64_i64, %c64_i64][%c0_i64, %c4096_i64, %c64_i64, %c1_i64], packet = <pkt_id = 1, pkt_type = 0>) {id = 0 : i64, metadata = @shim_in_0} : memref<4x64x64xi8>
-        aiex.npu.dma_memcpy_nd (%arg0[%c0_i64, %c1_i64, %c0_i64, %c0_i64][%c1_i64, %c1_i64, %c64_i64, %c64_i64][%c0_i64, %c4096_i64, %c64_i64, %c1_i64], packet = <pkt_id = 1, pkt_type = 0>) {id = 1 : i64, metadata = @shim_in_1} : memref<4x64x64xi8>
-        aiex.npu.dma_memcpy_nd (%arg0[%c0_i64, %c2_i64, %c0_i64, %c0_i64][%c1_i64, %c1_i64, %c64_i64, %c64_i64][%c0_i64, %c4096_i64, %c64_i64, %c1_i64], packet = <pkt_id = 1, pkt_type = 0>) {id = 2 : i64, metadata = @shim_in_2} : memref<4x64x64xi8>
-        aiex.npu.dma_memcpy_nd (%arg0[%c0_i64, %c3_i64, %c0_i64, %c0_i64][%c1_i64, %c1_i64, %c64_i64, %c64_i64][%c0_i64, %c4096_i64, %c64_i64, %c1_i64], packet = <pkt_id = 1, pkt_type = 0>) {id = 3 : i64, metadata = @shim_in_3} : memref<4x64x64xi8>
+        %mcpy_task_0 = aiex.dma_configure_task_for @shim_in_0 {
+          aie.dma_bd(%arg0 : memref<4x64x64xi8> offset = 0 len = 4096 sizes = [1, 64, 64] strides = [4096, 64, 1]) {bd_id = 0 : i32, packet = #aie.packet_info<pkt_type = 0, pkt_id = 1>}
+          aie.end
+        }
+        aiex.dma_start_task(%mcpy_task_0)
+        %mcpy_task_1 = aiex.dma_configure_task_for @shim_in_1 {
+          aie.dma_bd(%arg0 : memref<4x64x64xi8> offset = 4096 len = 4096 sizes = [1, 64, 64] strides = [4096, 64, 1]) {bd_id = 1 : i32, packet = #aie.packet_info<pkt_type = 0, pkt_id = 1>}
+          aie.end
+        }
+        aiex.dma_start_task(%mcpy_task_1)
+        %mcpy_task_2 = aiex.dma_configure_task_for @shim_in_2 {
+          aie.dma_bd(%arg0 : memref<4x64x64xi8> offset = 8192 len = 4096 sizes = [1, 64, 64] strides = [4096, 64, 1]) {bd_id = 2 : i32, packet = #aie.packet_info<pkt_type = 0, pkt_id = 1>}
+          aie.end
+        }
+        aiex.dma_start_task(%mcpy_task_2)
+        %mcpy_task_3 = aiex.dma_configure_task_for @shim_in_3 {
+          aie.dma_bd(%arg0 : memref<4x64x64xi8> offset = 12288 len = 4096 sizes = [1, 64, 64] strides = [4096, 64, 1]) {bd_id = 3 : i32, packet = #aie.packet_info<pkt_type = 0, pkt_id = 1>}
+          aie.end
+        }
+        aiex.dma_start_task(%mcpy_task_3)
 
-        aiex.npu.dma_memcpy_nd (%arg1[%c0_i64, %c0_i64, %c0_i64, %c0_i64][%c1_i64, %c1_i64, %c64_i64, %c64_i64][%c0_i64, %c4096_i64, %c64_i64, %c1_i64]) {id = 4 : i64, metadata = @shim_out_0, issue_token = true} : memref<4x64x64xi8>
-        aiex.npu.dma_memcpy_nd (%arg1[%c0_i64, %c1_i64, %c0_i64, %c0_i64][%c1_i64, %c1_i64, %c64_i64, %c64_i64][%c0_i64, %c4096_i64, %c64_i64, %c1_i64]) {id = 5 : i64, metadata = @shim_out_1, issue_token = true} : memref<4x64x64xi8>
-        aiex.npu.dma_memcpy_nd (%arg1[%c0_i64, %c2_i64, %c0_i64, %c0_i64][%c1_i64, %c1_i64, %c64_i64, %c64_i64][%c0_i64, %c4096_i64, %c64_i64, %c1_i64]) {id = 6 : i64, metadata = @shim_out_2, issue_token = true} : memref<4x64x64xi8>
-        aiex.npu.dma_memcpy_nd (%arg1[%c0_i64, %c3_i64, %c0_i64, %c0_i64][%c1_i64, %c1_i64, %c64_i64, %c64_i64][%c0_i64, %c4096_i64, %c64_i64, %c1_i64]) {id = 7 : i64, metadata = @shim_out_3, issue_token = true} : memref<4x64x64xi8>
-        aiex.npu.dma_wait { symbol = @shim_out_0 }
-        aiex.npu.dma_wait { symbol = @shim_out_1 }
-        aiex.npu.dma_wait { symbol = @shim_out_2 }
-        aiex.npu.dma_wait { symbol = @shim_out_3 }
+        %mcpy_task_4 = aiex.dma_configure_task_for @shim_out_0 {
+          aie.dma_bd(%arg1 : memref<4x64x64xi8> offset = 0 len = 4096 sizes = [1, 64, 64] strides = [4096, 64, 1]) {bd_id = 4 : i32}
+          aie.end
+        } {issue_token = true}
+        aiex.dma_start_task(%mcpy_task_4)
+        %mcpy_task_5 = aiex.dma_configure_task_for @shim_out_1 {
+          aie.dma_bd(%arg1 : memref<4x64x64xi8> offset = 4096 len = 4096 sizes = [1, 64, 64] strides = [4096, 64, 1]) {bd_id = 5 : i32}
+          aie.end
+        } {issue_token = true}
+        aiex.dma_start_task(%mcpy_task_5)
+        %mcpy_task_6 = aiex.dma_configure_task_for @shim_out_2 {
+          aie.dma_bd(%arg1 : memref<4x64x64xi8> offset = 8192 len = 4096 sizes = [1, 64, 64] strides = [4096, 64, 1]) {bd_id = 6 : i32}
+          aie.end
+        } {issue_token = true}
+        aiex.dma_start_task(%mcpy_task_6)
+        %mcpy_task_7 = aiex.dma_configure_task_for @shim_out_3 {
+          aie.dma_bd(%arg1 : memref<4x64x64xi8> offset = 12288 len = 4096 sizes = [1, 64, 64] strides = [4096, 64, 1]) {bd_id = 7 : i32}
+          aie.end
+        } {issue_token = true}
+        aiex.dma_start_task(%mcpy_task_7)
+        aiex.dma_await_task(%mcpy_task_4)
+        aiex.dma_await_task(%mcpy_task_5)
+        aiex.dma_await_task(%mcpy_task_6)
+        aiex.dma_await_task(%mcpy_task_7)
+        aiex.dma_free_task(%mcpy_task_0)
+        aiex.dma_free_task(%mcpy_task_1)
+        aiex.dma_free_task(%mcpy_task_2)
+        aiex.dma_free_task(%mcpy_task_3)
       }
     }
   }

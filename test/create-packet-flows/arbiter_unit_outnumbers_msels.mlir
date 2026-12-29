@@ -61,20 +61,36 @@ module {
         aie.dma_bd(%a0 : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
         aie.end
       } {issue_token = true}
-      aiex.npu.dma_memcpy_nd(%a1[0, 0, 0, 0][1, 1, 1, 16][16, 0, 0, 1]) { metadata = @out0_0, id = 1 : i64, issue_token = true } : memref<16xi32>
-      aiex.npu.dma_memcpy_nd(%a2[0, 0, 0, 0][1, 1, 1, 64][64, 0, 0, 1]) { metadata = @out0_1, id = 2 : i64, issue_token = true } : memref<64xi32>
-      aiex.npu.dma_memcpy_nd(%a3[0, 0, 0, 0][1, 1, 1, 16][16, 0, 0, 1], packet = <pkt_id = 10, pkt_type = 0>) { metadata = @in0_1, id = 3 : i64, issue_token = true } : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @out0_1}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out0_0 {
+        aie.dma_bd(%a1 : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out0_1 {
+        aie.dma_bd(%a2 : memref<64xi32> offset = 0 len = 64)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @in0_1 {
+        aie.dma_bd(%a3 : memref<16xi32> offset = 0 len = 16) {packet = #aie.packet_info<pkt_type = 0, pkt_id = 10>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_1)
       %lb0 = arith.constant 0 : index
       %ub0 = arith.constant 2 : index
       %st0 = arith.constant 1 : index
       scf.for %i0 = %lb0 to %ub0 step %st0 {
-        aiex.npu.dma_memcpy_nd(%a4[0, 0, 0, 0][1, 1, 1, 16][16, 0, 0, 1], packet = <pkt_id = 10, pkt_type = 0>) { metadata = @in0_1, id = 4 : i64, issue_token = true } : memref<16xi32>
+        %mcpy_task_3 = aiex.dma_configure_task_for @in0_1 {
+          aie.dma_bd(%a4 : memref<16xi32> offset = 0 len = 16) {packet = #aie.packet_info<pkt_type = 0, pkt_id = 10>}
+          aie.end
+        } {issue_token = true}
+        aiex.dma_start_task(%mcpy_task_3)
       }
-      aiex.npu.dma_wait {symbol = @out0_0}
+      aiex.dma_await_task(%mcpy_task_0)
       aiex.dma_start_task(%task0)
       aiex.dma_start_task(%task0)
-      aiex.npu.dma_wait {symbol = @in0_1}
+      aiex.dma_await_task(%mcpy_task_2)
       aiex.dma_await_task(%task0)
     }
   }

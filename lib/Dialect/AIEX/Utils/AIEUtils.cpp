@@ -581,8 +581,6 @@ AIEX::DMAConfigureTaskOp AIEX::getUniqueReachableConfigure(Value task) {
 static StringAttr runtimeDmaSymbol(Operation *op) {
   if (auto task = dyn_cast<AIEX::DMAConfigureTaskForOp>(op))
     return task.getAlloc().getRootReference();
-  if (auto copy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op))
-    return copy.getMetadata().getRootReference();
   return {};
 }
 
@@ -649,10 +647,6 @@ void AIEX::forEachRuntimePinnedBdId(
                    runtimeDmaSymbol(op))) {
       channel = alloc.getChannelIndex();
       dir = alloc.getChannelDir();
-    }
-    if (auto copy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op)) {
-      pinned(op, tile, channel, dir, static_cast<int32_t>(copy.getId()));
-      return;
     }
     cast<AIEX::DMAConfigureTaskLike>(op).getBody().walk([&](AIE::DMABDOp bd) {
       if (std::optional<int32_t> id = bd.getBdId())

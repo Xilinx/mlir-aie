@@ -840,6 +840,14 @@ xllvm::AIE4ShuffleMode convertAIE4ShuffleMode(aievec::AIE4ShuffleMode mode) {
     return xllvm::AIE4ShuffleMode::T32_2X16_LO;
   case aievec::AIE4ShuffleMode::T32_2X16_HI:
     return xllvm::AIE4ShuffleMode::T32_2X16_HI;
+  case aievec::AIE4ShuffleMode::T16_2X32_LO:
+    return xllvm::AIE4ShuffleMode::T16_2X32_LO;
+  case aievec::AIE4ShuffleMode::T16_2X32_HI:
+    return xllvm::AIE4ShuffleMode::T16_2X32_HI;
+  case aievec::AIE4ShuffleMode::T8_2X64_LO:
+    return xllvm::AIE4ShuffleMode::T8_2X64_LO;
+  case aievec::AIE4ShuffleMode::T8_2X64_HI:
+    return xllvm::AIE4ShuffleMode::T8_2X64_HI;
   }
   llvm_unreachable("unhandled aievec::AIE4ShuffleMode");
 }
