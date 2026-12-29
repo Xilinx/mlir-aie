@@ -346,6 +346,55 @@ static void declareAIEIntrinsics(AIEArch arch, OpBuilder &builder) {
   llvm::report_fatal_error("unsupported arch");
 }
 
+// A function that rounds in a mode of its own saves the caller's at entry,
+// sets its own and restores the caller's at each return. It is not inlined:
+// a switch inside a loop body is not kept.
+static LogicalResult setFunctionRoundingModes(
+    const llvm::MapVector<func::FuncOp, arith::RoundingMode> &ownModes,
+    ModuleOp module, AIEArch arch) {
+  if (ownModes.empty())
+    return success();
+  if (arch != AIEArch::AIE2 && arch != AIEArch::AIE2p)
+    return func::FuncOp(ownModes.front().first).emitOpError(
+               "rounds in another mode than its caller, which has no lowering "
+               "for ")
+           << stringifyAIEArch(arch);
+  StringRef prefix = arch == AIEArch::AIE2p ? "llvm.aie2p" : "llvm.aie2";
+  int rndRegIdx = arch == AIEArch::AIE2p ? 1 : 6;
+  MLIRContext *ctx = module.getContext();
+  Type i32 = IntegerType::get(ctx, 32);
+  auto setFunc =
+      module.lookupSymbol<func::FuncOp>((prefix + ".set.ctrl.reg").str());
+  std::string getName = (prefix + ".get.ctrl.reg").str();
+  auto getFunc = module.lookupSymbol<func::FuncOp>(getName);
+  if (!getFunc) {
+    OpBuilder b = OpBuilder::atBlockBegin(module.getBody());
+    getFunc = func::FuncOp::create(b, module.getLoc(), getName,
+                                   FunctionType::get(ctx, {i32}, {i32}));
+    getFunc.setPrivate();
+  }
+  for (auto [f, mode] : ownModes) {
+    if (f.isExternal())
+      continue;
+    OpBuilder b = OpBuilder::atBlockBegin(&f.getBody().front());
+    Location loc = f.getLoc();
+    Value reg =
+        arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(rndRegIdx));
+    Value saved =
+        func::CallOp::create(b, loc, getFunc, ValueRange{reg}).getResult(0);
+    Value value = arith::ConstantOp::create(
+        b, loc, b.getI32IntegerAttr(aieRoundingMode(mode)));
+    func::CallOp::create(b, loc, setFunc, ValueRange{reg, value});
+    f.walk([&](func::ReturnOp ret) {
+      b.setInsertionPoint(ret);
+      func::CallOp::create(b, ret.getLoc(), setFunc, ValueRange{reg, saved});
+    });
+    f->removeAttr("llvm.always_inline");
+    f->setAttr("llvm.no_inline", UnitAttr::get(ctx));
+  }
+  return success();
+}
+
 // Move all the ops with OpTy inside device, to just before the device.
 template <typename OpTy>
 static void outlineOps(DeviceOp device) {
@@ -919,6 +968,7 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
   DenseMap<Operation *, SmallVector<BufferOp, 4>> &tileToBuffers;
   // The entry modes of each exported AIE4 core.
   const DenseMap<Operation *, AIE4EntryModes> &aie4EntryModes;
+  const DenseMap<Operation *, CoreRounding> &coreRounding;
   int tileCol = 0;
   int tileRow = 0;
 
@@ -926,10 +976,11 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
       MLIRContext *context, ModuleOp &m, IRMapping &mapper,
       DenseMap<Operation *, SmallVector<BufferOp, 4>> &tileToBuffers,
       const DenseMap<Operation *, AIE4EntryModes> &aie4EntryModes,
+      const DenseMap<Operation *, CoreRounding> &coreRounding,
       PatternBenefit benefit = 1, int tileCol = 1, int tileRow = 1)
       : OpConversionPattern(context, benefit), module(m), mapper(mapper),
         tileToBuffers(tileToBuffers), aie4EntryModes(aie4EntryModes),
-        tileCol(tileCol), tileRow(tileRow) {}
+        coreRounding(coreRounding), tileCol(tileCol), tileRow(tileRow) {}
 
   LogicalResult
   matchAndRewrite(CoreOp op, OpAdaptor adaptor,
@@ -960,15 +1011,9 @@ struct AIECoreToStandardFunc : OpConversionPattern<CoreOp> {
     // Skip for cores with only lock/stream ops to avoid breaking existing
     // test SSA naming.
     auto device = op->getParentOfType<DeviceOp>();
-    // AIE4 cores write their own modes below and reject none; the ops scanned
-    // for are AIE2-family ones. The ops may sit in a func the core calls.
-    bool isAIE4 =
-        device && device.getTargetModel().getTargetArch() == AIEArch::AIE4;
-    CoreRounding rounding =
-        isAIE4 ? CoreRounding() : scanCoreRounding(coreFunc, device);
-    if (rounding.conflict)
-      return op.emitOpError("rounds with more than one rounding mode, but a "
-                            "core has one");
+    // AIE4 cores write their own modes below; the ops scanned for are
+    // AIE2-family ones. The ops may sit in a func the core calls.
+    CoreRounding rounding = coreRounding.lookup(op);
     if (rounding.rounds()) {
       if (device) {
         AIEArch arch = device.getTargetModel().getTargetArch();
@@ -1197,10 +1242,25 @@ struct AIECoreToStandardPass
     if (failedModes)
       return signalPassFailure();
 
+    // The cores' modes, and the functions that run in a mode of their own.
+    DenseMap<Operation *, CoreRounding> coreRounding;
+    llvm::MapVector<func::FuncOp, arith::RoundingMode> ownModes;
+    for (CoreOp core : deviceOp.getOps<CoreOp>()) {
+      if (isAIE4 || !isExportedCore(core, col, row))
+        continue;
+      FailureOr<CoreRounding> plan = planCoreRounding(core, deviceOp, ownModes);
+      if (failed(plan))
+        return signalPassFailure();
+      coreRounding[core] = *plan;
+    }
+    if (failed(
+            setFunctionRoundingModes(ownModes, m, targetModel.getTargetArch())))
+      return signalPassFailure();
+
     RewritePatternSet outlinePatterns(&getContext());
-    outlinePatterns.add<AIECoreToStandardFunc>(m.getContext(), m, mapper,
-                                               tileToBuffers, aie4EntryModes,
-                                               /*benefit*/ 1, tileCol, tileRow);
+    outlinePatterns.add<AIECoreToStandardFunc>(
+        m.getContext(), m, mapper, tileToBuffers, aie4EntryModes, coreRounding,
+        /*benefit*/ 1, tileCol, tileRow);
     // Otherwise a core whose outlined body does not legalize is dropped.
     target.addIllegalOp<CoreOp>();
     if (failed(applyPartialConversion(deviceOp, target,
