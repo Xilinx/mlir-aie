@@ -70,3 +70,21 @@ func.func @exp_frac(%x: vector<16xbf16>, %ab: memref<512xbf16>, %cd: memref<512x
   %0 = aievec.parallel_lookup %x, %ab, %cd {fixed_bits = 8 : i32, step_bits = 0 : i32} : vector<16xbf16>, memref<512xbf16>, memref<512xbf16> -> vector<16xbf16>
   return %0 : vector<16xbf16>
 }
+
+// -----
+
+// An i16 source is the index itself: 4096 entries at step 0, its low twelve
+// bits shifted left by 2; no conversion from bf16.
+// CHECK-LABEL: @by_index
+// CHECK-SAME: %[[I:[^:]*]]: vector<16xi16>
+// CHECK-NOT: v16bf16.to.v16i32
+// CHECK: %[[BITS:.*]] = llvm.mlir.constant(dense<4095> : vector<16xi16>)
+// CHECK: %[[IDX:.*]] = llvm.and %[[I]], %[[BITS]] : vector<16xi16>
+// CHECK: %[[UPS:.*]] = "xllvm.intr.aie2p.acc64.v16.I256.ups"(%[[IDX]], %{{.*}}, %{{.*}})
+// CHECK: %[[SM2:.*]] = llvm.mlir.constant(-2 : i32) : i32
+// CHECK: "xllvm.intr.aie2p.I512.v16.acc64.srs"(%[[UPS]], %[[SM2]], %{{.*}})
+// CHECK: "xllvm.intr.aie2p.load.4x16.lo"
+func.func @by_index(%i: vector<16xi16>, %ab: memref<8192xbf16>, %cd: memref<8192xbf16>) -> vector<16xbf16> {
+  %0 = aievec.parallel_lookup %i, %ab, %cd {fixed_bits = 0 : i32, step_bits = 0 : i32} : vector<16xi16>, memref<8192xbf16>, memref<8192xbf16> -> vector<16xbf16>
+  return %0 : vector<16xbf16>
+}

@@ -316,17 +316,12 @@ mlir::LogicalResult emitChannelPacketType(
     const xilinx::AIE::AIETargetModel &targetModel, int tileCol, int tileRow,
     int channel, xilinx::AIE::DMAChannelDir direction, uint32_t packetType);
 
-// The pushes a lowering writes the channel packet type for: dma_start_task or
-// npu.dma_memcpy_nd. The other kind is tracked but left to its own lowering.
-enum class ChannelPacketTypeOwner { Tasks, Memcpys };
-
 // On tiles where hasChannelPacketType holds, write the packet type of each
-// owned packet-enabled MM2S push to its channel just before the push, unless
+// packet-enabled MM2S push to its channel just before the push, unless
 // the channel already has it. A transfer's packet header comes from the
 // channel's type when it starts, so changing the type while an earlier transfer
 // on the channel may still run is an error. `device` is an aie.device.
-mlir::LogicalResult placeChannelPacketTypeWrites(mlir::Operation *device,
-                                                 ChannelPacketTypeOwner owner);
+mlir::LogicalResult placeChannelPacketTypeWrites(mlir::Operation *device);
 
 // Lock, packet and next_bd fields, gathered by the caller from the DMA
 // structure and baked into the template words. Only next_bd and the lock values
@@ -345,12 +340,12 @@ struct BdTemplateFields {
 };
 
 // Build a BD's full register block as i32 SSA values, for the dynamic lowering
-// shared by dma_memcpy_nd and dma_task. The block is DmaBdLayout::numWords
+// of dma_task. The block is DmaBdLayout::numWords
 // words. Every word is written (unset slots are zero),
 // so a BD slot reused from the runtime pool cannot inherit a stale field.
 //
 // `mixedSizes`/`mixedStrides` are outermost-first (d3..d0), matching
-// NpuDmaMemcpyNdOp::getMixedSizes and AIE::DMABDOp::getMixedSizes.
+// AIE::DMABDOp::getMixedSizes.
 // buffer_length is the d0*d1*d2 extent in granules. `lenElems`, if set, is a
 // dma_task's explicit transfer length, which must agree with it.
 // `burstLength`/`axcache` are shim-NOC-only fields and are ignored on the
