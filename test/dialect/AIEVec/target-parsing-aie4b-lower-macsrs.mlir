@@ -240,11 +240,12 @@ func.func @conv_f32_to_bf16(%a : vector<32xf32>) -> vector<32xbf16> {
 
 // -----
 
-// No 16-lane conv intrinsic.
-// CHECK-LABEL: func.func @conv_wrong_shape_untouched
-// CHECK: arith.extf
-// CHECK-NOT: aievec.aie4.conv_bf16_f32
-func.func @conv_wrong_shape_untouched(%a : vector<16xbf16>) -> vector<16xf32> {
+// No 16-lane conv intrinsic: computed on 32 lanes.
+// CHECK-LABEL: func.func @conv_16_lanes
+// CHECK: %[[W:.*]] = aievec.aie4.conv_bf16_f32 %{{.*}} : vector<32xbf16>, vector<32xf32>
+// CHECK: vector.extract_strided_slice %[[W]] offsets = [0], sizes = [16], strides = [1] : vector<32xf32> to vector<16xf32>
+// CHECK-NOT: arith.extf
+func.func @conv_16_lanes(%a : vector<16xbf16>) -> vector<16xf32> {
   %0 = arith.extf %a : vector<16xbf16> to vector<16xf32>
   return %0 : vector<16xf32>
 }

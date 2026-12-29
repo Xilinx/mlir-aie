@@ -215,7 +215,12 @@ module {
       aie.end
     }
     aie.runtime_sequence @run(%arg0: memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {id = 0 : i64, metadata = @in} : memref<16xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @in {
+        aie.dma_bd(%arg0 : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
     aie.runtime_sequence @reset(%arg0: memref<16xi32>) {
       aiex.dma_channel_reset_for(@in)
@@ -246,10 +251,20 @@ module {
     }
     aie.runtime_sequence @run(%arg0: memref<16xi32>) {
       aiex.dma_channel_reset_for(@in)
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {id = 0 : i64, metadata = @in} : memref<16xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @in {
+        aie.dma_bd(%arg0 : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
     aie.runtime_sequence @aux(%arg0: memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%arg0[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {id = 0 : i64, metadata = @other} : memref<16xi32>
+      %mcpy_task_1 = aiex.dma_configure_task_for @other {
+        aie.dma_bd(%arg0 : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_1)
     }
   }
 }

@@ -51,3 +51,35 @@ func.func @shuffle_t32_4x4_f32(%a: vector<16xf32>) -> vector<16xf32> {
   %0 = aievec.aie4.shuffle %a [mode = <t32_4x4>] : vector<16xf32>
   return %0 : vector<16xf32>
 }
+
+// -----
+
+// CHECK-LABEL: @shuffle_t16_2x32_lo
+func.func @shuffle_t16_2x32_lo(%a: vector<32xbf16>, %b: vector<32xbf16>) -> vector<32xbf16> {
+  // CHECK: %[[A:.*]] = llvm.bitcast %{{.*}} : vector<32xbf16> to vector<16xi32>
+  // CHECK: %[[B:.*]] = llvm.bitcast %{{.*}} : vector<32xbf16> to vector<16xi32>
+  // CHECK: %[[R:.*]] = "xllvm.intr.aie4.vshuffle"(%[[A]], %[[B]]) <{mode = 82 : i32}> : (vector<16xi32>, vector<16xi32>) -> vector<16xi32>
+  // CHECK: llvm.bitcast %[[R]] : vector<16xi32> to vector<32xbf16>
+  %0 = aievec.aie4.shuffle %a, %b [mode = <t16_2x32_lo>] : vector<32xbf16>
+  return %0 : vector<32xbf16>
+}
+
+// -----
+
+// CHECK-LABEL: @shuffle_t16_2x32_hi
+func.func @shuffle_t16_2x32_hi(%a: vector<32xi16>, %b: vector<32xi16>) -> vector<32xi16> {
+  // CHECK: "xllvm.intr.aie4.vshuffle"(%{{.*}}, %{{.*}}) <{mode = 83 : i32}>
+  %0 = aievec.aie4.shuffle %a, %b [mode = <t16_2x32_hi>] : vector<32xi16>
+  return %0 : vector<32xi16>
+}
+
+// -----
+
+// CHECK-LABEL: @shuffle_t8_2x64
+func.func @shuffle_t8_2x64(%a: vector<64xi8>, %b: vector<64xi8>) -> (vector<64xi8>, vector<64xi8>) {
+  // CHECK: "xllvm.intr.aie4.vshuffle"(%{{.*}}, %{{.*}}) <{mode = 98 : i32}>
+  // CHECK: "xllvm.intr.aie4.vshuffle"(%{{.*}}, %{{.*}}) <{mode = 99 : i32}>
+  %0 = aievec.aie4.shuffle %a, %b [mode = <t8_2x64_lo>] : vector<64xi8>
+  %1 = aievec.aie4.shuffle %a, %b [mode = <t8_2x64_hi>] : vector<64xi8>
+  return %0, %1 : vector<64xi8>, vector<64xi8>
+}

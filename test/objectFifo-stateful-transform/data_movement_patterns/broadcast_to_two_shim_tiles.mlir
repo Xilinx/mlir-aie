@@ -50,8 +50,9 @@ module @twoShimConsumers {
 // CHECK-LABEL: @twoShimConsumersRuntime
 // CHECK-DAG:     aie.shim_dma_allocation @of__shim_alloc(%{{.*}}shim_noc_tile_0_0, S2MM, 0)
 // CHECK-DAG:     aie.shim_dma_allocation @of__shim_alloc1(%{{.*}}shim_noc_tile_1_0, S2MM, 0)
-// CHECK-DAG:     aiex.npu.dma_memcpy_nd{{.*}}metadata = @of__shim_alloc1
-// CHECK-DAG:     aiex.npu.dma_wait {symbol = @of__shim_alloc1}
+// CHECK-DAG:     %[[TASK:.*]] = aiex.dma_configure_task_for @of__shim_alloc1 {
+// CHECK-DAG:     aiex.dma_start_task(%[[TASK]])
+// CHECK-DAG:     aiex.dma_await_task(%[[TASK]])
 
 module @twoShimConsumersRuntime {
  aie.device(npu1) {
@@ -71,8 +72,12 @@ module @twoShimConsumersRuntime {
     }
 
     aie.runtime_sequence(%out : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd (%out[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {id = 0 : i64, metadata = @of} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @of}
+      %mcpy_task_0 = aiex.dma_configure_task_for @of {
+        aie.dma_bd(%out : memref<16xi32> offset = 0 len = 16) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
  }
 }

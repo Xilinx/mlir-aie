@@ -373,13 +373,33 @@ module {
       %c24_i64 = arith.constant 24 : i64
 
       // start reading output
-      aiex.npu.dma_memcpy_nd(%arg2[%c0_i64, %c0_i64, %c0_i64, %c0_i64] [%c1_i64, %c1_i64, %c1_i64, %c8_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 2 : i64, issue_token = true, metadata = @out0} : memref<32xi32>
-      aiex.npu.dma_memcpy_nd(%arg2[%c0_i64, %c0_i64, %c0_i64, %c8_i64] [%c1_i64, %c1_i64, %c1_i64, %c8_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 3 : i64, issue_token = true, metadata = @out1} : memref<32xi32>
-      aiex.npu.dma_memcpy_nd(%arg2[%c0_i64, %c0_i64, %c0_i64, %c16_i64] [%c1_i64, %c1_i64, %c1_i64, %c8_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 4 : i64, issue_token = true, metadata = @out2} : memref<32xi32>
-      aiex.npu.dma_memcpy_nd(%arg2[%c0_i64, %c0_i64, %c0_i64, %c24_i64] [%c1_i64, %c1_i64, %c1_i64, %c8_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64]) {id = 5 : i64, issue_token = true, metadata = @out3} : memref<32xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%arg2 : memref<32xi32> offset = 0 len = 8) {bd_id = 2 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out1 {
+        aie.dma_bd(%arg2 : memref<32xi32> offset = 8 len = 8) {bd_id = 3 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      %mcpy_task_2 = aiex.dma_configure_task_for @out2 {
+        aie.dma_bd(%arg2 : memref<32xi32> offset = 16 len = 8) {bd_id = 4 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_2)
+      %mcpy_task_3 = aiex.dma_configure_task_for @out3 {
+        aie.dma_bd(%arg2 : memref<32xi32> offset = 24 len = 8) {bd_id = 5 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_3)
 
       // write bd0
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c0_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 27, pkt_type = 1>) {id = 6 : i64, issue_token = true, metadata = @ctrlpkt_col0_mm2s_chan0} : memref<8xi32>
+      %mcpy_task_4 = aiex.dma_configure_task(%tile_0_0, MM2S, 0) {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 0 len = 2) {bd_id = 6 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 27>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_4)
       %cst_npu_0 = arith.constant 0 : i32
       %cst_npu_1 = arith.constant 0 : i32
       %cst_npu_2 = arith.constant 1 : i32
@@ -387,7 +407,12 @@ module {
       %cst_npu_4 = arith.constant 1 : i32
       %cst_npu_5 = arith.constant 1 : i32
       aiex.npu.sync(%cst_npu_0, %cst_npu_1, %cst_npu_2, %cst_npu_3, %cst_npu_4, %cst_npu_5) : i32, i32, i32, i32, i32, i32
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c4_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 29, pkt_type = 1>) {id = 7 : i64, issue_token = true, metadata = @ctrlpkt_col0_mm2s_chan0} : memref<8xi32>
+      aiex.dma_free_task(%mcpy_task_4)
+      %mcpy_task_5 = aiex.dma_configure_task(%tile_0_0, MM2S, 0) {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 4 len = 2) {bd_id = 7 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 29>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_5)
       %cst_npu_6 = arith.constant 0 : i32
       %cst_npu_7 = arith.constant 0 : i32
       %cst_npu_8 = arith.constant 1 : i32
@@ -395,7 +420,12 @@ module {
       %cst_npu_10 = arith.constant 1 : i32
       %cst_npu_11 = arith.constant 1 : i32
       aiex.npu.sync(%cst_npu_6, %cst_npu_7, %cst_npu_8, %cst_npu_9, %cst_npu_10, %cst_npu_11) : i32, i32, i32, i32, i32, i32
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c8_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 30, pkt_type = 1>) {id = 8 : i64, issue_token = true, metadata = @ctrlpkt_col0_mm2s_chan0} : memref<8xi32>
+      aiex.dma_free_task(%mcpy_task_5)
+      %mcpy_task_6 = aiex.dma_configure_task(%tile_0_0, MM2S, 0) {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 8 len = 2) {bd_id = 8 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 30>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_6)
       %cst_npu_12 = arith.constant 0 : i32
       %cst_npu_13 = arith.constant 0 : i32
       %cst_npu_14 = arith.constant 1 : i32
@@ -403,7 +433,12 @@ module {
       %cst_npu_16 = arith.constant 1 : i32
       %cst_npu_17 = arith.constant 1 : i32
       aiex.npu.sync(%cst_npu_12, %cst_npu_13, %cst_npu_14, %cst_npu_15, %cst_npu_16, %cst_npu_17) : i32, i32, i32, i32, i32, i32
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c12_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 31, pkt_type = 1>) {id = 9 : i64, issue_token = true, metadata = @ctrlpkt_col0_mm2s_chan0} : memref<8xi32>
+      aiex.dma_free_task(%mcpy_task_6)
+      %mcpy_task_7 = aiex.dma_configure_task(%tile_0_0, MM2S, 0) {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 12 len = 2) {bd_id = 9 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 31>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_7)
       %cst_npu_18 = arith.constant 0 : i32
       %cst_npu_19 = arith.constant 0 : i32
       %cst_npu_20 = arith.constant 1 : i32
@@ -411,9 +446,14 @@ module {
       %cst_npu_22 = arith.constant 1 : i32
       %cst_npu_23 = arith.constant 1 : i32
       aiex.npu.sync(%cst_npu_18, %cst_npu_19, %cst_npu_20, %cst_npu_21, %cst_npu_22, %cst_npu_23) : i32, i32, i32, i32, i32, i32
+      aiex.dma_free_task(%mcpy_task_7)
 
       // patch bd0 address for packet 1, push to mm2s_0_task_queue, wait
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c2_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 27, pkt_type = 1>) {id = 6 : i64, issue_token = true, metadata = @ctrlpkt_col0_mm2s_chan0} : memref<8xi32>
+      %mcpy_task_8 = aiex.dma_configure_task(%tile_0_0, MM2S, 0) {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 2 len = 2) {bd_id = 6 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 27>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_8)
       %cst_npu_24 = arith.constant 0 : i32
       %cst_npu_25 = arith.constant 0 : i32
       %cst_npu_26 = arith.constant 1 : i32
@@ -421,7 +461,12 @@ module {
       %cst_npu_28 = arith.constant 1 : i32
       %cst_npu_29 = arith.constant 1 : i32
       aiex.npu.sync(%cst_npu_24, %cst_npu_25, %cst_npu_26, %cst_npu_27, %cst_npu_28, %cst_npu_29) : i32, i32, i32, i32, i32, i32
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c6_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 29, pkt_type = 1>) {id = 7 : i64, issue_token = true, metadata = @ctrlpkt_col0_mm2s_chan0} : memref<8xi32>
+      aiex.dma_free_task(%mcpy_task_8)
+      %mcpy_task_9 = aiex.dma_configure_task(%tile_0_0, MM2S, 0) {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 6 len = 2) {bd_id = 7 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 29>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_9)
       %cst_npu_30 = arith.constant 0 : i32
       %cst_npu_31 = arith.constant 0 : i32
       %cst_npu_32 = arith.constant 1 : i32
@@ -429,7 +474,12 @@ module {
       %cst_npu_34 = arith.constant 1 : i32
       %cst_npu_35 = arith.constant 1 : i32
       aiex.npu.sync(%cst_npu_30, %cst_npu_31, %cst_npu_32, %cst_npu_33, %cst_npu_34, %cst_npu_35) : i32, i32, i32, i32, i32, i32
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c10_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 30, pkt_type = 1>) {id = 8 : i64, issue_token = true, metadata = @ctrlpkt_col0_mm2s_chan0} : memref<8xi32>
+      aiex.dma_free_task(%mcpy_task_9)
+      %mcpy_task_10 = aiex.dma_configure_task(%tile_0_0, MM2S, 0) {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 10 len = 2) {bd_id = 8 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 30>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_10)
       %cst_npu_36 = arith.constant 0 : i32
       %cst_npu_37 = arith.constant 0 : i32
       %cst_npu_38 = arith.constant 1 : i32
@@ -437,7 +487,12 @@ module {
       %cst_npu_40 = arith.constant 1 : i32
       %cst_npu_41 = arith.constant 1 : i32
       aiex.npu.sync(%cst_npu_36, %cst_npu_37, %cst_npu_38, %cst_npu_39, %cst_npu_40, %cst_npu_41) : i32, i32, i32, i32, i32, i32
-      aiex.npu.dma_memcpy_nd(%arg1[%c0_i64, %c0_i64, %c0_i64, %c14_i64] [%c1_i64, %c1_i64, %c1_i64, %c2_i64] [%c0_i64, %c0_i64, %c0_i64, %c1_i64], packet = <pkt_id = 31, pkt_type = 1>) {id = 9 : i64, issue_token = true, metadata = @ctrlpkt_col0_mm2s_chan0} : memref<8xi32>
+      aiex.dma_free_task(%mcpy_task_10)
+      %mcpy_task_11 = aiex.dma_configure_task(%tile_0_0, MM2S, 0) {
+        aie.dma_bd(%arg1 : memref<8xi32> offset = 14 len = 2) {bd_id = 9 : i32, packet = #aie.packet_info<pkt_type = 1, pkt_id = 31>}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_11)
       %cst_npu_42 = arith.constant 0 : i32
       %cst_npu_43 = arith.constant 0 : i32
       %cst_npu_44 = arith.constant 1 : i32
@@ -445,12 +500,13 @@ module {
       %cst_npu_46 = arith.constant 1 : i32
       %cst_npu_47 = arith.constant 1 : i32
       aiex.npu.sync(%cst_npu_42, %cst_npu_43, %cst_npu_44, %cst_npu_45, %cst_npu_46, %cst_npu_47) : i32, i32, i32, i32, i32, i32
+      aiex.dma_free_task(%mcpy_task_11)
 
       // wait for dma output
-      aiex.npu.dma_wait {symbol = @out0}
-      aiex.npu.dma_wait {symbol = @out1}
-      aiex.npu.dma_wait {symbol = @out2}
-      aiex.npu.dma_wait {symbol = @out3}
+      aiex.dma_await_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_2)
+      aiex.dma_await_task(%mcpy_task_3)
     }
   }
 }

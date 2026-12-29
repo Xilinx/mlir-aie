@@ -245,10 +245,6 @@ void ShimTransferSpans::analyze(
         }
         if (symbol)
           transfer(op, symbol, false);
-      } else if (auto memcpy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op)) {
-        transfer(op, memcpy.getMetadata().getRootReference(), true);
-      } else if (auto wait = dyn_cast<AIEX::NpuDmaWaitOp>(op)) {
-        transfer(op, wait.getSymbolAttr().getAttr(), false, true);
       } else if (auto configure = dyn_cast<AIEX::DMAConfigureTaskForOp>(op)) {
         tasks[configure.getResult()] = configure.getAlloc().getRootReference();
       } else if (auto chain = dyn_cast<AIEX::DMAStartBdChainForOp>(op)) {
@@ -334,6 +330,7 @@ void ShimTransferSpans::analyzeGates(
     auto &byFifo = spans.emplace_back();
     DenseMap<Value, StringAttr> tasks;
     DenseMap<Value, bool> tokens;
+    DenseMap<Value, std::optional<int64_t>> taskBytes;
     DenseMap<StringAttr, std::optional<int64_t>> moved;
     // An end's transfers not yet awaited, over the loops around them: nullopt
     // once one is issued that no await can take (no completion token, under a
@@ -394,26 +391,33 @@ void ShimTransferSpans::analyzeGates(
       total = total && bytes ? llvm::checkedAdd(*total, *bytes) : std::nullopt;
     };
     sequence.walk([&](Operation *op) {
-      if (auto memcpy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(op)) {
-        StringAttr symbol = memcpy.getMetadata().getRootReference();
-        note(op, symbol, true, false, memcpy.getIssueToken());
-        count(op, symbol, memcpy.getStaticBytesStreamed());
-      } else if (auto wait = dyn_cast<AIEX::NpuDmaWaitOp>(op))
-        note(op, wait.getSymbolAttr().getAttr(), false, true);
-      else if (auto configure = dyn_cast<AIEX::DMAConfigureTaskForOp>(op)) {
+      if (auto configure = dyn_cast<AIEX::DMAConfigureTaskForOp>(op)) {
         StringAttr symbol = configure.getAlloc().getRootReference();
         tasks[configure.getResult()] = symbol;
         tokens[configure.getResult()] = configure.getIssueToken();
-        count(op, symbol, configure.getStaticBytesStreamed());
+        taskBytes[configure.getResult()] = configure.getStaticBytesPerStart();
+        if (llvm::any_of(configure.getResult().getUsers(), [](Operation *u) {
+              return !isa<AIEX::DMAStartTaskOp, AIEX::DMAAwaitTaskOp,
+                          AIEX::DMAFreeTaskOp>(u);
+            }))
+          count(op, symbol, std::nullopt);
       } else if (auto chain = dyn_cast<AIEX::DMAStartBdChainForOp>(op)) {
         tasks[chain.getResult()] = chain.getAllocAttr().getAttr();
         tokens[chain.getResult()] = chain.getIssueToken();
         note(op, chain.getAllocAttr().getAttr(), true, false,
              chain.getIssueToken());
         count(op, chain.getAllocAttr().getAttr(), std::nullopt);
-      } else if (auto start = dyn_cast<AIEX::DMAStartTaskOp>(op))
+      } else if (auto start = dyn_cast<AIEX::DMAStartTaskOp>(op)) {
         noteTask(op, start.getTask(), true, false);
-      else if (auto await = dyn_cast<AIEX::DMAAwaitTaskOp>(op))
+        if (StringAttr symbol = tasks.lookup(start.getTask())) {
+          bool dynamicStartRepeat = start.getRepeatCountAttr() ||
+                                    start.getRepeatCountVal() ||
+                                    start.hasRepeatParameter();
+          count(op, symbol,
+                dynamicStartRepeat ? std::nullopt
+                                   : taskBytes.lookup(start.getTask()));
+        }
+      } else if (auto await = dyn_cast<AIEX::DMAAwaitTaskOp>(op))
         noteTask(op, await.getTask(), false, true);
       // Freeing a task lets its BD ids be reused, which is only safe once its
       // transfers are done.

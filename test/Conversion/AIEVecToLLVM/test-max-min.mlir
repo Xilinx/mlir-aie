@@ -115,3 +115,31 @@ func.func @min_bf16(%lhs : vector<32xbf16>, %rhs : vector<32xbf16>) -> vector<32
   %0 = aievec.min %lhs, %rhs : vector<32xbf16>
   return %0 : vector<32xbf16>
 }
+
+// -----
+
+// isSigned = false passes sign 0, the intrinsics' unsigned compare.
+
+// CHECK-LABEL: max_ui8
+// AIE2P-LABEL: max_ui8
+func.func @max_ui8(%lhs : vector<64xi8>, %rhs : vector<64xi8>) -> vector<64xi8> {
+  // CHECK: %[[CMP:.*]] = llvm.mlir.constant(0 : i32) : i32
+  // CHECK: "xllvm.intr.aie2.vmax.lt8"(%{{.*}}, %{{.*}}, %[[CMP]])
+  // AIE2P: %[[CMP:.*]] = llvm.mlir.constant(0 : i32) : i32
+  // AIE2P: "xllvm.intr.aie2p.vmax.lt8"(%{{.*}}, %{{.*}}, %[[CMP]])
+  %0 = aievec.max %lhs, %rhs {isSigned = false} : vector<64xi8>
+  return %0 : vector<64xi8>
+}
+
+// -----
+
+// CHECK-LABEL: min_ui16
+// AIE2P-LABEL: min_ui16
+func.func @min_ui16(%lhs : vector<32xi16>, %rhs : vector<32xi16>) -> vector<32xi16> {
+  // CHECK: %[[CMP:.*]] = llvm.mlir.constant(0 : i32) : i32
+  // CHECK: "xllvm.intr.aie2.vmin.ge16"(%{{.*}}, %{{.*}}, %[[CMP]])
+  // AIE2P: %[[CMP:.*]] = llvm.mlir.constant(0 : i32) : i32
+  // AIE2P: "xllvm.intr.aie2p.vmin.ge16"(%{{.*}}, %{{.*}}, %[[CMP]])
+  %0 = aievec.min %lhs, %rhs {isSigned = false} : vector<32xi16>
+  return %0 : vector<32xi16>
+}

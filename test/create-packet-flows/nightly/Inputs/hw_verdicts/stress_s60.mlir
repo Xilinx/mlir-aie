@@ -214,8 +214,12 @@ module {
     aie.packet_flow(15) { aie.packet_source<%t_3_0, TileControl : 0> aie.packet_dest<%t_3_0, South : 0> } {keep_pkt_header = true, priority_route = true}
     aie.shim_dma_allocation @out2_1(%t_2_0, S2MM, 1)
     aie.runtime_sequence @seq0(%in: memref<16xi32>, %out: memref<2560xi32>) {
-      aiex.npu.dma_memcpy_nd(%out[0, 0, 0, 0][1, 1, 1, 2560][0, 0, 0, 1]) { metadata = @out2_1, id = 0 : i64, issue_token = true } : memref<2560xi32>
-      aiex.npu.dma_wait {symbol = @out2_1}
+      %mcpy_task_0 = aiex.dma_configure_task_for @out2_1 {
+        aie.dma_bd(%out : memref<2560xi32> offset = 0 len = 2560) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }

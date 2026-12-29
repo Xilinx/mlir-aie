@@ -20,8 +20,12 @@ module {
       %c0 = arith.constant 0 : i64
       %c1 = arith.constant 1 : i64
       %c480 = arith.constant 480 : i64
-      aiex.npu.dma_memcpy_nd (%out[%c0, %c0, %c0, %c0][%c1, %c1, %c1, %c480][%c0, %c0, %c0, %c1]) {id = 0 : i64, metadata = @y, issue_token = true} : memref<480xi32>
-      aiex.npu.dma_wait {symbol = @y}
+      %mcpy_task_0 = aiex.dma_configure_task_for @y {
+        aie.dma_bd(%out : memref<480xi32> offset = 0 len = 480) {bd_id = 0 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_await_task(%mcpy_task_0)
     }
   }
 }

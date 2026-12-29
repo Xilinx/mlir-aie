@@ -29,7 +29,12 @@ module @overlay_two_devices {
       aie.end
     }
     aie.runtime_sequence @runA(%x : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%x[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @a, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_0 = aiex.dma_configure_task_for @a {
+        aie.dma_bd(%x : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      aiex.dma_free_task(%mcpy_task_0)
     }
   }
   aie.device(npu2_2col) @cfgB {
@@ -42,9 +47,19 @@ module @overlay_two_devices {
       aie.end
     }
     aie.runtime_sequence @runB(%x : memref<16xi32>) {
-      aiex.npu.dma_memcpy_nd(%x[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @p, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_1 = aiex.dma_configure_task_for @p {
+        aie.dma_bd(%x : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_1)
       aiex.control_packet {address = 126976 : ui32, data = array<i32: 0>, opcode = 0 : i32, stream_id = 0 : i32}
-      aiex.npu.dma_memcpy_nd(%x[0, 0, 0, 0][1, 1, 1, 16][0, 0, 0, 1]) {metadata = @p, id = 0 : i64} : memref<16xi32>
+      %mcpy_task_2 = aiex.dma_configure_task_for @p {
+        aie.dma_bd(%x : memref<16xi32> offset = 0 len = 16)
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_2)
+      aiex.dma_free_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_2)
     }
   }
 }

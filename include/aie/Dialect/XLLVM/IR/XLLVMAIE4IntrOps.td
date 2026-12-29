@@ -797,13 +797,23 @@ def AIE4_ShuffleMode_T32_2X16_LO
     : I32EnumAttrCase<"T32_2X16_LO", 66, "t32_2x16_lo">;
 def AIE4_ShuffleMode_T32_2X16_HI
     : I32EnumAttrCase<"T32_2X16_HI", 67, "t32_2x16_hi">;
+def AIE4_ShuffleMode_T16_2X32_LO
+    : I32EnumAttrCase<"T16_2X32_LO", 82, "t16_2x32_lo">;
+def AIE4_ShuffleMode_T16_2X32_HI
+    : I32EnumAttrCase<"T16_2X32_HI", 83, "t16_2x32_hi">;
+def AIE4_ShuffleMode_T8_2X64_LO
+    : I32EnumAttrCase<"T8_2X64_LO", 98, "t8_2x64_lo">;
+def AIE4_ShuffleMode_T8_2X64_HI
+    : I32EnumAttrCase<"T8_2X64_HI", 99, "t8_2x64_hi">;
 
 def AIE4_ShuffleMode
     : I32EnumAttr<
           "AIE4ShuffleMode",
           "AIE4 vshuffle mode (register operand, verified at compile time)",
           [AIE4_ShuffleMode_T32_4X4, AIE4_ShuffleMode_T8_8X8,
-           AIE4_ShuffleMode_T32_2X16_LO, AIE4_ShuffleMode_T32_2X16_HI]> {
+           AIE4_ShuffleMode_T32_2X16_LO, AIE4_ShuffleMode_T32_2X16_HI,
+           AIE4_ShuffleMode_T16_2X32_LO, AIE4_ShuffleMode_T16_2X32_HI,
+           AIE4_ShuffleMode_T8_2X64_LO, AIE4_ShuffleMode_T8_2X64_HI]> {
   let cppNamespace = "::xilinx::xllvm";
 }
 

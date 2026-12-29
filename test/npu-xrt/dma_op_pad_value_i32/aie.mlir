@@ -25,9 +25,18 @@ module {
       %c1 = arith.constant 1 : i64
       %c13 = arith.constant 13 : i64
       %c16 = arith.constant 16 : i64
-      aiex.npu.dma_memcpy_nd(%arg0[%c0, %c0, %c0, %c0][%c1, %c1, %c1, %c13][%c0, %c0, %c0, %c1]) {id = 0 : i64, metadata = @in0} : memref<13xi32>
-      aiex.npu.dma_memcpy_nd(%arg1[%c0, %c0, %c0, %c0][%c1, %c1, %c1, %c16][%c0, %c0, %c0, %c1]) {id = 1 : i64, metadata = @out0, issue_token = true} : memref<16xi32>
-      aiex.npu.dma_wait {symbol = @out0}
+      %mcpy_task_0 = aiex.dma_configure_task_for @in0 {
+        aie.dma_bd(%arg0 : memref<13xi32> offset = 0 len = 13) {bd_id = 0 : i32}
+        aie.end
+      }
+      aiex.dma_start_task(%mcpy_task_0)
+      %mcpy_task_1 = aiex.dma_configure_task_for @out0 {
+        aie.dma_bd(%arg1 : memref<16xi32> offset = 0 len = 16) {bd_id = 1 : i32}
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%mcpy_task_1)
+      aiex.dma_await_task(%mcpy_task_1)
+      aiex.dma_free_task(%mcpy_task_0)
     }
 
     %memtile_dma_0_1 = aie.memtile_dma(%tile_0_1) {

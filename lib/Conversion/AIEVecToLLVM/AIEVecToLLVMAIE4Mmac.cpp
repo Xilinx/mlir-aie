@@ -249,7 +249,60 @@ static bool isCheapToStage(Value rhs) {
   return false;
 }
 
+/// The two-input zip shuffle modes for `elementBits`-bit lanes, if any.
+static std::optional<std::pair<AIE4ShuffleMode, AIE4ShuffleMode>>
+getZipModes(unsigned elementBits) {
+  if (elementBits == 16)
+    return std::make_pair(AIE4ShuffleMode::T16_2X32_LO,
+                          AIE4ShuffleMode::T16_2X32_HI);
+  if (elementBits == 8)
+    return std::make_pair(AIE4ShuffleMode::T8_2X64_LO,
+                          AIE4ShuffleMode::T8_2X64_HI);
+  return std::nullopt;
+}
+
+/// The columns of a row-major B (K x 64), as register images, transposed in
+/// registers. Each 512-bit block of the K rows is a K x K square: K a power
+/// of two, log2(K) rounds of zips transpose it, each round pairing row i with
+/// row i + K/2 and keeping the low half of the zip as row 2i and the high
+/// half as row 2i + 1.
+static SmallVector<Value> transposeByZips(OpBuilder &b, Location loc, Value rhs,
+                                          const MmacFormatInfo &info,
+                                          AIE4ShuffleMode zipLo,
+                                          AIE4ShuffleMode zipHi) {
+  int64_t k = info.k;
+  int64_t blocks = kColumns / k;
+  SmallVector<Value> rowImages;
+  for (int64_t row = 0; row < k; ++row)
+    rowImages.push_back(
+        toRegisterImage(b, loc, vector::ExtractOp::create(b, loc, rhs, row)));
+
+  SmallVector<Value> columns;
+  for (int64_t block = 0; block < blocks; ++block) {
+    SmallVector<Value> rows;
+    for (Value image : rowImages)
+      rows.push_back(blocks == 1 ? image
+                                 : vector::ExtractStridedSliceOp::create(
+                                       b, loc, image, block * k, k, 1));
+    for (int64_t step = 1; step < k; step *= 2) {
+      SmallVector<Value> next(k);
+      for (int64_t i = 0; i < k / 2; ++i) {
+        Type type = rows[i].getType();
+        next[2 * i] = AIE4ShuffleOp::create(b, loc, type, rows[i],
+                                            rows[i + k / 2], zipLo);
+        next[2 * i + 1] = AIE4ShuffleOp::create(b, loc, type, rows[i],
+                                                rows[i + k / 2], zipHi);
+      }
+      rows = std::move(next);
+    }
+    columns.append(rows.begin(), rows.end());
+  }
+  return columns;
+}
+
 /// Stage B (K x 64) two 512-bit columns per insert, then commit the tile.
+/// A column-major B, given as the transpose of its columns, is read column by
+/// column; a row-major one of 8- or 16-bit elements is transposed by zips.
 static void emitRegionStaging(OpBuilder &b, Location loc,
                               AIE4MatrixFormat format, BoolAttr rhsSigned,
                               Value rhs) {
@@ -258,18 +311,27 @@ static void emitRegionStaging(OpBuilder &b, Location loc,
     llvm::reportFatalInternalError(
         "a B column must be one 512-bit half of a staging chunk");
 
-  Value columns = vector::TransposeOp::create(b, loc, rhs, {1, 0});
+  SmallVector<Value> zipped;
+  Value columns;
+  auto zipModes = getZipModes(info.elementBits);
+  if (!isCheapToStage(rhs) && zipModes)
+    zipped =
+        transposeByZips(b, loc, rhs, info, zipModes->first, zipModes->second);
+  else
+    columns = vector::TransposeOp::create(b, loc, rhs, {1, 0});
+  auto column = [&](int64_t c) -> Value {
+    if (!zipped.empty())
+      return zipped[c];
+    return toRegisterImage(b, loc,
+                           vector::ExtractOp::create(b, loc, columns, c));
+  };
 
   int64_t chunkCount = getStagingChunkCount(info);
   int64_t columnsPerChunk = kStagingChunkBits / kColumnBits;
   for (int64_t i = 0; i < chunkCount; ++i) {
     // Column 2i fills bits 511:0 and column 2i+1 bits 1023:512.
-    Value lo = toRegisterImage(
-        b, loc,
-        vector::ExtractOp::create(b, loc, columns, columnsPerChunk * i));
-    Value hi = toRegisterImage(
-        b, loc,
-        vector::ExtractOp::create(b, loc, columns, columnsPerChunk * i + 1));
+    Value lo = column(columnsPerChunk * i);
+    Value hi = column(columnsPerChunk * i + 1);
     int64_t halfLanes = cast<VectorType>(lo.getType()).getNumElements();
     SmallVector<int64_t> concat(2 * halfLanes);
     std::iota(concat.begin(), concat.end(), 0);
@@ -282,11 +344,12 @@ static void emitRegionStaging(OpBuilder &b, Location loc,
 
 static void expandMatrixRegion(RewriterBase &rewriter,
                                AIE4MatrixRegionOp region) {
-  if (!isCheapToStage(region.getRhs()))
+  MmacFormatInfo info = getInfo(rewriter.getContext(), region.getFormat());
+  if (!isCheapToStage(region.getRhs()) && !getZipModes(info.elementBits))
     region.emitWarning("B tile is not produced by a vector.transpose [1, 0] "
                        "of a column-major tile; staging transposes it element "
-                       "by element (about 44x the staging cost for one bf16 "
-                       "tile). Supply B column-major so the transpose cancels");
+                       "by element. Supply B column-major so the transpose "
+                       "cancels");
   rewriter.setInsertionPoint(region);
   emitRegionStaging(rewriter, region.getLoc(), region.getFormat(),
                     region.getRhsSignedAttr(), region.getRhs());

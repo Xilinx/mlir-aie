@@ -447,9 +447,8 @@ namespace {
 // See placeChannelPacketTypeWrites.
 class ChannelPacketTypePlacer {
 public:
-  ChannelPacketTypePlacer(Operation *device, ChannelPacketTypeOwner owner)
-      : device(device), tm(AIE::getTargetModel(device)), owner(owner),
-        symbols(device) {}
+  explicit ChannelPacketTypePlacer(Operation *device)
+      : device(device), tm(AIE::getTargetModel(device)) {}
 
   LogicalResult run() {
     bool anyTile = false;
@@ -521,69 +520,39 @@ private:
                  cfg.getChannel());
   }
 
-  AIE::ShimDMAAllocationOp allocationOf(SymbolRefAttr sym) {
-    auto allocation =
-        symbols.lookup<AIE::ShimDMAAllocationOp>(sym.getRootReference());
-    return allocation && allocation.getTileOp() ? allocation : nullptr;
-  }
-
-  static std::optional<AIE::PacketInfoAttr>
-  memcpyPacket(NpuDmaMemcpyNdOp op, AIE::ShimDMAAllocationOp allocation) {
-    return op.getPacket() ? op.getPacket() : allocation.getPacket();
-  }
-
   // The per-op checks: the BDs of a task share one type, and only MM2S
   // channels take one other than 0.
   LogicalResult verifyOps() {
-    if (owner == ChannelPacketTypeOwner::Tasks) {
-      WalkResult result = device->walk([&](DMAConfigureTaskOp cfg) {
-        AIE::TileOp tile = cfg.tryGetTileOp();
-        if (!tile || !hasChannelPacketType(tm, tile.getCol(), tile.getRow()))
+    WalkResult result = device->walk([&](DMAConfigureTaskOp cfg) {
+      AIE::TileOp tile = cfg.tryGetTileOp();
+      if (!tile || !hasChannelPacketType(tm, tile.getCol(), tile.getRow()))
+        return WalkResult::advance();
+      int col = tile.getCol(), row = tile.getRow();
+      std::optional<uint32_t> packetType;
+      WalkResult walk = cfg.getBody().walk([&](AIE::DMABDOp bd) {
+        auto info = bd.getPacket().value_or(cfg.getPacket().value_or(nullptr));
+        if (!info)
           return WalkResult::advance();
-        int col = tile.getCol(), row = tile.getRow();
-        std::optional<uint32_t> packetType;
-        WalkResult walk = cfg.getBody().walk([&](AIE::DMABDOp bd) {
-          auto info =
-              bd.getPacket().value_or(cfg.getPacket().value_or(nullptr));
-          if (!info)
-            return WalkResult::advance();
-          uint32_t type = info.getPktType();
-          if (packetType && *packetType != type) {
-            bd.emitOpError("has packet type ")
-                << type << ", but another BD of the task has " << *packetType
-                << ": the packet type is a setting of the channel on tile ("
-                << col << ", " << row << ")";
-            return WalkResult::interrupt();
-          }
-          packetType = type;
-          return WalkResult::advance();
-        });
-        if (walk.wasInterrupted())
+        uint32_t type = info.getPktType();
+        if (packetType && *packetType != type) {
+          bd.emitOpError("has packet type ")
+              << type << ", but another BD of the task has " << *packetType
+              << ": the packet type is a setting of the channel on tile ("
+              << col << ", " << row << ")";
           return WalkResult::interrupt();
-        if (!packetType)
-          return WalkResult::advance();
-        if (failed(verifyChannelPacketTypeDirection(
-                cfg, col, row, cfg.getChannel(), cfg.getDirection(),
-                *packetType)))
-          return WalkResult::interrupt();
-        taskTypes[cfg] = *packetType;
+        }
+        packetType = type;
         return WalkResult::advance();
       });
-      return failure(result.wasInterrupted());
-    }
-    WalkResult result = device->walk([&](NpuDmaMemcpyNdOp op) {
-      AIE::ShimDMAAllocationOp allocation = allocationOf(op.getMetadata());
-      if (!allocation)
-        return WalkResult::advance();
-      AIE::TileOp tile = allocation.getTileOp();
-      if (!hasChannelPacketType(tm, tile.getCol(), tile.getRow()))
-        return WalkResult::advance();
-      std::optional<AIE::PacketInfoAttr> packet = memcpyPacket(op, allocation);
-      if (packet &&
-          failed(verifyChannelPacketTypeDirection(
-              op, tile.getCol(), tile.getRow(), allocation.getChannelIndex(),
-              allocation.getChannelDir(), packet->getPktType())))
+      if (walk.wasInterrupted())
         return WalkResult::interrupt();
+      if (!packetType)
+        return WalkResult::advance();
+      if (failed(verifyChannelPacketTypeDirection(
+              cfg, col, row, cfg.getChannel(), cfg.getDirection(),
+              *packetType)))
+        return WalkResult::interrupt();
+      taskTypes[cfg] = *packetType;
       return WalkResult::advance();
     });
     return failure(result.wasInterrupted());
@@ -650,8 +619,6 @@ private:
   Effect classify(Operation *op) {
     Effect e;
     if (auto start = dyn_cast<DMAStartTaskOp>(op)) {
-      if (owner != ChannelPacketTypeOwner::Tasks)
-        return {};
       DMAConfigureTaskOp cfg = start.getTaskOp();
       if (!cfg && !start.getTask().getDefiningOp<DMAConfigureTaskForOp>())
         cfg = getUniqueReachableConfigure(start.getTask());
@@ -669,8 +636,6 @@ private:
       return e;
     }
     if (auto await = dyn_cast<DMAAwaitTaskOp>(op)) {
-      if (owner != ChannelPacketTypeOwner::Tasks)
-        return {};
       DMAConfigureTaskOp cfg = await.getTaskOp();
       if (!cfg) {
         SmallVector<DMAConfigureTaskOp> configures;
@@ -682,27 +647,6 @@ private:
         return {};
       e.kind = Effect::Kind::Await;
       e.key = *key;
-      return e;
-    }
-    if (auto copy = dyn_cast<NpuDmaMemcpyNdOp>(op)) {
-      AIE::ShimDMAAllocationOp allocation = allocationOf(copy.getMetadata());
-      if (!allocation)
-        return {};
-      AIE::TileOp tile = allocation.getTileOp();
-      std::optional<Key> key =
-          keyOf(tile.getCol(), tile.getRow(), allocation.getChannelDir(),
-                allocation.getChannelIndex());
-      if (!key)
-        return {};
-      e.kind = Effect::Kind::Push;
-      e.key = *key;
-      e.issuesToken = copy.getIssueToken();
-      if (std::optional<AIE::PacketInfoAttr> packet =
-              memcpyPacket(copy, allocation)) {
-        e.stamped = true;
-        e.type = packet->getPktType();
-      }
-      e.owned = owner == ChannelPacketTypeOwner::Memcpys;
       return e;
     }
     if (auto push = dyn_cast<NpuPushQueueOp>(op)) {
@@ -734,12 +678,6 @@ private:
       if (std::optional<DmaQueueModel::ChannelKey> k = syncChannelKey(sync))
         awaited = keyOf((*k)[0], (*k)[1],
                         static_cast<AIE::DMAChannelDir>((*k)[2]), (*k)[3]);
-    } else if (auto wait = dyn_cast<NpuDmaWaitOp>(op)) {
-      if (AIE::ShimDMAAllocationOp allocation =
-              allocationOf(wait.getSymbolAttr()))
-        awaited = keyOf(
-            allocation.getTileOp().getCol(), allocation.getTileOp().getRow(),
-            allocation.getChannelDir(), allocation.getChannelIndex());
     }
     if (!awaited)
       return {};
@@ -890,8 +828,6 @@ private:
 
   Operation *device;
   const AIE::AIETargetModel &tm;
-  ChannelPacketTypeOwner owner;
-  SymbolTable symbols;
   // The packet type of each packet-enabled task on a channel-typed tile.
   llvm::DenseMap<Operation *, uint32_t> taskTypes;
   std::map<std::pair<int, int>,
@@ -902,9 +838,8 @@ private:
 
 } // namespace
 
-LogicalResult placeChannelPacketTypeWrites(Operation *device,
-                                           ChannelPacketTypeOwner owner) {
-  return ChannelPacketTypePlacer(device, owner).run();
+LogicalResult placeChannelPacketTypeWrites(Operation *device) {
+  return ChannelPacketTypePlacer(device).run();
 }
 
 namespace {
