@@ -12,27 +12,25 @@
 // matrix_region expands in place into 32 stages of two B columns each, the
 // commit, and the body with each mmac replaced by mmac_active.
 
+// A row-major bf16 B is transposed in registers: each 512-bit half of its 32
+// rows is a 32 x 32 square, transposed by five rounds of 32 zips.
 // CHECK-LABEL: func.func @bf16
 // CHECK-SAME: (%[[A:.*]]: vector<32xbf16>, %[[B:.*]]: vector<32x64xbf16>, %[[C:.*]]: vector<64xf32>)
-// CHECK: %[[BT:.*]] = vector.transpose %[[B]], [1, 0] : vector<32x64xbf16> to vector<64x32xbf16>
-// CHECK-NEXT: %[[L0:.*]] = vector.extract %[[BT]][0] : vector<32xbf16> from vector<64x32xbf16>
-// CHECK-NEXT: %[[H0:.*]] = vector.extract %[[BT]][1] : vector<32xbf16> from vector<64x32xbf16>
-// CHECK-NEXT: %[[K0:.*]] = vector.shuffle %[[L0]], %[[H0]] [0, 1, 2, {{.*}}, 62, 63] : vector<32xbf16>, vector<32xbf16>
+// CHECK-NOT: vector.transpose
+// CHECK: %[[R0:.*]] = vector.extract %[[B]][0] : vector<64xbf16> from vector<32x64xbf16>
+// CHECK: vector.extract_strided_slice %[[R0]] offsets = [0], sizes = [32], strides = [1] : vector<64xbf16> to vector<32xbf16>
+// CHECK-COUNT-320: aievec.aie4.shuffle %{{.*}}, %{{.*}}[mode = <t16_2x32_{{lo|hi}}>] : vector<32xbf16>
+// CHECK-NOT: aievec.aie4.shuffle
+// CHECK: %[[K0:.*]] = vector.shuffle %{{.*}}, %{{.*}} [0, 1, 2, {{.*}}, 62, 63] : vector<32xbf16>, vector<32xbf16>
 // CHECK-NEXT: %[[S0:.*]] = arith.constant 0 : i32
 // CHECK-NEXT: aievec.aie4.stage bf16 %[[K0]], %[[S0]] : vector<64xbf16>, i32
-// CHECK-COUNT-30: aievec.aie4.stage bf16
-// CHECK: vector.extract %[[BT]][62]
-// CHECK-NEXT: vector.extract %[[BT]][63]
-// CHECK-NEXT: vector.shuffle
-// CHECK-NEXT: %[[S31:.*]] = arith.constant 31 : i32
-// CHECK-NEXT: aievec.aie4.stage bf16 %{{.*}}, %[[S31]] : vector<64xbf16>, i32
+// CHECK-COUNT-31: aievec.aie4.stage bf16
 // CHECK-NEXT: aievec.aie4.commit bf16
 // CHECK-NEXT: %[[R:.*]] = aievec.aie4.mmac_active bf16 %[[A]], %[[C]] : vector<32xbf16>, vector<64xf32> -> vector<64xf32>
 // CHECK-NEXT: return %[[R]]
 // CHECK-NOT: aievec.aie4.matrix_region
 // CHECK-NOT: aievec.aie4.mmac{{ }}
 func.func @bf16(%a: vector<32xbf16>, %b: vector<32x64xbf16>, %c: vector<64xf32>) -> vector<64xf32> {
-  // expected-warning @+1 {{B tile is not produced by a vector.transpose [1, 0] of a column-major tile}}
   %r = aievec.aie4.matrix_region bf16 %b : vector<32x64xbf16>, %c : vector<64xf32> -> vector<64xf32> {
   ^bb0(%acc: vector<64xf32>):
     %x = aievec.aie4.mmac bf16 %a, %acc : vector<32xbf16>, vector<64xf32> -> vector<64xf32>
@@ -90,15 +88,18 @@ func.func @int4(%a: vector<128xi4>, %b: vector<128x64xi4>) -> vector<64xi32> {
 
 // -----
 
+// A row-major fp8 B is transposed as bytes: its 64 rows are one 64 x 64
+// square, transposed by six rounds of 32 zips.
 // CHECK-LABEL: func.func @fp8
 // CHECK: vector.bitcast %{{.*}} : vector<64xf8E4M3FN> to vector<64xi8>
 // CHECK: vector.bitcast %{{.*}} : vector<64xf8E4M3FN> to vector<64xi8>
+// CHECK-COUNT-384: aievec.aie4.shuffle %{{.*}}, %{{.*}}[mode = <t8_2x64_{{lo|hi}}>] : vector<64xi8>
+// CHECK-NOT: aievec.aie4.shuffle
 // CHECK: aievec.aie4.stage fp8 %{{.*}}, %{{.*}} : vector<128xi8>, i32
 // CHECK-COUNT-31: aievec.aie4.stage fp8
 // CHECK-NEXT: aievec.aie4.commit fp8
 // CHECK-NEXT: aievec.aie4.mmac_active fp8 %{{.*}}, %{{.*}} : vector<64xf8E4M3FN>, vector<64xf32> -> vector<64xf32>
 func.func @fp8(%a: vector<64xf8E4M3FN>, %b: vector<64x64xf8E4M3FN>, %c: vector<64xf32>) -> vector<64xf32> {
-  // expected-warning @+1 {{B tile is not produced by a vector.transpose}}
   %r = aievec.aie4.matrix_region fp8 %b : vector<64x64xf8E4M3FN> -> vector<64xf32> {
     %x = aievec.aie4.mmac fp8 %a, %c : vector<64xf8E4M3FN>, vector<64xf32> -> vector<64xf32>
     aievec.aie4.matrix_yield %x : vector<64xf32>
@@ -114,7 +115,6 @@ func.func @fp8(%a: vector<64xf8E4M3FN>, %b: vector<64x64xf8E4M3FN>, %c: vector<6
 // CHECK: aievec.aie4.commit bf16
 // CHECK-NEXT: return %[[C]]
 func.func @yield_block_arg(%b: vector<32x64xbf16>, %c: vector<64xf32>) -> vector<64xf32> {
-  // expected-warning @+1 {{B tile is not produced by a vector.transpose}}
   %r = aievec.aie4.matrix_region bf16 %b : vector<32x64xbf16>, %c : vector<64xf32> -> vector<64xf32> {
   ^bb0(%acc: vector<64xf32>):
     aievec.aie4.matrix_yield %acc : vector<64xf32>

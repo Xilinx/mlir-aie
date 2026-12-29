@@ -22,25 +22,25 @@
 // CHECK-DAG:    aie.packet_rules(Switch32 : [[BR0]]) {
 
 // Case 2: a core trace to a shim crosses once; of the equal-cost crossings
-// (memtile or shim) the shortest-path heap picks the memtile.
+// (core, memtile or shim) the shortest-path heap picks the core tile, which
+// emits both index-matched halves.
 // CHECK:      %[[shim1:.*]] = aie.tile(1, 0)
 // CHECK:      aie.switchbox(%[[shim1]]) {
 // CHECK:        aie.masterset(DMA : 1,
 // CHECK:        aie.packet_rules(North : {{[0-9]}}) {
 
-// The core tile itself only touches the 32-bit switch: no bridge hop here.
 // CHECK:      %[[core:.*]] = aie.tile(1, 2)
 // CHECK:      aie.switchbox(%[[core]]) {
-// CHECK-NOT:    Switch512
-// CHECK-NOT:    Switch32
-// CHECK:        aie.packet_rules(Trace32 : 0) {
+// CHECK-DAG:    aie.masterset(Switch512 : [[BR1:[0-9]]]
+// CHECK-DAG:    aie.packet_rules(Trace32 : 0) {
+// CHECK-DAG:    aie.packet_rules(Switch32 : [[BR1]]) {
 
-// The memtile emits both index-matched halves of the required crossing.
+// The memtile only passes it on: no bridge hop there.
 // CHECK:      %[[mem:.*]] = aie.tile(1, 1)
 // CHECK:      aie.switchbox(%[[mem]]) {
-// CHECK-DAG:    aie.masterset(Switch512 : [[BR1:[0-9]]]
-// CHECK-DAG:    aie.packet_rules(North32 : {{[0-9]}}) {
-// CHECK-DAG:    aie.packet_rules(Switch32 : [[BR1]]) {
+// CHECK-NOT:    Switch512
+// CHECK-NOT:    Switch32
+// CHECK:        aie.packet_rules(North : {{[0-9]}}) {
 
 module {
   aie.device(npu3) {

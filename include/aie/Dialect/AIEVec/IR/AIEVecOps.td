@@ -766,8 +766,9 @@ def AIEVec_AIE4ShuffleOp
     Shuffles fixed, one-dimensional 512-bit vectors using `llvm.aie4.vshuffle`.
 
     `t32_4x4` and `t8_8x8` transpose a row-major square matrix in `lhs`
-    and forbid `rhs`. `t32_2x16_lo` and `t32_2x16_hi` require `rhs` and interleave
-    lanes 0-7 or 8-15, respectively, with `lhs` supplying the even lanes.
+    and forbid `rhs`. `t<w>_2x<n>_lo` and `t<w>_2x<n>_hi` require `rhs` and
+    interleave the lower or upper n/2 lanes of `lhs` and `rhs`, with `lhs`
+    supplying the even lanes: `t32_2x16_lo` gives lanes 0-7 of each.
     All operands and the result must have the same type, and the element
     width must match the mode's `T<w>_` prefix.
   }];
@@ -1320,6 +1321,36 @@ def AIEVec_LinearApproxOp
     so a table of `n` words has `n / 4` segments. The lookup reads both at
     once: they must be aligned to a vector register and in different memory
     banks (aiecc --check-lut-banks verifies the latter).
+  }];
+  let assemblyFormat = [{$source `,` $lut_ab `,` $lut_cd attr-dict `:`
+                         type($source) `,` type($lut_ab) `,` type($lut_cd)
+                         `->` type($result)}];
+  let hasVerifier = 1;
+}
+
+def AIEVec_ParallelLookupOp
+    : AIEVec_Op<"parallel_lookup">,
+      Arguments<(ins VectorOfLengthAndType<[16], [BF16, I16]>:$source,
+          Arg<MemRefRankOf<[BF16], [1]>, "", [MemRead]>:$lut_ab,
+          Arg<MemRefRankOf<[BF16], [1]>, "", [MemRead]>:$lut_cd,
+          I32Attr:$fixed_bits, I32Attr:$step_bits)>,
+      Results<(outs VectorOfLengthAndType<[16], [BF16]>:$result)> {
+  let summary = "AIE2P table lookup by an integer index";
+  let description = [{
+    AMD AIEv2P-specific table lookup, the computation of
+    `aie::parallel_lookup<uint16, aie::lut<4, bfloat16, bfloat16>,
+    aie::lut_oor_policy::truncate>` on `bfloat16_to_int(x, fixed_bits)`:
+    each lane's `x` scaled by `2^fixed_bits` to an integer (rounded as the
+    core's rounding mode sets), its low 16 bits shifted right by
+    `step_bits`, and the table's entry at that index, which wraps to the
+    table's size. An i16 `x` is that integer itself, the `uint16` vector the
+    lookup fetches; its `fixed_bits` is 0.
+
+    The table is `lut_ab` and `lut_cd`, the two copies `aie::lut` takes, each
+    in `aie::lut<4>`'s parallel-lookup layout for 16-bit entries: every 16
+    entries followed by a copy of them, so a table of `n` bf16 has `n / 2`
+    entries, a power of two. The lookup reads both at once: they must be
+    aligned to a vector register and in different memory banks.
   }];
   let assemblyFormat = [{$source `,` $lut_ab `,` $lut_cd attr-dict `:`
                          type($source) `,` type($lut_ab) `,` type($lut_cd)

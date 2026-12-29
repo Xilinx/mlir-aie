@@ -1623,8 +1623,8 @@ struct AIEObjectFifoAllocatePass
         return fifo && AIEX::namesFifo(op, fifo.getValue(), symbols);
       };
       auto waits = [](Operation *op) {
-        return isa<AIEX::NpuDmaWaitOp, AIEX::DMAAwaitTaskOp, AIEX::NpuSyncOp,
-                   AIEX::NpuMaskPollOp>(op);
+        return isa<AIEX::DMAAwaitTaskOp, AIEX::NpuSyncOp, AIEX::NpuMaskPollOp>(
+            op);
       };
       bool waited = false;
       WalkResult walk = seq.walk<WalkOrder::PreOrder>([&](Operation *op) {
@@ -1636,8 +1636,8 @@ struct AIEObjectFifoAllocatePass
         if (auto start = dyn_cast<AIEX::DMAStartTaskOp>(op))
           transfer = start.getTask().getDefiningOp();
         if (!transfer ||
-            !isa<AIEX::NpuDmaMemcpyNdOp, AIEX::DMAConfigureTaskForOp,
-                 AIEX::DMAStartBdChainForOp>(transfer) ||
+            !isa<AIEX::DMAConfigureTaskForOp, AIEX::DMAStartBdChainForOp>(
+                transfer) ||
             isa<AIEX::DMAConfigureTaskForOp>(op) || !names(transfer))
           return WalkResult::advance();
         if (waited)
@@ -2497,18 +2497,6 @@ struct AIEObjectFifoAllocatePass
           return failure();
         continue;
       }
-      auto memcpy = dyn_cast<AIEX::NpuDmaMemcpyNdOp>(user);
-      if (!memcpy)
-        continue;
-      std::optional<PacketInfoAttr> packet = memcpy.getPacket();
-      if (packet && llvm::is_contained(ids, packet->getPktId()))
-        continue;
-      return memcpy.emitOpError("sends on @")
-             << endpoint.getSymName()
-             << ", a source several packet routes share, which has no one "
-                "header to stamp; it needs a packet header of its own, one of "
-                "ids "
-             << ids;
     }
     return success();
   }

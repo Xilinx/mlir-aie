@@ -100,3 +100,16 @@ func.func @tanh_bf16_96(%x: vector<96xbf16>) -> vector<96xbf16> {
   %0 = math.tanh %x fastmath<afn> : vector<96xbf16>
   return %0 : vector<96xbf16>
 }
+
+// -----
+
+// 16 lanes are computed on 32, repeated, and the first 16 kept.
+// CHECK-LABEL: @tanh_16_lanes
+// CHECK: %[[W:.*]] = vector.shuffle %{{.*}}, %{{.*}} [0, 1, {{.*}}, 14, 15, 16, {{.*}}, 31] : vector<16xf32>, vector<16xf32>
+// CHECK: %[[T:.*]] = aievec.aie4.tanh %[[W]] : vector<32xf32>, vector<32xbf16>
+// CHECK: %[[F:.*]] = aievec.aie4.conv_bf16_f32 %[[T]] : vector<32xbf16>, vector<32xf32>
+// CHECK: vector.extract_strided_slice %[[F]] offsets = [0], sizes = [16], strides = [1] : vector<32xf32> to vector<16xf32>
+func.func @tanh_16_lanes(%x: vector<16xf32>) -> vector<16xf32> {
+  %0 = math.tanh %x fastmath<afn> : vector<16xf32>
+  return %0 : vector<16xf32>
+}

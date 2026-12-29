@@ -40,15 +40,16 @@
 // RUN: aie-opt %s --canonicalize-vector-for-aievec="aie-target=" | FileCheck %s --check-prefix=CANON-AIE
 // RUN: aie-opt %s --canonicalize-vector-for-aievec="aie-target=aie2" | FileCheck %s --check-prefix=CANON-AIE2
 
-// math.exp becomes aievec.exp only on AIE2P. AIE4 has no lowering for it
-// yet, and keeps it.
+// math.exp becomes aievec.exp only on AIE2P. AIE4 lowers it only with afn,
+// and keeps it here.
 // AIE2-LABEL: func.func @exp
 // AIE2-NOT: aievec.exp
 // AIE2: call @getExpBf16
 // AIE2P-LABEL: func.func @exp
 // AIE2P: aievec.exp
 // AIE4-LABEL: func.func @exp
-// AIE4-NEXT: math.exp %{{.*}} : vector<16xbf16>
+// AIE4-NOT: aievec
+// AIE4: math.exp
 func.func @exp(%a: vector<16xbf16>) -> vector<16xbf16> {
   %0 = math.exp %a : vector<16xbf16>
   return %0 : vector<16xbf16>

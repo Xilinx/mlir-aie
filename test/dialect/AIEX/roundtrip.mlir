@@ -8,28 +8,6 @@
 // RUN: aie-opt --split-input-file %s | FileCheck %s
 
 // CHECK: aie.device
-// CHECK: aiex.npu.dma_wait {symbol = @out0}
-aie.device(npu1) {
-  memref.global "public" @out0 : memref<16xi32>
-  aie.runtime_sequence() {
-    aiex.npu.dma_wait {symbol = @out0}
-  }
-}
-
-// -----
-
-// CHECK: aie.device
-// CHECK: aiex.npu.dma_wait {symbol = @out0}
-aie.device(npu1) {
-  memref.global "public" @out0 : memref<16xi32>
-  aie.runtime_sequence() {
-    aiex.npu.dma_wait {symbol = @out0}
-  }
-}
-
-// -----
-
-// CHECK: aie.device
 // CHECK: %[[ARGPLUS:.*]] = arith.constant 0 : i32
 // CHECK: aiex.npu.address_patch(%[[ARGPLUS]] : i32) {addr = 123 : ui32, arg_idx = 3 : i32}
 aie.device(npu1) {
