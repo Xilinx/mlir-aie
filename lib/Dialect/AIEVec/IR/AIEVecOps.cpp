@@ -2042,6 +2042,9 @@ LogicalResult ParallelLookupOp::verify() {
     return emitOpError("tables must be contiguous");
   if (getStepBits() < 0 || getStepBits() > 15)
     return emitOpError("step_bits must be in [0, 16)");
+  if (getSource().getType().getElementType().isInteger(16) &&
+      getFixedBits() != 0)
+    return emitOpError("an integer source takes fixed_bits 0");
   return success();
 }
 

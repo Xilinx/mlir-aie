@@ -5,9 +5,9 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Decomposition of oversized non-contiguous aiex.npu.dma_memcpy_nd access
-// patterns into one or more hardware-legal ND patterns. Shared by the
-// aie-decompose-large-dma-bd pass and (after integration) the op verifier.
+// Decomposition of oversized non-contiguous ND DMA access patterns into one or
+// more hardware-legal ND patterns. Shared by the aie-decompose-large-dma-bd
+// pass and the op verifier.
 //
 //===----------------------------------------------------------------------===//
 
@@ -37,7 +37,7 @@ static constexpr unsigned kNdDmaDims = 4;
 static constexpr int64_t kMaxNdDmaPieces = 1024;
 
 /// Innermost-first ND access pattern (d0..d3 / repeat), matching the
-/// convention used by verifyStridesWraps and NpuDmaMemcpyNdOp verification.
+/// convention used by verifyStridesWraps.
 ///
 /// A runtime-sequence task BD may give more than kNdDmaDims dimensions, all of
 /// the ones past d2 iteration dimensions; decomposeNdDmaPattern reduces it to
