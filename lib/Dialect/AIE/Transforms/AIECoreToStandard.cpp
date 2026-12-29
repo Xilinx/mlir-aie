@@ -364,9 +364,9 @@ static LogicalResult setFunctionRoundingModes(
   int rndRegIdx = arch == AIEArch::AIE2p ? 1 : 6;
   MLIRContext *ctx = module.getContext();
   Type i32 = IntegerType::get(ctx, 32);
-  // The device's declaration, which outlining moves out, else the module's.
-  auto declare = [&](StringRef suffix,
-                     FunctionType type) -> FailureOr<func::FuncOp> {
+  // The device's declaration, which outlining moves out, else the module's;
+  // null, with an error, if that one has another type.
+  auto declare = [&](StringRef suffix, FunctionType type) -> func::FuncOp {
     std::string name = (prefix + suffix).str();
     auto f = device.lookupSymbol<func::FuncOp>(name);
     if (!f)
@@ -376,15 +376,17 @@ static LogicalResult setFunctionRoundingModes(
       f = func::FuncOp::create(b, module.getLoc(), name, type);
       f.setPrivate();
     }
-    if (f.getFunctionType() != type)
-      return f.emitOpError("is not of type ") << type;
+    if (f.getFunctionType() != type) {
+      f.emitOpError("is not of type ") << type;
+      return nullptr;
+    }
     return f;
   };
-  FailureOr<func::FuncOp> getFunc =
+  func::FuncOp getFunc =
       declare(".get.ctrl.reg", FunctionType::get(ctx, {i32}, {i32}));
-  FailureOr<func::FuncOp> setFunc =
+  func::FuncOp setFunc =
       declare(".set.ctrl.reg", FunctionType::get(ctx, {i32, i32}, {}));
-  if (failed(getFunc) || failed(setFunc))
+  if (!getFunc || !setFunc)
     return failure();
   for (auto [f, mode] : ownModes) {
     if (f.isExternal())
@@ -394,13 +396,13 @@ static LogicalResult setFunctionRoundingModes(
     Value reg =
         arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(rndRegIdx));
     Value saved =
-        func::CallOp::create(b, loc, *getFunc, ValueRange{reg}).getResult(0);
+        func::CallOp::create(b, loc, getFunc, ValueRange{reg}).getResult(0);
     Value value = arith::ConstantOp::create(
         b, loc, b.getI32IntegerAttr(aieRoundingMode(mode)));
-    func::CallOp::create(b, loc, *setFunc, ValueRange{reg, value});
+    func::CallOp::create(b, loc, setFunc, ValueRange{reg, value});
     f.walk([&](func::ReturnOp ret) {
       b.setInsertionPoint(ret);
-      func::CallOp::create(b, ret.getLoc(), *setFunc, ValueRange{reg, saved});
+      func::CallOp::create(b, ret.getLoc(), setFunc, ValueRange{reg, saved});
     });
     f->removeAttr("llvm.always_inline");
     if (auto passthrough = f->getAttrOfType<ArrayAttr>("llvm.passthrough")) {
@@ -1268,10 +1270,9 @@ struct AIECoreToStandardPass
     for (CoreOp core : deviceOp.getOps<CoreOp>()) {
       if (isAIE4 || !isExportedCore(core, col, row))
         continue;
-      FailureOr<CoreRounding> plan = planCoreRounding(core, deviceOp, ownModes);
-      if (failed(plan))
+      if (failed(
+              planCoreRounding(core, deviceOp, coreRounding[core], ownModes)))
         return signalPassFailure();
-      coreRounding[core] = *plan;
     }
     if (failed(setFunctionRoundingModes(ownModes, deviceOp, m,
                                         targetModel.getTargetArch())))

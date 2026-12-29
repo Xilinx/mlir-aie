@@ -143,15 +143,16 @@ inline CoreRounding scanCoreRounding(mlir::Operation *body, DeviceOp device) {
 /// that mode, set at its entry and restored at its returns; one that asks for
 /// none runs in its caller's. The core starts in the mode its own ops ask
 /// for, else in the one the nearest function asks for, so that no function
-/// switches where none has to. Returns the core's modes, the asked one its
-/// entry mode, and adds the functions that switch to `own`, with their
+/// switches where none has to. Sets `core` to the core's modes, the asked one
+/// its entry mode, and adds the functions that switch to `own`, with their
 /// modes; fails on a body that asks for two modes.
-inline mlir::FailureOr<CoreRounding> planCoreRounding(
-    mlir::Operation *body, DeviceOp device,
+inline mlir::LogicalResult planCoreRounding(
+    mlir::Operation *body, DeviceOp device, CoreRounding &core,
     llvm::MapVector<mlir::func::FuncOp, mlir::arith::RoundingMode> &own) {
-  CoreRounding all = scanCoreRounding(body, device);
-  all.asked.reset();
-  all.conflict = false;
+  using Mode = std::optional<mlir::arith::RoundingMode>;
+  core = scanCoreRounding(body, device);
+  core.asked.reset();
+  core.conflict = false;
   auto callees = [&](mlir::Operation *scope) {
     llvm::SmallVector<mlir::func::FuncOp> fs;
     if (!device)
@@ -164,70 +165,69 @@ inline mlir::FailureOr<CoreRounding> planCoreRounding(
     });
     return fs;
   };
-  llvm::DenseMap<mlir::Operation *, std::optional<mlir::arith::RoundingMode>>
-      asked;
-  auto askedBy = [&](mlir::Operation *scope)
-      -> mlir::FailureOr<std::optional<mlir::arith::RoundingMode>> {
-    if (auto it = asked.find(scope); it != asked.end())
-      return it->second;
+  llvm::DenseMap<mlir::Operation *, Mode> asked;
+  auto askedBy = [&](mlir::Operation *scope,
+                     Mode &mode) -> mlir::LogicalResult {
+    if (auto it = asked.find(scope); it != asked.end()) {
+      mode = it->second;
+      return mlir::success();
+    }
     CoreRounding r;
     scope->walk([&](mlir::Operation *op) { r.add(op); });
     if (r.conflict)
       return scope->emitOpError(
           "rounds with more than one rounding mode, but a body rounds with "
           "one: on this target a mode switches only between functions");
-    return asked[scope] = r.asked;
+    mode = asked[scope] = r.asked;
+    return mlir::success();
   };
 
   // The core's mode: its own ops', else the nearest function's.
-  auto entry = askedBy(body);
-  if (mlir::failed(entry))
+  Mode entry;
+  if (mlir::failed(askedBy(body, entry)))
     return mlir::failure();
   llvm::SmallVector<mlir::Operation *> level = {body};
   llvm::DenseSet<mlir::Operation *> seen = {body};
-  while (!*entry && !level.empty()) {
+  while (!entry && !level.empty()) {
     llvm::SmallVector<mlir::Operation *> next;
     for (mlir::Operation *scope : level)
       for (mlir::func::FuncOp f : callees(scope))
         if (seen.insert(f).second)
           next.push_back(f);
     for (mlir::Operation *f : next) {
-      auto mode = askedBy(f);
-      if (mlir::failed(mode))
+      if (mlir::failed(askedBy(f, entry)))
         return mlir::failure();
-      if (*mode) {
-        entry = *mode;
+      if (entry)
         break;
-      }
     }
     level = std::move(next);
   }
-  if (!*entry)
-    return all;
-  all.asked = **entry;
+  if (!entry)
+    return mlir::success();
+  core.asked = entry;
 
   // Each function in the mode it is called in, once per mode.
   llvm::SmallVector<std::pair<mlir::func::FuncOp, mlir::arith::RoundingMode>>
       work;
   llvm::DenseSet<std::pair<mlir::Operation *, int>> visited;
   for (mlir::func::FuncOp f : callees(body))
-    work.push_back({f, **entry});
+    work.push_back({f, *entry});
   while (!work.empty()) {
     auto [f, caller] = work.pop_back_val();
     if (!visited.insert({f, static_cast<int>(caller)}).second)
       continue;
-    auto mode = askedBy(f);
-    if (mlir::failed(mode))
+    Mode mode;
+    if (mlir::failed(askedBy(f, mode)))
       return mlir::failure();
     mlir::arith::RoundingMode inside = caller;
-    if (*mode && **mode != caller) {
-      inside = **mode;
+    if (mode && *mode != caller) {
+      inside = *mode;
       own.insert({f, inside});
     }
     for (mlir::func::FuncOp g : callees(f))
       work.push_back({g, inside});
   }
-  return all;
+  return mlir::success();
 }
 
 } // namespace xilinx::AIE
