@@ -30,3 +30,13 @@ module {
     %c = aie.core(%t) { aie.end } { stack_address = 32 : i32 }
   }
 }
+
+// -----
+
+// CHECK: stack_address = 128 : i32
+module {
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    %c = aie.core(%t) { aie.end } { stack_address = 128 : i32 }
+  }
+}

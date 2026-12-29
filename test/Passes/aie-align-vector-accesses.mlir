@@ -19,6 +19,8 @@ aie.device(npu2) {
   %obj0 = aie.buffer(%t) {sym_name = "obj0"} : memref<256xi8>
   %obj1 = aie.buffer(%t) {sym_name = "obj1"} : memref<256xi8>
   %idx = aie.buffer(%t) {sym_name = "idx"} : memref<4xindex>
+  %indices = aie.buffer(%t) {sym_name = "indices"} : memref<64xindex>
+  %vindices = aie.buffer(%t) {sym_name = "vindices"} : memref<4xvector<16xindex>>
   %obj2 = aie.buffer(%t) {address = 1040 : i32, sym_name = "obj2"} : memref<256xi8>
   %flag = aie.buffer(%t) {sym_name = "flag"} : memref<1xi1>
   %core = aie.core(%t) {
@@ -152,6 +154,35 @@ aie.device(npu2) {
       memref.store %p2, %t1[] : memref<memref<256xi8>>
       memref.store %p0, %t2[] : memref<memref<256xi8>>
     }
+
+    // An assumption is about where the view starts, 1056 + 8 * 4 = 1088 here,
+    // not about the pointer that the view's offset counts from. At index 8 the
+    // address is 1120, a multiple of 32 only, which the buffer's own does say.
+    // CHECK: %[[SUB:.*]] = memref.assume_alignment %{{.*}}, 64 : memref<32xf32, strided<[1], offset: 8>>
+    // CHECK: vector.load %[[SUB]][%{{.*}}] alignment = 32 : memref<32xf32, strided<[1], offset: 8>>, vector<16xf32>
+    %c8 = arith.constant 8 : index
+    %sub = memref.subview %pinned[8] [32] [1] : memref<64xf32> to memref<32xf32, strided<[1], offset: 8>>
+    %asub = memref.assume_alignment %sub, 64 : memref<32xf32, strided<[1], offset: 8>>
+    %sv = vector.load %asub[%c8] : memref<32xf32, strided<[1], offset: 8>>, vector<16xf32>
+    // With offset 0 the two are the same. (An assumption is taken at its word.)
+    // CHECK: %[[WHOLE:.*]] = memref.assume_alignment %{{.*}}, 64 : memref<64xf32>
+    // CHECK: vector.load %[[WHOLE]][%{{.*}}] alignment = 64 : memref<64xf32>, vector<16xf32>
+    %whole = memref.assume_alignment %pinned, 64 : memref<64xf32>
+    %wv = vector.load %whole[%c16] : memref<64xf32>, vector<16xf32>
+
+    // A vector of index has no width to align to.
+    // CHECK: vector.load %{{.*}}[%{{.*}}] : memref<64xindex>, vector<16xindex>
+    // CHECK: vector.store %{{.*}}, %{{.*}}[%{{.*}}] : memref<64xindex>, vector<16xindex>
+    // CHECK: vector.load %{{.*}}[%{{.*}}] : memref<4xvector<16xindex>>, vector<16xindex>
+    %ix = vector.load %indices[%c0] : memref<64xindex>, vector<16xindex>
+    vector.store %ix, %indices[%c0] : memref<64xindex>, vector<16xindex>
+    %vx = vector.load %vindices[%c0] : memref<4xvector<16xindex>>, vector<16xindex>
+
+    // 2^64 + 16 doesn't fit in 64 bits, but its low bits say enough.
+    // CHECK: vector.load %{{.*}}[%{{.*}}] alignment = 64 : memref<64xf32>, vector<16xf32>
+    %wide = arith.constant 18446744073709551632 : i128
+    %wi = arith.index_cast %wide : i128 to index
+    %wiv = vector.load %flat[%wi] : memref<64xf32>, vector<16xf32>
 
     // An object FIFO's slots, rotated: every object they hold is a buffer.
     // CHECK: %[[S0:.*]] = memref.alloca() : memref<memref<256xi8>>

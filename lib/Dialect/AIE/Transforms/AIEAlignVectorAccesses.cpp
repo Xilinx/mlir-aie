@@ -148,7 +148,8 @@ public:
         }
       }
     } else if (matchPattern(value, m_ConstantInt(&constant))) {
-      result = Congruence::constant(constant.getSExtValue());
+      // The low bits are all that is kept of a constant wider than 64 bits.
+      result = Congruence::constant(constant.sextOrTrunc(64).getSExtValue());
     } else if (auto add = value.getDefiningOp<arith::AddIOp>()) {
       result = operand(add.getLhs()) + operand(add.getRhs());
     } else if (auto sub = value.getDefiningOp<arith::SubIOp>()) {
@@ -233,9 +234,18 @@ private:
       return both(select.getTrueValue(), select.getFalseValue());
     if (auto buffer = dyn_cast<BufferOp>(def))
       return bufferBaseAlignBytes(buffer);
-    if (auto assumed = dyn_cast<memref::AssumeAlignmentOp>(def))
-      return std::max<uint64_t>(assumed.getAlignment(),
-                                get(assumed.getMemref(), depth));
+    if (auto assumed = dyn_cast<memref::AssumeAlignmentOp>(def)) {
+      // The assumption is about where the memref starts, which is its aligned
+      // pointer only if its offset is 0.
+      uint64_t source = get(assumed.getMemref(), depth);
+      SmallVector<int64_t> strides;
+      int64_t offset;
+      if (failed(assumed.getMemref().getType().getStridesAndOffset(strides,
+                                                                   offset)) ||
+          offset != 0)
+        return source;
+      return std::max<uint64_t>(assumed.getAlignment(), source);
+    }
     if (auto alloca = dyn_cast<memref::AllocaOp>(def))
       return alloca.getAlignment().value_or(0);
     if (auto load = dyn_cast<memref::LoadOp>(def))
@@ -361,7 +371,8 @@ uint64_t accessAlignment(CongruenceAnalysis &congruences, BaseAlignment &bases,
     return 0;
   Type elt = type.getElementType();
   uint64_t eltBits;
-  if (auto vec = dyn_cast<VectorType>(elt))
+  if (auto vec = dyn_cast<VectorType>(elt);
+      vec && vec.getElementType().isIntOrFloat())
     eltBits = vec.getNumElements() *
               static_cast<uint64_t>(vec.getElementTypeBitWidth());
   else if (elt.isIntOrFloat())
@@ -388,9 +399,12 @@ struct AIEAlignVectorAccessesPass
     OpBuilder builder(device.getContext());
     auto align = [&](Operation *op, Value memref, ValueRange indices,
                      std::optional<uint64_t> current, Type vectorType) {
+      // A vector of index has no width here.
+      auto vec = cast<VectorType>(vectorType);
+      if (!vec.getElementType().isIntOrFloat())
+        return;
       uint64_t known = accessAlignment(congruences, bases, memref, indices);
       // Nothing above the access's own size is of use to it.
-      auto vec = cast<VectorType>(vectorType);
       uint64_t size = vec.getNumElements() *
                       static_cast<uint64_t>(vec.getElementTypeBitWidth()) / 8;
       known = std::min(known, std::max<uint64_t>(llvm::PowerOf2Ceil(size), 1));

@@ -42,3 +42,13 @@ module {
     %c = aie.core(%t) { aie.end } { stack_address = 16 : i32 }
   }
 }
+
+// -----
+
+// CHECK: 'aie.core' op stack_address must be aligned to 128 bytes for this target's stack ABI
+module {
+  aie.device(npu3) {
+    %t = aie.tile(0, 2)
+    %c = aie.core(%t) { aie.end } { stack_address = 64 : i32 }
+  }
+}
