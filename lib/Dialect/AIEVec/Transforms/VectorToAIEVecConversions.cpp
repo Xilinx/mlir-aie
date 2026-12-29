@@ -5028,6 +5028,8 @@ struct ComputeSignedIntRightShiftOpPattern
           aievec::UPSOp::create(rewriter, loc, accType, rsOpHigh.getResult());
       auto srsOpHigh = aievec::SRSOp::create(rewriter, loc, halfSrcType,
                                              upsOpHigh.getResult(), *shift);
+      srsOpLow.setExact(true);
+      srsOpHigh.setExact(true);
       SmallVector<Value> inputSources = {srsOpLow.getResult(),
                                          srsOpHigh.getResult()};
       rewriter.replaceOpWithNewOp<aievec::ConcatOp>(rsOp, srcType,
@@ -5035,8 +5037,9 @@ struct ComputeSignedIntRightShiftOpPattern
     } else {
       Type accType = getVectorOpDestType(srcType, /*AIE2 =*/true);
       auto upsOp = aievec::UPSOp::create(rewriter, loc, accType, lhs);
-      rewriter.replaceOpWithNewOp<aievec::SRSOp>(rsOp, srcType,
-                                                 upsOp.getResult(), *shift);
+      auto srsOp = rewriter.replaceOpWithNewOp<aievec::SRSOp>(
+          rsOp, srcType, upsOp.getResult(), *shift);
+      srsOp.setExact(true);
     }
 
     return success();
@@ -5326,6 +5329,8 @@ struct ShiftClampTruncToSRSPattern : OpConversionPattern<arith::TruncIOp> {
     // The SRS takes the place of the clamp only if it saturates.
     if (minOp)
       srsOp.setSaturate(true);
+    if (shrsiOp)
+      srsOp.setExact(true);
 
     Value result = srsOp.getResult();
 
@@ -5453,6 +5458,8 @@ struct LowerScalarShiftClampTruncToSRS : OpConversionPattern<arith::TruncIOp> {
                                        shiftVal, sign);
     if (minOp)
       srsOp.setSaturate(true);
+    if (shrsiOp)
+      srsOp.setExact(true);
 
     // ExtElem needs 512-bit source. SRS output is 256-bit, so concat to 512.
     unsigned extLanes = 512 / dstBits; // 64 for i8, 32 for i16
@@ -5517,6 +5524,7 @@ struct LowerScalarShRSIToAIEVecUPSSRS : OpConversionPattern<arith::ShRSIOp> {
     // SRS: accumulator + i32 shift -> vector<16xi32>
     auto srsOp = aievec::SRSOp::create(rewriter, loc, vecType,
                                        upsOp.getResult(), adaptor.getRhs());
+    srsOp.setExact(true);
 
     // Extract element 0 back to scalar
     auto zeroIdx =

@@ -12,6 +12,7 @@
 // RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=3" %s | FileCheck --check-prefix=CHECK-FLOAT-AIE2P %s
 // RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=4" %s | FileCheck --check-prefix=CHECK-MIXED-AIE2P %s
 // RUN: aie-opt --aie-standard-lowering="tilecol=0 tilerow=5" %s | FileCheck --check-prefix=CHECK-WIDEN-AIE2P %s
+// RUN: aie-opt --aie-standard-lowering="tilecol=1 tilerow=2" %s | FileCheck --check-prefix=CHECK-EXACT-AIE2P %s
 
 // BF16 matmul_aie2p: crRnd index fixed for AIE2P (1 instead of 6).
 // crSat keeps AIE2 index (9) to preserve existing saturation behavior.
@@ -42,6 +43,14 @@
 // CHECK-WIDEN-AIE2P:    %c1_i32_0 = arith.constant 1 : i32
 // CHECK-WIDEN-AIE2P:    %c12_i32 = arith.constant 12 : i32
 // CHECK-WIDEN-AIE2P:    call @llvm.aie2p.set.ctrl.reg(%c1_i32_0, %c12_i32)
+
+// Float SRS and an integer one that drops only zero bits (a lowered shrsi):
+// conv_even.
+// CHECK-EXACT-AIE2P:  func.func @core_1_2
+// CHECK-EXACT-AIE2P:    call @llvm.aie2p.set.ctrl.reg(%c9_i32, %c1_i32)
+// CHECK-EXACT-AIE2P:    %c1_i32_0 = arith.constant 1 : i32
+// CHECK-EXACT-AIE2P:    %c12_i32 = arith.constant 12 : i32
+// CHECK-EXACT-AIE2P:    call @llvm.aie2p.set.ctrl.reg(%c1_i32_0, %c12_i32)
 
 module @test_aie2p_rounding {
   aie.device(npu2) {
@@ -89,6 +98,19 @@ module @test_aie2p_rounding {
       %fs = aievec.srs %f, %c0 : vector<16xf32>, i32, vector<16xbf16>
       %i = arith.constant dense<42> : vector<32xi32>
       %is = aievec.srs %i, %c0 : vector<32xi32>, i32, vector<32xi16>
+      aie.end
+    }
+
+    %t12 = aie.tile(1, 2)
+
+    // Float SRS and an integer one that drops only zero bits
+    %core12 = aie.core(%t12) {
+      %c0 = arith.constant 0 : i32
+      %c3 = arith.constant 3 : i32
+      %f = arith.constant dense<1.0> : vector<16xf32>
+      %fs = aievec.srs %f, %c0 : vector<16xf32>, i32, vector<16xbf16>
+      %i = arith.constant dense<40> : vector<16xi32>
+      %is = aievec.srs %i, %c3 {exact} : vector<16xi32>, i32, vector<16xi8>
       aie.end
     }
   }
