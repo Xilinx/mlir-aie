@@ -2054,6 +2054,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "52670188855",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/52670188855",
+   "date": "2026-12-30T03:20:58+00:00",
+   "commit": {
+    "id": "9d12f4e65a0afb9b7f67385cdb454a581e6091a5",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/9d12f4e65a0afb9b7f67385cdb454a581e6091a5",
+    "message": "Bump the github-actions-minor-patch group across 2 directories with 5 updates (#4253)",
+    "timestamp": "2026-12-29T15:20:35Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 7763 64-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "9d12f4e65a",
+    "cpu": "AMD EPYC 7763 64-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }

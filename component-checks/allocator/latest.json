@@ -1,22 +1,22 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "52441059803",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/52441059803",
- "date": "2026-12-29T03:27:19+00:00",
+ "id": "52670188855",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/52670188855",
+ "date": "2026-12-30T03:20:58+00:00",
  "commit": {
-  "id": "8433b9a0035a870e1d4f71caeb511d66c39302e6",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/8433b9a0035a870e1d4f71caeb511d66c39302e6",
-  "message": "[AIEVec] Lower a vector math.copysign on AIE2P with sign masks (#4273)",
-  "timestamp": "2026-12-26T23:08:14Z"
+  "id": "9d12f4e65a0afb9b7f67385cdb454a581e6091a5",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/9d12f4e65a0afb9b7f67385cdb454a581e6091a5",
+  "message": "Bump the github-actions-minor-patch group across 2 directories with 5 updates (#4253)",
+  "timestamp": "2026-12-29T15:20:35Z"
  },
  "event": "schedule",
  "pmode": null,
- "device": "INTEL(R) XEON(R) PLATINUM 8573C",
+ "device": "AMD EPYC 7763 64-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "8433b9a003",
-  "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
+  "commit": "9d12f4e65a",
+  "cpu": "AMD EPYC 7763 64-Core Processor"
  },
  "sane": true,
  "published": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 182.5,
+    "value": 203.9,
     "unit": "s"
    }
   }
