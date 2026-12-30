@@ -1334,8 +1334,8 @@ def AIE_NpuWriteTeardownOp
     With `resident`, it tears down the configuration of `device_ref` that the
     array holds when the sequence starts: the hardware context's own (its
     xclbin's) or the one an earlier dispatch on that context left. It must then
-    come before every `load_pdi`, `write_config`, `write_teardown` and
-    `write_reset` of its sequence. The host keeps that true: such a sequence
+    be in the sequence's entry block, before every `load_pdi`, `write_config`,
+    `write_teardown` and `write_reset` of its sequence. The host keeps that true: such a sequence
     switches the array from `device_ref` to the device the `write_config` after
     it writes, so several designs can share one hardware context without a PDI
     load between them.

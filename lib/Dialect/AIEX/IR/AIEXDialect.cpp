@@ -2440,6 +2440,11 @@ LogicalResult AIEX::NpuWriteTeardownOp::verify() {
   // A resident configuration is the array's when the sequence starts: nothing
   // of the sequence may configure it before.
   if (getResident()) {
+    // Ops in a block before this one may run first: only the entry block's
+    // first config ops see the array as the sequence starts.
+    if ((*this)->getBlock() != &(*this)->getParentRegion()->front())
+      return emitOpError(
+          "with `resident` must be in its sequence's entry block");
     for (Operation *prev = (*this)->getPrevNode(); prev;
          prev = prev->getPrevNode())
       if (writesConfig(prev))
