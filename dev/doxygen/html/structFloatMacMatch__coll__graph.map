@@ -1,9 +1,0 @@
-<map id="FloatMacMatch" name="FloatMacMatch">
-<area shape="rect" id="Node000001" title=" " alt="" coords="68,151,190,178"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,77,33"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="43,46,51,87,58,107,69,125,82,138,99,150,93,150,78,142,65,128,54,109,46,89,41,51"/>
-<area shape="rect" id="Node000003" title=" " alt="" coords="100,5,158,33"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="131,47,132,151,126,149,127,50"/>
-<area shape="rect" id="Node000004" href="$classbool.html" title=" " alt="" coords="182,5,231,33"/>
-<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="201,46,188,87,167,128,146,152,143,148,163,125,183,85,197,49"/>
-</map>
