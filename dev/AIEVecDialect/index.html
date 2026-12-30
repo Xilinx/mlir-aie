@@ -18488,9 +18488,11 @@ core's rounding mode sets), its low 16 bits shifted right by
 <code>step_bits</code>, and the table's entry at that index, which wraps to the
 table's size. An i16 <code>x</code> is that integer itself, the <code>uint16</code> vector the
 lookup fetches; its <code>fixed_bits</code> is 0.</p>
+<p>The entries are bf16 or i32, as the tables' elements are, and so is the
+result: i32 entries are the computation of <code>aie::lut&lt;4, uint32&gt;</code>.</p>
 <p>The table is <code>lut_ab</code> and <code>lut_cd</code>, the two copies <code>aie::lut</code> takes, each
-in <code>aie::lut&lt;4&gt;</code>'s parallel-lookup layout for 16-bit entries: every 16
-entries followed by a copy of them, so a table of <code>n</code> bf16 has <code>n / 2</code>
+in <code>aie::lut&lt;4&gt;</code>'s parallel-lookup layout: every 16 bf16 (or 8 i32)
+entries followed by a copy of them, so a table of <code>n</code> elements has <code>n / 2</code>
 entries, a power of two. The lookup reads both at once: they must be
 aligned to a vector register and in different memory banks.</p>
 <h4 id="attributes_35">Attributes:<a class="headerlink" href="#attributes_35" title="Permanent link">&para;</a></h4>
@@ -18515,11 +18517,11 @@ aligned to a vector register and in different memory banks.</p>
 </tr>
 <tr>
 <td style="text-align: center;"><code>lut_ab</code></td>
-<td>1D memref of bfloat16 type values</td>
+<td>1D memref of bfloat16 type or 32-bit signless integer values</td>
 </tr>
 <tr>
 <td style="text-align: center;"><code>lut_cd</code></td>
-<td>1D memref of bfloat16 type values</td>
+<td>1D memref of bfloat16 type or 32-bit signless integer values</td>
 </tr>
 </tbody>
 </table>
@@ -18534,7 +18536,7 @@ aligned to a vector register and in different memory banks.</p>
 <tbody>
 <tr>
 <td style="text-align: center;"><code>result</code></td>
-<td>vector of bfloat16 type values of length 16</td>
+<td>vector of bfloat16 type or 32-bit signless integer values of length 16</td>
 </tr>
 </tbody>
 </table>
