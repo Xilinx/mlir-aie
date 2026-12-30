@@ -3777,16 +3777,20 @@ public:
   }
 };
 
-// The i32 bitmask of the lanes where `lhs rel rhs` holds, with `rel` one of
-// lt, ge, gt, le, eq and ne. `LtOp` and `GeOp` are vmax.lt and vmin.ge
-// intrinsics, which return the lanes where a < b and a >= b in field 1 of their
-// struct result. gt and le swap the operands; eq and ne combine the compares in
-// both directions. `extraOperands` follow the two vectors in each call.
+// The bitmask of the lanes where `lhs rel rhs` holds, with `rel` one of lt,
+// ge, gt, le, eq and ne: an i32, or a v2i32 for 64 lanes of 8 bits. `LtOp` and
+// `GeOp` are vmax.lt and vmin.ge intrinsics, which return the lanes where
+// a < b and a >= b in field 1 of their struct result. gt and le swap the
+// operands; eq and ne combine the compares in both directions.
+// `extraOperands` follow the two vectors in each call.
 template <typename LtOp, typename GeOp>
 static Value buildCmpBitmask(OpBuilder &builder, Location loc, StringRef rel,
-                             Value lhs, Value rhs, ValueRange extraOperands) {
-  auto structTy = LLVM::LLVMStructType::getLiteral(
-      builder.getContext(), {lhs.getType(), builder.getI32Type()});
+                             Value lhs, Value rhs, ValueRange extraOperands,
+                             Type maskTy = nullptr) {
+  if (!maskTy)
+    maskTy = builder.getI32Type();
+  auto structTy = LLVM::LLVMStructType::getLiteral(builder.getContext(),
+                                                   {lhs.getType(), maskTy});
   auto compare = [&](bool lessThan, Value a, Value b) -> Value {
     SmallVector<Value> operands{a, b};
     llvm::append_range(operands, extraOperands);
@@ -3848,7 +3852,8 @@ static Value replaceNegativeZeroBF16(OpBuilder &builder, Location loc,
 // compare, which follows the predicate.
 template <typename MaxLtBf16IntrOp, typename MinGeBf16IntrOp,
           typename MaxLt32IntrOp, typename MinGe32IntrOp,
-          typename MaxLt16IntrOp, typename MinGe16IntrOp, typename Sel16IntrOp>
+          typename MaxLt16IntrOp, typename MinGe16IntrOp, typename Sel16IntrOp,
+          typename MaxLt8IntrOp, typename MinGe8IntrOp>
 class CmpOpConversionBase : public mlir::ConvertOpToLLVMPattern<aievec::CmpOp> {
 public:
   using ConvertOpToLLVMPattern<aievec::CmpOp>::ConvertOpToLLVMPattern;
@@ -3909,11 +3914,38 @@ public:
                           rewriter, loc, rel, operands[0], operands[1], sign)
                     : buildCmpBitmask<MaxLt16IntrOp, MinGe16IntrOp>(
                           rewriter, loc, rel, operands[0], operands[1], sign);
+    } else if (isa<IntegerType>(elTy) && elWidth == 8 && lanes == 64) {
+      // v64i8: a 64-bit mask, which the intrinsics give as a v2i32 and the op
+      // as a ui64. eq and ne are one compare of the difference with 0
+      // (unsigned: 0 >= d where d is 0, 0 < d elsewhere), not two compares
+      // combined: the AIE2P backend allocates no register for a logical op
+      // on two such masks.
+      auto v64i8Ty = VectorType::get({64}, rewriter.getI8Type());
+      auto v2i32Ty = VectorType::get({2}, rewriter.getI32Type());
+      SmallVector<Value> operands = forceCastOperandsToSignature(
+          rewriter, loc, {lhs, rhs}, {v64i8Ty, v64i8Ty});
+      bool unsignedCmp = isUnsigned || rel == "eq" || rel == "ne";
+      Value sign = LLVM::ConstantOp::create(
+          rewriter, loc, rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(unsignedCmp ? 0 : 1));
+      if (rel == "eq" || rel == "ne") {
+        Value diff =
+            LLVM::SubOp::create(rewriter, loc, operands[0], operands[1]);
+        Value zero = LLVM::ConstantOp::create(
+            rewriter, loc, v64i8Ty,
+            DenseElementsAttr::get(v64i8Ty, rewriter.getI8IntegerAttr(0)));
+        operands = {zero, diff};
+        rel = rel == "eq" ? "ge" : "lt";
+      }
+      Value mask = buildCmpBitmask<MaxLt8IntrOp, MinGe8IntrOp>(
+          rewriter, loc, rel, operands[0], operands[1], sign, v2i32Ty);
+      bitmask =
+          LLVM::BitcastOp::create(rewriter, loc, rewriter.getI64Type(), mask);
     } else {
       return failure();
     }
 
-    // Cast i32 bitmask to the op's unsigned integer result type
+    // Cast the bitmask to the op's unsigned integer result type
     rewriter.replaceOpWithNewOp<UnrealizedConversionCastOp>(
         op, op.getResult().getType(), bitmask);
     return success();
@@ -3925,18 +3957,20 @@ using CmpOpConversion =
                         xllvm::VectorMinGeBf16IntrOp,
                         xllvm::VectorMaxLt32IntrOp, xllvm::VectorMinGe32IntrOp,
                         xllvm::VectorMaxLt16IntrOp, xllvm::VectorMinGe16IntrOp,
-                        xllvm::VectorSel16IntrOp>;
+                        xllvm::VectorSel16IntrOp, xllvm::VectorMaxLt8IntrOp,
+                        xllvm::VectorMinGe8IntrOp>;
 
 using CmpOpAIE2pConversion = CmpOpConversionBase<
     xllvm::VectorMaxLtBf16AIE2pIntrOp, xllvm::VectorMinGeBf16AIE2pIntrOp,
     xllvm::VectorMaxLt32AIE2pIntrOp, xllvm::VectorMinGe32AIE2pIntrOp,
     xllvm::VectorMaxLt16AIE2pIntrOp, xllvm::VectorMinGe16AIE2pIntrOp,
-    xllvm::VectorSel16AIE2pIntrOp>;
+    xllvm::VectorSel16AIE2pIntrOp, xllvm::VectorMaxLt8AIE2pIntrOp,
+    xllvm::VectorMinGe8AIE2pIntrOp>;
 
 // ----- SelOp conversion for AIE2/AIE2p -----
-// Implements aievec.sel using vsel16/vsel32 intrinsics.
+// Implements aievec.sel using vsel8/vsel16/vsel32 intrinsics.
 // For bf16 vectors, bitcasts to i16, calls vsel16, bitcasts back.
-template <typename Sel16IntrOp, typename Sel32IntrOp>
+template <typename Sel16IntrOp, typename Sel32IntrOp, typename Sel8IntrOp>
 class SelOpConversionBase : public mlir::ConvertOpToLLVMPattern<aievec::SelOp> {
 public:
   using ConvertOpToLLVMPattern<aievec::SelOp>::ConvertOpToLLVMPattern;
@@ -3950,6 +3984,26 @@ public:
     unsigned elWidth = elTy.getIntOrFloatBitWidth();
     unsigned lanes = getVectorLaneSize(resultType);
     auto i32Ty = rewriter.getI32Type();
+
+    // v64i8: the 64-bit mask, as the v2i32 vsel8 takes
+    if (elWidth == 8 && isa<IntegerType>(elTy) && lanes == 64) {
+      auto i64Ty = rewriter.getI64Type();
+      Value mask = adaptor.getSel();
+      if (mask.getType() != i64Ty)
+        mask = UnrealizedConversionCastOp::create(rewriter, loc, i64Ty, mask)
+                   .getResult(0);
+      auto v2i32Ty = VectorType::get({2}, i32Ty);
+      auto v64i8Ty = VectorType::get({64}, rewriter.getI8Type());
+      mask = LLVM::BitcastOp::create(rewriter, loc, v2i32Ty, mask);
+      rewriter.replaceOp(
+          op, Sel8IntrOp::create(rewriter, loc, v64i8Ty,
+                                 forceCastOperandsToSignature(
+                                     rewriter, loc,
+                                     {adaptor.getLhs(), adaptor.getRhs(), mask},
+                                     {v64i8Ty, v64i8Ty, v2i32Ty}))
+                  ->getResult(0));
+      return success();
+    }
 
     // Cast the sel bitmask from unsigned integer to i32
     Value selMask = adaptor.getSel();
@@ -4041,10 +4095,12 @@ public:
 };
 
 using SelOpConversion =
-    SelOpConversionBase<xllvm::VectorSel16IntrOp, xllvm::VectorSel32IntrOp>;
+    SelOpConversionBase<xllvm::VectorSel16IntrOp, xllvm::VectorSel32IntrOp,
+                        xllvm::VectorSel8IntrOp>;
 
 using SelOpAIE2pConversion = SelOpConversionBase<xllvm::VectorSel16AIE2pIntrOp,
-                                                 xllvm::VectorSel32AIE2pIntrOp>;
+                                                 xllvm::VectorSel32AIE2pIntrOp,
+                                                 xllvm::VectorSel8AIE2pIntrOp>;
 
 class BroadcastScalarOpConversion
     : public mlir::ConvertOpToLLVMPattern<aievec::BroadcastScalarOp> {

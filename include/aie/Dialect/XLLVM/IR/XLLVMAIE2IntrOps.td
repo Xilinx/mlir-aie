@@ -841,11 +841,20 @@ def VectorMinGeBf16AIE2pIntrOp
 
 // ----- VECTOR SELECT -----
 
+class AIE2I8SelElem : Arguments<(ins VectorOfLengthAndType<[64], [I8]>:$lhs,
+                          VectorOfLengthAndType<[64], [I8]>:$rhs,
+                          VectorOfLengthAndType<[2], [I32]>:$sel)>;
+
 class AIE2I16SelElem : Arguments<(ins VectorOfLengthAndType<[32], [I16]>:$lhs,
                            VectorOfLengthAndType<[32], [I16]>:$rhs, I32:$sel)>;
 
 class AIE2I32SelElem : Arguments<(ins VectorOfLengthAndType<[16], [I32]>:$lhs,
                            VectorOfLengthAndType<[16], [I32]>:$rhs, I32:$sel)>;
+
+def VectorSel8IntrOp
+    : AIEVec2_IntrOp<
+          "vsel8", [TypeIs<"res", VectorOfLengthAndType<[64], [I8]>>]>,
+      AIE2I8SelElem;
 
 def VectorSel16IntrOp
     : AIEVec2_IntrOp<
@@ -856,6 +865,11 @@ def VectorSel32IntrOp
     : AIEVec2_IntrOp<
           "vsel32", [TypeIs<"res", VectorOfLengthAndType<[16], [I32]>>]>,
       AIE2I32SelElem;
+
+def VectorSel8AIE2pIntrOp
+    : AIEVec2p_IntrOp<
+          "vsel8", [TypeIs<"res", VectorOfLengthAndType<[64], [I8]>>]>,
+      AIE2I8SelElem;
 
 def VectorSel16AIE2pIntrOp
     : AIEVec2p_IntrOp<
