@@ -3985,8 +3985,9 @@ public:
     unsigned lanes = getVectorLaneSize(resultType);
     auto i32Ty = rewriter.getI32Type();
 
-    // v64i8: the 64-bit mask, as the v2i32 vsel8 takes
-    if (elWidth == 8 && isa<IntegerType>(elTy) && lanes == 64) {
+    // 64 lanes of 8 bits, integer or float, as v64i8: the 64-bit mask, as
+    // the v2i32 vsel8 takes
+    if (elWidth == 8 && lanes == 64) {
       auto i64Ty = rewriter.getI64Type();
       Value mask = adaptor.getSel();
       if (mask.getType() != i64Ty)
@@ -3995,13 +3996,25 @@ public:
       auto v2i32Ty = VectorType::get({2}, i32Ty);
       auto v64i8Ty = VectorType::get({64}, rewriter.getI8Type());
       mask = LLVM::BitcastOp::create(rewriter, loc, v2i32Ty, mask);
-      rewriter.replaceOp(
-          op, Sel8IntrOp::create(rewriter, loc, v64i8Ty,
-                                 forceCastOperandsToSignature(
-                                     rewriter, loc,
-                                     {adaptor.getLhs(), adaptor.getRhs(), mask},
-                                     {v64i8Ty, v64i8Ty, v2i32Ty}))
-                  ->getResult(0));
+      // (8-bit floats, which LLVM has no type for, as their bytes by
+      // arith.bitcast: the lowering of arith converts their types)
+      auto bytesTy = resultType.clone(rewriter.getI8Type());
+      auto asBytes = [&](Value v) -> Value {
+        if (v.getType() == bytesTy)
+          return v;
+        return arith::BitcastOp::create(rewriter, loc, bytesTy, v);
+      };
+      Value result = Sel8IntrOp::create(rewriter, loc, v64i8Ty,
+                                        forceCastOperandsToSignature(
+                                            rewriter, loc,
+                                            {asBytes(adaptor.getLhs()),
+                                             asBytes(adaptor.getRhs()), mask},
+                                            {v64i8Ty, v64i8Ty, v2i32Ty}))
+                         ->getResult(0);
+      result = forceCastValueToType(rewriter, loc, result, bytesTy);
+      if (bytesTy != resultType)
+        result = arith::BitcastOp::create(rewriter, loc, resultType, result);
+      rewriter.replaceOp(op, result);
       return success();
     }
 
@@ -4086,7 +4099,9 @@ public:
           forceCastOperandsToSignature(
               rewriter, loc, {adaptor.getLhs(), adaptor.getRhs(), selMask},
               {v32i16Ty, v32i16Ty, i32Ty}));
-      rewriter.replaceOp(op, selResult->getResult(0));
+      rewriter.replaceOp(op, forceCastValueToType(rewriter, loc,
+                                                  selResult->getResult(0),
+                                                  resultType));
       return success();
     }
 

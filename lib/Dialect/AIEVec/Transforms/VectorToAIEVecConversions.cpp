@@ -2751,8 +2751,10 @@ struct LowerVectorSelectOpToAIEVecSelOp : OpConversionPattern<arith::SelectOp> {
   LogicalResult
   matchAndRewrite(arith::SelectOp srcOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    // (a scalar condition chooses a whole vector, not lanes)
     auto resultType = dyn_cast<VectorType>(srcOp.getType());
-    if (!resultType || !resultType.getElementType().isIntOrFloat())
+    if (!resultType || !resultType.getElementType().isIntOrFloat() ||
+        !isa<VectorType>(srcOp.getCondition().getType()))
       return failure();
 
     llvm::SmallSet<unsigned, 16> elWidthSet;
@@ -2764,10 +2766,13 @@ struct LowerVectorSelectOpToAIEVecSelOp : OpConversionPattern<arith::SelectOp> {
     unsigned resultElWidth = scalarType.getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(resultType);
 
-    // 512 bits, or 256 of 16- or 8-bit elements padded to 512
+    // 512 bits, or 256 of 16- or 8-bit elements padded to 512 (8-bit
+    // integers only, as for compares)
     unsigned totalBits = laneSize * resultElWidth;
     if (!elWidthSet.count(resultElWidth) ||
-        (totalBits != 512 && (totalBits != 256 || resultElWidth == 32)))
+        (totalBits != 512 &&
+         (totalBits != 256 || resultElWidth == 32 ||
+          (resultElWidth == 8 && !isa<IntegerType>(scalarType)))))
       return failure();
 
     // aievec.sel: bit=0 selects lhs, bit=1 selects rhs.
@@ -9618,16 +9623,20 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::SelectOp>([=](arith::SelectOp op) {
     auto resultType = dyn_cast<VectorType>(op.getType());
-    if (!resultType || !resultType.getElementType().isIntOrFloat())
+    if (!resultType || !resultType.getElementType().isIntOrFloat() ||
+        !isa<VectorType>(op.getCondition().getType()))
       return true;
 
     auto resultElWidth = resultType.getElementType().getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(resultType);
     unsigned totalBits = laneSize * resultElWidth;
 
-    // (256 bits of 16- or 8-bit elements, padded to a register)
+    // (256 bits of 16-bit elements or 8-bit integers, padded to a register)
     return !elWidthSet.count(resultElWidth) ||
-           (totalBits != 512 && (totalBits != 256 || resultElWidth == 32));
+           (totalBits != 512 &&
+            (totalBits != 256 || resultElWidth == 32 ||
+             (resultElWidth == 8 &&
+              !isa<IntegerType>(resultType.getElementType()))));
   });
 
   target.addDynamicallyLegalOp<vector::ReductionOp>(

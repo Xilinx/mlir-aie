@@ -123,3 +123,70 @@ func.func @select_constant_mask_v16i16(%x: vector<16xi16>, %y: vector<16xi16>) -
   %0 = arith.select %c, %x, %y : vector<16xi1>, vector<16xi16>
   return %0 : vector<16xi16>
 }
+
+// -----
+
+// A select of more than one dimension is flattened for the intrinsic, and its
+// result given back its shape.
+// CHECK-LABEL: func.func @sel_v2x32i8
+// CHECK: vector.shape_cast %{{.*}} : vector<2x32xi8> to vector<64xi8>
+// CHECK: "xllvm.intr.{{aie2p?}}.vsel8"
+// CHECK: %[[R:.*]] = vector.shape_cast %{{.*}} : vector<64xi8> to vector<2x32xi8>
+// CHECK: return %[[R]] : vector<2x32xi8>
+func.func @sel_v2x32i8(%a: vector<2x32xi8>, %b: vector<2x32xi8>, %m: ui64) -> vector<2x32xi8> {
+  %0 = aievec.sel %a, %b, %m : vector<2x32xi8>, vector<2x32xi8>, ui64, vector<2x32xi8>
+  return %0 : vector<2x32xi8>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @sel_v2x16i16
+// CHECK: "xllvm.intr.{{aie2p?}}.vsel16"
+// CHECK: %[[R:.*]] = vector.shape_cast %{{.*}} : vector<32xi16> to vector<2x16xi16>
+// CHECK: return %[[R]] : vector<2x16xi16>
+func.func @sel_v2x16i16(%a: vector<2x16xi16>, %b: vector<2x16xi16>, %m: ui32) -> vector<2x16xi16> {
+  %0 = aievec.sel %a, %b, %m : vector<2x16xi16>, vector<2x16xi16>, ui32, vector<2x16xi16>
+  return %0 : vector<2x16xi16>
+}
+
+// -----
+
+// 64 lanes of an 8-bit float are chosen as their bytes.
+// CHECK-LABEL: func.func @cmpi_select_v64f8
+// CHECK-DAG: arith.bitcast %{{.*}} : vector<64xf8E4M3FN> to vector<64xi8>
+// CHECK: %[[S:.*]] = "xllvm.intr.{{aie2p?}}.vsel8"
+// CHECK: %[[R:.*]] = arith.bitcast %[[S]] : vector<64xi8> to vector<64xf8E4M3FN>
+// CHECK: return %[[R]]
+func.func @cmpi_select_v64f8(%a: vector<64xi8>, %b: vector<64xi8>,
+                             %x: vector<64xf8E4M3FN>, %y: vector<64xf8E4M3FN>) -> vector<64xf8E4M3FN> {
+  %c = arith.cmpi eq, %a, %b : vector<64xi8>
+  %0 = arith.select %c, %x, %y : vector<64xi1>, vector<64xf8E4M3FN>
+  return %0 : vector<64xf8E4M3FN>
+}
+
+// -----
+
+// 32 lanes of an 8-bit float are not padded: as for compares, only 8-bit
+// integers are.
+// CHECK-LABEL: func.func @select_v32f8
+// CHECK-NOT: vsel
+// CHECK: arith.select %{{.*}} : vector<32xi1>, vector<32xf8E4M3FN>
+func.func @select_v32f8(%c: vector<32xi1>, %x: vector<32xf8E4M3FN>,
+                        %y: vector<32xf8E4M3FN>) -> vector<32xf8E4M3FN> {
+  %0 = arith.select %c, %x, %y : vector<32xi1>, vector<32xf8E4M3FN>
+  return %0 : vector<32xf8E4M3FN>
+}
+
+// -----
+
+// A scalar condition chooses a whole vector: no lane mask.
+// CHECK-LABEL: func.func @select_scalar_condition
+// CHECK-NOT: vsel
+// CHECK: arith.select %{{.*}} : vector<32xi8>
+// CHECK: arith.select %{{.*}} : vector<32xi16>
+func.func @select_scalar_condition(%c: i1, %x: vector<32xi8>, %y: vector<32xi8>,
+                                   %u: vector<32xi16>, %v: vector<32xi16>) -> (vector<32xi8>, vector<32xi16>) {
+  %0 = arith.select %c, %x, %y : vector<32xi8>
+  %1 = arith.select %c, %u, %v : vector<32xi16>
+  return %0, %1 : vector<32xi8>, vector<32xi16>
+}
