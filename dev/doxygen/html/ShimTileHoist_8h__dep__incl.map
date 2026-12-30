@@ -1,0 +1,7 @@
+<map id="lib/Dialect/AIEX/Transforms/ShimTileHoist.h" name="lib/Dialect/AIEX/Transforms/ShimTileHoist.h">
+<area shape="rect" id="Node000001" title=" " alt="" coords="145,5,342,50"/>
+<area shape="rect" id="Node000002" href="$AIEMaterializeBDChains_8cpp.html" title=" " alt="" coords="5,98,215,143"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="201,58,143,100,140,95,196,60"/>
+<area shape="rect" id="Node000003" href="$AIESubstituteShimDMAAllocations_8cpp.html" title=" " alt="" coords="239,98,514,143"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="288,56,348,98,342,97,287,62"/>
+</map>
