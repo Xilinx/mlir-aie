@@ -1393,7 +1393,10 @@ public:
       BF16_BF16_FP32_64x1x2x1, // 64-lane bf16 -> 64-lane f32
       FP32_FP32_FP32_16x1x1x1, // 16-lane f32 -> 16-lane f32, emulated
       FP32_FP32_FP32_32x1x2x1, // 32-lane f32 -> 32-lane f32, emulated
+      I8_I8_I32_32x1x1x1,      // 32-lane i8 -> 32-lane acc32
+      I16_I16_I32_32x1x1x1,    // 32-lane i16 -> 32-lane acc32
       I16_I16_I32_64x1x1x1,    // 64-lane i16 -> 64-lane acc32
+      I32_I32_I64_16x1x1x1,    // 16-lane i32 -> 16-lane acc64, emulated
       UNSUPPORTED
     };
     Kind kind;
@@ -1407,17 +1410,28 @@ public:
     unsigned lhsBitWidth = lhsScaTy.getIntOrFloatBitWidth();
     int lhsLanes = getVectorLaneSize(lhsVecTy);
 
-    // Integer types: 64 lanes of signed i16 into acc32, the multiply of
-    // aie::mul on int16 vectors (I1024.I1024.ACC2048 with the accumulator
-    // zeroed)
+    // Signed integers, on the multiplies of aie::mul: 64 lanes of i8 or i16
+    // into acc32 (I512.I512.ACC2048 and I1024.I1024.ACC2048 with the
+    // accumulator zeroed), of which 32 lanes use the lower half. i32 is
+    // emulated, with configurations of its own.
     if (llvm::isa<IntegerType>(lhsScaTy)) {
-      if (lhsBitWidth == 16 && lhsLanes == 64)
-        return {DecodedMulElemOp::Kind::I16_I16_I32_64x1x1x1,
+      if (lhsBitWidth == 8 && lhsLanes == 32)
+        return {DecodedMulElemOp::Kind::I8_I8_I32_32x1x1x1,
+                aiev2_vmac_compute_control(
+                    /*sgn_x=*/1, /*sgn_y=*/1, /*amode=*/0, /*bmode=*/1,
+                    /*variant=*/1, /*zero_acc=*/1, /*shift16=*/0,
+                    /*sub_mul=*/0, /*sub_acc1=*/0, /*sub_acc2=*/0,
+                    /*sub_mask=*/0)};
+      if (lhsBitWidth == 16 && (lhsLanes == 32 || lhsLanes == 64))
+        return {lhsLanes == 32 ? DecodedMulElemOp::Kind::I16_I16_I32_32x1x1x1
+                               : DecodedMulElemOp::Kind::I16_I16_I32_64x1x1x1,
                 aiev2_vmac_compute_control(
                     /*sgn_x=*/1, /*sgn_y=*/1, /*amode=*/0, /*bmode=*/3,
                     /*variant=*/1, /*zero_acc=*/1, /*shift16=*/0,
                     /*sub_mul=*/0, /*sub_acc1=*/0, /*sub_acc2=*/0,
                     /*sub_mask=*/0)};
+      if (lhsBitWidth == 32 && lhsLanes == 16)
+        return {DecodedMulElemOp::Kind::I32_I32_I64_16x1x1x1, -1};
       return {DecodedMulElemOp::Kind::UNSUPPORTED, -1};
     } // Float types
     if (lhsBitWidth == 16) {
@@ -1523,6 +1537,52 @@ public:
     return acc;
   }
 
+  // A 16-lane i32 multiply into acc64 from i16 multiplies, as aie::mul on int32
+  // vectors does it: each operand split into its upper, signed, and lower,
+  // unsigned, i16 halves,
+  //   x y = (((xh yh << 16) + xh yl + xl yh) << 16) + xl yl,
+  // where each `<< 16` is one of the accumulator in the multiply-accumulate
+  // that adds the next product. The multiplier takes 32 lanes; the upper 16 are
+  // unused.
+  static Value emulateI32Mul(ConversionPatternRewriter &rewriter, Location loc,
+                             Value x, Value y) {
+    Type i32Ty = rewriter.getI32Type();
+    auto v16i32Ty = VectorType::get({16}, i32Ty);
+    auto v32i16Ty = VectorType::get({32}, rewriter.getI16Type());
+    auto v32i64Ty = VectorType::get({32}, rewriter.getI64Type());
+    auto half = [&](Value v, bool upper) -> Value {
+      // T16_32x2_lo takes the even i16 lanes, T16_32x2_hi the odd ones
+      auto mode = LLVM::ConstantOp::create(
+          rewriter, loc, i32Ty, rewriter.getI32IntegerAttr(upper ? 3 : 2));
+      return xllvm::VectorShuffleAIE2pIntrOp::create(rewriter, loc, v16i32Ty, v,
+                                                     v, mode);
+    };
+    auto mac = [&](Value l, bool lSigned, Value r, bool rSigned, Value acc,
+                   bool zeroAcc, bool shift16) -> Value {
+      auto conf = LLVM::ConstantOp::create(
+          rewriter, loc, i32Ty,
+          rewriter.getI32IntegerAttr(aiev2_vmac_compute_control(
+              /*sgn_x=*/lSigned, /*sgn_y=*/rSigned, /*amode=*/1, /*bmode=*/3,
+              /*variant=*/2, /*zero_acc=*/zeroAcc, /*shift16=*/shift16,
+              /*sub_mul=*/0, /*sub_acc1=*/0, /*sub_acc2=*/0, /*sub_mask=*/0)));
+      return xllvm::MacConfI512ACC2048AIE2pIntrOp::create(
+          rewriter, loc, v32i64Ty, l,
+          forceCastValueToType(rewriter, loc, r, v32i16Ty), acc, conf);
+    };
+    x = forceCastValueToType(rewriter, loc, x, v16i32Ty);
+    y = forceCastValueToType(rewriter, loc, y, v16i32Ty);
+    Value xl = half(x, false), xh = half(x, true);
+    Value yl = half(y, false), yh = half(y, true);
+    Value acc = LLVM::ConstantOp::create(
+        rewriter, loc, v32i64Ty,
+        DenseElementsAttr::get(v32i64Ty, rewriter.getI64IntegerAttr(0)));
+    acc = mac(xh, true, yh, true, acc, /*zeroAcc=*/true, /*shift16=*/false);
+    acc = mac(xh, true, yl, false, acc, /*zeroAcc=*/false, /*shift16=*/true);
+    acc = mac(xl, false, yh, true, acc, /*zeroAcc=*/false, /*shift16=*/false);
+    acc = mac(xl, false, yl, false, acc, /*zeroAcc=*/false, /*shift16=*/true);
+    return extractLowerLanes(rewriter, loc, acc, 16);
+  }
+
   LogicalResult
   matchAndRewrite(aievec::MulElemOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
@@ -1533,6 +1593,14 @@ public:
       op.emitWarning() << "aievec.mul_elem conversion is not supported for "
                           "AIE2p.\n";
       return failure();
+    }
+
+    if (decodedMulElemOp.kind == DecodedMulElemOp::Kind::I32_I32_I64_16x1x1x1) {
+      Value product =
+          emulateI32Mul(rewriter, loc, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOp(op, forceCastValueToType(rewriter, loc, product,
+                                                  op.getResult().getType()));
+      return success();
     }
 
     // Create constant for config
@@ -1583,20 +1651,48 @@ public:
                VectorType::get({32}, rewriter.getBF16Type()),
                rewriter.getI32Type()}));
     } else if (decodedMulElemOp.kind ==
-               DecodedMulElemOp::Kind::I16_I16_I32_64x1x1x1) {
-      // <64 x i16> x <64 x i16> -> 64 lanes of acc32 (as <32 x i64>)
+                   DecodedMulElemOp::Kind::I8_I8_I32_32x1x1x1 ||
+               decodedMulElemOp.kind ==
+                   DecodedMulElemOp::Kind::I16_I16_I32_32x1x1x1 ||
+               decodedMulElemOp.kind ==
+                   DecodedMulElemOp::Kind::I16_I16_I32_64x1x1x1) {
+      // 64 lanes of i8 or i16 -> 64 lanes of acc32 (as <32 x i64>); 32 lanes
+      // are padded, and the lower half of the result kept
+      Value lhs = adaptor.getLhs();
+      Value rhs = adaptor.getRhs();
+      bool i8 =
+          decodedMulElemOp.kind == DecodedMulElemOp::Kind::I8_I8_I32_32x1x1x1;
+      bool pad =
+          decodedMulElemOp.kind != DecodedMulElemOp::Kind::I16_I16_I32_64x1x1x1;
+      if (pad) {
+        auto flatTy = getFlattenedVectorType(cast<VectorType>(lhs.getType()));
+        lhs = forceCastValueToType(rewriter, loc, lhs, flatTy);
+        rhs = forceCastValueToType(rewriter, loc, rhs, flatTy);
+        lhs = padVectorWithPoison(rewriter, loc, lhs, 32, 64);
+        rhs = padVectorWithPoison(rewriter, loc, rhs, 32, 64);
+      }
       auto v32i64Ty = VectorType::get({32}, rewriter.getI64Type());
       Value zeroAcc = LLVM::ConstantOp::create(
           rewriter, loc, v32i64Ty,
           DenseElementsAttr::get(v32i64Ty, rewriter.getI64IntegerAttr(0)));
-      mulElemOp = xllvm::MacConfI1024ACC2048AIE2pIntrOp::create(
-          rewriter, loc, v32i64Ty,
-          forceCastOperandsToSignature(
-              rewriter, loc,
-              {adaptor.getLhs(), adaptor.getRhs(), zeroAcc, confCst},
-              {VectorType::get({32}, rewriter.getI32Type()),
-               VectorType::get({64}, rewriter.getI16Type()), v32i64Ty,
-               rewriter.getI32Type()}));
+      if (i8)
+        mulElemOp = xllvm::MacConfI512ACC2048AIE2pIntrOp::create(
+            rewriter, loc, v32i64Ty,
+            forceCastOperandsToSignature(
+                rewriter, loc, {lhs, rhs, zeroAcc, confCst},
+                {VectorType::get({16}, rewriter.getI32Type()),
+                 VectorType::get({32}, rewriter.getI16Type()), v32i64Ty,
+                 rewriter.getI32Type()}));
+      else
+        mulElemOp = xllvm::MacConfI1024ACC2048AIE2pIntrOp::create(
+            rewriter, loc, v32i64Ty,
+            forceCastOperandsToSignature(
+                rewriter, loc, {lhs, rhs, zeroAcc, confCst},
+                {VectorType::get({32}, rewriter.getI32Type()),
+                 VectorType::get({64}, rewriter.getI16Type()), v32i64Ty,
+                 rewriter.getI32Type()}));
+      if (pad)
+        mulElemOp = extractLowerLanes(rewriter, loc, mulElemOp, 16);
     } else if (decodedMulElemOp.kind ==
                    DecodedMulElemOp::Kind::FP32_FP32_FP32_16x1x1x1 ||
                decodedMulElemOp.kind ==
