@@ -182,3 +182,44 @@ module {
     }
   }
 }
+
+// -----
+
+// With `resident` it tears down the configuration the array holds when the
+// sequence starts (the hardware context's, or an earlier dispatch's): a switch
+// from @a to @b.
+module {
+  aie.device(npu2_1col) @a {
+    %t = aie.tile(0, 2)
+  }
+  aie.device(npu2_1col) @b {
+    %t = aie.tile(0, 2)
+  }
+  aie.device(npu2_1col) @main {
+    aie.runtime_sequence() {
+      aiex.npu.write_teardown @a {resident}
+      aiex.npu.write_config @b
+    }
+  }
+}
+
+// -----
+
+module {
+  aie.device(npu2_1col) @empty_0 {
+  }
+  aie.device(npu2_1col) @a {
+    %t = aie.tile(0, 2)
+  }
+  aie.device(npu2_1col) @b {
+    %t = aie.tile(0, 2)
+  }
+  aie.device(npu2_1col) @main {
+    aie.runtime_sequence() {
+      aiex.npu.load_pdi {device_ref = @empty_0}
+      aiex.npu.write_config @a
+      // expected-error @+1 {{with `resident` must come before every load_pdi, write_config, write_teardown and write_reset of its sequence}}
+      aiex.npu.write_teardown @b {resident}
+    }
+  }
+}

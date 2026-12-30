@@ -2437,6 +2437,17 @@ AIEX::NpuWriteConfigOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
 //===----------------------------------------------------------------------===//
 
 LogicalResult AIEX::NpuWriteTeardownOp::verify() {
+  // A resident configuration is the array's when the sequence starts: nothing
+  // of the sequence may configure it before.
+  if (getResident()) {
+    for (Operation *prev = (*this)->getPrevNode(); prev;
+         prev = prev->getPrevNode())
+      if (writesConfig(prev))
+        return emitOpError("with `resident` must come before every load_pdi, "
+                           "write_config, write_teardown and write_reset of "
+                           "its sequence");
+    return success();
+  }
   Operation *prev = (*this)->getPrevNode();
   while (prev && !writesConfig(prev))
     prev = prev->getPrevNode();

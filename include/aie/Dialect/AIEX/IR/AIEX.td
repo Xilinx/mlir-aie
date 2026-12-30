@@ -1331,6 +1331,15 @@ def AIE_NpuWriteTeardownOp
     It must follow the `aiex.npu.write_config` of `device_ref`, with no
     `load_pdi` between, and is translated and inlined as that op is.
 
+    With `resident`, it tears down the configuration of `device_ref` that the
+    array holds when the sequence starts: the hardware context's own (its
+    xclbin's) or the one an earlier dispatch on that context left. It must then
+    come before every `load_pdi`, `write_config`, `write_teardown` and
+    `write_reset` of its sequence. The host keeps that true: such a sequence
+    switches the array from `device_ref` to the device the `write_config` after
+    it writes, so several designs can share one hardware context without a PDI
+    load between them.
+
     Example:
     ```
       aiex.npu.load_pdi {device_ref = @empty_0}
@@ -1339,8 +1348,13 @@ def AIE_NpuWriteTeardownOp
       aiex.npu.write_config @b
       aiex.npu.write_teardown @b
     ```
+    and a switch from @a, which the array holds, to @b:
+    ```
+      aiex.npu.write_teardown @a {resident}
+      aiex.npu.write_config @b
+    ```
   }];
-  let arguments = (ins FlatSymbolRefAttr:$device_ref);
+  let arguments = (ins FlatSymbolRefAttr:$device_ref, UnitAttr:$resident);
   let assemblyFormat = [{ $device_ref attr-dict }];
   let hasVerifier = 1;
 }
