@@ -269,3 +269,42 @@ func.func @v16i32_ups_v16i8(%arg0 : vector<16xi8>) -> vector<16xi32> {
 
 // AIE2P-LABEL: @v16i32_ups_v16i8
 // AIE2P: xllvm.intr.aie2p.acc32.v32.I256.ups
+
+// -----
+
+// A zero extension passes 0 as the sign.
+func.func @v32i32_ups_v32i8_unsigned(%arg0 : vector<32xi8>) {
+  %0 = aievec.ups %arg0 {shift = 0 : i8, sign = 0 : i32} : vector<32xi8>, vector<32xi32>
+  return
+}
+
+// CHECK-LABEL: @v32i32_ups_v32i8_unsigned
+// CHECK-SAME: %[[ARG0:.*]]: vector<32xi8>
+// CHECK-NEXT: %[[SIGN:.*]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK-NEXT: %[[SHIFT:.*]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK-NEXT: "xllvm.intr.aie2.acc32.v32.I256.ups"(
+// CHECK-SAME: [[ARG0]], %[[SHIFT]], %[[SIGN]])
+
+// AIE2P-LABEL: @v32i32_ups_v32i8_unsigned
+// AIE2P-SAME: %[[ARG0:.*]]: vector<32xi8>
+// AIE2P: %[[SIGN:.*]] = llvm.mlir.constant(0 : i32) : i32
+// AIE2P: %[[SHIFT:.*]] = llvm.mlir.constant(0 : i32) : i32
+// AIE2P: "xllvm.intr.aie2p.acc32.v32.I256.ups"(
+// AIE2P-SAME: [[ARG0]], %[[SHIFT]], %[[SIGN]])
+
+// -----
+
+func.func @v16i32_ups_v16i16_unsigned(%arg0 : vector<16xi16>) {
+  %0 = aievec.ups %arg0 {shift = 0 : i8, sign = 0 : i32} : vector<16xi16>, vector<16xi32>
+  return
+}
+
+// CHECK-LABEL: @v16i32_ups_v16i16_unsigned
+// CHECK: %[[SIGN:.*]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK: "xllvm.intr.aie2.acc32.v16.I256.ups"(
+// CHECK-SAME: %[[SIGN]])
+
+// AIE2P-LABEL: @v16i32_ups_v16i16_unsigned
+// AIE2P: %[[SIGN:.*]] = llvm.mlir.constant(0 : i32) : i32
+// AIE2P: "xllvm.intr.aie2p.acc32.v16.I256.ups"(
+// AIE2P-SAME: %[[SIGN]])

@@ -30,6 +30,17 @@ module {
     return %1 : vector<64xi32>
   }
 
+  // The halves of a zero extension are zero extended.
+  // CHECK-LABEL: func.func @split_load_unsigned_ups
+  // CHECK: aievec.ups %{{.*}} {shift = 0 : i8, sign = 0 : i32} : vector<32xi16>, vector<32xi32>
+  // CHECK: aievec.ups %{{.*}} {shift = 0 : i8, sign = 0 : i32} : vector<32xi16>, vector<32xi32>
+  func.func @split_load_unsigned_ups(%arg0: memref<128xi16>) -> vector<64xi32> {
+    %c0 = arith.constant 0 : index
+    %0 = vector.load %arg0[%c0] : memref<128xi16>, vector<64xi16>
+    %1 = aievec.ups %0 {shift = 0 : i8, sign = 0 : i32} : vector<64xi16>, vector<64xi32>
+    return %1 : vector<64xi32>
+  }
+
   // CHECK-LABEL: func.func @no_split_smaller_vector
   // This should not be transformed (512-bit vector, not 1024-bit)
   func.func @no_split_smaller_vector(%arg0: memref<64xi16>) -> vector<32xi32> {

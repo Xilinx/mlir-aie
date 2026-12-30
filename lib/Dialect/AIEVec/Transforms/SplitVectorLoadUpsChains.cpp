@@ -138,12 +138,14 @@ struct SplitVectorLoadUpsChainPattern : public OpRewritePattern<UPSOp> {
                                             secondHalfIndices);
 
     // Create UPS for first half
-    auto upsHalf0 = UPSOp::create(rewriter, loc, halfResultVecTy,
-                                  loadHalf0.getResult(), upsOp.getShift());
+    auto upsHalf0 =
+        UPSOp::create(rewriter, loc, halfResultVecTy, loadHalf0.getResult(),
+                      upsOp.getShift(), upsOp.getSign());
 
     // Create UPS for second half
-    auto upsHalf1 = UPSOp::create(rewriter, loc, halfResultVecTy,
-                                  loadHalf1.getResult(), upsOp.getShift());
+    auto upsHalf1 =
+        UPSOp::create(rewriter, loc, halfResultVecTy, loadHalf1.getResult(),
+                      upsOp.getShift(), upsOp.getSign());
 
     // Concatenate the two halves using vector.shuffle
     // The mask is sequential from 0 to 63 to concatenate [half0; half1]
