@@ -134,20 +134,19 @@ func.func @test_srs_saturate_ups_no_fold(%in : vector<32xi32>) -> vector<32xi32>
 
 // -----
 
-// A zero extension is undone by an srs that wraps,
-// CHECK-LABEL: func.func @test_unsigned_ups_srs_fold(
+// A zero extension is undone by an unsigned srs, saturating or not,
+// CHECK-LABEL: func.func @test_unsigned_ups_srs_unsigned_fold(
 // CHECK-SAME: %[[IN:.*]]: vector<32xi16>
 // CHECK-NEXT: return %[[IN]]
-func.func @test_unsigned_ups_srs_fold(%in : vector<32xi16>) -> vector<32xi16> {
+func.func @test_unsigned_ups_srs_unsigned_fold(%in : vector<32xi16>) -> vector<32xi16> {
     %c0 = arith.constant 0 : i32
     %0 = aievec.ups %in {shift = 0 : i8, sign = 0 : i32} : vector<32xi16>, vector<32xi32>
-    %1 = aievec.srs %0, %c0 : vector<32xi32>, i32, vector<32xi16>
+    %1 = aievec.srs %0, %c0 {sign = 0 : i32} : vector<32xi32>, i32, vector<32xi16>
     return %1 : vector<32xi16>
 }
 
 // -----
 
-// or by an unsigned saturating one,
 // CHECK-LABEL: func.func @test_unsigned_ups_srs_unsigned_saturate_fold(
 // CHECK-SAME: %[[IN:.*]]: vector<32xi16>
 // CHECK-NEXT: return %[[IN]]
@@ -160,7 +159,22 @@ func.func @test_unsigned_ups_srs_unsigned_saturate_fold(%in : vector<32xi16>) ->
 
 // -----
 
-// but not by a signed saturating one, which clamps x where its sign bit is set.
+// but not by a signed one, which clamps x where its sign bit is set if the
+// core saturates: whether or not it has `saturate`,
+// CHECK-LABEL: func.func @test_unsigned_ups_srs_signed_no_fold(
+// CHECK: %[[UPS:.*]] = aievec.ups %{{.*}} {shift = 0 : i8, sign = 0 : i32}
+// CHECK: %[[SRS:.*]] = aievec.srs %[[UPS]]
+// CHECK: return %[[SRS]]
+func.func @test_unsigned_ups_srs_signed_no_fold(%in : vector<32xi16>) -> vector<32xi16> {
+    %c0 = arith.constant 0 : i32
+    %0 = aievec.ups %in {shift = 0 : i8, sign = 0 : i32} : vector<32xi16>, vector<32xi32>
+    %1 = aievec.srs %0, %c0 : vector<32xi32>, i32, vector<32xi16>
+    return %1 : vector<32xi16>
+}
+
+// -----
+
+// or with it.
 // CHECK-LABEL: func.func @test_unsigned_ups_srs_signed_saturate_no_fold(
 // CHECK: %[[UPS:.*]] = aievec.ups %{{.*}} {shift = 0 : i8, sign = 0 : i32}
 // CHECK: %[[SRS:.*]] = aievec.srs %[[UPS]], %{{.*}} {saturate}
@@ -184,4 +198,18 @@ func.func @test_srs_unsigned_ups_no_fold(%in : vector<32xi32>) -> vector<32xi32>
     %0 = aievec.srs %in, %c0 : vector<32xi32>, i32, vector<32xi16>
     %1 = aievec.ups %0 {shift = 0 : i8, sign = 0 : i32} : vector<32xi16>, vector<32xi32>
     return %1 : vector<32xi32>
+}
+
+// -----
+
+// Likewise a sign extension is not undone by an unsigned srs.
+// CHECK-LABEL: func.func @test_ups_srs_unsigned_no_fold(
+// CHECK: %[[UPS:.*]] = aievec.ups
+// CHECK: %[[SRS:.*]] = aievec.srs %[[UPS]], %{{.*}} {sign = 0 : i32}
+// CHECK: return %[[SRS]]
+func.func @test_ups_srs_unsigned_no_fold(%in : vector<32xi16>) -> vector<32xi16> {
+    %c0 = arith.constant 0 : i32
+    %0 = aievec.ups %in {shift = 0 : i8} : vector<32xi16>, vector<32xi32>
+    %1 = aievec.srs %0, %c0 {sign = 0 : i32} : vector<32xi32>, i32, vector<32xi16>
+    return %1 : vector<32xi16>
 }

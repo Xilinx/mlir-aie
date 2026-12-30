@@ -261,9 +261,9 @@ OpFoldResult SRSOp::fold(FoldAdaptor adaptor) {
   if (upsOp.getShift() != 0)
     return nullptr;
 
-  // nor a saturation of the other signedness, which clamps x where its sign
-  // bit is set
-  if (getSaturate() && getSign() != upsOp.getSign())
+  // nor an srs of the other signedness: if the core saturates, with or
+  // without `saturate`, it clamps x where its sign bit is set
+  if (getSign() != upsOp.getSign())
     return nullptr;
 
   if (upsOp.getSource().getType() != getResult().getType())
