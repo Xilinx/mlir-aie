@@ -362,7 +362,9 @@ bool isAIE4AddSubFloatType(Type type) {
 }
 
 // Explicit AIEVec operations read crVecRnd directly. Only lower arith
-// operations here when flushing subnormal operands and results is allowed.
+// operations here when flushing subnormal operands and results is allowed:
+// those that name a rounding mode, and vector ones without, which as
+// intrinsics stay at the 32 lanes Peano selects.
 template <typename OpTy, typename VectorIntrOpTy, typename ScalarIntrOpTy>
 struct AIE4AddSubF32Conversion : ConvertOpToLLVMPattern<OpTy> {
   using ConvertOpToLLVMPattern<OpTy>::ConvertOpToLLVMPattern;
@@ -371,7 +373,8 @@ struct AIE4AddSubF32Conversion : ConvertOpToLLVMPattern<OpTy> {
   static bool matches(OpTy op) {
     if constexpr (std::is_same_v<OpTy, arith::AddFOp> ||
                   std::is_same_v<OpTy, arith::SubFOp>)
-      return op.getRoundingmodeAttr() && isAIE4AddSubFloatType(op.getType());
+      return (op.getRoundingmodeAttr() || isa<VectorType>(op.getType())) &&
+             isAIE4AddSubFloatType(op.getType());
     return true;
   }
 
