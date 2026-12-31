@@ -590,6 +590,12 @@ def AIEHoistVectorTransferPointers
     This eliminates redundant index computation and affine.apply operations within
     the loop body, replacing them with simple pointer arithmetic.
 
+    In a loop marked `aie.share_pointers`, transfers on one buffer that advance
+    by the same stride and start a constant apart share one pointer, the others
+    at a constant offset from it, as a hand-written kernel addresses them. A
+    loop with more such transfers than the core has pointer registers asks for
+    it; unmarked loops keep a pointer per transfer.
+
     This pass must run before scf-to-cf conversion and before cores are outlined
     to functions, since it operates on scf.for loops within aie.core regions.
   }];

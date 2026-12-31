@@ -32,6 +32,8 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
 
+#include "llvm/Support/CheckedArithmetic.h"
+
 namespace xilinx::AIE {
 #define GEN_PASS_DEF_AIEHOISTVECTORTRANSFERPOINTERS
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h.inc"
@@ -211,6 +213,49 @@ static Value cloneAtLowerBound(Value v, scf::ForOp forOp, OpBuilder &builder,
   return mapping.lookup(v);
 }
 
+/// The value of index `v` if it is built from constants alone by the index
+/// arithmetic cloneAtLowerBound clones (which it does not fold); nullopt if
+/// not, or if a step overflows. `cache` holds every value already evaluated.
+static std::optional<int64_t>
+evaluateConstant(Value v, DenseMap<Value, std::optional<int64_t>> &cache) {
+  if (!v.getType().isIndex())
+    return std::nullopt;
+  if (auto it = cache.find(v); it != cache.end())
+    return it->second;
+  std::optional<int64_t> result = getConstantIntValue(v);
+  Operation *def = v.getDefiningOp();
+  if (!result && def) {
+    if (isa<arith::AddIOp, arith::SubIOp, arith::MulIOp>(def)) {
+      std::optional<int64_t> a = evaluateConstant(def->getOperand(0), cache);
+      std::optional<int64_t> b = evaluateConstant(def->getOperand(1), cache);
+      if (a && b) {
+        if (isa<arith::AddIOp>(def))
+          result = llvm::checkedAdd(*a, *b);
+        else if (isa<arith::SubIOp>(def))
+          result = llvm::checkedSub(*a, *b);
+        else
+          result = llvm::checkedMul(*a, *b);
+      }
+    } else if (auto apply = dyn_cast<affine::AffineApplyOp>(def)) {
+      SmallVector<Attribute> operands;
+      for (Value operand : apply.getMapOperands()) {
+        std::optional<int64_t> c = evaluateConstant(operand, cache);
+        if (!c)
+          break;
+        operands.push_back(IntegerAttr::get(operand.getType(), *c));
+      }
+      SmallVector<Attribute> results;
+      if (operands.size() == apply.getMapOperands().size() &&
+          succeeded(apply.getAffineMap().constantFold(operands, results)) &&
+          results.size() == 1)
+        if (auto i = dyn_cast<IntegerAttr>(results[0]))
+          result = i.getInt();
+    }
+  }
+  cache[v] = result;
+  return result;
+}
+
 /// Get the total number of elements in a vector type
 static int64_t getVectorNumElements(VectorType vectorType) {
   int64_t numElements = 1;
@@ -303,10 +348,9 @@ struct HoistVectorTransferPointersPattern
 
       // Each index must change by the same amount every iteration; the
       // pointer then advances by sum(change * dimStride) elements.
-      std::optional<int64_t> step =
-          forOp.getConstantStep()
-              ? std::optional<int64_t>(forOp.getConstantStep()->getSExtValue())
-              : std::nullopt;
+      std::optional<int64_t> step;
+      if (std::optional<APInt> constantStep = forOp.getConstantStep())
+        step = constantStep->getSExtValue();
       bool analyzable = true;
       int64_t elementsPerIteration = 0;
       int64_t dimStride = 1;
@@ -339,13 +383,27 @@ struct HoistVectorTransferPointersPattern
     // indices
     SmallVector<Value> newInitArgs;
     SmallVector<Value> flatMemrefs;
+    // In a loop marked aie.share_pointers, transfers on one buffer that
+    // advance by the same stride and start a constant apart share a pointer,
+    // the others at a constant offset from it, as a kernel addresses them
+    // from one pointer by hand. Elsewhere each keeps its own.
+    bool sharePointers = forOp->hasAttr("aie.share_pointers");
+    struct PointerGroup {
+      Value base;
+      int64_t stride;
+      std::optional<int64_t> start;
+    };
+    SmallVector<PointerGroup> groups;
+    // Per IV-dependent transfer, in order: its group and offset in it.
+    SmallVector<std::pair<size_t, int64_t>> placement;
 
     for (const auto &info : transferOps) {
       if (!info.hasIVDependentIndices)
         continue;
 
-      // Flatten the memref if needed
       rewriter.setInsertionPoint(forOp);
+      Operation *before = forOp->getPrevNode();
+      // Flatten the memref if needed
       Value flatMemref = info.base;
       if (info.memrefType.getRank() > 1) {
         int64_t totalSize = 1;
@@ -385,7 +443,6 @@ struct HoistVectorTransferPointersPattern
         flatMemref = memref::CollapseShapeOp::create(
             rewriter, loc, flatMemrefType, info.base, reassociation);
       }
-      flatMemrefs.push_back(flatMemref);
 
       // Compute base pointer (with zeros for IV-dependent parts)
       int64_t rank = info.memrefType.getRank();
@@ -408,6 +465,36 @@ struct HoistVectorTransferPointersPattern
       Value basePointer = affine::AffineApplyOp::create(
           rewriter, loc, linearMap, evaluatedIndices);
 
+      std::optional<int64_t> constStart;
+      if (sharePointers) {
+        DenseMap<Value, std::optional<int64_t>> startCache;
+        constStart = evaluateConstant(basePointer, startCache);
+      }
+      std::optional<int64_t> offset;
+      auto *g = groups.end();
+      if (constStart) {
+        g = llvm::find_if(groups, [&](const PointerGroup &grp) {
+          return grp.base == info.base && grp.stride == info.constantStride &&
+                 grp.start;
+        });
+        if (g != groups.end() && g->start)
+          offset = llvm::checkedSub(*constStart, *g->start);
+      }
+      if (offset) {
+        // The start computed for this transfer is not needed.
+        SmallVector<Operation *> created;
+        for (Operation *op = before ? before->getNextNode()
+                                    : &forOp->getBlock()->front();
+             op != forOp; op = op->getNextNode())
+          created.push_back(op);
+        for (Operation *op : llvm::reverse(created))
+          rewriter.eraseOp(op);
+        placement.push_back({g - groups.begin(), *offset});
+        continue;
+      }
+      placement.push_back({groups.size(), 0});
+      groups.push_back({info.base, info.constantStride, constStart});
+      flatMemrefs.push_back(flatMemref);
       newInitArgs.push_back(basePointer);
     }
 
@@ -561,17 +648,24 @@ struct HoistVectorTransferPointersPattern
     auto yieldValuesFn =
         [&](OpBuilder &b, Location yieldLoc,
             ArrayRef<BlockArgument> newBbArgs) -> SmallVector<Value> {
-      SmallVector<Value> yieldValues;
+      // A group's pointer advances after its last member, where a pointer of
+      // its own advanced before groups were formed.
+      SmallVector<size_t> remaining(groups.size(), 0);
+      for (auto [group, offset] : placement)
+        ++remaining[group];
+      SmallVector<Value> nextPtrs(groups.size());
 
       // Process each transfer operation with IV-dependent indices
-      size_t iterArgIdx = 0;
+      size_t transferIdx = 0;
       for (const auto &info : transferOps) {
         if (!info.hasIVDependentIndices)
           continue;
 
-        BlockArgument ptrIterArg =
-            newBbArgs[newBbArgs.size() - newInitArgs.size() + iterArgIdx];
-        Value flatMemref = flatMemrefs[iterArgIdx];
+        auto [group, offset] = placement[transferIdx++];
+        Value groupPtr =
+            newBbArgs[newBbArgs.size() - newInitArgs.size() + group];
+        Value ptrIterArg = groupPtr;
+        Value flatMemref = flatMemrefs[group];
 
         // Flatten vector type
         int64_t numElements = getVectorNumElements(info.vectorType);
@@ -580,6 +674,10 @@ struct HoistVectorTransferPointersPattern
 
         // Transform the transfer operation to use the iter_arg pointer
         b.setInsertionPoint(info.op);
+        if (offset)
+          ptrIterArg = arith::AddIOp::create(
+              b, loc, ptrIterArg,
+              arith::ConstantIndexOp::create(b, loc, offset));
 
         AffineMap identityMap1D =
             AffineMap::get(1, 0, b.getAffineDimExpr(0), b.getContext());
@@ -603,16 +701,15 @@ struct HoistVectorTransferPointersPattern
         }
 
         // Compute next pointer value: current_ptr + constant_stride
-        Value strideConst =
-            arith::ConstantIndexOp::create(b, yieldLoc, info.constantStride);
-        Value nextPtr =
-            arith::AddIOp::create(b, yieldLoc, ptrIterArg, strideConst);
-        yieldValues.push_back(nextPtr);
-
-        iterArgIdx++;
+        if (--remaining[group] == 0) {
+          Value strideConst =
+              arith::ConstantIndexOp::create(b, yieldLoc, groups[group].stride);
+          nextPtrs[group] =
+              arith::AddIOp::create(b, yieldLoc, groupPtr, strideConst);
+        }
       }
 
-      return yieldValues;
+      return nextPtrs;
     };
 
     // Create new loop with additional iter_args for pointers

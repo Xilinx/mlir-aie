@@ -504,3 +504,60 @@ func.func @iv_range_unsigned(%arg0: memref<1x16x64xbf16>, %out: memref<64xbf16>)
   }
   return
 }
+
+// -----
+
+// In a loop marked aie.share_pointers, transfers on one buffer that start a
+// constant apart and advance alike share one pointer; the others read at a
+// constant offset from it. Another buffer keeps its own pointer.
+// CHECK-LABEL: func.func @shared_pointer_offsets
+func.func @shared_pointer_offsets(%arg0: memref<512xf32>, %arg1: memref<256xf32>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c8 = arith.constant 8 : index
+  %c16 = arith.constant 16 : index
+  %c32 = arith.constant 32 : index
+  %cst = arith.constant 0.0 : f32
+  // CHECK: scf.for {{.*}} iter_args(%[[A:.*]] = %{{.*}}, %[[B:.*]] = %{{.*}}) -> (index, index)
+  // CHECK: vector.transfer_read %{{.*}}[%[[A]]]
+  // CHECK: %[[A16:.*]] = arith.addi %[[A]], %c16
+  // CHECK: vector.transfer_read %{{.*}}[%[[A16]]]
+  // CHECK: %[[NA:.*]] = arith.addi %[[A]], %c32
+  // CHECK: vector.transfer_write %{{.*}}, %{{.*}}[%[[B]]]
+  // CHECK: %[[NB:.*]] = arith.addi %[[B]], %c16
+  // CHECK: scf.yield %[[NA]], %[[NB]]
+  scf.for %i = %c0 to %c8 step %c1 {
+    %j = arith.muli %i, %c32 : index
+    %v0 = vector.transfer_read %arg0[%j], %cst {in_bounds = [true]} : memref<512xf32>, vector<16xf32>
+    %k = arith.addi %j, %c16 : index
+    %v1 = vector.transfer_read %arg0[%k], %cst {in_bounds = [true]} : memref<512xf32>, vector<16xf32>
+    %w = arith.addf %v0, %v1 : vector<16xf32>
+    %o = arith.muli %i, %c16 : index
+    vector.transfer_write %w, %arg1[%o] {in_bounds = [true]} : vector<16xf32>, memref<256xf32>
+  } {aie.share_pointers}
+  return
+}
+
+// -----
+
+// Unmarked, the same loop keeps a pointer per transfer.
+// CHECK-LABEL: func.func @unshared_pointer_offsets
+func.func @unshared_pointer_offsets(%arg0: memref<512xf32>, %arg1: memref<256xf32>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c8 = arith.constant 8 : index
+  %c16 = arith.constant 16 : index
+  %c32 = arith.constant 32 : index
+  %cst = arith.constant 0.0 : f32
+  // CHECK: scf.for {{.*}} iter_args({{.*}}) -> (index, index, index)
+  scf.for %i = %c0 to %c8 step %c1 {
+    %j = arith.muli %i, %c32 : index
+    %v0 = vector.transfer_read %arg0[%j], %cst {in_bounds = [true]} : memref<512xf32>, vector<16xf32>
+    %k = arith.addi %j, %c16 : index
+    %v1 = vector.transfer_read %arg0[%k], %cst {in_bounds = [true]} : memref<512xf32>, vector<16xf32>
+    %w = arith.addf %v0, %v1 : vector<16xf32>
+    %o = arith.muli %i, %c16 : index
+    vector.transfer_write %w, %arg1[%o] {in_bounds = [true]} : vector<16xf32>, memref<256xf32>
+  }
+  return
+}
