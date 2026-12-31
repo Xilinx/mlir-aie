@@ -358,10 +358,7 @@ def _transform_parallel_gen(
         param_seq_args = args[num_inputs + 1 : num_inputs + 1 + num_params]
 
         # Fill input ObjectFifos with data
-        # Group input fills and output drains together so output
-        # completion can establish that the inputs have been consumed.
-        tg = TaskGroup()
-
+        tg_in = TaskGroup()
         for col in range(num_columns):
             for chan in range(num_channels):
                 tap = taps[col * num_channels + chan]
@@ -369,25 +366,25 @@ def _transform_parallel_gen(
                     in_prods[inp_idx][col][chan].fill(
                         input_seq_args[inp_idx],
                         tap,
-                        wait=True,
-                        group=tg,
+                        group=tg_in,
                     )
+        tg_in.finish()
 
-        # Fill tensor param ObjectFifos
+        # Fill tensor param ObjectFifos (ExternalFunction only, shared across workers)
         for param_prod, param_arg in zip(param_prods, param_seq_args):
             param_prod.fill(param_arg)
 
         # Drain output ObjectFifos
+        tg_out = TaskGroup()
         for col in range(num_columns):
             for chan in range(num_channels):
                 out_conses[col][chan].drain(
                     output_seq_arg,
                     taps[col * num_channels + chan],
                     wait=True,
-                    group=tg,
+                    group=tg_out,
                 )
-
-        tg.finish()
+        tg_out.finish()
 
     rt = Runtime(
         sequence,
