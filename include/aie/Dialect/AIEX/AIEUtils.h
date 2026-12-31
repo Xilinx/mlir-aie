@@ -24,6 +24,11 @@ using namespace mlir;
 namespace xilinx {
 namespace AIEX {
 
+/// On a load_pdi made from `aiex.configure {keep}`: aie-expand-load-pdi does
+/// not tear the configuration down, so later sequences run on it.
+inline constexpr llvm::StringLiteral kKeepConfigurationAttr =
+    "aiex.keep_configuration";
+
 // The private constant `memref.global`s holding a device's blockwrite payloads:
 // one per distinct payload, each new one named `<prefix><n>` past every symbol
 // of that form the device held when the table was made. It holds op handles,

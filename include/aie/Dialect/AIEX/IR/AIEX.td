@@ -199,7 +199,7 @@ Ops that (re)configure the partition or hand off control.
 | Op | What it does | Applies to | Example |
 |----|--------------|------------|---------|
 | `aiex.npu.load_pdi` | Load a PDI (Programmable Device Image) to configure the NPU, identified by `id`. Note: firmware skips a reload of the same PDI, so interpose a different PDI to force a device reset. | whole partition (device image) | `aiex.npu.load_pdi {id = 0 : i32}` |
-| `aiex.configure` | Set up a configuration (program memories, stream switches) for a referenced device symbol. Contains `aiex.run` ops in its region. | in-sequence; targets a device | `aiex.configure @dev { aiex.run @seq(%a) : (memref<32xi32>) }` |
+| `aiex.configure` | Set up a configuration (program memories, stream switches) for a referenced device symbol. Contains `aiex.run` ops in its region. With `resident`, the array already holds the device's configuration (the host guarantees it): nothing is configured, only the runs are inlined. With `keep`, control-packet teardown expansion leaves the configuration on the array for later sequences. | in-sequence; targets a device | `aiex.configure @dev { aiex.run @seq(%a) : (memref<32xi32>) }` |
 | `aiex.run` | Execute a named `aie.runtime_sequence`, inlining its instructions at the call site. Legal inside an `aiex.configure`. | inside `aiex.configure` | `aiex.run @seq(%a) : (memref<32xi32>)` |
 | `aiex.npu.preempt` | Mark a point where the instruction stream may be interrupted to yield to higher-priority tasks. `level`: `0` no-op, `1` mem tile, `2` AIE tile, `3` AIE registers. | whole instruction stream | `aiex.npu.preempt {level = 2 : ui8}` |
 
@@ -514,10 +514,41 @@ def AIE_ConfigureOp : AIEX_Op<"configure", [HasParent<"AIE::RuntimeSequenceOp">,
   let summary = "Set up a configuration (program memories, stream switches, "
                 "etc.) on the NPU device.";
   let arguments = (ins FlatSymbolRefAttr:$symbol,
-      OptionalAttr<AIEX_ExpandMode>:$expand_mode);
+      OptionalAttr<AIEX_ExpandMode>:$expand_mode, UnitAttr:$resident,
+      UnitAttr:$keep);
 
   let assemblyFormat = [{
      $symbol regions attr-dict
+  }];
+
+  let description = [{
+    Configures the array as device `symbol` (a `load_pdi` of it, which
+    `aie-expand-load-pdi` may expand), then runs the `aiex.run` ops of its
+    region on it.
+
+    With `resident`, the array already holds `symbol`'s configuration when the
+    configure is reached; the host guarantees it, e.g. by running a sequence
+    that configures `symbol` first on the same hardware context. Nothing is
+    configured: the runs are inlined as they are.
+
+    With `keep`, the configuration stays on the array when the sequence ends:
+    `aie-expand-load-pdi` with control-packet teardown (`ctrl-pkt=true
+    teardown=true`, which `keep` requires) does not tear it down, so later
+    sequences on the same hardware context can run on it (`resident`) and
+    tear it down themselves (`aiex.npu.write_teardown @dev {resident}`). A host
+    that runs one device many times between switches then pays for its
+    configuration once:
+
+    ```mlir
+    aie.runtime_sequence @configure_b() {
+      aiex.configure @b {} {keep}
+    }
+    aie.runtime_sequence @run_b(%x : memref<64xi32>) {
+      aiex.configure @b {
+        aiex.run @seq(%x) : (memref<64xi32>)
+      } {resident}
+    }
+    ```
   }];
 
   let extraClassDeclaration = [{
