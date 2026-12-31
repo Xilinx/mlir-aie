@@ -2246,6 +2246,9 @@ LogicalResult AIEX::ConfigureOp::verify() {
         << AIE::stringifyAIEDevice(referencedDev.getDevice()) << "'";
     return failure();
   }
+  if (getResident() && getExpandMode())
+    return emitOpError("with `resident` configures nothing, so it takes no "
+                       "`expand_mode`");
   return success();
 }
 

@@ -266,6 +266,16 @@ transformLoadPdi(NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned index,
   }
   Operation *beforeConfig = loadPdiOp->getPrevNode();
 
+  // A kept configuration (aiex.configure {keep}) is configured as under
+  // teardown but not torn down: later sequences run on it and tear it down.
+  // Only control-packet teardown leaves the array as the next sequence finds
+  // it; elsewhere a sequence ends on, or starts with, a reset.
+  bool keep = loadPdiOp->hasAttr(AIEX::kKeepConfigurationAttr);
+  if (keep && !(ctrlPkt && teardown))
+    return loadPdiOp.emitError(
+        "a kept configuration needs control-packet teardown expansion "
+        "(ctrl-pkt=true teardown=true)");
+
   if (!ctrlPkt) {
     NpuWriteConfigOp::create(builder, loadPdiOp.getLoc(), deviceRefAttr);
     if (teardown) {
@@ -297,6 +307,13 @@ transformLoadPdi(NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned index,
   // Erase the load_pdi before inserting the teardown, so the teardown's masked
   // writes fold onto the configuration's writes instead of stopping at it.
   Location loc = loadPdiOp.getLoc();
+  if (keep) {
+    // the configuration's packets are through before the next sequence runs
+    setInsertionPointToSegmentEnd(builder, loadPdiOp);
+    loadPdiOp.erase();
+    ControlPacketBarrierOp::create(builder, loc);
+    return success();
+  }
   setInsertionPointToSegmentEnd(builder, loadPdiOp);
   loadPdiOp.erase();
   if (failed(xilinx::AIE::generateAndInsertTeardownOps(
@@ -558,6 +575,36 @@ struct AIEExpandLoadPdiPass
         return;
       }
     }
+    // Under teardown with control packets, a teardown of the configuration a
+    // sequence starts on (write_teardown {resident}, after a kept configure)
+    // goes as control packets too, leaving the overlay's routes as a
+    // configuration's own teardown does.
+    if (clTeardown && defaultMode == AIEX::ExpandMode::ctrlpkt) {
+      SmallVector<NpuWriteTeardownOp> residents;
+      module.walk([&](NpuWriteTeardownOp op) {
+        if (op.getResident())
+          residents.push_back(op);
+      });
+      for (NpuWriteTeardownOp op : residents) {
+        auto dev = module.lookupSymbol<AIE::DeviceOp>(op.getDeviceRefAttr());
+        if (!dev || !controlOverlayOf(dev))
+          continue;
+        auto parent = op->getParentOfType<AIE::DeviceOp>();
+        auto &data =
+            teardownData.try_emplace(parent, parent, "teardown_").first->second;
+        OpBuilder builder(op);
+        SetDeviceOp::create(builder, op.getLoc(), op.getDeviceRefAttr());
+        if (failed(xilinx::AIE::generateAndInsertTeardownOps(
+                builder, dev, data, AIEToConfigurationOutputType::ControlPacket,
+                /*skipCtrlPktOverlay=*/true))) {
+          op.emitError("Failed to generate teardown operations");
+          return signalPassFailure();
+        }
+        ControlPacketBarrierOp::create(builder, op.getLoc());
+        op.erase();
+      }
+    }
+
     SmallVector<std::pair<Operation *, AIE::DeviceOp>> ctrlPktSites;
     for (CtrlPktReload &reload : ctrlPktReloads)
       ctrlPktSites.emplace_back(reload.load, reload.device);

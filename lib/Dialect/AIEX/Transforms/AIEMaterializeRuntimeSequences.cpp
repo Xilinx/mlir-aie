@@ -122,6 +122,10 @@ struct InsertLoadPdiForConfigurePattern : RewritePattern {
       return failure();
     }
 
+    // The array already holds the device's configuration: nothing to load.
+    if (configureOp.getResident())
+      return failure();
+
     AIE::DeviceOp referencedDevice = configureOp.getReferencedDeviceOp();
     if (!referencedDevice) {
       configureOp.emitError("Referenced symbol is not a device");
@@ -136,11 +140,14 @@ struct InsertLoadPdiForConfigurePattern : RewritePattern {
     }
 
     rewriter.setInsertionPointToStart(configureBlock);
-    AIEX::NpuLoadPdiOp::create(
+    auto load = AIEX::NpuLoadPdiOp::create(
         rewriter, configureOp.getLoc(),
         FlatSymbolRefAttr::get(referencedDevice.getSymNameAttr()),
         /*id=*/nullptr, /*size=*/nullptr, /*address=*/nullptr,
         /*expand_mode=*/configureOp.getExpandModeAttr());
+    // aie-expand-load-pdi leaves a kept configuration on the array
+    if (configureOp.getKeep())
+      load->setAttr(AIEX::kKeepConfigurationAttr, rewriter.getUnitAttr());
 
     return success();
   }
