@@ -1,0 +1,7 @@
+<map id="xilinx::AIE::CoreRounding" name="xilinx::AIE::CoreRounding">
+<area shape="rect" id="Node000001" title="What a core&#39;s ops ask of its rounding and saturation modes." alt="" coords="9,212,195,240"/>
+<area shape="rect" id="Node000002" href="$classbool.html" title=" " alt="" coords="5,14,55,42"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="22,59,20,86,18,120,22,155,34,187,46,200,62,211,57,212,42,204,30,190,16,156,12,120,14,85,23,54"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="99,5,252,50"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="177,63,171,126,162,159,148,190,125,214,122,210,144,187,157,157,166,125,174,67"/>
+</map>
