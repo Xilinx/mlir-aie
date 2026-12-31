@@ -1,0 +1,445 @@
+{
+ "schema": 1,
+ "target": "sa-placer",
+ "id": "52466413021",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/52466413021",
+ "date": "2026-12-29T06:41:28+00:00",
+ "commit": {
+  "id": "8433b9a0035a870e1d4f71caeb511d66c39302e6",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/8433b9a0035a870e1d4f71caeb511d66c39302e6",
+  "message": "[AIEVec] Lower a vector math.copysign on AIE2P with sign masks (#4273)",
+  "timestamp": "2026-12-26T23:08:14Z"
+ },
+ "event": "schedule",
+ "pmode": null,
+ "device": "AMD EPYC 9V74 80-Core Processor",
+ "device_raw": null,
+ "provenance": {
+  "commit": "8433b9a003",
+  "fixtures": "9b6b41d42657",
+  "cpu": "AMD EPYC 9V74 80-Core Processor"
+ },
+ "sane": true,
+ "published": true,
+ "n_rows": 12,
+ "exitstatus": 0,
+ "failed": [],
+ "truncated": [],
+ "rows": {
+  "test_sa_effort": {
+   "failed_seeds": {
+    "value": 0,
+    "unit": "seeds"
+   },
+   "cpu_ms_mean": {
+    "value": 1180.1,
+    "unit": "ms"
+   },
+   "cpu_ms_max": {
+    "value": 1419.7,
+    "unit": "ms"
+   },
+   "peak_rss_mb_max": {
+    "value": 64.2,
+    "unit": "MiB"
+   },
+   "final_cost_mean": {
+    "value": 12,
+    "unit": "cost"
+   },
+   "final_cost_max": {
+    "value": 12,
+    "unit": "cost"
+   }
+  },
+  "mobilenet": {
+   "failed_seeds": {
+    "value": 0,
+    "unit": "seeds"
+   },
+   "cpu_ms_mean": {
+    "value": 80012.2,
+    "unit": "ms"
+   },
+   "cpu_ms_max": {
+    "value": 86909.3,
+    "unit": "ms"
+   },
+   "peak_rss_mb_max": {
+    "value": 143.3,
+    "unit": "MiB"
+   },
+   "final_cost_mean": {
+    "value": 288.3,
+    "unit": "cost"
+   },
+   "final_cost_max": {
+    "value": 299,
+    "unit": "cost"
+   }
+  }
+ },
+ "builds": {},
+ "detail": [
+  {
+   "fixture": "test_sa_effort",
+   "seed": 1,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1419.7,
+   "peak_rss_mb": 62.3
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 2,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1171.8,
+   "peak_rss_mb": 63.6
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 3,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1164.8,
+   "peak_rss_mb": 62.6
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 4,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1161.5,
+   "peak_rss_mb": 63.0
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 5,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 995.4,
+   "peak_rss_mb": 62.6
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 6,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1327.1,
+   "peak_rss_mb": 62.9
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 7,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1122.9,
+   "peak_rss_mb": 63.4
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 8,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1155.8,
+   "peak_rss_mb": 63.0
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 9,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1116.2,
+   "peak_rss_mb": 62.3
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 10,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1397.2,
+   "peak_rss_mb": 62.9
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 11,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1099.9,
+   "peak_rss_mb": 63.0
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 12,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1251.7,
+   "peak_rss_mb": 62.9
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 13,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1359.6,
+   "peak_rss_mb": 64.2
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 14,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 928.4,
+   "peak_rss_mb": 62.6
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 15,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1054.4,
+   "peak_rss_mb": 63.3
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 16,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1339.8,
+   "peak_rss_mb": 62.3
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 17,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1245.8,
+   "peak_rss_mb": 62.3
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 18,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1070.0,
+   "peak_rss_mb": 62.5
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 19,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1148.8,
+   "peak_rss_mb": 62.5
+  },
+  {
+   "fixture": "test_sa_effort",
+   "seed": 20,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 12,
+   "cpu_ms": 1072.0,
+   "peak_rss_mb": 63.4
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 1,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 286,
+   "cpu_ms": 77628.5,
+   "peak_rss_mb": 140.7
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 2,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 295,
+   "cpu_ms": 69836.6,
+   "peak_rss_mb": 142.7
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 3,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 297,
+   "cpu_ms": 78469.7,
+   "peak_rss_mb": 143.3
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 4,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 290,
+   "cpu_ms": 85984.5,
+   "peak_rss_mb": 142.1
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 5,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 279,
+   "cpu_ms": 77676.6,
+   "peak_rss_mb": 142.3
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 6,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 293,
+   "cpu_ms": 78832.3,
+   "peak_rss_mb": 141.5
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 7,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 289,
+   "cpu_ms": 81616.0,
+   "peak_rss_mb": 142.4
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 8,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 288,
+   "cpu_ms": 84903.4,
+   "peak_rss_mb": 139.4
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 9,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 289,
+   "cpu_ms": 83455.7,
+   "peak_rss_mb": 142.8
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 10,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 284,
+   "cpu_ms": 82841.8,
+   "peak_rss_mb": 134.5
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 11,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 298,
+   "cpu_ms": 75218.9,
+   "peak_rss_mb": 142.1
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 12,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 282,
+   "cpu_ms": 85031.3,
+   "peak_rss_mb": 133.5
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 13,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 288,
+   "cpu_ms": 82889.0,
+   "peak_rss_mb": 135.9
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 14,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 286,
+   "cpu_ms": 84499.1,
+   "peak_rss_mb": 142.1
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 15,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 283,
+   "cpu_ms": 72343.1,
+   "peak_rss_mb": 140.3
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 16,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 274,
+   "cpu_ms": 83200.1,
+   "peak_rss_mb": 140.7
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 17,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 285,
+   "cpu_ms": 77405.9,
+   "peak_rss_mb": 139.5
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 18,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 299,
+   "cpu_ms": 74329.1,
+   "peak_rss_mb": 141.5
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 19,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 292,
+   "cpu_ms": 86909.3,
+   "peak_rss_mb": 139.2
+  },
+  {
+   "fixture": "mobilenet",
+   "seed": 20,
+   "passed": true,
+   "timed_out": false,
+   "final_cost": 289,
+   "cpu_ms": 77172.7,
+   "peak_rss_mb": 139.8
+  }
+ ]
+}
