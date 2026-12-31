@@ -1,7 +1,8 @@
 // Copyright (C) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// afn reciprocals, arcp+afn vector divisions and afn rsqrt compile with Peano
+// afn reciprocals (scalar or vector), arcp+afn vector divisions and afn rsqrt
+// compile with Peano
 // to the scalar INV and INVSQRT instructions. Strict divisions keep a real
 // division, which Peano calls __divsf3 for.
 // REQUIRES: peano
@@ -30,6 +31,17 @@ func.func @recip_afn(%x: f32) -> f32 {
   %one = arith.constant 1.0 : f32
   %0 = arith.divf %one, %x fastmath<afn> : f32
   return %0 : f32
+}
+
+// A vector reciprocal is one INV a lane, in line: no helper call.
+// CHECK-LABEL: <recip_v4_afn>:
+// CHECK-NOT: R_AIE
+// CHECK-COUNT-4: inv r{{[0-9]+}}, r{{[0-9]+}}
+// CHECK-NOT: R_AIE
+func.func @recip_v4_afn(%x: vector<4xf32>) -> vector<4xf32> {
+  %one = arith.constant dense<1.0> : vector<4xf32>
+  %0 = arith.divf %one, %x fastmath<afn> : vector<4xf32>
+  return %0 : vector<4xf32>
 }
 
 // CHECK-LABEL: <recip_strict>:
