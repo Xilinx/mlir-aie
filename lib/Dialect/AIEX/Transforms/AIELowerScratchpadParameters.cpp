@@ -159,21 +159,33 @@ getTransferExtent(AIE::DMABDOp op, std::optional<int64_t> lengthUnit,
   return extent;
 }
 
-/// The largest length parameter value that keeps the shim BD's Buffer_Length,
-/// the static length plus that many units in 32-bit words, within its field.
+/// The largest length parameter value that keeps a BD's Buffer_Length on a
+/// tile of `tileType`, the static length plus that many units in 32-bit words,
+/// within its field.
 static int64_t getMaxLengthSteps(Operation *op, int64_t lenBytes,
-                                 int64_t unitBytes) {
-  int64_t maxWords =
-      getTargetModel(op).getDmaBdMaxLen(AIETileType::ShimNOCTile);
+                                 int64_t unitBytes, AIETileType tileType) {
+  int64_t maxWords = getTargetModel(op).getDmaBdMaxLen(tileType);
   return (maxWords - lenBytes / 4) / (unitBytes / 4);
 }
 
-static std::optional<int64_t> getMaxLengthSteps(AIE::DMABDOp op) {
+/// The same for a runtime-sequence BD, on the tile its task runs on (a shim
+/// tile when that is not known).
+static std::optional<int64_t> getMaxLengthSteps(AIE::DMABDOp op,
+                                                SymbolTableCollection &tables) {
   std::optional<int64_t> lengthUnit = op.getLengthUnit();
   if (!lengthUnit)
     return std::nullopt;
+  AIETileType tileType = AIETileType::ShimNOCTile;
+  Operation *task = op->getParentOfType<DMAConfigureTaskOp>();
+  if (!task)
+    task = op->getParentOfType<DMAConfigureTaskForOp>();
+  if (auto device = task ? task->getParentOfType<DeviceOp>() : DeviceOp())
+    if (auto tile = dyn_cast_or_null<TileLike>(
+            getRuntimeDmaTile(task, tables.getSymbolTable(device))))
+      tileType = tile.getTileType();
   return getMaxLengthSteps(op, op.getLenInBytes(),
-                           *lengthUnit * op.getBufferElementTypeWidthInBytes());
+                           *lengthUnit * op.getBufferElementTypeWidthInBytes(),
+                           tileType);
 }
 
 /// Returns true iff the parameter-sync preamble (create_scratchpad + set_lock)
@@ -896,6 +908,8 @@ struct AIELowerScratchpadParametersPass
     // Each offset parameter's byte step, 16 where the tile is not known; see
     // AIEX::emitUpdateBdAddressFromOffsetParameter for why.
     DenseMap<StringRef, int64_t> offsetMultiples;
+    // Each offset parameter's offset_unit, where it has one.
+    DenseMap<StringRef, int64_t> offsetUnits;
     SymbolTableCollection symbolTables;
     auto rewriteParams =
         [&](Operation *op, FlatSymbolRefAttr offsetRef,
@@ -904,12 +918,19 @@ struct AIELowerScratchpadParametersPass
             std::optional<int64_t> maxLengthSteps) -> LogicalResult {
       bool joint = offsetRef == lengthRef;
       int64_t room = extent ? extent->bufferElems - 1 - extent->last : 0;
+      // The elements one unit of the offset parameter moves the transfer by.
+      int64_t offUnit = 1;
+      if (auto unit = op->getAttrOfType<IntegerAttr>("offset_unit"))
+        offUnit = unit.getInt();
+      if (offsetRef && offUnit > 1)
+        offsetUnits[offsetRef.getValue()] = offUnit;
       if (offsetRef) {
         if (failed(rewriteParam(op, offsetRef, "offset_parameter",
                                 "offset_state_table_idx")))
           return failure();
         uint32_t elemBytes =
-            llvm::cast<BaseMemRefType>(bufType).getElementTypeBitWidth() / 8;
+            llvm::cast<BaseMemRefType>(bufType).getElementTypeBitWidth() / 8 *
+            offUnit;
         Operation *task = op->getParentOfType<DMAConfigureTaskOp>();
         if (!task)
           task = op->getParentOfType<DMAConfigureTaskForOp>();
@@ -929,9 +950,10 @@ struct AIELowerScratchpadParametersPass
             bounds.try_emplace(offsetRef.getValue(), INT32_MIN, INT32_MAX)
                 .first->second;
         if (extent) {
-          lo = std::max(lo, -extent->offset);
-          hi = std::min(hi, llvm::divideFloorSigned(
-                                room, 1 + (joint ? extent->lengthStep : 0)));
+          lo = std::max(lo, llvm::divideCeilSigned(-extent->offset, offUnit));
+          hi = std::min(hi,
+                        llvm::divideFloorSigned(
+                            room, offUnit + (joint ? extent->lengthStep : 0)));
         }
       }
       if (lengthRef) {
@@ -952,10 +974,14 @@ struct AIELowerScratchpadParametersPass
         if (extent && !joint && extent->lengthStep > 0)
           hi = std::min(hi, llvm::divideFloorSigned(room, extent->lengthStep));
         if (extent && offsetRef && !joint && extent->lengthStep > 0) {
+          // offUnit * offset + lengthStep * length <= room holds when
+          // offset + ceil(lengthStep / offUnit) * length <= room / offUnit.
+          int64_t max = llvm::divideFloorSigned(room, offUnit);
           auto [it, inserted] = jointBounds.try_emplace(
-              {lengthRef.getValue(), offsetRef.getValue(), extent->lengthStep},
-              room);
-          it->second = std::min(it->second, room);
+              {lengthRef.getValue(), offsetRef.getValue(),
+               llvm::divideCeilSigned(extent->lengthStep, offUnit)},
+              max);
+          it->second = std::min(it->second, max);
         }
       }
       for (FlatSymbolRefAttr ref : {offsetRef, lengthRef}) {
@@ -981,7 +1007,7 @@ struct AIELowerScratchpadParametersPass
         if (failed(rewriteParams(
                 op, offsetRef, lengthRef, bdOp.getBuffer().getType(),
                 getTransferExtent(bdOp, lengthUnit, solver.get()),
-                getMaxLengthSteps(bdOp))))
+                getMaxLengthSteps(bdOp, symbolTables))))
           return WalkResult::interrupt();
       }
       return WalkResult::advance();
@@ -1034,7 +1060,12 @@ struct AIELowerScratchpadParametersPass
           mlir::emitRemark(p.getLoc())
               << "'" << p.getSymName() << "' takes offsets in multiples of "
               << multiple
-              << " elements; the host's scratchpad helpers reject "
+              << (offsetUnits.count(p.getSymName())
+                      ? " units of " +
+                            std::to_string(offsetUnits.lookup(p.getSymName())) +
+                            " elements"
+                      : std::string(" elements"))
+              << "; the host's scratchpad helpers reject "
                  "others, and a host writing the scratchpad itself "
                  "must too";
       }

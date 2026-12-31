@@ -14,11 +14,11 @@
 
 aiex.scratchpad_parameter @n : i32
 aie.device(npu2) {
-  %t = aie.tile(0, 1)
+  %t = aie.tile(0, 2)
   %buf = aie.buffer(%t) {address = 0 : i32} : memref<4096xi32>
   aie.runtime_sequence(%arg0 : memref<4096xi32>) {
     %task = aiex.dma_configure_task(%t, MM2S, 0) {
-      // expected-error @+1 {{'aie.dma_bd' op length_parameter is only supported on shim NOC tiles, got tile (0, 1)}}
+      // expected-error @+1 {{'aie.dma_bd' op length_parameter is only supported on shim NOC and mem tiles, got tile (0, 2)}}
       aie.dma_bd(%buf : memref<4096xi32> offset = 0 len = 64) {bd_id = 0 : i32, length_parameter = @n, length_unit = 4 : i32}
       aie.end
     }

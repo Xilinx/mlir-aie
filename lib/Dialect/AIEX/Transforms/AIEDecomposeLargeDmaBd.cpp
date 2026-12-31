@@ -143,6 +143,8 @@ static AIE::DMABDOp createTaskBd(RewriterBase &rewriter, Location loc,
     bd.setAxcacheAttr(tmpl.getAxcacheAttr());
   if (tmpl.getOffsetParameterAttr())
     bd.setOffsetParameterAttr(tmpl.getOffsetParameterAttr());
+  if (tmpl.getOffsetUnitAttr())
+    bd.setOffsetUnitAttr(tmpl.getOffsetUnitAttr());
   // out_of_order_id is not copied because slicing an OoO BD is rejected above.
   return bd;
 }
