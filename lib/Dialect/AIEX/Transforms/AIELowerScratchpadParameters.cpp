@@ -928,7 +928,7 @@ struct AIELowerScratchpadParametersPass
         if (failed(rewriteParam(op, offsetRef, "offset_parameter",
                                 "offset_state_table_idx")))
           return failure();
-        uint32_t elemBytes =
+        int64_t elemBytes =
             llvm::cast<BaseMemRefType>(bufType).getElementTypeBitWidth() / 8 *
             offUnit;
         Operation *task = op->getParentOfType<DMAConfigureTaskOp>();
@@ -938,13 +938,12 @@ struct AIELowerScratchpadParametersPass
         auto tile = device ? dyn_cast_or_null<TileLike>(getRuntimeDmaTile(
                                  task, symbolTables.getSymbolTable(device)))
                            : TileLike();
-        uint32_t step = (tile && !tile.isMemTile()) ? 4 : 16;
+        int64_t step = (tile && !tile.isMemTile()) ? 4 : 16;
         if (elemBytes && elemBytes % step) {
           int64_t &multiple =
               offsetMultiples.try_emplace(offsetRef.getValue(), 1)
                   .first->second;
-          multiple =
-              std::lcm<int64_t>(multiple, step / std::gcd(step, elemBytes));
+          multiple = std::lcm(multiple, step / std::gcd(step, elemBytes));
         }
         auto &[lo, hi] =
             bounds.try_emplace(offsetRef.getValue(), INT32_MIN, INT32_MAX)
@@ -974,12 +973,20 @@ struct AIELowerScratchpadParametersPass
         if (extent && !joint && extent->lengthStep > 0)
           hi = std::min(hi, llvm::divideFloorSigned(room, extent->lengthStep));
         if (extent && offsetRef && !joint && extent->lengthStep > 0) {
-          // offUnit * offset + lengthStep * length <= room holds when
-          // offset + ceil(lengthStep / offUnit) * length <= room / offUnit.
+          // A joint bound counts the offset in its own units:
+          // offUnit * offset + lengthStep * length <= room is
+          // offset + lengthStep / offUnit * length <= room / offUnit exactly
+          // when offUnit divides lengthStep.
+          if (extent->lengthStep % offUnit)
+            return op->emitOpError("an offset_unit of ")
+                   << offUnit << " elements must divide the "
+                   << extent->lengthStep
+                   << " elements each unit of its length parameter moves "
+                      "the transfer's end by, to bound the two together";
           int64_t max = llvm::divideFloorSigned(room, offUnit);
           auto [it, inserted] = jointBounds.try_emplace(
               {lengthRef.getValue(), offsetRef.getValue(),
-               llvm::divideCeilSigned(extent->lengthStep, offUnit)},
+               extent->lengthStep / offUnit},
               max);
           it->second = std::min(it->second, max);
         }

@@ -121,6 +121,24 @@ aie.device(npu2) @mem_i8_unit {
 
 // -----
 
+// A unit of 2^29 + 1 i64 is 2^32 + 8 bytes, more than the update's
+// multiplier holds.
+aiex.scratchpad_parameter @off : i32
+aie.device(npu2) @shim_huge_unit {
+  %t = aie.tile(0, 0)
+  aie.runtime_sequence(%a : memref<16xi64>) {
+    %ta = aiex.dma_configure_task(%t, MM2S, 0) {
+      // expected-error@+1 {{a runtime offset into 4294967304-byte elements cannot be added}}
+      aie.dma_bd(%a : memref<16xi64> offset = 0 len = 4) {offset_parameter = @off, offset_unit = 536870913 : i32, bd_id = 0 : i32}
+      aie.end
+    } {issue_token = true}
+    aiex.dma_start_task(%ta)
+    aiex.dma_await_task(%ta)
+  }
+}
+
+// -----
+
 // A core tile BD's word address sits at bit 14 of word 0, above its length,
 // so an i32 offset adds 1 << 14 per element and moves in whole elements; the
 // update clears the length's low two bits (13 = 0b1101), which a maskwrite

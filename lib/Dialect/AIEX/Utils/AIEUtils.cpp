@@ -230,7 +230,7 @@ LogicalResult AIEX::emitUpdateBdAddressFromOffsetParameter(
 
   uint8_t stateIdx = static_cast<uint8_t>(idxAttr.getUInt());
   // The parameter counts units of offset_unit elements.
-  uint32_t elemBytes = bufType.getElementTypeBitWidth() / 8;
+  uint64_t elemBytes = bufType.getElementTypeBitWidth() / 8;
   if (auto unit = bdOp->getAttrOfType<IntegerAttr>("offset_unit"))
     elemBytes *= unit.getInt();
 
