@@ -821,19 +821,6 @@ padV16ToV32WithInfinity(ConversionPatternRewriter &rewriter, Location loc,
   return {paddedVec, 32};
 }
 
-// Helper to pad a v16bf16 vector to v32bf16 by concatenating with zeros.
-// Used by elementwise min/max/cmp/sel patterns for 256-bit bf16 support.
-static Value padV16ToV32WithZeros(ConversionPatternRewriter &rewriter,
-                                  Location loc, Value inputVec,
-                                  Type scalarType) {
-  VectorType v32Type = createVectorType(32, scalarType);
-  VectorType v16Type = createVectorType(16, scalarType);
-  auto zeroAttr = rewriter.getZeroAttr(v16Type);
-  auto zeroVec = arith::ConstantOp::create(rewriter, loc, zeroAttr);
-  return aievec::ConcatOp::create(rewriter, loc, v32Type,
-                                  ValueRange{inputVec, zeroVec.getResult()});
-}
-
 // `v`, a 256-bit vector, followed by as many zero lanes: a 512-bit one.
 static Value padHalfWithZeros(ConversionPatternRewriter &rewriter, Location loc,
                               Value v) {
@@ -2585,10 +2572,8 @@ struct LowerVectorMinMaxOpToAIEVecMinMaxOp : OpConversionPattern<SrcOpTy> {
       // Pad v16bf16 to v32bf16, apply max/min, extract lower half
       Location loc = srcOp.getLoc();
       VectorType wideType = createVectorType(32, scalarType);
-      Value lhsPad =
-          padV16ToV32WithZeros(rewriter, loc, adaptor.getLhs(), scalarType);
-      Value rhsPad =
-          padV16ToV32WithZeros(rewriter, loc, adaptor.getRhs(), scalarType);
+      Value lhsPad = padHalfWithZeros(rewriter, loc, adaptor.getLhs());
+      Value rhsPad = padHalfWithZeros(rewriter, loc, adaptor.getRhs());
       auto wideOp = DstOpTy::create(rewriter, loc, wideType, lhsPad, rhsPad);
       wideOp.setIsSigned(IsSigned);
       rewriter.replaceOpWithNewOp<aievec::ExtOp>(srcOp, resultType,
