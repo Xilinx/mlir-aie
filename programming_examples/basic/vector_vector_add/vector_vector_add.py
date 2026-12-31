@@ -11,7 +11,6 @@ element-wise lambda.
 """
 
 import argparse
-import time
 
 import aie.iron as iron
 import numpy as np
@@ -51,60 +50,22 @@ def main():
     if len(input0.shape) != 1:
         raise ValueError("Function only supports vectors.")
 
-    num_elements = int(np.size(input0))
-
-    # Compile and warm up
     vector_vector_add(
         input0,
         input1,
         output,
-        num_elements=num_elements,
+        num_elements=int(np.size(input0)),
         dtype=input0.dtype,
     )
-
-    repeats = 100
-
-    # NPU benchmark
-    start = time.perf_counter()
-
-    for _ in range(repeats):
-        vector_vector_add(
-            input0,
-            input1,
-            output,
-            num_elements=num_elements,
-            dtype=input0.dtype,
-        )
-
-    npu_time = (time.perf_counter() - start) / repeats
-
-    # CPU benchmark
-    a_cpu = input0.numpy()
-    b_cpu = input1.numpy()
-
-    start = time.perf_counter()
-
-    for _ in range(repeats):
-        cpu_output = a_cpu + b_cpu
-
-    cpu_time = (time.perf_counter() - start) / repeats
-
-    print(f"Vector size: {num_elements:,} elements")
-    print(f"NPU average: {npu_time * 1000:.3f} ms")
-    print(f"CPU average: {cpu_time * 1000:.3f} ms")
 
     if args.verbose:
         print(f"{'input0':>4} + {'input1':>4} = {'output':>4}")
         print("-" * 34)
-
-        for idx, (a, b, c) in enumerate(
-            zip(input0[:10], input1[:10], output[:10])
-        ):
+        for idx, (a, b, c) in enumerate(zip(input0[:10], input1[:10], output[:10])):
             print(f"{idx:2}: {a:4} + {b:4} = {c:4}")
 
-    # Verify NPU output against CPU reference
     assert_pass(
-        cpu_output,
+        input0.numpy() + input1.numpy(),
         output.numpy(),
         fail_msg="vector_vector_add output mismatch",
     )
