@@ -5367,6 +5367,11 @@ the pass:</p>
 </ol>
 <p>This eliminates redundant index computation and affine.apply operations within
 the loop body, replacing them with simple pointer arithmetic.</p>
+<p>In a loop marked <code>aie.share_pointers</code>, transfers on one buffer that advance
+by the same stride and start a constant apart share one pointer, the others
+at a constant offset from it, as a hand-written kernel addresses them. A
+loop with more such transfers than the core has pointer registers asks for
+it; unmarked loops keep a pointer per transfer.</p>
 <p>This pass must run before scf-to-cf conversion and before cores are outlined
 to functions, since it operates on scf.for loops within aie.core regions.</p>
 <h3 id="-aie-import-overlay"><code>-aie-import-overlay</code><a class="headerlink" href="#-aie-import-overlay" title="Permanent link">&para;</a></h3>
