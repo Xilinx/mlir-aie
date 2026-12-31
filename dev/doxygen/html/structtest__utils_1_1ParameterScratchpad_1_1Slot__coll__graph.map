@@ -1,7 +1,0 @@
-<map id="test_utils::ParameterScratchpad::Slot" name="test_utils::ParameterScratchpad::Slot">
-<area shape="rect" id="Node000001" title="Where firmware reads a parameter, for a runtime that stages the table itself or fills a slot from els..." alt="" coords="5,128,234,173"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="33,5,113,33"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="79,46,95,103,108,128,102,128,90,105,76,50"/>
-<area shape="rect" id="Node000003" title=" " alt="" coords="137,5,195,33"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="159,46,139,105,130,130,126,126,134,103,155,49"/>
-</map>
