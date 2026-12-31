@@ -8,7 +8,8 @@
 // RUN: aie-opt --aie-materialize-runtime-sequences %s | FileCheck %s
 
 // A configure with `resident` runs on the configuration the array already
-// holds: its runs are inlined and nothing is loaded. A plain configure loads
+// holds: its runs are inlined and nothing is loaded, after an aiex.set_device
+// that keeps the device's static BDs reserved for the runs' tasks. A plain configure loads
 // the device first; one with an empty region only loads it. A host configures
 // @callee once with @configure, runs it any number of times with @run, and
 // tears it down with @teardown (configure_keep.mlir: what the teardown
@@ -29,15 +30,24 @@ module {
       aiex.npu.write_teardown @callee {resident}
     }
 
-    // CHECK-LABEL: aie.runtime_sequence @run
+    // CHECK-LABEL: aie.runtime_sequence @run(
     // CHECK-NOT: load_pdi
-    // CHECK: aiex.npu.write32
+    // CHECK: aiex.set_device @callee
+    // CHECK-NEXT: aiex.npu.write32
     // CHECK-NOT: load_pdi
     // CHECK: }
     aie.runtime_sequence @run(%arg0: memref<16xi32>) {
       aiex.configure @callee {
         aiex.run @callee_seq(%arg0) : (memref<16xi32>)
       } {resident}
+    }
+
+    // An empty resident configure (no block) leaves only the marker.
+    // CHECK-LABEL: aie.runtime_sequence @run_empty
+    // CHECK-NEXT: aiex.set_device @callee
+    // CHECK-NEXT: }
+    aie.runtime_sequence @run_empty() {
+      aiex.configure @callee {} {resident}
     }
 
     // CHECK-LABEL: aie.runtime_sequence @configure_and_run

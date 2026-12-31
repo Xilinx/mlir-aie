@@ -36,6 +36,13 @@
 // CHECK-NEXT: aiex.control_packet_barrier {independent}
 // CHECK-NEXT: aiex.control_packet_barrier
 // CHECK-NEXT: }
+// A configuration after a kept one in the same sequence starts from its own
+// overlay preload: nothing tore the kept one down.
+// CHECK-LABEL: aie.runtime_sequence @kept_then_plain
+// CHECK-NEXT: aiex.npu.load_pdi {device_ref = @transport_a
+// CHECK-NEXT: aiex.set_device @a
+// CHECK: aiex.npu.load_pdi {device_ref = @transport_a
+// CHECK-NEXT: aiex.set_device @a
 
 module {
   aie.device(npu2_1col) @transport_a {} {aie.is_ctrl_pkt_overlay}
@@ -49,6 +56,10 @@ module {
     }
     aie.runtime_sequence @teardown() {
       aiex.npu.write_teardown @a {resident}
+    }
+    aie.runtime_sequence @kept_then_plain() {
+      aiex.configure @a {} {keep}
+      aiex.configure @a {}
     }
   }
 }

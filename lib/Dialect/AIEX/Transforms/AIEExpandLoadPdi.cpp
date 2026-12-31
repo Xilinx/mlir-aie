@@ -81,10 +81,10 @@ static AIE::DeviceOp overlayPreload(AIE::DeviceOp overlay, unsigned parity,
   return it->second = copy;
 }
 
-// A control-packet reload reaches a tile only if `overlay` routes control
-// packets to its TileControl port. `packets` are the reload's.
+// Control packets reach a tile only if `overlay` routes them to its
+// TileControl port. `packets` are those of a reload or a teardown at `site`.
 static LogicalResult
-verifyOverlayReachesTiles(NpuLoadPdiOp loadPdiOp, AIE::DeviceOp overlay,
+verifyOverlayReachesTiles(Operation *site, AIE::DeviceOp overlay,
                           iterator_range<Block::iterator> packets) {
   std::set<AIE::TileID> reached;
   overlay.walk([&](AIE::SwitchboxOp sb) {
@@ -105,9 +105,9 @@ verifyOverlayReachesTiles(NpuLoadPdiOp loadPdiOp, AIE::DeviceOp overlay,
     AIE::TileID tile = packet.getTileFromAddr();
     if (reached.count(tile))
       continue;
-    return loadPdiOp.emitError()
-           << "a control-packet reload configures tile (" << tile.col << ", "
-           << tile.row << "), but @" << overlay.getSymName()
+    return site->emitError()
+           << "control packets address tile (" << tile.col << ", " << tile.row
+           << "), but @" << overlay.getSymName()
            << " routes no control packets to it";
   }
   return success();
@@ -227,9 +227,19 @@ transformLoadPdi(NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned index,
 
   // Per-op annotation takes precedence; fall back to pass default
   AIEX::ExpandMode mode = loadPdiOp.getExpandMode().value_or(defaultMode);
+  bool ctrlPkt = (mode == AIEX::ExpandMode::ctrlpkt);
+
+  // A kept configuration (aiex.configure {keep}) is configured as under
+  // teardown but not torn down: later sequences run on it and tear it down.
+  // Only control-packet teardown leaves the array as the next sequence finds
+  // it; elsewhere a sequence ends on, or starts with, a reset.
+  bool keep = loadPdiOp->hasAttr(AIEX::kKeepConfigurationAttr);
+  if (keep && !(ctrlPkt && teardown))
+    return loadPdiOp.emitError(
+        "a kept configuration needs control-packet teardown expansion "
+        "(ctrl-pkt=true teardown=true)");
   if (mode == AIEX::ExpandMode::none)
     return success();
-  bool ctrlPkt = (mode == AIEX::ExpandMode::ctrlpkt);
 
   auto referencedDevice = moduleOp.lookupSymbol<AIE::DeviceOp>(deviceRefAttr);
   if (!referencedDevice) {
@@ -265,16 +275,6 @@ transformLoadPdi(NpuLoadPdiOp loadPdiOp, ModuleOp moduleOp, unsigned index,
     }
   }
   Operation *beforeConfig = loadPdiOp->getPrevNode();
-
-  // A kept configuration (aiex.configure {keep}) is configured as under
-  // teardown but not torn down: later sequences run on it and tear it down.
-  // Only control-packet teardown leaves the array as the next sequence finds
-  // it; elsewhere a sequence ends on, or starts with, a reset.
-  bool keep = loadPdiOp->hasAttr(AIEX::kKeepConfigurationAttr);
-  if (keep && !(ctrlPkt && teardown))
-    return loadPdiOp.emitError(
-        "a kept configuration needs control-packet teardown expansion "
-        "(ctrl-pkt=true teardown=true)");
 
   if (!ctrlPkt) {
     NpuWriteConfigOp::create(builder, loadPdiOp.getLoc(), deviceRefAttr);
@@ -546,6 +546,11 @@ struct AIEExpandLoadPdiPass
                                    ? dev.getOverlayAttr()
                                    : FlatSymbolRefAttr{}};
       keepPreloads.push_back(!clTeardown || state != next);
+      // A kept configuration stays: a later load of the sequence needs its
+      // preload. (Across sequences the host tears it down first, with
+      // write_teardown {resident}, so the init entry's assumption holds.)
+      if (loadPdiOp->hasAttr(AIEX::kKeepConfigurationAttr))
+        next = {AIEX::ExpandMode::none, FlatSymbolRefAttr{}};
       state = next;
     }
 
@@ -575,43 +580,43 @@ struct AIEExpandLoadPdiPass
         return;
       }
     }
-    // Under teardown with control packets, a teardown of the configuration a
-    // sequence starts on (write_teardown {resident}, after a kept configure)
-    // goes as control packets too, leaving the overlay's routes as a
-    // configuration's own teardown does.
-    if (clTeardown && defaultMode == AIEX::ExpandMode::ctrlpkt) {
-      SmallVector<NpuWriteTeardownOp> residents;
-      module.walk([&](NpuWriteTeardownOp op) {
-        if (op.getResident())
-          residents.push_back(op);
-      });
-      for (NpuWriteTeardownOp op : residents) {
-        auto dev = module.lookupSymbol<AIE::DeviceOp>(op.getDeviceRefAttr());
-        if (!dev || !controlOverlayOf(dev))
-          continue;
-        auto parent = op->getParentOfType<AIE::DeviceOp>();
-        auto &data =
-            teardownData.try_emplace(parent, parent, "teardown_").first->second;
-        OpBuilder builder(op);
-        SetDeviceOp::create(builder, op.getLoc(), op.getDeviceRefAttr());
-        if (failed(xilinx::AIE::generateAndInsertTeardownOps(
-                builder, dev, data, AIEToConfigurationOutputType::ControlPacket,
-                /*skipCtrlPktOverlay=*/true))) {
-          op.emitError("Failed to generate teardown operations");
-          return signalPassFailure();
-        }
-        ControlPacketBarrierOp::create(builder, op.getLoc());
-        op.erase();
-      }
-    }
-
     SmallVector<std::pair<Operation *, AIE::DeviceOp>> ctrlPktSites;
     for (CtrlPktReload &reload : ctrlPktReloads)
       ctrlPktSites.emplace_back(reload.load, reload.device);
+    // Under control-packet teardown, a teardown of the configuration a
+    // sequence starts on (write_teardown {resident}, after a kept configure)
+    // goes as the device's teardown packets too, keeping the overlay's routes
+    // as a configuration's own teardown does.
+    SmallVector<NpuWriteTeardownOp> residents;
+    if (clTeardown && defaultMode == AIEX::ExpandMode::ctrlpkt)
+      module.walk([&](NpuWriteTeardownOp op) {
+        auto dev = module.lookupSymbol<AIE::DeviceOp>(op.getDeviceRefAttr());
+        if (!op.getResident() || !dev || !controlOverlayOf(dev))
+          return;
+        OpBuilder builder(op);
+        SetDeviceOp::create(builder, op.getLoc(), op.getDeviceRefAttr());
+        ctrlPktSites.emplace_back(op, dev);
+        residents.push_back(op);
+      });
     if (failed(AIE::insertConfigOps(
             ctrlPktSites, AIEToConfigurationOutputType::ControlPacket))) {
       signalPassFailure();
       return;
+    }
+    for (NpuWriteTeardownOp op : residents) {
+      auto dev = module.lookupSymbol<AIE::DeviceOp>(op.getDeviceRefAttr());
+      Operation *start = op->getPrevNode();
+      while (!isa<SetDeviceOp>(start))
+        start = start->getPrevNode();
+      if (failed(verifyOverlayReachesTiles(
+              op, controlOverlayOf(dev),
+              opsBetween(op->getBlock(), start, op)))) {
+        signalPassFailure();
+        return;
+      }
+      OpBuilder builder(op);
+      ControlPacketBarrierOp::create(builder, op.getLoc());
+      op.erase();
     }
     for (CtrlPktReload &reload : ctrlPktReloads) {
       auto config =
