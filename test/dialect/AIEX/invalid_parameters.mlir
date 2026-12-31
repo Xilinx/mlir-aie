@@ -56,3 +56,18 @@ aie.device(npu2) {
     }
   }
 }
+
+// -----
+
+// Verify that offset_unit scales an offset parameter, so it needs one.
+
+aie.device(npu2) {
+  %t = aie.tile(0, 0)
+  aie.runtime_sequence(%arg0 : memref<64xi8>) {
+    %task = aiex.dma_configure_task(%t, MM2S, 0) {
+      // expected-error @+1 {{'aie.dma_bd' op offset_unit requires an offset_parameter}}
+      aie.dma_bd(%arg0 : memref<64xi8> offset = 0 len = 8) {offset_unit = 4 : i32}
+      aie.end
+    }
+  }
+}

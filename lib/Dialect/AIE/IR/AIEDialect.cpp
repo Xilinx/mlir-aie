@@ -5883,6 +5883,7 @@ void DMABDOp::buildMixed(mlir::OpBuilder &builder, mlir::OperationState &state,
         /*axcache=*/nullptr,
         /*iteration=*/nullptr,
         /*offset_parameter=*/nullptr,
+        /*offset_unit=*/nullptr,
         /*offset_state_table_idx=*/nullptr,
         /*length_parameter=*/nullptr,
         /*length_unit=*/nullptr,
@@ -6155,15 +6156,18 @@ LogicalResult xilinx::AIE::verifyLengthParameterTile(
   if (arch != AIEArch::AIE2 && arch != AIEArch::AIE2p)
     return op->emitOpError("length_parameter is only supported on AIE2 and "
                            "AIE2P devices");
-  if (!targetModel.isShimNOCTile(col, row))
+  if (!targetModel.isShimNOCTile(col, row) && !targetModel.isMemTile(col, row))
     return op->emitOpError("length_parameter is only supported on shim NOC "
-                           "tiles, got tile (")
+                           "and mem tiles, got tile (")
            << col << ", " << row << ")";
+  // The update adds to the whole register, so the length must start at bit 0;
+  // a narrower field stays clear of the bits above it because the parameter's
+  // range keeps the length within the tile's maximum
+  // (--aie-lower-scratchpad-parameters).
   const DmaBdLayout *layout = targetModel.getDmaBdLayout(col, row);
-  if (!layout || layout->bufferLength.shift != 0 ||
-      layout->bufferLength.width != 32)
+  if (!layout || layout->bufferLength.shift != 0)
     return op->emitOpError("length_parameter requires a BD whose buffer "
-                           "length fills a 32-bit register");
+                           "length starts at bit 0 of its register");
   return success();
 }
 
@@ -6181,6 +6185,8 @@ LogicalResult DMABDOp::verify() {
     uint64_t elemBitWidth = getBuffer().getType().getElementTypeBitWidth();
     if (elemBitWidth == 0 || (elemBitWidth % 8) != 0)
       return emitOpError("offset_parameter requires a whole-byte element type");
+  } else if (getOffsetUnitAttr()) {
+    return emitOpError("offset_unit requires an offset_parameter");
   }
 
   if (getLengthParameterAttr() || getLengthStateTableIdxAttr()) {

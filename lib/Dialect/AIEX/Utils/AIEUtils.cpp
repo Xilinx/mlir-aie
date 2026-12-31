@@ -229,7 +229,10 @@ LogicalResult AIEX::emitUpdateBdAddressFromOffsetParameter(
         "offset_state_table_idx attribute");
 
   uint8_t stateIdx = static_cast<uint8_t>(idxAttr.getUInt());
-  uint32_t elemBytes = bufType.getElementTypeBitWidth() / 8;
+  // The parameter counts units of offset_unit elements.
+  uint64_t elemBytes = bufType.getElementTypeBitWidth() / 8;
+  if (auto unit = bdOp->getAttrOfType<IntegerAttr>("offset_unit"))
+    elemBytes *= unit.getInt();
 
   const AIE::DmaBdLayout *layout = targetModel.getDmaBdLayout(col, row);
   if (!layout)
