@@ -3869,29 +3869,29 @@
   {
    "date": "2026-12-31",
    "merge": {
-    "merged": 51,
+    "merged": 50,
     "hours_median": 19.0,
     "hours_p90": 187.4,
-    "open": 44
+    "open": 47
    },
    "critical": {
     "buildAndTestRyzenAI.yml": {
      "main": 0.857,
-     "pull_requests": 0.886,
+     "pull_requests": 0.882,
      "flaky": 0.053,
      "minutes_median": 69.3,
      "queued_median": 11.8
     },
     "buildAndTestRyzenAIWindows.yml": {
      "main": 0.857,
-     "pull_requests": 0.667,
+     "pull_requests": 0.657,
      "flaky": 0.043,
      "minutes_median": 59.3,
      "queued_median": 0.3
     },
     "buildAndTestMulti.yml": {
      "main": 0.857,
-     "pull_requests": 0.783,
+     "pull_requests": 0.781,
      "flaky": 0.043,
      "minutes_median": 34.1,
      "queued_median": 0.2
@@ -3905,8 +3905,8 @@
     },
     "lintAndFormat.yml": {
      "main": 0.929,
-     "pull_requests": 0.823,
-     "flaky": 0.087,
+     "pull_requests": 0.832,
+     "flaky": 0.086,
      "minutes_median": 2.6,
      "queued_median": 0.2
     }
