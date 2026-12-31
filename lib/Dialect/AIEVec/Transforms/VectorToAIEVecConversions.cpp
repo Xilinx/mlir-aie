@@ -821,17 +821,61 @@ padV16ToV32WithInfinity(ConversionPatternRewriter &rewriter, Location loc,
   return {paddedVec, 32};
 }
 
-// Helper to pad a v16bf16 vector to v32bf16 by concatenating with zeros.
-// Used by elementwise min/max/cmp/sel patterns for 256-bit bf16 support.
-static Value padV16ToV32WithZeros(ConversionPatternRewriter &rewriter,
-                                  Location loc, Value inputVec,
-                                  Type scalarType) {
-  VectorType v32Type = createVectorType(32, scalarType);
-  VectorType v16Type = createVectorType(16, scalarType);
-  auto zeroAttr = rewriter.getZeroAttr(v16Type);
-  auto zeroVec = arith::ConstantOp::create(rewriter, loc, zeroAttr);
-  return aievec::ConcatOp::create(rewriter, loc, v32Type,
-                                  ValueRange{inputVec, zeroVec.getResult()});
+// `v`, a 256-bit vector, followed by as many zero lanes: a 512-bit one.
+static Value padHalfWithZeros(ConversionPatternRewriter &rewriter, Location loc,
+                              Value v) {
+  auto type = cast<VectorType>(v.getType());
+  Value zero =
+      arith::ConstantOp::create(rewriter, loc, rewriter.getZeroAttr(type));
+  return aievec::ConcatOp::create(
+      rewriter, loc,
+      createVectorType(2 * getVectorLaneSize(type), type.getElementType()),
+      ValueRange{v, zero});
+}
+
+// The unsigned integer that holds a lane mask of `lanes` lanes, bit i for lane
+// i, as aievec.cmp gives it and aievec.sel takes it.
+static IntegerType laneMaskType(MLIRContext *ctx, unsigned lanes) {
+  return IntegerType::get(ctx, lanes <= 32 ? 32 : 64, IntegerType::Unsigned);
+}
+
+// `mask`, a lane mask, as one of `type`: the low lanes kept, any others zero.
+static Value resizeLaneMask(ConversionPatternRewriter &rewriter, Location loc,
+                            Value mask, IntegerType type) {
+  auto from = cast<IntegerType>(mask.getType());
+  if (from == type)
+    return mask;
+  Type fromBits = rewriter.getIntegerType(from.getWidth());
+  Type toBits = rewriter.getIntegerType(type.getWidth());
+  Value bits = UnrealizedConversionCastOp::create(rewriter, loc, fromBits, mask)
+                   .getResult(0);
+  bits = from.getWidth() > type.getWidth()
+             ? arith::TruncIOp::create(rewriter, loc, toBits, bits).getResult()
+             : arith::ExtUIOp::create(rewriter, loc, toBits, bits).getResult();
+  return UnrealizedConversionCastOp::create(rewriter, loc, type, bits)
+      .getResult(0);
+}
+
+// The lane mask of `cond`, a vector of i1, as one of `type`. A constant's
+// lanes become the bits of a constant; any other condition is a compare's
+// mask cast to i1 lanes, cast back.
+static Value laneMaskOf(ConversionPatternRewriter &rewriter, Location loc,
+                        Value cond, IntegerType type) {
+  DenseIntElementsAttr lanes;
+  if (matchPattern(cond, m_Constant(&lanes))) {
+    APInt bits(type.getWidth(), 0);
+    for (auto [i, lane] : llvm::enumerate(lanes.getValues<bool>()))
+      if (lane)
+        bits.setBit(i);
+    Value cst = arith::ConstantOp::create(
+        rewriter, loc,
+        rewriter.getIntegerAttr(rewriter.getIntegerType(type.getWidth()),
+                                bits));
+    return UnrealizedConversionCastOp::create(rewriter, loc, type, cst)
+        .getResult(0);
+  }
+  return UnrealizedConversionCastOp::create(rewriter, loc, type, cond)
+      .getResult(0);
 }
 
 // Includes `header` once in the nearest symbol table above `op`. For a core
@@ -2528,10 +2572,8 @@ struct LowerVectorMinMaxOpToAIEVecMinMaxOp : OpConversionPattern<SrcOpTy> {
       // Pad v16bf16 to v32bf16, apply max/min, extract lower half
       Location loc = srcOp.getLoc();
       VectorType wideType = createVectorType(32, scalarType);
-      Value lhsPad =
-          padV16ToV32WithZeros(rewriter, loc, adaptor.getLhs(), scalarType);
-      Value rhsPad =
-          padV16ToV32WithZeros(rewriter, loc, adaptor.getRhs(), scalarType);
+      Value lhsPad = padHalfWithZeros(rewriter, loc, adaptor.getLhs());
+      Value rhsPad = padHalfWithZeros(rewriter, loc, adaptor.getRhs());
       auto wideOp = DstOpTy::create(rewriter, loc, wideType, lhsPad, rhsPad);
       wideOp.setIsSigned(IsSigned);
       rewriter.replaceOpWithNewOp<aievec::ExtOp>(srcOp, resultType,
@@ -2634,12 +2676,17 @@ struct LowerVectorCmpOpToAIEVecCmpOp : OpConversionPattern<SrcOpTy> {
     elWidthSet.insert(32);
 
     Type scalarType = lhsType.getElementType();
+    if (!scalarType.isIntOrFloat())
+      return failure();
     unsigned elWidth = scalarType.getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(lhsType);
 
+    // 512 bits, or 256 of 16- or 8-bit elements padded to 512 (8-bit
+    // integers only: there is no 8-bit float compare)
     unsigned totalBits = laneSize * elWidth;
     if (!elWidthSet.count(elWidth) ||
-        (totalBits != 512 && (totalBits != 256 || elWidth != 16)))
+        (totalBits != 512 && (totalBits != 256 || elWidth == 32 ||
+                              (elWidth == 8 && !isa<IntegerType>(scalarType)))))
       return failure();
 
     Location loc = srcOp.getLoc();
@@ -2647,16 +2694,14 @@ struct LowerVectorCmpOpToAIEVecCmpOp : OpConversionPattern<SrcOpTy> {
     Value rhs = srcOp.getRhs();
     unsigned effectiveLaneSize = laneSize;
 
-    if (totalBits == 256 && elWidth == 16) {
-      lhs = padV16ToV32WithZeros(rewriter, loc, lhs, scalarType);
-      rhs = padV16ToV32WithZeros(rewriter, loc, rhs, scalarType);
-      effectiveLaneSize = 32;
+    if (totalBits == 256) {
+      lhs = padHalfWithZeros(rewriter, loc, lhs);
+      rhs = padHalfWithZeros(rewriter, loc, rhs);
+      effectiveLaneSize = 2 * laneSize;
     }
 
     // Unsigned int and unsigned long long are acceptable type.
-    Type type = mlir::IntegerType::get(srcOp.getContext(),
-                                       effectiveLaneSize <= 32 ? 32 : 64,
-                                       mlir::IntegerType::Unsigned);
+    Type type = laneMaskType(srcOp.getContext(), effectiveLaneSize);
 
     CmpTy pred = srcOp.getPredicate();
 
@@ -2669,10 +2714,12 @@ struct LowerVectorCmpOpToAIEVecCmpOp : OpConversionPattern<SrcOpTy> {
       return failure();
 
     VectorType resultType = cast<VectorType>(srcOp.getResult().getType());
-    // Convert vector i1 type to unsigned interger type by built-in unrealized
-    // conversion cast op.
-    rewriter.replaceOpWithNewOp<UnrealizedConversionCastOp>(
-        srcOp, resultType, aieCmpOp.getResult());
+    // The mask of the op's own lanes (a padded compare's are the low ones),
+    // cast to its vector of i1.
+    Value mask = resizeLaneMask(rewriter, loc, aieCmpOp.getResult(),
+                                laneMaskType(srcOp.getContext(), laneSize));
+    rewriter.replaceOpWithNewOp<UnrealizedConversionCastOp>(srcOp, resultType,
+                                                            mask);
 
     return success();
   }
@@ -2689,8 +2736,10 @@ struct LowerVectorSelectOpToAIEVecSelOp : OpConversionPattern<arith::SelectOp> {
   LogicalResult
   matchAndRewrite(arith::SelectOp srcOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    // (a scalar condition chooses a whole vector, not lanes)
     auto resultType = dyn_cast<VectorType>(srcOp.getType());
-    if (!resultType)
+    if (!resultType || !resultType.getElementType().isIntOrFloat() ||
+        !isa<VectorType>(srcOp.getCondition().getType()))
       return failure();
 
     llvm::SmallSet<unsigned, 16> elWidthSet;
@@ -2702,55 +2751,41 @@ struct LowerVectorSelectOpToAIEVecSelOp : OpConversionPattern<arith::SelectOp> {
     unsigned resultElWidth = scalarType.getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(resultType);
 
+    // 512 bits, or 256 of 16- or 8-bit elements padded to 512 (8-bit
+    // integers only, as for compares)
     unsigned totalBits = laneSize * resultElWidth;
     if (!elWidthSet.count(resultElWidth) ||
-        (totalBits != 512 && (totalBits != 256 || resultElWidth != 16)))
+        (totalBits != 512 &&
+         (totalBits != 256 || resultElWidth == 32 ||
+          (resultElWidth == 8 && !isa<IntegerType>(scalarType)))))
       return failure();
-
-    if (totalBits == 256 && resultElWidth == 16) {
-      // Pad trueValue and falseValue to v32, do sel, extract lower half
-      Location loc = srcOp.getLoc();
-      VectorType wideType = createVectorType(32, scalarType);
-
-      // aievec.sel: bit=0 selects lhs, bit=1 selects rhs.
-      // aievec.cmp: bit=1 where predicate is true.
-      // arith.select: condition=1 returns true_value.
-      // So false_value goes to lhs (bit=0) and true_value goes to rhs (bit=1).
-      Value falsePad = padV16ToV32WithZeros(rewriter, loc,
-                                            srcOp.getFalseValue(), scalarType);
-      Value truePad =
-          padV16ToV32WithZeros(rewriter, loc, srcOp.getTrueValue(), scalarType);
-
-      // The condition bitmask from cmp was produced at 32 lanes (since cmp
-      // was also padded). Use 32-lane integer type for the cast.
-      Type type = mlir::IntegerType::get(srcOp.getContext(), 32,
-                                         mlir::IntegerType::Unsigned);
-      auto convertOp = UnrealizedConversionCastOp::create(
-          rewriter, loc, type, adaptor.getCondition());
-
-      auto wideSelOp = aievec::SelOp::create(rewriter, loc, wideType, falsePad,
-                                             truePad, convertOp.getResult(0));
-
-      rewriter.replaceOpWithNewOp<aievec::ExtOp>(srcOp, resultType,
-                                                 wideSelOp.getResult(), 0);
-      return success();
-    }
-
-    Type type =
-        mlir::IntegerType::get(srcOp.getContext(), laneSize <= 32 ? 32 : 64,
-                               mlir::IntegerType::Unsigned);
-
-    auto convertOp = UnrealizedConversionCastOp::create(
-        rewriter, srcOp.getLoc(), type, adaptor.getCondition());
 
     // aievec.sel: bit=0 selects lhs, bit=1 selects rhs.
     // aievec.cmp: bit=1 where predicate is true.
     // arith.select: condition=1 returns true_value.
     // So false_value goes to lhs (bit=0) and true_value goes to rhs (bit=1).
+    Location loc = srcOp.getLoc();
+    MLIRContext *ctx = srcOp.getContext();
+    Value mask = laneMaskOf(rewriter, loc, adaptor.getCondition(),
+                            laneMaskType(ctx, laneSize));
+    if (totalBits == 256) {
+      // Pad trueValue and falseValue to a register, select, extract the
+      // lower half; the padding lanes' bits are zero.
+      Value falsePad = padHalfWithZeros(rewriter, loc, srcOp.getFalseValue());
+      Value truePad = padHalfWithZeros(rewriter, loc, srcOp.getTrueValue());
+      auto wideType = cast<VectorType>(truePad.getType());
+      mask = resizeLaneMask(rewriter, loc, mask,
+                            laneMaskType(ctx, getVectorLaneSize(wideType)));
+      auto wideSelOp = aievec::SelOp::create(rewriter, loc, wideType, falsePad,
+                                             truePad, mask);
+      rewriter.replaceOpWithNewOp<aievec::ExtOp>(srcOp, resultType,
+                                                 wideSelOp.getResult(), 0);
+      return success();
+    }
+
     rewriter.replaceOpWithNewOp<aievec::SelOp>(
         srcOp, srcOp.getResult().getType(), srcOp.getFalseValue(),
-        srcOp.getTrueValue(), convertOp.getResult(0));
-
+        srcOp.getTrueValue(), mask);
     return success();
   }
 };
@@ -9339,7 +9374,7 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::AddFOp>([](arith::AddFOp op) {
     auto resultType = dyn_cast<VectorType>(op.getType());
-    if (!resultType)
+    if (!resultType || !resultType.getElementType().isIntOrFloat())
       return true;
 
     Type scalarType = resultType.getElementType();
@@ -9361,7 +9396,7 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::SubFOp>([](arith::SubFOp op) {
     auto resultType = dyn_cast<VectorType>(op.getType());
-    if (!resultType)
+    if (!resultType || !resultType.getElementType().isIntOrFloat())
       return true;
 
     Type scalarType = resultType.getElementType();
@@ -9383,7 +9418,7 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::MulIOp>([](arith::MulIOp op) {
     auto resultType = dyn_cast<VectorType>(op.getType());
-    if (!resultType)
+    if (!resultType || !resultType.getElementType().isIntOrFloat())
       return true;
     auto isAddOp = [&](Operation *op) { return isa<arith::AddIOp>(op); };
     // Verify it is not a part of MAC
@@ -9399,7 +9434,7 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::MulFOp>([](arith::MulFOp op) {
     auto resultType = dyn_cast<VectorType>(op.getType());
-    if (!resultType)
+    if (!resultType || !resultType.getElementType().isIntOrFloat())
       return true;
 
     auto isAddOp = [&](Operation *op) { return isa<arith::AddFOp>(op); };
@@ -9468,7 +9503,7 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::MinUIOp>([=](arith::MinUIOp op) {
     auto resultType = dyn_cast<VectorType>(op.getType());
-    if (!resultType)
+    if (!resultType || !resultType.getElementType().isIntOrFloat())
       return true;
 
     auto resultElWidth = resultType.getElementType().getIntOrFloatBitWidth();
@@ -9481,7 +9516,7 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::MaxUIOp>([=](arith::MaxUIOp op) {
     auto resultType = dyn_cast<VectorType>(op.getType());
-    if (!resultType)
+    if (!resultType || !resultType.getElementType().isIntOrFloat())
       return true;
 
     auto resultElWidth = resultType.getElementType().getIntOrFloatBitWidth();
@@ -9494,7 +9529,7 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::MinimumFOp>([=](arith::MinimumFOp op) {
     auto resultType = dyn_cast<VectorType>(op.getType());
-    if (!resultType)
+    if (!resultType || !resultType.getElementType().isIntOrFloat())
       return true;
 
     auto resultElWidth = resultType.getElementType().getIntOrFloatBitWidth();
@@ -9507,7 +9542,7 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::MaximumFOp>([=](arith::MaximumFOp op) {
     auto resultType = dyn_cast<VectorType>(op.getType());
-    if (!resultType)
+    if (!resultType || !resultType.getElementType().isIntOrFloat())
       return true;
 
     auto resultElWidth = resultType.getElementType().getIntOrFloatBitWidth();
@@ -9520,7 +9555,7 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::MaxNumFOp>([=](arith::MaxNumFOp op) {
     auto resultType = dyn_cast<VectorType>(op.getType());
-    if (!resultType)
+    if (!resultType || !resultType.getElementType().isIntOrFloat())
       return true;
 
     auto resultElWidth = resultType.getElementType().getIntOrFloatBitWidth();
@@ -9533,7 +9568,7 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::MinNumFOp>([=](arith::MinNumFOp op) {
     auto resultType = dyn_cast<VectorType>(op.getType());
-    if (!resultType)
+    if (!resultType || !resultType.getElementType().isIntOrFloat())
       return true;
 
     auto resultElWidth = resultType.getElementType().getIntOrFloatBitWidth();
@@ -9546,20 +9581,21 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::CmpIOp>([=](arith::CmpIOp op) {
     auto lhsType = dyn_cast<VectorType>(op.getLhs().getType());
-    if (!lhsType)
+    if (!lhsType || !lhsType.getElementType().isIntOrFloat())
       return true;
 
     auto lhsElWidth = lhsType.getElementType().getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(lhsType);
     unsigned totalBits = laneSize * lhsElWidth;
 
+    // (256 bits of 16- or 8-bit elements, padded to a register)
     return !elWidthSet.count(lhsElWidth) ||
-           (totalBits != 512 && (totalBits != 256 || lhsElWidth != 16));
+           (totalBits != 512 && (totalBits != 256 || lhsElWidth == 32));
   });
 
   target.addDynamicallyLegalOp<arith::CmpFOp>([=](arith::CmpFOp op) {
     auto lhsType = dyn_cast<VectorType>(op.getLhs().getType());
-    if (!lhsType)
+    if (!lhsType || !lhsType.getElementType().isIntOrFloat())
       return true;
 
     auto lhsElWidth = lhsType.getElementType().getIntOrFloatBitWidth();
@@ -9572,15 +9608,20 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
 
   target.addDynamicallyLegalOp<arith::SelectOp>([=](arith::SelectOp op) {
     auto resultType = dyn_cast<VectorType>(op.getType());
-    if (!resultType)
+    if (!resultType || !resultType.getElementType().isIntOrFloat() ||
+        !isa<VectorType>(op.getCondition().getType()))
       return true;
 
     auto resultElWidth = resultType.getElementType().getIntOrFloatBitWidth();
     unsigned laneSize = getVectorLaneSize(resultType);
     unsigned totalBits = laneSize * resultElWidth;
 
+    // (256 bits of 16-bit elements or 8-bit integers, padded to a register)
     return !elWidthSet.count(resultElWidth) ||
-           (totalBits != 512 && (totalBits != 256 || resultElWidth != 16));
+           (totalBits != 512 &&
+            (totalBits != 256 || resultElWidth == 32 ||
+             (resultElWidth == 8 &&
+              !isa<IntegerType>(resultType.getElementType()))));
   });
 
   target.addDynamicallyLegalOp<vector::ReductionOp>(
@@ -9597,7 +9638,7 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
           return true;
 
         auto vType = op.getVector().getType();
-        if (!vType)
+        if (!vType || !vType.getElementType().isIntOrFloat())
           return true;
 
         llvm::SmallSet<std::pair<unsigned, signed>, 16> laneSizeElWidthPairSet;

@@ -17,6 +17,44 @@
 // in both bf16 operands: a signed i16 vmin.ge finds the lanes where
 // INT16_MIN >= x, i.e. x is -0.0, and vsel16 puts 0 there.
 
+// i8: 64 lanes, whose mask the intrinsics give as a v2i32.
+// CHECK-LABEL: func.func @i8_ult
+// CHECK-SAME: %[[A:.*]]: vector<64xi8>, %[[B:.*]]: vector<64xi8>
+// CHECK: %[[SIGN:.*]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK: %[[R:.*]] = "xllvm.intr.[[T]].vmax.lt8"(%[[A]], %[[B]], %[[SIGN]])
+// CHECK: %[[M:.*]] = llvm.extractvalue %[[R]][1] : !llvm.struct<(vector<64xi8>, vector<2xi32>)>
+// CHECK: %[[M64:.*]] = llvm.bitcast %[[M]] : vector<2xi32> to i64
+// CHECK: %[[RES:.*]] = builtin.unrealized_conversion_cast %[[M64]] : i64 to ui64
+// CHECK: return %[[RES]]
+func.func @i8_ult(%a: vector<64xi8>, %b: vector<64xi8>) -> ui64 {
+  %0 = aievec.cmp %a, %b {pred = "ult"} : vector<64xi8>, vector<64xi8>, ui64
+  return %0 : ui64
+}
+
+// i8 eq and ne: one unsigned compare of the difference with 0, 0 >= d and
+// 0 < d.
+// CHECK-LABEL: func.func @i8_eq
+// CHECK-SAME: %[[A:.*]]: vector<64xi8>, %[[B:.*]]: vector<64xi8>
+// CHECK: %[[UNS:.*]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK: %[[D:.*]] = llvm.sub %[[A]], %[[B]] : vector<64xi8>
+// CHECK: %[[Z:.*]] = llvm.mlir.constant(dense<0> : vector<64xi8>) : vector<64xi8>
+// CHECK: %[[R:.*]] = "xllvm.intr.[[T]].vmin.ge8"(%[[Z]], %[[D]], %[[UNS]])
+// CHECK: %[[M:.*]] = llvm.extractvalue %[[R]][1]
+// CHECK: llvm.bitcast %[[M]] : vector<2xi32> to i64
+func.func @i8_eq(%a: vector<64xi8>, %b: vector<64xi8>) -> ui64 {
+  %0 = aievec.cmp %a, %b {pred = "eq"} : vector<64xi8>, vector<64xi8>, ui64
+  return %0 : ui64
+}
+
+// CHECK-LABEL: func.func @i8_ne
+// CHECK-SAME: %[[A:.*]]: vector<64xi8>, %[[B:.*]]: vector<64xi8>
+// CHECK: %[[D:.*]] = llvm.sub %[[A]], %[[B]] : vector<64xi8>
+// CHECK: "xllvm.intr.[[T]].vmax.lt8"(%{{.*}}, %[[D]], %{{.*}})
+func.func @i8_ne(%a: vector<64xi8>, %b: vector<64xi8>) -> ui64 {
+  %0 = aievec.cmp %a, %b {pred = "ne"} : vector<64xi8>, vector<64xi8>, ui64
+  return %0 : ui64
+}
+
 // CHECK-LABEL: func.func @i32_slt
 // CHECK-SAME: %[[A:.*]]: vector<16xi32>, %[[B:.*]]: vector<16xi32>
 // CHECK: %[[SIGN:.*]] = llvm.mlir.constant(1 : i32) : i32
