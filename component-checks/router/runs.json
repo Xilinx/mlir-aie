@@ -2081,6 +2081,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "router",
+   "id": "52893138000",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/52893138000",
+   "date": "2026-12-31T03:20:56+00:00",
+   "commit": {
+    "id": "192e3a87fba6043deac2cb407cb06218ad7647e1",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/192e3a87fba6043deac2cb407cb06218ad7647e1",
+    "message": "[AIEX] write_teardown {resident}: tear down the configuration the array holds when the sequence starts (#4287)",
+    "timestamp": "2026-12-30T07:14:10Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V74 80-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "192e3a87fb",
+    "cpu": "AMD EPYC 9V74 80-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 27,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }

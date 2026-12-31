@@ -1,22 +1,22 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "52670188855",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/52670188855",
- "date": "2026-12-30T03:20:58+00:00",
+ "id": "52893138000",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/52893138000",
+ "date": "2026-12-31T03:20:56+00:00",
  "commit": {
-  "id": "9d12f4e65a0afb9b7f67385cdb454a581e6091a5",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/9d12f4e65a0afb9b7f67385cdb454a581e6091a5",
-  "message": "Bump the github-actions-minor-patch group across 2 directories with 5 updates (#4253)",
-  "timestamp": "2026-12-29T15:20:35Z"
+  "id": "192e3a87fba6043deac2cb407cb06218ad7647e1",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/192e3a87fba6043deac2cb407cb06218ad7647e1",
+  "message": "[AIEX] write_teardown {resident}: tear down the configuration the array holds when the sequence starts (#4287)",
+  "timestamp": "2026-12-30T07:14:10Z"
  },
  "event": "schedule",
  "pmode": null,
- "device": "AMD EPYC 7763 64-Core Processor",
+ "device": "AMD EPYC 9V74 80-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "9d12f4e65a",
-  "cpu": "AMD EPYC 7763 64-Core Processor"
+  "commit": "192e3a87fb",
+  "cpu": "AMD EPYC 9V74 80-Core Processor"
  },
  "sane": true,
  "published": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 203.9,
+    "value": 207.1,
     "unit": "s"
    }
   }
