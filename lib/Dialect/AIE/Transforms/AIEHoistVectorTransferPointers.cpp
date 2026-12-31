@@ -348,10 +348,9 @@ struct HoistVectorTransferPointersPattern
 
       // Each index must change by the same amount every iteration; the
       // pointer then advances by sum(change * dimStride) elements.
-      std::optional<int64_t> step =
-          forOp.getConstantStep()
-              ? std::optional<int64_t>(forOp.getConstantStep()->getSExtValue())
-              : std::nullopt;
+      std::optional<int64_t> step;
+      if (std::optional<APInt> constantStep = forOp.getConstantStep())
+        step = constantStep->getSExtValue();
       bool analyzable = true;
       int64_t elementsPerIteration = 0;
       int64_t dimStride = 1;
@@ -478,7 +477,7 @@ struct HoistVectorTransferPointersPattern
           return grp.base == info.base && grp.stride == info.constantStride &&
                  grp.start;
         });
-        if (g != groups.end())
+        if (g != groups.end() && g->start)
           offset = llvm::checkedSub(*constStart, *g->start);
       }
       if (offset) {
