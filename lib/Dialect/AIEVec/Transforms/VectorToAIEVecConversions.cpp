@@ -6465,6 +6465,34 @@ struct ConvertMscFToAIE4MscEwiseBf16Pattern : AIE4FloatPattern<arith::SubFOp> {
   }
 };
 
+// vector<32xf32> fma. It rounds once, as the MAC does, so it needs no
+// contraction permission; factors widened from bf16 take the bf16 MAC.
+struct ConvertFMAToAIE4MacEwisePattern : AIE4FloatPattern<vector::FMAOp> {
+  using AIE4FloatPattern::AIE4FloatPattern;
+
+  static bool matches(vector::FMAOp fmaOp, bool flushSubnormals) {
+    return flushSubnormals && isVecF32x32(fmaOp.getVectorType());
+  }
+
+  LogicalResult
+  matchAndRewrite(vector::FMAOp fmaOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(fmaOp, flushSubnormals))
+      return failure();
+
+    Value lhs = matchExtFFromBf16(fmaOp.getLhs());
+    Value rhs = matchExtFFromBf16(fmaOp.getRhs());
+    if (lhs && rhs)
+      rewriter.replaceOpWithNewOp<aievec::AIE4MacEwiseBf16F32Op>(
+          fmaOp, fmaOp.getType(), lhs, rhs, adaptor.getAcc());
+    else
+      rewriter.replaceOpWithNewOp<aievec::AIE4MacEwiseF32Op>(
+          fmaOp, fmaOp.getType(), adaptor.getLhs(), adaptor.getRhs(),
+          adaptor.getAcc());
+    return success();
+  }
+};
+
 //===----------------------------------------------------------------------===//
 // AIE4 integer MAC
 //===----------------------------------------------------------------------===//
@@ -7992,7 +8020,8 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
       ConvertMacFToAIE4MacEwiseF32Pattern, ConvertMacFToAIE4MacEwiseBf16Pattern,
       ConvertMscFToAIE4MscEwiseF32Pattern, ConvertMscFToAIE4MscEwiseBf16Pattern,
       LowerAIE4ReciprocalOp, ConvertBF16FMAToAIE4F32Pattern,
-      LowerAIE4ContractToMatMulPattern>(patterns.getContext(), flushSubnormals);
+      ConvertFMAToAIE4MacEwisePattern, LowerAIE4ContractToMatMulPattern>(
+      patterns.getContext(), flushSubnormals);
   patterns.add<
       ConvertIntMulToAIE4MacPattern, ConvertIntMacToAIE4MacPattern,
       ConvertExtSIToAIE4UPSPattern, ConvertExtUIToAIE4UPSPattern,
@@ -8051,7 +8080,8 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
            !ConvertBF16SubFToAIE4F32Pattern::matches(op);
   });
   target.addDynamicallyLegalOp<vector::FMAOp>([=](vector::FMAOp op) {
-    return !ConvertBF16FMAToAIE4F32Pattern::matches(op, flushSubnormals);
+    return !ConvertBF16FMAToAIE4F32Pattern::matches(op, flushSubnormals) &&
+           !ConvertFMAToAIE4MacEwisePattern::matches(op, flushSubnormals);
   });
 
   target.addDynamicallyLegalOp<arith::ExtSIOp>([](arith::ExtSIOp op) {
@@ -8403,16 +8433,23 @@ static bool isPeriodic(Value v, int64_t lanes, unsigned depth = 0) {
 
 // AIE4 takes a floating-point elementwise op at 32 lanes, and an f32 compare,
 // select, minimum or maximum also at 16. An op on fewer lanes is repeated to
-// one of those; wider ones are left to the AIE4 rules, and n-D ones, which
-// AIE4 does not flatten, stay generic. For a compare the lanes are those of its
-// operands.
+// one of those, and an f32 op on a multiple of 32 lanes is split into 32-lane
+// parts, except the math ops, whose AIE4 rules take any multiple. Other wider
+// ones are left to the AIE4 rules, and n-D ones, which AIE4 does not flatten,
+// stay generic. For a compare the lanes are those of its operands.
 static SmallVector<int64_t, 5> getAIE4NativeLanes(Operation *op) {
   Value v = isa<arith::CmpFOp>(op) ? op->getOperand(0) : op->getResult(0);
   auto type = dyn_cast<VectorType>(v.getType());
   if (!type || type.isScalable() || type.getRank() != 1 ||
-      !isa<FloatType>(type.getElementType()) ||
-      type.getNumElements() >= kAIE4NlfLanes)
+      !isa<FloatType>(type.getElementType()))
     return {};
+  if (type.getNumElements() >= kAIE4NlfLanes) {
+    if (type.getElementType().isF32() &&
+        type.getNumElements() % kAIE4NlfLanes == 0 &&
+        !isa<math::MathDialect>(op->getDialect()))
+      return {kAIE4NlfLanes};
+    return {};
+  }
   if (type.getElementType().isF32() &&
       isa<arith::CmpFOp, arith::SelectOp, arith::MinimumFOp, arith::MaximumFOp,
           arith::MinNumFOp, arith::MaxNumFOp>(op))
