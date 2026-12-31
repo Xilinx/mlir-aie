@@ -384,9 +384,11 @@ struct HoistVectorTransferPointersPattern
     // indices
     SmallVector<Value> newInitArgs;
     SmallVector<Value> flatMemrefs;
-    // Transfers on one buffer that advance by the same stride and start a
-    // constant apart share one pointer, the others at a constant offset from
-    // it: a pointer each would exhaust the core's pointer registers.
+    // In a loop marked aie.share_pointers, transfers on one buffer that
+    // advance by the same stride and start a constant apart share a pointer,
+    // the others at a constant offset from it, as a kernel addresses them
+    // from one pointer by hand. Elsewhere each keeps its own.
+    bool sharePointers = forOp->hasAttr("aie.share_pointers");
     struct PointerGroup {
       Value base;
       int64_t stride;
@@ -464,9 +466,11 @@ struct HoistVectorTransferPointersPattern
       Value basePointer = affine::AffineApplyOp::create(
           rewriter, loc, linearMap, evaluatedIndices);
 
-      DenseMap<Value, std::optional<int64_t>> startCache;
-      std::optional<int64_t> constStart =
-          evaluateConstant(basePointer, startCache);
+      std::optional<int64_t> constStart;
+      if (sharePointers) {
+        DenseMap<Value, std::optional<int64_t>> startCache;
+        constStart = evaluateConstant(basePointer, startCache);
+      }
       std::optional<int64_t> offset;
       auto *g = groups.end();
       if (constStart) {
