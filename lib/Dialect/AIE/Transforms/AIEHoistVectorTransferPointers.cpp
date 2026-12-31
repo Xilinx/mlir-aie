@@ -32,6 +32,8 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
 
+#include "llvm/Support/CheckedArithmetic.h"
+
 namespace xilinx::AIE {
 #define GEN_PASS_DEF_AIEHOISTVECTORTRANSFERPOINTERS
 #include "aie/Dialect/AIE/Transforms/AIEPasses.h.inc"
@@ -211,43 +213,47 @@ static Value cloneAtLowerBound(Value v, scf::ForOp forOp, OpBuilder &builder,
   return mapping.lookup(v);
 }
 
-/// The value of `v` if it is built from constants alone by the index
-/// arithmetic cloneAtLowerBound clones (which it does not fold).
-static std::optional<int64_t> evaluateConstant(Value v) {
-  if (std::optional<int64_t> c = getConstantIntValue(v))
-    return c;
-  Operation *def = v.getDefiningOp();
-  if (!def)
+/// The value of index `v` if it is built from constants alone by the index
+/// arithmetic cloneAtLowerBound clones (which it does not fold); nullopt if
+/// not, or if a step overflows. `cache` holds every value already evaluated.
+static std::optional<int64_t>
+evaluateConstant(Value v, DenseMap<Value, std::optional<int64_t>> &cache) {
+  if (!v.getType().isIndex())
     return std::nullopt;
-  if (isa<arith::IndexCastOp, arith::IndexCastUIOp>(def))
-    return evaluateConstant(def->getOperand(0));
-  if (isa<arith::AddIOp, arith::SubIOp, arith::MulIOp>(def)) {
-    std::optional<int64_t> a = evaluateConstant(def->getOperand(0));
-    std::optional<int64_t> b = evaluateConstant(def->getOperand(1));
-    if (!a || !b)
-      return std::nullopt;
-    if (isa<arith::AddIOp>(def))
-      return *a + *b;
-    if (isa<arith::SubIOp>(def))
-      return *a - *b;
-    return *a * *b;
-  }
-  if (auto apply = dyn_cast<affine::AffineApplyOp>(def)) {
-    SmallVector<Attribute> operands;
-    for (Value operand : apply.getMapOperands()) {
-      std::optional<int64_t> c = evaluateConstant(operand);
-      if (!c)
-        return std::nullopt;
-      operands.push_back(IntegerAttr::get(operand.getType(), *c));
+  if (auto it = cache.find(v); it != cache.end())
+    return it->second;
+  std::optional<int64_t> result = getConstantIntValue(v);
+  Operation *def = v.getDefiningOp();
+  if (!result && def) {
+    if (isa<arith::AddIOp, arith::SubIOp, arith::MulIOp>(def)) {
+      std::optional<int64_t> a = evaluateConstant(def->getOperand(0), cache);
+      std::optional<int64_t> b = evaluateConstant(def->getOperand(1), cache);
+      if (a && b) {
+        if (isa<arith::AddIOp>(def))
+          result = llvm::checkedAdd(*a, *b);
+        else if (isa<arith::SubIOp>(def))
+          result = llvm::checkedSub(*a, *b);
+        else
+          result = llvm::checkedMul(*a, *b);
+      }
+    } else if (auto apply = dyn_cast<affine::AffineApplyOp>(def)) {
+      SmallVector<Attribute> operands;
+      for (Value operand : apply.getMapOperands()) {
+        std::optional<int64_t> c = evaluateConstant(operand, cache);
+        if (!c)
+          break;
+        operands.push_back(IntegerAttr::get(operand.getType(), *c));
+      }
+      SmallVector<Attribute> results;
+      if (operands.size() == apply.getMapOperands().size() &&
+          succeeded(apply.getAffineMap().constantFold(operands, results)) &&
+          results.size() == 1)
+        if (auto i = dyn_cast<IntegerAttr>(results[0]))
+          result = i.getInt();
     }
-    SmallVector<Attribute> results;
-    if (failed(apply.getAffineMap().constantFold(operands, results)) ||
-        results.size() != 1)
-      return std::nullopt;
-    if (auto i = dyn_cast<IntegerAttr>(results[0]))
-      return i.getInt();
   }
-  return std::nullopt;
+  cache[v] = result;
+  return result;
 }
 
 /// Get the total number of elements in a vector type
@@ -458,24 +464,30 @@ struct HoistVectorTransferPointersPattern
       Value basePointer = affine::AffineApplyOp::create(
           rewriter, loc, linearMap, evaluatedIndices);
 
-      std::optional<int64_t> constStart = evaluateConstant(basePointer);
+      DenseMap<Value, std::optional<int64_t>> startCache;
+      std::optional<int64_t> constStart =
+          evaluateConstant(basePointer, startCache);
+      std::optional<int64_t> offset;
+      auto *g = groups.end();
       if (constStart) {
-        auto *g = llvm::find_if(groups, [&](const PointerGroup &g) {
-          return g.base == info.base && g.stride == info.constantStride &&
-                 g.start;
+        g = llvm::find_if(groups, [&](const PointerGroup &grp) {
+          return grp.base == info.base && grp.stride == info.constantStride &&
+                 grp.start;
         });
-        if (g != groups.end()) {
-          // The start computed for this transfer is not needed.
-          SmallVector<Operation *> created;
-          for (Operation *op = before ? before->getNextNode()
-                                      : &forOp->getBlock()->front();
-               op != forOp; op = op->getNextNode())
-            created.push_back(op);
-          for (Operation *op : llvm::reverse(created))
-            rewriter.eraseOp(op);
-          placement.push_back({g - groups.begin(), *constStart - *g->start});
-          continue;
-        }
+        if (g != groups.end())
+          offset = llvm::checkedSub(*constStart, *g->start);
+      }
+      if (offset) {
+        // The start computed for this transfer is not needed.
+        SmallVector<Operation *> created;
+        for (Operation *op = before ? before->getNextNode()
+                                    : &forOp->getBlock()->front();
+             op != forOp; op = op->getNextNode())
+          created.push_back(op);
+        for (Operation *op : llvm::reverse(created))
+          rewriter.eraseOp(op);
+        placement.push_back({g - groups.begin(), *offset});
+        continue;
       }
       placement.push_back({groups.size(), 0});
       groups.push_back({info.base, info.constantStride, constStart});
