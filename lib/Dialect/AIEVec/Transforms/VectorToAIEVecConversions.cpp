@@ -7798,24 +7798,29 @@ using LowerAIE4TanhOp = LowerAIE4ApproxMathOp<math::TanhOp>;
 using LowerAIE4ErfOp = LowerAIE4ApproxMathOp<math::ErfOp>;
 
 //===----------------------------------------------------------------------===//
-// AIE4 approximate scalar reciprocal
+// AIE4 approximate reciprocal
 //===----------------------------------------------------------------------===//
 
 // INV approximates 1/x within 1 ULP for normal inputs and results, which
 // `afn` allows, and flushes subnormals, which aie4-flush-subnormals allows
-// (see allowsNativeFloat). Only a scalar f32 1.0 / x with both uses it. Every
-// other division stays generic; Peano compiles a scalar one to a __divsf3
-// call.
+// (see allowsNativeFloat). Only an f32 1.0 / x with both uses it: a scalar,
+// or a 1-D vector, which has no vector INV and so takes one INV a lane, in
+// line. Every other division stays generic; Peano compiles a scalar one to a
+// __divsf3 call.
 struct LowerAIE4ReciprocalOp : AIE4FloatPattern<arith::DivFOp> {
   using AIE4FloatPattern::AIE4FloatPattern;
 
   static bool matches(arith::DivFOp op, bool flushSubnormals) {
-    if (!allowsNativeFloat(op, flushSubnormals) || !op.getType().isF32() ||
+    Type type = op.getType();
+    if (auto vecTy = dyn_cast<VectorType>(type)) {
+      if (vecTy.getRank() != 1 || vecTy.isScalable())
+        return false;
+      type = vecTy.getElementType();
+    }
+    if (!allowsNativeFloat(op, flushSubnormals) || !type.isF32() ||
         !arith::bitEnumContainsAll(op.getFastmath(), arith::FastMathFlags::afn))
       return false;
-    FloatAttr one;
-    return matchPattern(op.getLhs(), m_Constant(&one)) &&
-           one.getValue().isExactlyValue(1.0);
+    return matchPattern(op.getLhs(), m_OneFloat());
   }
 
   LogicalResult
@@ -7823,8 +7828,24 @@ struct LowerAIE4ReciprocalOp : AIE4FloatPattern<arith::DivFOp> {
                   ConversionPatternRewriter &rewriter) const override {
     if (!matches(op, flushSubnormals))
       return failure();
-    rewriter.replaceOpWithNewOp<aievec::AIE4InvOp>(op, op.getType(),
-                                                   adaptor.getRhs());
+    auto vecTy = dyn_cast<VectorType>(op.getType());
+    if (!vecTy) {
+      rewriter.replaceOpWithNewOp<aievec::AIE4InvOp>(op, op.getType(),
+                                                     adaptor.getRhs());
+      return success();
+    }
+    Location loc = op.getLoc();
+    Type f32Ty = vecTy.getElementType();
+    Value result = arith::ConstantOp::create(rewriter, loc, vecTy,
+                                             rewriter.getZeroAttr(vecTy));
+    for (int64_t i = 0, e = vecTy.getNumElements(); i < e; ++i) {
+      Value x = vector::ExtractOp::create(rewriter, loc, adaptor.getRhs(),
+                                          ArrayRef<int64_t>{i});
+      Value inv = aievec::AIE4InvOp::create(rewriter, loc, f32Ty, x);
+      result = vector::InsertOp::create(rewriter, loc, inv, result,
+                                        ArrayRef<int64_t>{i});
+    }
+    rewriter.replaceOp(op, result);
     return success();
   }
 };
