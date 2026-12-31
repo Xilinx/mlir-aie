@@ -6465,6 +6465,34 @@ struct ConvertMscFToAIE4MscEwiseBf16Pattern : AIE4FloatPattern<arith::SubFOp> {
   }
 };
 
+// vector<32xf32> fma. It rounds once, as the MAC does, so it needs no
+// contraction permission; factors widened from bf16 take the bf16 MAC.
+struct ConvertFMAToAIE4MacEwisePattern : AIE4FloatPattern<vector::FMAOp> {
+  using AIE4FloatPattern::AIE4FloatPattern;
+
+  static bool matches(vector::FMAOp fmaOp, bool flushSubnormals) {
+    return flushSubnormals && isVecF32x32(fmaOp.getVectorType());
+  }
+
+  LogicalResult
+  matchAndRewrite(vector::FMAOp fmaOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!matches(fmaOp, flushSubnormals))
+      return failure();
+
+    Value lhs = matchExtFFromBf16(fmaOp.getLhs());
+    Value rhs = matchExtFFromBf16(fmaOp.getRhs());
+    if (lhs && rhs)
+      rewriter.replaceOpWithNewOp<aievec::AIE4MacEwiseBf16F32Op>(
+          fmaOp, fmaOp.getType(), lhs, rhs, adaptor.getAcc());
+    else
+      rewriter.replaceOpWithNewOp<aievec::AIE4MacEwiseF32Op>(
+          fmaOp, fmaOp.getType(), adaptor.getLhs(), adaptor.getRhs(),
+          adaptor.getAcc());
+    return success();
+  }
+};
+
 //===----------------------------------------------------------------------===//
 // AIE4 integer MAC
 //===----------------------------------------------------------------------===//
@@ -7971,7 +7999,8 @@ static void populateAIEVecV4ConversionPatterns(RewritePatternSet &patterns,
       ConvertMacFToAIE4MacEwiseF32Pattern, ConvertMacFToAIE4MacEwiseBf16Pattern,
       ConvertMscFToAIE4MscEwiseF32Pattern, ConvertMscFToAIE4MscEwiseBf16Pattern,
       LowerAIE4ReciprocalOp, ConvertBF16FMAToAIE4F32Pattern,
-      LowerAIE4ContractToMatMulPattern>(patterns.getContext(), flushSubnormals);
+      ConvertFMAToAIE4MacEwisePattern, LowerAIE4ContractToMatMulPattern>(
+      patterns.getContext(), flushSubnormals);
   patterns.add<
       ConvertIntMulToAIE4MacPattern, ConvertIntMacToAIE4MacPattern,
       ConvertExtSIToAIE4UPSPattern, ConvertExtUIToAIE4UPSPattern,
@@ -8030,7 +8059,8 @@ static void configureAIEVecV4Legalizations(ConversionTarget &target,
            !ConvertBF16SubFToAIE4F32Pattern::matches(op);
   });
   target.addDynamicallyLegalOp<vector::FMAOp>([=](vector::FMAOp op) {
-    return !ConvertBF16FMAToAIE4F32Pattern::matches(op, flushSubnormals);
+    return !ConvertBF16FMAToAIE4F32Pattern::matches(op, flushSubnormals) &&
+           !ConvertFMAToAIE4MacEwisePattern::matches(op, flushSubnormals);
   });
 
   target.addDynamicallyLegalOp<arith::ExtSIOp>([](arith::ExtSIOp op) {

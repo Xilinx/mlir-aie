@@ -190,13 +190,13 @@ func.func @fma_bf16_32(%a: vector<32xbf16>, %b: vector<32xbf16>, %c: vector<32xb
 // -----
 
 // A 16-lane bf16 fma is computed on 32 lanes (repeated) by the native
-// lowering; an f32 fma has none.
+// lowering; an f32 fma takes the f32 MAC.
 // CHECK-LABEL: @fma_unclaimed
 // CHECK: vector.shuffle %{{.*}}, %{{.*}} [0, 1, {{.*}}, 30, 31] : vector<16xbf16>, vector<16xbf16>
 // CHECK: aievec.aie4.mul_ewise_bf16_f32 %{{.*}}, %{{.*}} : vector<32xbf16>, vector<32xf32>
 // CHECK: vector.extract_strided_slice %{{.*}} offsets = [0], sizes = [16], strides = [1] : vector<32xbf16> to vector<16xbf16>
-// CHECK: vector.fma {{.*}} : vector<32xf32>
-// CHECK-NOT: vector.fma {{.*}} : vector<16xbf16>
+// CHECK: aievec.aie4.mac_ewise_f32 {{.*}} : vector<32xf32>
+// CHECK-NOT: vector.fma
 func.func @fma_unclaimed(%a: vector<16xbf16>, %f: vector<32xf32>) -> (vector<16xbf16>, vector<32xf32>) {
   %0 = vector.fma %a, %a, %a : vector<16xbf16>
   %1 = vector.fma %f, %f, %f : vector<32xf32>
