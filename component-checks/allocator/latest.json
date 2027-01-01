@@ -1,21 +1,21 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "52893138000",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/52893138000",
- "date": "2026-12-31T03:20:56+00:00",
+ "id": "53081702472",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/53081702472",
+ "date": "2027-01-01T03:22:48+00:00",
  "commit": {
-  "id": "192e3a87fba6043deac2cb407cb06218ad7647e1",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/192e3a87fba6043deac2cb407cb06218ad7647e1",
-  "message": "[AIEX] write_teardown {resident}: tear down the configuration the array holds when the sequence starts (#4287)",
-  "timestamp": "2026-12-30T07:14:10Z"
+  "id": "027de0edf3703ea16073a7a46e41c973b4ecfbad",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/027de0edf3703ea16073a7a46e41c973b4ecfbad",
+  "message": "[AIEVec] AIE4: f32 fma, f32 ops wider than 32 lanes, mode-less 32-lane add/sub (#4294)",
+  "timestamp": "2026-12-31T22:03:49Z"
  },
  "event": "schedule",
  "pmode": null,
  "device": "AMD EPYC 9V74 80-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "192e3a87fb",
+  "commit": "027de0edf3",
   "cpu": "AMD EPYC 9V74 80-Core Processor"
  },
  "sane": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 207.1,
+    "value": 228.6,
     "unit": "s"
    }
   }

@@ -2055,6 +2055,33 @@
    "exitstatus": 0,
    "failed": [],
    "truncated": []
+  },
+  {
+   "schema": 1,
+   "target": "allocator",
+   "id": "53081702472",
+   "url": "https://github.com/Xilinx/mlir-aie/actions/runs/53081702472",
+   "date": "2027-01-01T03:22:48+00:00",
+   "commit": {
+    "id": "027de0edf3703ea16073a7a46e41c973b4ecfbad",
+    "url": "https://github.com/Xilinx/mlir-aie/commit/027de0edf3703ea16073a7a46e41c973b4ecfbad",
+    "message": "[AIEVec] AIE4: f32 fma, f32 ops wider than 32 lanes, mode-less 32-lane add/sub (#4294)",
+    "timestamp": "2026-12-31T22:03:49Z"
+   },
+   "event": "schedule",
+   "pmode": null,
+   "device": "AMD EPYC 9V74 80-Core Processor",
+   "device_raw": null,
+   "provenance": {
+    "commit": "027de0edf3",
+    "cpu": "AMD EPYC 9V74 80-Core Processor"
+   },
+   "sane": true,
+   "published": true,
+   "n_rows": 6,
+   "exitstatus": 0,
+   "failed": [],
+   "truncated": []
   }
  ]
 }
