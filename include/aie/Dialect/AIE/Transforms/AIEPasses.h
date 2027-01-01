@@ -123,9 +123,10 @@ createAIECoreIntRangeNarrowingPass();
 std::unique_ptr<mlir::OperationPass<DeviceOp>> createAIEPathfinderPass();
 std::unique_ptr<mlir::OperationPass<DeviceOp>>
 createAIEPathfinderPass(const AIERoutePathfinderFlowsOptions &options);
+struct AvoidedRouting;
 std::unique_ptr<mlir::OperationPass<DeviceOp>>
 createAIEPathfinderPass(const AIERoutePathfinderFlowsOptions &options,
-                        llvm::ArrayRef<std::pair<TileID, Port>> avoidedPorts);
+                        const AvoidedRouting &avoided);
 std::unique_ptr<mlir::OperationPass<DeviceOp>> createAIEObjectFifoUnrollPass();
 std::unique_ptr<mlir::OperationPass<DeviceOp>>
 createAIEObjectFifoUnrollPass(const AIEObjectFifoUnrollOptions &options);

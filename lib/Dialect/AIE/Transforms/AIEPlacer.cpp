@@ -291,7 +291,7 @@ LogicalResult SequentialPlacer::place(DeviceOp device) {
     recordShimEnds(at, placed);
   }
   // Other devices of the overlay's target count where they sit.
-  for (Operation *tile : overlayTileOps())
+  for (Operation *tile : overlayUses.tileOps())
     if (auto placed = dyn_cast<TileOp>(tile);
         placed && placed->getParentOfType<DeviceOp>() != device)
       overlayTilesAt[placed.getTileID()].push_back(placed);
@@ -2127,6 +2127,8 @@ LogicalResult Placer::emitNamedClash(
 
 void Placer::collectOverlayUses(DeviceOp device) {
   overlayUses = shimMM2SUses(device, packetSwitched);
+  overlaySpans = PlannedOverlaySpans();
+  overlaySpans.add(overlayUses);
   auto module = device->getParentOfType<ModuleOp>();
   if (!controlOverlay || !module)
     return;
@@ -2143,10 +2145,12 @@ void Placer::collectOverlayUses(DeviceOp device) {
       auto tile = dyn_cast_or_null<TileOp>(end->tile);
       if (!tile || !tile.isShimNOCorPLTile())
         continue;
-      if (isPacketSwitched(fifo.packetHeader(), packetSwitched))
+      if (isPacketSwitched(fifo.packetHeader(), packetSwitched)) {
         uses.packetEnds[{tile, end->channel}].push_back(fifo.getSymNameAttr());
-      else
+      } else {
         uses.circuits[tile].insert(end->channel);
+        uses.packetSwitchable.erase({tile, end->channel});
+      }
     }
     for (auto &[tile, channels] : uses.circuits)
       if (isa<TileOp>(tile))
@@ -2157,18 +2161,14 @@ void Placer::collectOverlayUses(DeviceOp device) {
     for (auto &[key, flows] : uses.packetFlows)
       if (isa<TileOp>(key.first))
         overlayUses.packetFlows[key] += flows;
+    for (auto &[key, switchable] : uses.packetSwitchable)
+      if (isa<TileOp>(key.first))
+        overlayUses.packetSwitchable[key] = switchable;
+    for (auto &[key, allocations] : uses.packetAllocations)
+      if (isa<TileOp>(key.first))
+        overlayUses.packetAllocations[key] = allocations;
+    overlaySpans.add(uses);
   }
-}
-
-SmallVector<Operation *> Placer::overlayTileOps() const {
-  llvm::SetVector<Operation *> tiles;
-  for (auto &[tile, channels] : overlayUses.circuits)
-    tiles.insert(tile);
-  for (auto &[key, ends] : overlayUses.packetEnds)
-    tiles.insert(key.first);
-  for (auto &[key, flows] : overlayUses.packetFlows)
-    tiles.insert(key.first);
-  return tiles.takeVector();
 }
 
 Placer::OverlayFit Placer::overlayAt(TileID at, const PinnedChannelUse &pins,
@@ -2177,50 +2177,40 @@ Placer::OverlayFit Placer::overlayAt(TileID at, const PinnedChannelUse &pins,
                                      const ShimTransferSpans *spans) const {
   if (!overlayChannels(at))
     return {};
-  llvm::DenseSet<int> circuits;
+  SmallVector<OverlayChannelUse> uses(
+      targetModel->getNumDMAChannels(at.col, at.row, DMAChannelDir::MM2S));
   llvm::DenseMap<int, SmallVector<StringAttr>> packetEnds;
-  llvm::DenseMap<int, unsigned> packetFlows;
   for (Operation *tile : tilesHere)
-    if (auto it = overlayUses.circuits.find(tile);
-        it != overlayUses.circuits.end())
-      circuits.insert(it->second.begin(), it->second.end());
+    addOverlayChannelUses(overlayUses, tile, uses);
   for (auto &[key, ends] : overlayUses.packetEnds)
     if (llvm::is_contained(tilesHere, key.first))
       llvm::append_range(packetEnds[key.second], ends);
-  for (auto &[key, flows] : overlayUses.packetFlows)
-    if (llvm::is_contained(tilesHere, key.first))
-      packetFlows[key.second] += flows;
   auto onChannel = pins.sendingAt(at);
   for (const PinnedChannels::End &end : extra)
     if (end.sends)
       onChannel[end.channel].push_back(end);
-  int count =
-      adaptiveOverlay
-          ? targetModel->getNumDMAChannels(at.col, at.row, DMAChannelDir::MM2S)
-          : 1;
-  std::optional<int> chosen;
-  size_t fewest = std::numeric_limits<size_t>::max();
-  for (int channel = 0; channel < count; ++channel) {
-    auto ends = onChannel.lookup(channel);
-    if (circuits.contains(channel) ||
-        llvm::any_of(ends, [&](PinnedChannels::End end) {
-          return !isPacketSwitched(end.fifo.packetHeader(), packetSwitched);
-        }))
-      continue;
-    size_t demand = ends.size() + packetEnds.lookup(channel).size() +
-                    packetFlows.lookup(channel);
-    if (demand < fewest) {
-      fewest = demand;
-      chosen = channel;
-    }
-  }
-  if (!chosen)
+  for (auto &[channel, ends] : onChannel)
+    if (channel < static_cast<int>(uses.size()))
+      for (PinnedChannels::End end : ends) {
+        OverlayChannelUse &use = uses[channel];
+        if (isPacketSwitched(end.fifo.packetHeader(), packetSwitched))
+          addPacketEnds(use, end.fifo->getParentOfType<DeviceOp>(), 1);
+        else
+          use.pinned = use.circuit = true;
+      }
+  std::optional<OverlayChannelChoice> choice = chooseOverlayChannel(
+      adaptiveOverlay ? ArrayRef(uses) : ArrayRef(uses).take_front(1),
+      adaptiveOverlay, [&](ArrayRef<ShimDMAAllocationOp> allocations) {
+        return overlaySpans.apart(allocations, at.col);
+      });
+  if (!choice)
     return {/*fits=*/false, /*channels=*/1, /*own=*/false};
-  SmallVector<StringAttr> sharers = packetEnds.lookup(*chosen);
-  for (PinnedChannels::End end : onChannel.lookup(*chosen))
-    sharers.push_back(end.fifo.getSymNameAttr());
-  if (sharers.empty() && !packetFlows.lookup(*chosen))
+  int chosen = choice->channel;
+  if (!choice->switched && !uses[chosen].packetDemand)
     return {/*fits=*/true, /*channels=*/1, /*own=*/true};
+  SmallVector<StringAttr> sharers = packetEnds.lookup(chosen);
+  for (PinnedChannels::End end : onChannel.lookup(chosen))
+    sharers.push_back(end.fifo.getSymNameAttr());
   bool apart = llvm::all_of(sharers, [&](StringAttr end) {
     return spans && spans->apart(spans->overlayEnd(at.col), end);
   });

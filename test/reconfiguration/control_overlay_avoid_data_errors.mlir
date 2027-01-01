@@ -4,7 +4,7 @@
 // RUN: aie-opt --split-input-file --aie-generate-column-control-overlay="configuration=true adaptive=true" --verify-diagnostics %s -o /dev/null
 
 module {
-  // expected-error @+1 {{cannot plan adaptive control overlay: Unable to find a legal routing:}}
+  // expected-error @+1 {{cannot plan control overlay: Unable to find a legal routing:}}
   aie.device(npu2_1col) @unroutable {
     %shim = aie.tile(0, 0)
     %mem = aie.tile(0, 1)
@@ -24,7 +24,7 @@ module {
 
 // -----
 
-// expected-error @+1 {{failed to analyze application resources for adaptive control overlay}}
+// expected-error @+1 {{failed to analyze application resources for control overlay}}
 module {
   // expected-remark @+1 {{could not find a spill-aware allocation}}
   aie.device(npu2_1col) @unallocatable {

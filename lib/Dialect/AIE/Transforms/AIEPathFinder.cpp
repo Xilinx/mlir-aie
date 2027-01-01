@@ -39,6 +39,48 @@ static llvm::cl::opt<bool> clVerifyReplays(
                    "routing and the result are the earlier attempt's"),
     llvm::cl::init(false));
 
+const SwitchSettings &Routing::settingsOf(const PathEndPoint &src,
+                                          std::optional<int> id) const {
+  static const SwitchSettings none;
+  if (id)
+    if (auto own = idSettings.find({src, *id}); own != idSettings.end())
+      return own->second;
+  auto it = settings.find(src);
+  return it == settings.end() ? none : it->second;
+}
+
+// `visited` holds the outputs already followed: a width bridge leads back
+// into the same tile, so the settings of a tile with two stream switches can
+// loop.
+static bool findPathToDest(const SwitchSettings &settings, TileID tile,
+                           Port out, TileID finalTile, Port finalPort,
+                           std::set<std::pair<TileID, Port>> &visited) {
+  if (tile == finalTile && out == finalPort)
+    return true;
+  if (!visited.insert({tile, out}).second)
+    return false;
+  std::optional<std::pair<TileID, Port>> next = getLinkedInput(tile, out);
+  if (!next)
+    return false;
+  TileID neighbour = next->first;
+  Port in = next->second;
+  auto setting = settings.find(neighbour);
+  if (setting == settings.end())
+    return false;
+  return llvm::any_of(
+      llvm::zip(setting->second.srcs, setting->second.dsts), [&](auto link) {
+        auto [src, dest] = link;
+        return src == in && findPathToDest(settings, neighbour, dest, finalTile,
+                                           finalPort, visited);
+      });
+}
+
+bool AIE::findPathToDest(const SwitchSettings &settings, TileID tile, Port out,
+                         TileID finalTile, Port finalPort) {
+  std::set<std::pair<TileID, Port>> visited;
+  return ::findPathToDest(settings, tile, out, finalTile, finalPort, visited);
+}
+
 static llvm::hash_code hashRouting(const Routing &routing) {
   llvm::hash_code h = llvm::hash_value(routing.settings.size());
   auto settings = [&](const SwitchSettings &ss) {
@@ -191,7 +233,7 @@ llvm::Error DynamicTileAnalysis::runAnalysis(DeviceOp &device) {
   maxRow = device.getTargetModel().rows();
 
   pathfinder.initialize(maxCol, maxRow, device.getTargetModel());
-  for (const auto &[coords, port] : avoidedPorts)
+  for (const auto &[coords, port] : avoided.ports)
     pathfinder.avoidPort(coords, port);
 
   // For each flow (circuit + packet) in the device, add it to pathfinder. Each
