@@ -2743,6 +2743,21 @@ def AIE_ObjectFifoCreateOp
                           ) : !aie.objectfifo<memref<256xi32>>
     ```
 
+    #### Memory banks
+
+    On AIE-ML devices, the memory space of the `memref` chooses the bank of a
+    core's memory that the buffers are placed in: 5 to 8 stand for banks 0 to 3.
+    A core stalls when it accesses one bank twice in a cycle, so objectFifos
+    that it reads at the same time are best kept in different banks. The
+    consumers can have a type of their own, which follows `->`. Here the
+    buffers on `%tile12` go to bank 2, and those on the producer's side are
+    placed as usual:
+
+    ```
+      aie.objectfifo @of6 (%tile01, { %tile12 }, 2 : i32)
+          : !aie.objectfifo<memref<1024xi32>> -> !aie.objectfifo<memref<1024xi32, 7>>
+    ```
+
     The behavior of the objectFifo is further controlled by optional parameters.
     Senders replicate each object `repeat_count` times before moving on to the
     next one. When `repeat_count == 1`, each object is transferred once.
