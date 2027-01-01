@@ -47,9 +47,10 @@
 // CHECK-DAG: vadd.f
 // CHECK-DAG: vsub.f
 // CHECK-DAG: vmul.f
-// CHECK-DAG: vconv.bf16.fp32
-// CHECK-DAG: vconv.bf16.fp32
-// CHECK-DAG: vconv.bf16.fp32
+// A conversion followed by a store of its result is one vst.conv.
+// CHECK-DAG: {{vconv|vst.conv}}.bf16.fp32
+// CHECK-DAG: {{vconv|vst.conv}}.bf16.fp32
+// CHECK-DAG: {{vconv|vst.conv}}.bf16.fp32
 module {
   aie.device(npu3) {
     %t2 = aie.tile(0, 2)

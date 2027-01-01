@@ -173,16 +173,11 @@ static void applySignatureBankConstraints(DeviceOp device) {
   });
 }
 
-static bool isBufferPreAllocated(BufferOp buffer) {
-  auto addr = buffer.getAddress();
-  auto memBank = buffer.getMemBank();
-  return (addr != std::nullopt || memBank != std::nullopt);
-}
-
-// Check alignment (when `aligned` is set) and that no two buffers overlap. The
-// input vector must be sorted by ascending address. Returns false and emits an
-// error on the first offending buffer; true otherwise.
+// Check alignment and that no two buffers overlap. The input vector must be
+// sorted by ascending address. Returns false and emits an error on the first
+// offending buffer; true otherwise.
 static bool checkAndPrintBufferOverlap(ArrayRef<BufferOp> sortedBuffers,
+                                       const DenseSet<Operation *> &placed,
                                        uint32_t tileAlignBitWidth,
                                        uint32_t maxVecAlignBits) {
   BufferOp prev = nullptr;
@@ -192,16 +187,15 @@ static bool checkAndPrintBufferOverlap(ArrayRef<BufferOp> sortedBuffers,
       llvm::reportFatalInternalError("buffer must have address assigned");
     int64_t curAddr = *curAddrOpt;
 
-    // A pinned buffer must satisfy the bus width. The stricter vector
-    // requirement applies to the addresses this pass chooses.
-    uint32_t reqAlignBits =
-        isBufferPreAllocated(cur)
-            ? tileAlignBitWidth
-            : requiredBufferAlignBits(tileAlignBitWidth, maxVecAlignBits,
-                                      cur.getAllocationSize());
-    uint32_t alignByteWidth = reqAlignBits / 8;
-    if (cur.getAligned() && alignByteWidth != 0 &&
-        curAddr % alignByteWidth != 0) {
+    // An address this pass chose must meet bufferAlignBytes, which the core's
+    // IR relies on. A pinned address need only meet the bus width, and only
+    // when the buffer is `aligned`.
+    int64_t alignByteWidth =
+        placed.contains(cur.getOperation())
+            ? bufferAlignBytes(cur, tileAlignBitWidth, maxVecAlignBits)
+            : (cur.getAligned() ? tileAlignBitWidth / 8 : 0);
+    int64_t reqAlignBits = alignByteWidth * 8;
+    if (alignByteWidth > 1 && curAddr % alignByteWidth != 0) {
       cur.emitOpError("") << bufferLabel(cur) << " at address 0x"
                           << llvm::utohexstr(curAddr)
                           << " is not aligned to the required " << reqAlignBits
@@ -1522,8 +1516,13 @@ static LogicalResult allocateTile(TileOp tile, int64_t budget,
     return failure();
   }
 
+  DenseSet<Operation *> placed;
   for (auto [buffer, at] : llvm::zip_equal(buffers, layout.at)) {
     if (at) {
+      // A buffer pinned to an address keeps it; any other got its address
+      // here, a mem_bank-only one included.
+      if (!buffer.getAddress())
+        placed.insert(buffer.getOperation());
       buffer.setAddress(at->first);
       buffer.setMemBank(at->second);
     }
@@ -1532,7 +1531,7 @@ static LogicalResult allocateTile(TileOp tile, int64_t budget,
   // Every placement came from free space in the tile, so overflow cannot happen
   // here. The stack and overlap checks remain as a backstop.
   if (!checkAndPrintOverlapStackframe(stackRun, buffers) ||
-      !checkAndPrintBufferOverlap(buffers, problem.tileAlignBitWidth,
+      !checkAndPrintBufferOverlap(buffers, placed, problem.tileAlignBitWidth,
                                   problem.maxVecAlignBits)) {
     return failure();
   }

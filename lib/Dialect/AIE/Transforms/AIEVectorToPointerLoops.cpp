@@ -369,6 +369,8 @@ struct VectorToPointerLoopsPattern : public OpRewritePattern<scf::ForOp> {
           auto newLoad = vector::LoadOp::create(
               rewriter, loadOp.getLoc(), loadOp.getVectorType(),
               fromPtrOp.getResult(), ValueRange{c0});
+          // The same address: the same alignment.
+          newLoad.setAlignmentAttr(loadOp.getAlignmentAttr());
           mapper.map(loadOp.getResult(), newLoad.getResult());
           continue;
         }
@@ -395,8 +397,10 @@ struct VectorToPointerLoopsPattern : public OpRewritePattern<scf::ForOp> {
                                      mappedIdx, metadataOp.getResult());
           Value valueToStore =
               mapper.lookupOrDefault(storeOp.getValueToStore());
-          vector::StoreOp::create(rewriter, storeOp.getLoc(), valueToStore,
-                                  fromPtrOp.getResult(), ValueRange{c0});
+          auto newStore =
+              vector::StoreOp::create(rewriter, storeOp.getLoc(), valueToStore,
+                                      fromPtrOp.getResult(), ValueRange{c0});
+          newStore.setAlignmentAttr(storeOp.getAlignmentAttr());
           continue;
         }
       }

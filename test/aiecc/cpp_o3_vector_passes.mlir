@@ -31,8 +31,8 @@
 // NOVEC-IR-LABEL: aie.core
 // NOVEC-IR-NOT: memref.collapse_shape
 // NOVEC-IR-NOT: ptr.
-// NOVEC-IR: vector.load %{{.*}}[%{{.*}}, %{{.*}}] : memref<16x64xi16>, vector<64xi16>
-// NOVEC-IR: vector.store %{{.*}}, %{{.*}}[%{{.*}}, %{{.*}}] : memref<16x64xi32>, vector<64xi32>
+// NOVEC-IR: vector.load %{{.*}}[%{{.*}}, %{{.*}}] alignment = 64 : memref<16x64xi16>, vector<64xi16>
+// NOVEC-IR: vector.store %{{.*}}, %{{.*}}[%{{.*}}, %{{.*}}] alignment = 64 : memref<16x64xi32>, vector<64xi32>
 // NOVEC-IR-NOT: ptr.
 // NOVEC-IR: aie.end
 
@@ -46,9 +46,9 @@
 // VEC-IR-DAG: memref.collapse_shape %{{.*}} {{\[\[}}0, 1]] : memref<16x64xi32> into memref<1024xi32>
 // VEC-IR-DAG: ptr.to_ptr %{{.*}} : memref<1024xi16, #ptr.generic_space>
 // VEC-IR-DAG: ptr.to_ptr %{{.*}} : memref<1024xi32, #ptr.generic_space>
-// VEC-IR: vector.load %{{.*}}[%c0] : memref<1024xi16, #ptr.generic_space>, vector<64xi16>
+// VEC-IR: vector.load %{{.*}}[%c0] alignment = 64 : memref<1024xi16, #ptr.generic_space>, vector<64xi16>
 // VEC-IR: ptr.ptr_add %{{.*}}, %c128 :
-// VEC-IR: vector.store %{{.*}}, %{{.*}}[%c0] : memref<1024xi32, #ptr.generic_space>, vector<64xi32>
+// VEC-IR: vector.store %{{.*}}, %{{.*}}[%c0] alignment = 64 : memref<1024xi32, #ptr.generic_space>, vector<64xi32>
 // VEC-IR: ptr.ptr_add %{{.*}}, %c256 :
 
 // With the split, the two halves are loaded separately, and each ups result

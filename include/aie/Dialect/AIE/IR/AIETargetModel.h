@@ -447,9 +447,12 @@ public:
   virtual uint32_t getDefaultCoreStackSize() const { return 0x400; }
 
   /// Stack-pointer alignment in bytes, matching Peano's AIE frame lowering:
-  /// AIE1/AIE2 require 32B; AIE2P/AIE2PS require 64B, not their 32B data bus.
+  /// AIE1/AIE2 require 32B; AIE2P/AIE2PS require 64B, not their 32B data bus;
+  /// AIE4 requires 128B.
   uint32_t getCoreStackAlignment() const {
     AIEArch arch = getTargetArch();
+    if (arch == AIEArch::AIE4)
+      return 128;
     return arch == AIEArch::AIE2p || arch == AIEArch::AIE2ps ? 64 : 32;
   }
 

@@ -42,10 +42,13 @@
 
 // The object is not linked, so the loop start and end addresses are still 0.
 // CHECK-LABEL: <core_0_2>:
-// CHECK:       movxm{{[[:space:]]+}}ls,
-// CHECK:       movxm{{[[:space:]]+}}le,
+// The loop is software-pipelined: the first loads come before the loop
+// registers are set, the rest are in the body.
+// CHECK-DAG:   movxm{{[[:space:]]+}}ls,
+// CHECK-DAG:   movxm{{[[:space:]]+}}le,
+// CHECK-DAG:   add.nc{{[[:space:]]+}}lc,
 // CHECK:       vadd.32
-// CHECK:       add.nc{{[[:space:]]+}}lc,
+// CHECK:       vst
 
 module {
   aie.device(npu3) {

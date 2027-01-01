@@ -39,7 +39,7 @@
 
 // IR-LABEL: define void @core_0_3()
 // IR-COUNT-6: call void @llvm.aie4.set.ctrl.reg(i32 {{2[34]|4[4-7]}}, i32 {{0|12}})
-// IR-NEXT:  %[[ACC:.*]] = load <64 x i32>, ptr @a, align 64
+// IR-NEXT:  %[[ACC:.*]] = load <64 x i32>, ptr @a, align 128
 // IR-NEXT:  %[[RND:.*]] = {{.*}}call i32 @llvm.aie4.get.ctrl.reg(i32 46)
 // IR-NEXT:  %[[SAT:.*]] = {{.*}}call i32 @llvm.aie4.get.ctrl.reg(i32 45)
 // IR-NEXT:  {{.*}}call void @llvm.aie4.set.ctrl.reg(i32 46, i32 9)
@@ -47,7 +47,7 @@
 // IR-NEXT:  %[[Y:.*]] = {{.*}}call <64 x i8> @llvm.aie4.I512.v64.acc32.srs(<64 x i32> %[[ACC]], i32 4, i32 1)
 // IR-NEXT:  {{.*}}call void @llvm.aie4.set.ctrl.reg(i32 45, i32 %[[SAT]])
 // IR-NEXT:  {{.*}}call void @llvm.aie4.set.ctrl.reg(i32 46, i32 %[[RND]])
-// IR-NEXT:  store <64 x i8> %[[Y]], ptr @b, align 64
+// IR-NEXT:  store <64 x i8> %[[Y]], ptr @b, align 128
 
 // IR-LABEL: define void @core_0_2()
 // IR-NOT:   get.ctrl.reg

@@ -35,6 +35,6 @@ module @loc_test {
 // The lowered call to llvm.aie2.acquire and the memref.global for the
 // buffer must reference the user's source location, not loc(unknown).
 // CHECK-DAG: call @llvm.aie2.acquire({{.*}}) : (i32, i32) -> () loc(#[[ULOC:loc[0-9]*]])
-// CHECK-DAG: memref.global "public" @my_buf : memref<16xi32> loc(#[[BUFLOC:loc[0-9]*]])
+// CHECK-DAG: memref.global "public" @my_buf : memref<16xi32> alignment = {{[0-9]+}} loc(#[[BUFLOC:loc[0-9]*]])
 // CHECK-DAG: #[[ULOC]] = loc("user_design.py":42:4)
 // CHECK-DAG: #[[BUFLOC]] = loc("user_design.py":50:4)
