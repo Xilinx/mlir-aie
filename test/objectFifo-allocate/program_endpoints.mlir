@@ -769,3 +769,35 @@ module @task_channel {
     }
   }
 }
+
+// -----
+
+// The same on a logical MemTile placed at (0, 1): the endpoint's tile and the
+// task's are one tile.
+
+// CHECK-LABEL: @task_channel_logical
+// CHECK: aie.route_endpoint @rx(%{{.*}}) DMA {channelIndex = 0 : i32}
+// CHECK: aiex.dma_configure_task(%{{.*}}, S2MM, 0)
+module @task_channel_logical {
+  aie.device(npu2) {
+    %shim = aie.tile(0, 0)
+    %mt = aie.tile(0, 1)
+    %lmt = aie.logical_tile<MemTile>(0, 1)
+    %b = aie.buffer(%mt) {sym_name = "b"} : memref<64xi32>
+    %l = aie.lock(%mt, 0) {init = 1 : i32}
+    aie.route_endpoint @in(%shim) DMA {channelIndex = 0 : i32, fifoName = "in"}
+    aie.route_endpoint @rx(%lmt) DMA {channelIndex = 0 : i32}
+    aie.route from @in to [@rx] {packet = #aie.packet_info<pkt_id = 2>}
+    aie.runtime_sequence @seq(%a: memref<64xi32>) {
+      %c1 = arith.constant 1 : i32
+      %t = aiex.dma_configure_task(%mt, S2MM, 0) {
+        aie.use_lock(%l, AcquireGreaterEqual, %c1)
+        aie.dma_bd(%b : memref<64xi32> offset = 0 len = 64)
+        aie.use_lock(%l, Release, %c1)
+        aie.end
+      } {issue_token = true}
+      aiex.dma_start_task(%t)
+      aiex.dma_await_task(%t)
+    }
+  }
+}
