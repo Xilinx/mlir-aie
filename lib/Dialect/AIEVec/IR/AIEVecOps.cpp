@@ -261,8 +261,9 @@ OpFoldResult SRSOp::fold(FoldAdaptor adaptor) {
   if (upsOp.getShift() != 0)
     return nullptr;
 
-  // nor an unsigned saturation, which clamps a negative x
-  if (getSaturate() && getSign() == 0)
+  // nor an srs of the other signedness: if the core saturates, with or
+  // without `saturate`, it clamps x where its sign bit is set
+  if (getSign() != upsOp.getSign())
     return nullptr;
 
   if (upsOp.getSource().getType() != getResult().getType())
@@ -380,8 +381,8 @@ ParseResult SRSOp::parse(OpAsmParser &parser, OperationState &result) {
 
 // UPS fold method. It will fold with a preceding SRS operation.
 OpFoldResult UPSOp::fold(FoldAdaptor adaptor) {
-  // ups(srs(acc)) -> acc only where neither shifts.
-  if (getShift() != 0)
+  // ups(srs(acc)) -> acc only where neither shifts, nor for a zero extension.
+  if (getShift() != 0 || getSign() != 1)
     return nullptr;
   auto *srcDefOp = getSource().getDefiningOp();
   if (!srcDefOp)
@@ -412,8 +413,11 @@ void UPSOp::print(OpAsmPrinter &p) {
   // Print the source vector
   p << " " << getSource();
 
-  // Print the attributes
-  p.printOptionalAttrDict((*this)->getAttrs());
+  // Print the attributes, sign only when it is not the default (signed)
+  if (getSign() == 1)
+    p.printOptionalAttrDict((*this)->getAttrs(), {"sign"});
+  else
+    p.printOptionalAttrDict((*this)->getAttrs());
 
   // And now print the types
   p << " : " << getSource().getType() << ", " << getResult().getType();
@@ -464,8 +468,8 @@ ParseResult UPSOp::parse(OpAsmParser &parser, OperationState &result) {
       parser.getCurrentLocation(&typesLoc) || parser.parseColonTypeList(types))
     return failure();
 
-  if (result.attributes.getAttrs().size() != 1)
-    return parser.emitError(typesLoc, "requires one attribute");
+  if (!result.attributes.get("shift"))
+    return parser.emitError(typesLoc, "requires a shift attribute");
 
   // Assert that there are two types (source vector and accumulator result)
   if (types.size() != 2)

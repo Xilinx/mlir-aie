@@ -4153,6 +4153,35 @@ struct LowerExtOpPattern : OpConversionPattern<SrcOpTy> {
 using LowerExtFOpPattern = LowerExtOpPattern<arith::ExtFOp>;
 using LowerExtSIOpPattern = LowerExtOpPattern<arith::ExtSIOp>;
 
+// A zero extension of i8 or i16 lanes to i32 that an unsigned ups does.
+static bool isExtUIToI32ByUPS(arith::ExtUIOp op, bool aie2p) {
+  auto srcTy = dyn_cast<VectorType>(op.getIn().getType());
+  auto dstTy = dyn_cast<VectorType>(op.getType());
+  if (!srcTy || !dstTy || srcTy.isScalable() || srcTy.getRank() != 1 ||
+      !dstTy.getElementType().isInteger(32) ||
+      !(srcTy.getElementType().isInteger(8) ||
+        srcTy.getElementType().isInteger(16)))
+    return false;
+  int64_t lanes = srcTy.getNumElements();
+  return aie2p ? lanes == 16 || lanes == 32 || lanes == 64 : lanes == 32;
+}
+
+struct LowerExtUIToI32Pattern : OpConversionPattern<arith::ExtUIOp> {
+  using OpConversionPattern<arith::ExtUIOp>::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::ExtUIOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!isExtUIToI32ByUPS(op, /*aie2p=*/true))
+      return failure();
+    auto ups = aievec::UPSOp::create(rewriter, op.getLoc(), op.getType(),
+                                     adaptor.getIn(), /*shift=*/0, /*sign=*/0);
+    rewriter.replaceOpWithNewOp<aievec::CastOp>(op, op.getType(), ups,
+                                                /*isResAcc=*/false);
+    return success();
+  }
+};
+
 static Value getAIE2PZextBytes(Location loc, Value src, Value in,
                                ConversionPatternRewriter *rewriter);
 static Value interleaveBytesAIE2P(OpBuilder &b, Location loc, Value bytes,
@@ -5984,6 +6013,7 @@ populateAIEVecCommonConversionPatterns(RewritePatternSet &patterns) {
   // clang-format off
   patterns.add<LowerExtFOpPattern,
                LowerExtSIOpPattern,
+               LowerExtUIToI32Pattern,
                LowerTruncFOpPattern,
                LowerTruncIOpPattern>(patterns.getContext());
   // Match canonical int4 unpack (vector.bitcast + arith.extui) ahead of the
@@ -9252,10 +9282,11 @@ configureAIEVecV2PLegalizations(ConversionTarget &target,
   });
 
   // Zero extensions to i16, and the ori that sets their upper bytes, are
-  // interleaves or unpacks.
+  // interleaves or unpacks; to i32, unsigned ups.
   target.addDynamicallyLegalOp<arith::ExtUIOp>([](arith::ExtUIOp op) {
     return !getAIE2PExtUIBytes(op, nullptr, nullptr) &&
-           !isAIE2PExtUIOf16Bytes(op) && !isUnpackableI4ExtUI(op);
+           !isAIE2PExtUIOf16Bytes(op) && !isUnpackableI4ExtUI(op) &&
+           !isExtUIToI32ByUPS(op, /*aie2p=*/true);
   });
   target.addDynamicallyLegalOp<arith::OrIOp>(
       [](arith::OrIOp op) { return !matchOrOfExtUIAIE2P(op); });
@@ -9416,6 +9447,9 @@ static void configureAIEVecV2Legalizations(ConversionTarget &target) {
   target.addLegalOp<vector::ShapeCastOp>();
   target.addDynamicallyLegalOp<arith::ShRUIOp>(
       [](arith::ShRUIOp op) { return !getLoweredShRUIShift(op); });
+  target.addDynamicallyLegalOp<arith::ExtUIOp>([](arith::ExtUIOp op) {
+    return !isUnpackableI4ExtUI(op) && !isExtUIToI32ByUPS(op, /*aie2p=*/false);
+  });
 
   // A set recording the vector lane size and element width supported
   llvm::SmallSet<std::pair<unsigned, unsigned>, 16> laneSizeElWidthPairSet;

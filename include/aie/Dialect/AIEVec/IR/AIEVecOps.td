@@ -948,18 +948,22 @@ def AIEVec_UPSOp
     : AIEVec_Op<"ups", [Pure]>,
       Arguments<(ins AnyVectorOfNonZeroRank:$source,
           DefaultValuedAttr<ConfinedAttr<AIEI8Attr, [IntNonNegative]>,
-                            "0">:$shift)>,
+                            "0">:$shift,
+          DefaultValuedAttr<
+                     ConfinedAttr<AIEI32Attr, [IntMinValue<0>, IntMaxValue<1>]>,
+                     "1">:$sign)>,
       Results<(outs AnyVectorOfNonZeroRank:$result)> {
   let summary = "AIE ups";
   let description = [{
     AMD-specific upshift intrinsic. Moves data from AIE vector data type
     to accumulator data type. The adjustment in precision is controlled by
-    the shift parameter.
-    `$result = ups($source, $shift)`
+    the shift parameter. The sign parameter controls whether integer sources
+    are sign (1) or zero (0) extended.
+    `$result = ups($source, $shift, $sign)`
   }];
   let builders = [OpBuilder<
       (ins "mlir::Value":$source, "int8_t":$shift),
-      [{build($_builder, $_state, source.getType(), source, shift);}]>];
+      [{build($_builder, $_state, source.getType(), source, shift, 1);}]>];
   let hasFolder = 1;
 }
 
