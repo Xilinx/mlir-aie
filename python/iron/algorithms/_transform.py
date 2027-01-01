@@ -366,15 +366,15 @@ def _transform_parallel_gen(
                     in_prods[inp_idx][col][chan].fill(
                         input_seq_args[inp_idx],
                         tap,
+                        wait=True,
                         group=tg_in,
                     )
-        tg_in.finish()
 
         # Fill tensor param ObjectFifos (ExternalFunction only, shared across workers)
         for param_prod, param_arg in zip(param_prods, param_seq_args):
             param_prod.fill(param_arg)
 
-        # Drain output ObjectFifos
+        # Start output drains before waiting for input completion
         tg_out = TaskGroup()
         for col in range(num_columns):
             for chan in range(num_channels):
@@ -384,6 +384,9 @@ def _transform_parallel_gen(
                     wait=True,
                     group=tg_out,
                 )
+
+        # Wait for both groups
+        tg_in.finish()
         tg_out.finish()
 
     rt = Runtime(
