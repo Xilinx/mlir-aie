@@ -3915,16 +3915,16 @@
   {
    "date": "2027-01-01",
    "merge": {
-    "merged": 47,
-    "hours_median": 16.1,
+    "merged": 48,
+    "hours_median": 14.9,
     "hours_p90": 189.5,
-    "open": 45
+    "open": 44
    },
    "critical": {
     "buildAndTestRyzenAI.yml": {
      "main": 0.786,
      "pull_requests": 0.878,
-     "flaky": 0.051,
+     "flaky": 0.05,
      "minutes_median": 69.3,
      "queued_median": 11.8
     },
@@ -3951,7 +3951,7 @@
     },
     "lintAndFormat.yml": {
      "main": 0.929,
-     "pull_requests": 0.837,
+     "pull_requests": 0.836,
      "flaky": 0.09,
      "minutes_median": 2.5,
      "queued_median": 0.2
