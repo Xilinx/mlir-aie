@@ -378,35 +378,6 @@ ParseResult SRSOp::parse(OpAsmParser &parser, OperationState &result) {
 // UPSOp
 //===----------------------------------------------------------------------===//
 
-// UPS fold method. It will fold with a preceding SRS operation.
-OpFoldResult UPSOp::fold(FoldAdaptor adaptor) {
-  // ups(srs(acc)) -> acc only where neither shifts.
-  if (getShift() != 0)
-    return nullptr;
-  auto *srcDefOp = getSource().getDefiningOp();
-  if (!srcDefOp)
-    return nullptr;
-  auto srsOp = llvm::dyn_cast<SRSOp>(srcDefOp);
-  if (!srsOp)
-    return nullptr;
-  APInt srsShift;
-  if (!matchPattern(srsOp.getShift(), m_ConstantInt(&srsShift)) ||
-      !srsShift.isZero())
-    return nullptr;
-  // A saturating SRS clamps the accumulator.
-  if (srsOp.getSaturate())
-    return nullptr;
-  // An SRS to a float narrower than the accumulator rounds; the value it
-  // feeds back is not the accumulator it came from.
-  Type srsElemTy = getElementTypeOrSelf(srsOp.getResult().getType());
-  if (isa<FloatType>(srsElemTy) &&
-      srsElemTy.getIntOrFloatBitWidth() <
-          getElementTypeOrSelf(srsOp.getSource().getType())
-              .getIntOrFloatBitWidth())
-    return nullptr;
-  return srsOp.getSource();
-}
-
 // Print out UPS op.
 void UPSOp::print(OpAsmPrinter &p) {
   // Print the source vector

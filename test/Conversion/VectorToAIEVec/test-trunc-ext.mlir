@@ -83,38 +83,50 @@ func.func @test_extf(%vbf16_4_f32 : vector<16xbf16>) -> vector<16xf32> {
 func.func @test_trunci(%vi32_4_i8 : vector<32xi32>, %vi32_4_i16 : vector<32xi32>,
                        %vi16_4_i8 : vector<32xi16>) ->
                         (vector<32xi8>, vector<32xi16>, vector<32xi8>) {
-    // CHECK: %[[C0:.*]] = arith.constant 0 : i32
-    // AIE2P: %[[C0:.*]] = arith.constant 0 : i32
     %0 = arith.trunci %vi32_4_i8 : vector<32xi32> to vector<32xi8>
-    // CHECK: %[[V1A:.*]] = aievec.cast %[[V1]] {isResAcc = true} :
-    // CHECK-SAME:                           vector<32xi32>, vector<32xi32>
-    // CHECK: %[[V1T:.*]] = aievec.srs %[[V1A]], %[[C0]] :
-    // CHECK-SAME:                           vector<32xi32>, i32, vector<32xi8>
-    // AIE2P: %[[V1A:.*]] = aievec.cast %[[V1]] {isResAcc = true} :
-    // AIE2P-SAME:                           vector<32xi32>, vector<32xi32>
-    // AIE2P: %[[V1T:.*]] = aievec.srs %[[V1A]], %[[C0]] :
-    // AIE2P-SAME:                           vector<32xi32>, i32, vector<32xi8>
+    // CHECK: aievec.shuffle %{{.*}}, %{{.*}} [t16_32x2_lo] : vector<32xi16>
+    // CHECK: %[[S1:.*]] = aievec.shuffle %{{.*}}, %{{.*}} [t8_64x2_lo] : vector<64xi8>
+    // CHECK: %[[V1T:.*]] = aievec.ext %[[S1]] {index = 0 : i8} : vector<64xi8>, vector<32xi8>
+    // AIE2P: aievec.shuffle %{{.*}}, %{{.*}} [t16_32x2_lo] : vector<32xi16>
+    // AIE2P: %[[S1:.*]] = aievec.shuffle %{{.*}}, %{{.*}} [t8_64x2_lo] : vector<64xi8>
+    // AIE2P: %[[V1T:.*]] = aievec.ext %[[S1]] {index = 0 : i8} : vector<64xi8>, vector<32xi8>
     %1 = arith.trunci %vi32_4_i16 : vector<32xi32> to vector<32xi16>
-    // CHECK: %[[V2A:.*]] = aievec.cast %[[V2]] {isResAcc = true} :
-    // CHECK-SAME:                           vector<32xi32>, vector<32xi32>
-    // CHECK: %[[V2T:.*]] = aievec.srs %[[V2A]], %[[C0]] :
-    // CHECK-SAME:                           vector<32xi32>, i32, vector<32xi16>
-    // AIE2P: %[[V2A:.*]] = aievec.cast %[[V2]] {isResAcc = true} :
-    // AIE2P-SAME:                           vector<32xi32>, vector<32xi32>
-    // AIE2P: %[[V2T:.*]] = aievec.srs %[[V2A]], %[[C0]] :
-    // AIE2P-SAME:                           vector<32xi32>, i32, vector<32xi16>
+    // CHECK: %[[V2T:.*]] = aievec.shuffle %{{.*}}, %{{.*}} [t16_32x2_lo] : vector<32xi16>
+    // AIE2P: %[[V2T:.*]] = aievec.shuffle %{{.*}}, %{{.*}} [t16_32x2_lo] : vector<32xi16>
     %2 = arith.trunci %vi16_4_i8 : vector<32xi16> to vector<32xi8>
-    // CHECK: %[[V3A:.*]] = aievec.ups %[[V3]] {shift = 0 : i8} :
-    // CHECK-SAME:                           vector<32xi16>, vector<32xi32>
-    // CHECK: %[[V3T:.*]] = aievec.srs %[[V3A]], %[[C0]] :
-    // CHECK-SAME:                           vector<32xi32>, i32, vector<32xi8>
-    // AIE2P: %[[V3A:.*]] = aievec.ups %[[V3]] {shift = 0 : i8} :
-    // AIE2P-SAME:                           vector<32xi16>, vector<32xi32>
-    // AIE2P: %[[V3T:.*]] = aievec.srs %[[V3A]], %[[C0]] :
-    // AIE2P-SAME:                           vector<32xi32>, i32, vector<32xi8>
+    // CHECK: %[[B3:.*]] = vector.bitcast %[[V3]] : vector<32xi16> to vector<64xi8>
+    // CHECK: %[[S3:.*]] = aievec.shuffle %[[B3]], %[[B3]] [t8_64x2_lo] : vector<64xi8>
+    // CHECK: %[[V3T:.*]] = aievec.ext %[[S3]] {index = 0 : i8} : vector<64xi8>, vector<32xi8>
+    // AIE2P: %[[B3:.*]] = vector.bitcast %[[V3]] : vector<32xi16> to vector<64xi8>
+    // AIE2P: %[[S3:.*]] = aievec.shuffle %[[B3]], %[[B3]] [t8_64x2_lo] : vector<64xi8>
+    // AIE2P: %[[V3T:.*]] = aievec.ext %[[S3]] {index = 0 : i8} : vector<64xi8>, vector<32xi8>
     return %0, %1, %2 : vector<32xi8>, vector<32xi16>, vector<32xi8>
     // CHECK: return %[[V1T]], %[[V2T]], %[[V3T]]
     // AIE2P: return %[[V1T]], %[[V2T]], %[[V3T]]
+}
+
+// A result wider than 512 bits is joined from its halves.
+
+// AIE2P-LABEL: func.func @trunci_i32_i16_64
+// AIE2P-NOT: aievec.srs
+// AIE2P-COUNT-4: aievec.ext {{.*}} : vector<64xi32>, vector<16xi32>
+// AIE2P-DAG: aievec.shuffle {{.*}} [t16_32x2_lo] : vector<32xi16>
+// AIE2P-DAG: aievec.shuffle {{.*}} [t16_32x2_lo] : vector<32xi16>
+// AIE2P: aievec.concat %{{.*}}, %{{.*}} : vector<32xi16>, vector<64xi16>
+func.func @trunci_i32_i16_64(%v: vector<64xi32>) -> vector<64xi16> {
+  %narrow = arith.trunci %v : vector<64xi32> to vector<64xi16>
+  return %narrow : vector<64xi16>
+}
+
+// AIE2P-LABEL: func.func @trunci_i64_i8
+// AIE2P-NOT: aievec.srs
+// AIE2P-COUNT-2: aievec.ext {{.*}} : vector<16xi64>, vector<8xi64>
+// AIE2P: aievec.shuffle {{.*}} [t32_16x2_lo] : vector<16xi32>
+// AIE2P: %[[S:.*]] = aievec.shuffle {{.*}} [t8_16x4] : vector<64xi8>
+// AIE2P: aievec.ext %[[S]] {index = 0 : i8} : vector<64xi8>, vector<16xi8>
+func.func @trunci_i64_i8(%v: vector<16xi64>) -> vector<16xi8> {
+  %narrow = arith.trunci %v : vector<16xi64> to vector<16xi8>
+  return %narrow : vector<16xi8>
 }
 
 // CHECK-LABEL: func.func @test_truncf(
@@ -122,6 +134,8 @@ func.func @test_trunci(%vi32_4_i8 : vector<32xi32>, %vi32_4_i16 : vector<32xi32>
 // AIE2P-LABEL: func.func @test_truncf(
 // AIE2P-SAME: %[[V:[a-zA-Z0-9]+]]: vector<16xf32>
 func.func @test_truncf(%vf32_4_bf16 : vector<16xf32>) -> vector<16xbf16> {
+    // CHECK: %[[C0:.*]] = arith.constant 0 : i32
+    // AIE2P: %[[C0:.*]] = arith.constant 0 : i32
     %0 = arith.truncf %vf32_4_bf16 : vector<16xf32> to vector<16xbf16>
     // CHECK: %[[VA:.*]] = aievec.cast %[[V]] {isResAcc = true} :
     // CHECK-SAME:                           vector<16xf32>, vector<16xf32>

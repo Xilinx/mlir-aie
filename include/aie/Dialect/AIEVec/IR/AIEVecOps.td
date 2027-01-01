@@ -960,7 +960,6 @@ def AIEVec_UPSOp
   let builders = [OpBuilder<
       (ins "mlir::Value":$source, "int8_t":$shift),
       [{build($_builder, $_state, source.getType(), source, shift);}]>];
-  let hasFolder = 1;
 }
 
 def AIEVec_CastOp : AIEVec_Op<"cast", [Pure]>,

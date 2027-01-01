@@ -4627,7 +4627,93 @@ struct LowerTruncOpPattern : OpConversionPattern<SrcOpTy> {
 };
 
 using LowerTruncFOpPattern = LowerTruncOpPattern<arith::TruncFOp>;
-using LowerTruncIOpPattern = LowerTruncOpPattern<arith::TruncIOp>;
+
+// Lowers a vector arith.trunci to shuffles that take the low bits of each lane.
+// An SRS would clamp the lanes when the core's saturation is on, which it is on
+// AIE2 for a core with any SRS, and on AIE2P for one with a saturating SRS.
+struct LowerTruncIOpPattern : OpConversionPattern<arith::TruncIOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::TruncIOp truncOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto srcType = dyn_cast<VectorType>(adaptor.getIn().getType());
+    auto dstType = dyn_cast<VectorType>(truncOp.getType());
+    if (!srcType || !dstType || srcType.isScalable())
+      return failure();
+    Location loc = truncOp.getLoc();
+    unsigned width = srcType.getElementTypeBitWidth();
+    unsigned dstWidth = dstType.getElementTypeBitWidth();
+    int64_t lanes = getVectorLaneSize(srcType);
+    int64_t srcBits = lanes * width;
+    if (!llvm::is_contained({16u, 32u, 64u}, width) ||
+        !llvm::is_contained({8u, 16u, 32u}, dstWidth) || srcBits < 256 ||
+        !llvm::isPowerOf2_64(srcBits))
+      return rewriter.notifyMatchFailure(truncOp, "unsupported vector type");
+
+    auto vecType = [&](int64_t bits, unsigned elWidth) {
+      return VectorType::get({bits / elWidth},
+                             rewriter.getIntegerType(elWidth));
+    };
+    Value src = adaptor.getIn();
+    if (srcType.getRank() != 1)
+      src = vector::ShapeCastOp::create(rewriter, loc, vecType(srcBits, width),
+                                        src);
+
+    // The source as 512-bit vectors
+    SmallVector<Value> parts;
+    if (srcBits == 256)
+      parts.push_back(aievec::ConcatOp::create(
+          rewriter, loc, vecType(512, width), ValueRange{src, src}));
+    else if (srcBits == 512)
+      parts.push_back(src);
+    else
+      for (int64_t i = 0; i < srcBits / 512; ++i)
+        parts.push_back(
+            aievec::ExtOp::create(rewriter, loc, vecType(512, width), src, i));
+
+    auto shuffle = [&](Value lhs, Value rhs, unsigned elWidth,
+                       aievec::ShuffleMode mode) -> Value {
+      auto type = vecType(512, elWidth);
+      lhs = vector::BitCastOp::create(rewriter, loc, type, lhs);
+      if (rhs)
+        rhs = vector::BitCastOp::create(rewriter, loc, type, rhs);
+      return aievec::ShuffleOp::create(rewriter, loc, type, lhs, rhs, mode);
+    };
+    while (width > dstWidth) {
+      if (parts.size() == 1 && width == 32 && dstWidth == 8) {
+        // The first of every four bytes
+        parts[0] = shuffle(parts[0], nullptr, 8, aievec::ShuffleMode::T8_16X4);
+        width = 8;
+        continue;
+      }
+      // The even ones of the lanes of half the width
+      width /= 2;
+      auto mode = width == 32   ? aievec::ShuffleMode::T32_16X2_LO
+                  : width == 16 ? aievec::ShuffleMode::T16_32X2_LO
+                                : aievec::ShuffleMode::T8_64X2_LO;
+      SmallVector<Value> narrow;
+      for (size_t i = 0; i < parts.size(); i += 2)
+        narrow.push_back(shuffle(parts[i],
+                                 parts.size() == 1 ? parts[i] : parts[i + 1],
+                                 width, mode));
+      parts = std::move(narrow);
+    }
+
+    Value result = parts[0];
+    int64_t dstBits = lanes * dstWidth;
+    if (dstBits < 512)
+      result = aievec::ExtOp::create(rewriter, loc, vecType(dstBits, dstWidth),
+                                     result, 0);
+    else if (dstBits > 512)
+      result = aievec::ConcatOp::create(rewriter, loc,
+                                        vecType(dstBits, dstWidth), parts);
+    if (result.getType() != dstType)
+      result = vector::ShapeCastOp::create(rewriter, loc, dstType, result);
+    rewriter.replaceOp(truncOp, result);
+    return success();
+  }
+};
 
 // If `op` is the last operation in the sequence:
 //     %0 = unrealized_conversion_cast <%IN> : <native type>, !emitc.opaque_type
