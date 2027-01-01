@@ -1,5 +1,0 @@
-<map id="xilinx::aievec::CmpOpConversionBase&lt; MaxLtBf16IntrOp, MinGeBf16IntrOp, MaxLt32IntrOp, MinGe32IntrOp, MaxLt16IntrOp, MinGe16IntrOp, Sel16IntrOp, MaxLt8IntrOp, MinGe8IntrOp &gt;" name="xilinx::aievec::CmpOpConversionBase&lt; MaxLtBf16IntrOp, MinGeBf16IntrOp, MaxLt32IntrOp, MinGe32IntrOp, MaxLt16IntrOp, MinGe16IntrOp, Sel16IntrOp, MaxLt8IntrOp, MinGe8IntrOp &gt;">
-<area shape="rect" id="Node000001" title=" " alt="" coords="5,98,321,194"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="54,5,272,50"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="164,63,165,99,161,97,162,67"/>
-</map>
