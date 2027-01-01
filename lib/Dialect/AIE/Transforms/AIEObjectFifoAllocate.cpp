@@ -1008,7 +1008,28 @@ struct AIEObjectFifoAllocatePass
   bool drawsOwnChannel(RouteEndpoint endpoint) {
     return endpoint.getRouteBundle() != WireBundle::Core &&
            !channelSharers.contains(endpoint.getOperation()) &&
-           !allocationSharers.contains(endpoint.getOperation());
+           !allocationSharers.contains(endpoint.getOperation()) &&
+           !takesTaskChannel(endpoint);
+  }
+
+  /// Whether `endpoint` ends a route on a channel that a runtime task
+  /// configures by index (an aiex.dma_configure_task of its tile and
+  /// direction): pinned to that channel, with no aie.dma_start or task naming
+  /// it, the task is its program, so it draws no channel of its own.
+  bool takesTaskChannel(RouteEndpoint endpoint) {
+    auto route = dyn_cast<RouteEndpointOp>(endpoint.getOperation());
+    std::optional<int> channel = endpoint.getRouteChannel();
+    if (!route || !channel || route.getBundle() != WireBundle::DMA ||
+        endpointStarts.contains(route) || endpointTasks.contains(route))
+      return false;
+    DMAChannelDir dir = endpoint.getRouteDirection();
+    bool found = false;
+    device.walk([&](AIEX::DMAConfigureTaskOp task) {
+      found |= task.getTile() == route.getTile() &&
+               task.getDirection() == dir &&
+               static_cast<int>(task.getChannel()) == *channel;
+    });
+    return found;
   }
 
   /// Whether this endpoint can share its pinned channel without a cyclic
