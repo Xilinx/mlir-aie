@@ -49,7 +49,7 @@ inline int aieRoundingMode(mlir::arith::RoundingMode mode) {
 /// What a core's ops ask of its rounding and saturation modes.
 struct CoreRounding {
   bool hasSRS = false;
-  /// An integer SRS that rounds (shifts by more than 0).
+  /// An integer SRS that rounds (shifts by more than 0, and is not `exact`).
   bool hasIntegerSRS = false;
   /// An SRS that is only correct with saturation on (its `saturate`).
   bool needsSaturation = false;
@@ -90,12 +90,12 @@ struct CoreRounding {
           conflict = true;
         asked = mode.getValue();
       }
-      // An integer SRS that shifts by 0 drops no bits and rounds nothing,
-      // so it leaves the choice to the core's other ops.
+      // An integer SRS that shifts by 0 or drops only zero bits (`exact`)
+      // rounds nothing, so it leaves the choice to the core's other ops.
       if (op->getNumResults() > 0)
         if (auto vecType =
                 mlir::dyn_cast<mlir::VectorType>(op->getResult(0).getType()))
-          if (vecType.getElementType().isInteger() &&
+          if (vecType.getElementType().isInteger() && !op->hasAttr("exact") &&
               !mlir::matchPattern(op->getOperand(1), mlir::m_Zero()))
             hasIntegerSRS = true;
     }

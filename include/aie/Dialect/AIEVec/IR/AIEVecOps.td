@@ -985,7 +985,7 @@ def AIEVec_SRSOp
                      ConfinedAttr<AIEI32Attr, [IntMinValue<0>, IntMaxValue<1>]>,
                      "1">:$sign,
           OptionalAttr<Arith_RoundingModeAttr>:$roundingmode,
-          UnitAttr:$saturate)>,
+          UnitAttr:$saturate, UnitAttr:$exact)>,
       Results<(outs AnyVectorOfNonZeroRank:$result)> {
   let summary = "AIE srs";
   let description = [{
@@ -1003,13 +1003,18 @@ def AIEVec_SRSOp
     on the core's saturation mode. `saturate` marks an op whose result is only
     correct with saturation on, such as one that absorbed a clamp to the
     result's range; the core then turns saturation on.
+
+    `exact` says that the bits shifted out are zero, as those of a lowered
+    `arith.shrsi` are. Such an op doesn't round, so it leaves the choice of the
+    core's rounding mode to other ops.
   }];
   let builders = [OpBuilder<(ins "::mlir::Type":$result,
                                 "::mlir::Value":$source, "::mlir::Value":$shift,
                                 CArg<"uint32_t", "1">:$sign),
                             [{
       build($_builder, $_state, result, source, shift, sign,
-            ::mlir::arith::RoundingModeAttr{}, /*saturate=*/false);
+            ::mlir::arith::RoundingModeAttr{}, /*saturate=*/false,
+            /*exact=*/false);
     }]>];
   let hasFolder = 1;
 }

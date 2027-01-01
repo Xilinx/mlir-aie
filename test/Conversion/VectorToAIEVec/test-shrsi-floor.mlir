@@ -22,7 +22,7 @@
 // CHECK: %[[M:.*]] = aievec.broadcast_scalar %[[K]] : i32, vector<16xi32>
 // CHECK: %[[C:.*]] = arith.andi %[[A]], %[[M]] : vector<16xi32>
 // CHECK: %[[U:.*]] = aievec.ups %[[C]] {{.*}} : vector<16xi32>, vector<16xi64>
-// CHECK: %[[R:.*]] = aievec.srs %[[U]], %[[S]] : vector<16xi64>, i32, vector<16xi32>
+// CHECK: %[[R:.*]] = aievec.srs %[[U]], %[[S]] {exact} : vector<16xi64>, i32, vector<16xi32>
 // CHECK: return %[[R]]
 // CHECK-NOT: arith.shrsi
 func.func @splat_i32(%a: vector<16xi32>) -> vector<16xi32> {
@@ -41,7 +41,7 @@ func.func @splat_i32(%a: vector<16xi32>) -> vector<16xi32> {
 // CHECK: %[[M:.*]] = aievec.broadcast_scalar %[[K]] : i32, vector<16xi32>
 // CHECK: %[[C:.*]] = arith.andi %[[A]], %[[M]] : vector<16xi32>
 // CHECK: %[[U:.*]] = aievec.ups %[[C]] {{.*}} : vector<16xi32>, vector<16xi64>
-// CHECK: aievec.srs %[[U]], %[[S]] : vector<16xi64>, i32, vector<16xi32>
+// CHECK: aievec.srs %[[U]], %[[S]] {exact} : vector<16xi64>, i32, vector<16xi32>
 // CHECK-NOT: arith.shrsi
 func.func @scalar_i32(%a: vector<16xi32>, %s: i32) -> vector<16xi32> {
   %b = vector.broadcast %s : i32 to vector<16xi32>
@@ -57,7 +57,7 @@ func.func @scalar_i32(%a: vector<16xi32>, %s: i32) -> vector<16xi32> {
 // CHECK-DAG: %[[S:.*]] = arith.constant 2 : i32
 // CHECK: %[[C:.*]] = arith.andi %[[A]], %{{.*}} : vector<32xi16>
 // CHECK: %[[U:.*]] = aievec.ups %[[C]] {{.*}} : vector<32xi16>, vector<32xi32>
-// CHECK: aievec.srs %[[U]], %[[S]] : vector<32xi32>, i32, vector<32xi16>
+// CHECK: aievec.srs %[[U]], %[[S]] {exact} : vector<32xi32>, i32, vector<32xi16>
 // LLVM-LABEL: func.func @splat_i16
 // LLVM-NOT: llvm.bitcast %{{.*}} : i16 to i32
 // LLVM: "xllvm.intr.{{.*}}.v32.acc32.srs"(%{{.*}}, %{{.*}}, %{{.*}}) : (vector<{{.*}}>, i32, i32) -> vector<32xi16>
@@ -77,7 +77,7 @@ func.func @splat_i16(%a: vector<32xi16>) -> vector<32xi16> {
 // CHECK: %[[C:.*]] = arith.andi %[[A]], %{{.*}} : vector<64xi8>
 // CHECK: aievec.ext %[[C]] {index = 0 : i8}
 // CHECK: aievec.ext %[[C]] {index = 1 : i8}
-// CHECK-COUNT-2: aievec.srs %{{.*}}, %[[S]] : vector<{{.*}}>, i32, vector<32xi8>
+// CHECK-COUNT-2: aievec.srs %{{.*}}, %[[S]] {exact} : vector<{{.*}}>, i32, vector<32xi8>
 // CHECK: aievec.concat
 // CHECK-NOT: arith.shrsi
 // LLVM-LABEL: func.func @splat_i8
@@ -99,7 +99,7 @@ func.func @splat_i8(%a: vector<64xi8>) -> vector<64xi8> {
 // CHECK: %[[M:.*]] = aievec.broadcast_scalar %[[K]] : i32, vector<16xi32>
 // CHECK: %[[C:.*]] = arith.andi %[[A]], %[[M]] : vector<16xi32>
 // CHECK: %[[U:.*]] = aievec.cast %[[C]] {isResAcc = true}
-// CHECK: aievec.srs %[[U]], %[[S]] : vector<16xi32>, i32, vector<16xi16>
+// CHECK: aievec.srs %[[U]], %[[S]] {exact} : vector<16xi32>, i32, vector<16xi16>
 // CHECK-NOT: arith.shrsi
 func.func @shift_trunc_i32_i16(%a: vector<16xi32>) -> vector<16xi16> {
   %c = arith.constant dense<3> : vector<16xi32>
@@ -160,7 +160,7 @@ func.func @scalar_shift_trunc(%a: i32) -> i8 {
 // CHECK: %[[M:.*]] = arith.andi %[[B]], %[[K]] : vector<32xi32>
 // CHECK: %[[C:.*]] = vector.bitcast %[[M]] : vector<32xi32> to vector<16xi64>
 // CHECK: %[[U:.*]] = aievec.cast %[[C]] {isResAcc = true}
-// CHECK: aievec.srs %[[U]], %[[S]] : vector<16xi64>, i32, vector<16xi32>
+// CHECK: aievec.srs %[[U]], %[[S]] {exact} : vector<16xi64>, i32, vector<16xi32>
 // CHECK-NOT: arith.shrsi
 func.func @shift_trunc_i64_i32(%a: vector<16xi64>) -> vector<16xi32> {
   %c = arith.constant dense<40> : vector<16xi64>
