@@ -226,7 +226,7 @@ def test_transform_different_datatypes_extern(dtype, c_type):
     assert np.allclose(input.numpy() + 1, output.numpy())
 
 
-@pytest.mark.parametrize("num_elements", [512, 1024, 2048])
+@pytest.mark.parametrize("num_elements", [512, 1024, 2048, 4096])
 def test_transform_different_num_elements(num_elements):
     """Test transform algorithm with different input size."""
     input = iron.randint(0, 100, (num_elements,), dtype=np.int32, device="npu")
@@ -376,7 +376,7 @@ def test_transform_binary_different_datatypes(dtype):
     assert np.allclose(first.numpy() + second.numpy(), output.numpy())
 
 
-@pytest.mark.parametrize("num_elements", [512, 1024, 2048])
+@pytest.mark.parametrize("num_elements", [512, 1024, 2048, 4096])
 def test_transform_binary_different_num_elements(num_elements):
     """Test transform_binary algorithm with different input size."""
     first = iron.randint(0, 50, (num_elements,), dtype=np.int32, device="npu")
@@ -460,7 +460,7 @@ def test_transform_parallel_different_datatypes(dtype):
     assert np.allclose(input.numpy() + 1, output.numpy())
 
 
-@pytest.mark.parametrize("num_elements", [512, 1024, 2048])
+@pytest.mark.parametrize("num_elements", [512, 1024, 2048, 4096])
 def test_transform_parallel_different_num_elements(num_elements):
     """Test transform_parallel algorithm with different input size."""
     input = iron.randint(0, 100, (num_elements,), dtype=np.int32, device="npu")
@@ -643,7 +643,7 @@ def test_transform_parallel_binary_different_datatypes(dtype):
     assert np.allclose(first.numpy() + second.numpy(), output.numpy())
 
 
-@pytest.mark.parametrize("num_elements", [512, 1024, 2048])
+@pytest.mark.parametrize("num_elements", [512, 1024, 2048, 4096])
 def test_transform_parallel_binary_different_num_elements(num_elements):
     """Test transform_parallel_binary algorithm with different input size."""
     first = iron.randint(0, 50, (num_elements,), dtype=np.int32, device="npu")

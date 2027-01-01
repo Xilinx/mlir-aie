@@ -323,6 +323,12 @@ def test_a_refused_run_records_why_and_no_sanity_result(publish, tmp_path):
 
 
 def test_runs_accumulate_gaps_stay_and_unsane_runs_publish_nothing(publish, tmp_path):
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    dates = [
+        (today - datetime.timedelta(days=2)).isoformat(),
+        (today - datetime.timedelta(days=1)).isoformat(),
+        today.isoformat(),
+    ]
     out = tmp_path / "npu1"
     a = results_dir(tmp_path, "a")
     run_cli(
@@ -337,7 +343,7 @@ def test_runs_accumulate_gaps_stay_and_unsane_runs_publish_nothing(publish, tmp_
             "--out",
             out,
             "--date",
-            "2026-09-27T06:00:00+00:00",
+            f"{dates[0]}T06:00:00+00:00",
         ]
     )
     # The second night drops swiglu and adds relu.
@@ -357,7 +363,7 @@ def test_runs_accumulate_gaps_stay_and_unsane_runs_publish_nothing(publish, tmp_
             "--out",
             out,
             "--date",
-            "2026-09-28T06:00:00+00:00",
+            f"{dates[1]}T06:00:00+00:00",
         ]
     )
     # The third failed its sanity check: recorded, no rows, not the latest baseline.
@@ -376,7 +382,7 @@ def test_runs_accumulate_gaps_stay_and_unsane_runs_publish_nothing(publish, tmp_
             "--out",
             out,
             "--date",
-            "2026-09-29T06:00:00+00:00",
+            f"{dates[2]}T06:00:00+00:00",
         ]
     )
 
@@ -407,14 +413,22 @@ def test_runs_accumulate_gaps_stay_and_unsane_runs_publish_nothing(publish, tmp_
             "--out",
             out,
             "--date",
-            "2026-09-28T07:00:00+00:00",
+            f"{dates[1]}T07:00:00+00:00",
         ]
     )
     index = json.loads((out / "runs.json").read_text())
     assert [r["id"] for r in index["runs"]] == ["1", "2", "3"]
-    assert index["runs"][1]["date"] == "2026-09-28T07:00:00+00:00"
+    assert index["runs"][1]["date"] == f"{dates[1]}T07:00:00+00:00"
     assert len(list((out / "runs").glob("*.json"))) == 3
 
+_TEST_TODAY = datetime.datetime.now(datetime.timezone.utc).replace(
+    hour=12, minute=0, second=0, microsecond=0
+)
+_MIGRATION_DATE_1 = _TEST_TODAY - datetime.timedelta(days=4)
+_MIGRATION_DATE_2 = _TEST_TODAY - datetime.timedelta(days=3)
+
+_MIGRATION_DATE_1_MS = int(_MIGRATION_DATE_1.timestamp() * 1000)
+_MIGRATION_DATE_2_MS = int(_MIGRATION_DATE_2.timestamp() * 1000)
 
 DATA_JS = """window.BENCHMARK_DATA = {
   "lastUpdate": 1790663759370,
@@ -447,6 +461,11 @@ DATA_JS = """window.BENCHMARK_DATA = {
 };
 """
 
+DATA_JS = (
+    DATA_JS.replace("1790632656742", str(_MIGRATION_DATE_1_MS))
+    .replace("1790663757417", str(_MIGRATION_DATE_2_MS))
+)
+
 
 def test_migration_turns_every_entry_into_a_run_and_removes_the_old_files(
     publish, tmp_path
@@ -459,11 +478,13 @@ def test_migration_turns_every_entry_into_a_run_and_removes_the_old_files(
     assert not (out / "data.js").exists() and not (out / "index.html").exists()
     index = json.loads((out / "runs.json").read_text())
     assert [r["id"] for r in index["runs"]] == [
-        "bench-1790632656742",
-        "bench-1790663757417",
+        f"bench-{_MIGRATION_DATE_1_MS}",
+        f"bench-{_MIGRATION_DATE_2_MS}",
     ]
-    first = json.loads((out / "runs/bench-1790632656742.json").read_text())
-    assert first["date"] == "2026-09-28T21:57:36+00:00"
+    first = json.loads(
+        (out / "runs" / f"bench-{_MIGRATION_DATE_1_MS}.json").read_text()
+    )
+    assert first["date"] == publish.iso(_MIGRATION_DATE_1)
     assert first["pmode"] == "default" and first["device"] == "Phoenix"
     assert first["device_raw"] == "RyzenAI-npu1" and first["schema"] == 1
     assert first["provenance"]["peano"] == "22.0.0+0006955e"
@@ -494,13 +515,13 @@ def test_migration_turns_every_entry_into_a_run_and_removes_the_old_files(
             "--out",
             out,
             "--date",
-            "2026-09-30T06:00:00+00:00",
+            publish.iso(_TEST_TODAY - datetime.timedelta(days=2)),
         ]
     )
     cycles = json.loads((out / "history/cycles.json").read_text())
     assert [r["id"] for r in cycles["runs"]] == [
-        "bench-1790632656742",
-        "bench-1790663757417",
+        f"bench-{_MIGRATION_DATE_1_MS}",
+        f"bench-{_MIGRATION_DATE_2_MS}",
         "5",
     ]
     assert cycles["series"]["add/1024x16/bfloat16"]["values"] == [None, None, 78]
@@ -881,7 +902,10 @@ def test_backfill_dates_runs_by_their_start_and_keeps_one_power_mode(publish, tm
     (out / "data.js").write_text(DATA_JS)
     run_cli(["migrate", "--out", out])
     turbo = dict(META, preflight=dict(META["preflight"], pmode="turbo"))
-    for run_id, date in (("41", "2026-09-30T09:12:00+00:00"), ("42", "")):
+    for run_id, date in (
+        ("41", publish.iso(_TEST_TODAY - datetime.timedelta(days=2))),
+        ("42", ""),
+    ):
         args = ["perf", "--target", "npu1", "--run-id", run_id, "--out", out]
         args += ["--event", "", "--date", date] if date else ["--event", ""]
         run_cli(args + ["--results", results_dir(tmp_path, run_id, meta=turbo)])
@@ -896,18 +920,21 @@ def test_backfill_dates_runs_by_their_start_and_keeps_one_power_mode(publish, tm
     )
     runs = tmp_path / "runs.jsonl"
     runs.write_text(
-        '{"id":41,"event":"schedule","run_started_at":"2026-09-30T06:00:05Z"}\n'
-        '{"id":42,"event":"workflow_dispatch","run_started_at":"2026-10-01T06:00:07Z"}\n'
-        '{"id":43,"event":"schedule","run_started_at":"2026-10-02T06:00:09Z"}\n'
-        '{"id":99,"event":"schedule","run_started_at":"2026-10-03T06:00:00Z"}\n'
+        f'{{"id":41,"event":"schedule","run_started_at":"{publish.iso(_TEST_TODAY - datetime.timedelta(days=2))}"}}\n'
+        f'{{"id":42,"event":"workflow_dispatch","run_started_at":"{publish.iso(_TEST_TODAY - datetime.timedelta(days=1))}"}}\n'
+        f'{{"id":43,"event":"schedule","run_started_at":"{publish.iso(_TEST_TODAY)}"}}\n'
+        f'{{"id":99,"event":"schedule","run_started_at":"{publish.iso(_TEST_TODAY + datetime.timedelta(days=1))}"}}\n'
     )
     backfill = ["backfill", "--out", out, "--runs", runs, "--keep-pmode", "turbo"]
     run_cli(backfill)
     index = json.loads((out / "runs.json").read_text())
-    assert [(r["id"], r["date"], r["event"], r["pmode"]) for r in index["runs"]] == [
-        ("41", "2026-09-30T06:00:05+00:00", "schedule", "turbo"),
-        ("42", "2026-10-01T06:00:07+00:00", "workflow_dispatch", "turbo"),
-        ("43", "2026-10-02T06:00:09+00:00", "schedule", "default"),
+    assert [
+        (r["id"], r["date"], r["event"], r["pmode"])
+        for r in index["runs"]
+    ] == [
+        ("41", publish.iso(_TEST_TODAY - datetime.timedelta(days=2)), "schedule", "turbo"),
+        ("42", publish.iso(_TEST_TODAY - datetime.timedelta(days=1)), "workflow_dispatch", "turbo"),
+        ("43", publish.iso(_TEST_TODAY), "schedule", "default"),
     ]
     # The default-mode numbers migrated from data.js are gone from the charts.
     cycles = json.loads((out / "history/cycles.json").read_text())
