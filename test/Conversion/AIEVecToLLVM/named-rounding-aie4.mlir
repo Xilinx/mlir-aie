@@ -65,7 +65,10 @@ func.func @scalar(%x: f32) -> (f16, bf16, bf16) {
 // FLUSH: "xllvm.intr.aie4.vsub32f.I1024.I1024"
 // FLUSH-NEXT: "xllvm.intr.aie4.set.ctrl.reg"
 // CHECK-NEXT: arith.addf %arg0, %arg1 : f32
-// CHECK-NEXT: arith.subf %arg2, %arg3 : vector<32xf32>
+// STRICT-NEXT: arith.subf %arg2, %arg3 : vector<32xf32>
+// FLUSH-NEXT: "xllvm.intr.aie4.vsub32f.I1024.I1024"(%arg2, %arg3) : (vector<32xf32>, vector<32xf32>) -> vector<32xf32>
+// FLUSH-NOT: xllvm.intr.aie4.set.ctrl.reg
+// CHECK-NEXT: return
 func.func @add_sub(%x: f32, %y: f32, %v: vector<32xf32>, %w: vector<32xf32>)
     -> (f32, f32, vector<32xf32>, vector<32xf32>, f32, vector<32xf32>) {
   %a = arith.subf %x, %y to_nearest_even : f32

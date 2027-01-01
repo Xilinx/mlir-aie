@@ -1218,7 +1218,8 @@ xilinx::AIE::insertConfigOps(ArrayRef<std::pair<Operation *, DeviceOp>> sites,
       LogicalResult result =
           kind == Teardown
               ? generateAndInsertTeardownOps(configBuilder, configured,
-                                             payloads, outputType)
+                                             payloads, outputType,
+                                             /*skipCtrlPktOverlay=*/ctrlPkt)
           : kind == Reset
               ? generateAndInsertPartitionResetOps(configBuilder, configured,
                                                    payloads, outputType)

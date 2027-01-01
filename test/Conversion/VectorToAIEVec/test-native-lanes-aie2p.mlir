@@ -715,14 +715,17 @@ func.func @mulf_v8f32(%a: vector<8xf32>, %b: vector<8xf32>) -> vector<8xf32> {
 
 // -----
 
-// A 64-lane i16 multiply: one 64-lane mul_elem into acc32, then srs back to
-// i16; lowered whatever its users (AIE2P has no 64-lane i16 MAC to fuse into).
+// A 64-lane i16 multiply: one 64-lane mul_elem into acc32, then shuffles for
+// the low 16 bits; lowered whatever its users (AIE2P has no 64-lane i16 MAC to fuse into).
 // CHECK-LABEL: func.func @muli_v64i16
 // CHECK-SAME: (%[[A:.*]]: vector<64xi16>, %[[B:.*]]: vector<64xi16>, %[[C:.*]]: vector<64xi16>)
 // CHECK: %[[P:.*]] = aievec.mul_elem %[[A]], %[[B]] : vector<64xi16>, vector<64xi16>, vector<64xi32>
-// CHECK: %[[S:.*]] = aievec.srs %[[P]], %{{.*}} : vector<64xi32>, i32, vector<64xi16>
+// CHECK: %[[V:.*]] = aievec.cast %[[P]] {isResAcc = false} : vector<64xi32>, vector<64xi32>
+// CHECK: %[[S0:.*]] = aievec.shuffle %{{.*}}, %{{.*}} [t16_32x2_lo] : vector<32xi16>
+// CHECK: %[[S1:.*]] = aievec.shuffle %{{.*}}, %{{.*}} [t16_32x2_lo] : vector<32xi16>
+// CHECK: aievec.concat %[[S0]], %[[S1]] : vector<32xi16>, vector<64xi16>
 // CHECK: %[[Q:.*]] = aievec.mul_elem %[[A]], %[[C]] : vector<64xi16>, vector<64xi16>, vector<64xi32>
-// CHECK: %[[T:.*]] = aievec.srs %[[Q]], %{{.*}} : vector<64xi32>, i32, vector<64xi16>
+// CHECK-COUNT-2: aievec.shuffle %{{.*}}, %{{.*}} [t16_32x2_lo] : vector<32xi16>
 // CHECK-NOT: arith.muli
 // AIE2-LABEL: func.func @muli_v64i16
 // AIE2-COUNT-2: arith.muli

@@ -607,6 +607,17 @@ def Load4x64HiAIE2pIntrOp
           "load.4x64.hi", [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
       Arguments<(ins VectorOfLengthAndType<[8], [I32]>:$ptrs)>;
 
+// As load.4x64.lo / hi, for a table of 32-bit entries.
+def Load4x32LoAIE2pIntrOp
+    : AIEVec2p_IntrOp<
+          "load.4x32.lo", [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[8], [I32]>:$ptrs)>;
+
+def Load4x32HiAIE2pIntrOp
+    : AIEVec2p_IntrOp<
+          "load.4x32.hi", [TypeIs<"res", VectorOfLengthAndType<[8], [I32]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[8], [I32]>:$ptrs)>;
+
 // As load.4x64.lo / hi, for a table of 16-bit entries.
 def Load4x16LoAIE2pIntrOp
     : AIEVec2p_IntrOp<
@@ -830,11 +841,20 @@ def VectorMinGeBf16AIE2pIntrOp
 
 // ----- VECTOR SELECT -----
 
+class AIE2I8SelElem : Arguments<(ins VectorOfLengthAndType<[64], [I8]>:$lhs,
+                          VectorOfLengthAndType<[64], [I8]>:$rhs,
+                          VectorOfLengthAndType<[2], [I32]>:$sel)>;
+
 class AIE2I16SelElem : Arguments<(ins VectorOfLengthAndType<[32], [I16]>:$lhs,
                            VectorOfLengthAndType<[32], [I16]>:$rhs, I32:$sel)>;
 
 class AIE2I32SelElem : Arguments<(ins VectorOfLengthAndType<[16], [I32]>:$lhs,
                            VectorOfLengthAndType<[16], [I32]>:$rhs, I32:$sel)>;
+
+def VectorSel8IntrOp
+    : AIEVec2_IntrOp<
+          "vsel8", [TypeIs<"res", VectorOfLengthAndType<[64], [I8]>>]>,
+      AIE2I8SelElem;
 
 def VectorSel16IntrOp
     : AIEVec2_IntrOp<
@@ -845,6 +865,11 @@ def VectorSel32IntrOp
     : AIEVec2_IntrOp<
           "vsel32", [TypeIs<"res", VectorOfLengthAndType<[16], [I32]>>]>,
       AIE2I32SelElem;
+
+def VectorSel8AIE2pIntrOp
+    : AIEVec2p_IntrOp<
+          "vsel8", [TypeIs<"res", VectorOfLengthAndType<[64], [I8]>>]>,
+      AIE2I8SelElem;
 
 def VectorSel16AIE2pIntrOp
     : AIEVec2p_IntrOp<
@@ -863,6 +888,12 @@ def VectorSel32AIE2pIntrOp
 def UnpackI512I8I4AIE2pIntrOp
     : AIEVec2p_IntrOp<"unpack.I512.I8.I4",
                       [TypeIs<"res", VectorOfLengthAndType<[64], [I8]>>]>,
+      Arguments<(ins VectorOfLengthAndType<[32], [I8]>:$src, I32:$sign)>;
+
+// AIE2P int8-unpack: 32xi8 to 32xi16, the i32 `sign` as above.
+def UnpackI512I16I8AIE2pIntrOp
+    : AIEVec2p_IntrOp<"unpack.I512.I16.I8",
+                      [TypeIs<"res", VectorOfLengthAndType<[32], [I16]>>]>,
       Arguments<(ins VectorOfLengthAndType<[32], [I8]>:$src, I32:$sign)>;
 
 def UnpackI1024I8I4AIE2pIntrOp

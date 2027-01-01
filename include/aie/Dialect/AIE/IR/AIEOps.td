@@ -1240,10 +1240,31 @@ def AIE_DMABDOp : AIE_Op<"dma_bd", [AttrSizedOperandSegments]> {
     attribute takes the iteration register that the outermost `sizes`/`strides`
     dimension would otherwise fill, so such a BD gives one dimension fewer.
 
+    ## Runtime offset unit
+
+    An `offset_parameter` counts elements of the BD's buffer. On a tile whose
+    BD address counts units wider than an element (a mem tile counts 32-bit
+    words), an element count cannot be added to the address. With
+    `offset_unit = k`, the parameter instead counts units of `k` elements, so
+    the host writes the offset divided by `k`:
+
+    ```
+    aiex.scratchpad_parameter @w : i32
+    ...
+    %t = aiex.dma_configure_task(%mem_tile, MM2S, 0) {
+      aie.dma_bd(%buf : memref<8192xi8> offset = 0 len = 1024)
+          {offset_parameter = @w, offset_unit = 4 : i32}
+      aie.end
+    }
+    ```
+
+    The parameter's `min_value`, `max_value`, `offset_multiple` and joint
+    bounds are in its own units.
+
     ## Runtime length
 
-    A shim DMA BD in a runtime sequence can take part of its length from an
-    `aiex.scratchpad_parameter`: with `length_parameter = @n` and
+    A shim or mem tile DMA BD in a runtime sequence can take part of its length
+    from an `aiex.scratchpad_parameter`: with `length_parameter = @n` and
     `length_unit = u`, the BD moves `len + n * u` elements, where `n` is the
     value the host writes to the parameter. `len` stays the length for `n = 0`,
     and may itself be 0 so that the BD moves exactly `n` units; `sizes` and
@@ -1276,7 +1297,8 @@ def AIE_DMABDOp : AIE_Op<"dma_bd", [AttrSizedOperandSegments]> {
     Constraints. The firmware's register update clears the low two bits of the
     length word before adding to it, and the stride of a size-1 dimension is
     not encoded in the BD:
-    - Shim NOC tiles on AIE2 and AIE2P only.
+    - Shim NOC and mem tiles on AIE2 and AIE2P only. The parameter's range
+      (`max_value`) keeps the length within the tile's maximum BD length.
     - `len` and `length_unit` must both be multiples of 16 bytes.
     - With a data layout transformation that is not a contiguous scan, the
       added length continues the third dimension. A pattern whose third
@@ -1339,14 +1361,18 @@ def AIE_DMABDOp : AIE_Op<"dma_bd", [AttrSizedOperandSegments]> {
       // The BD's iteration state; see the "## BD iteration" section above.
       OptionalAttr<BDIterationAttr>:$iteration,
       // if set, the aiex.scratchpad_parameter value added to the BD's address
-      // as an offset. The value is an ELEMENT count, scaled by the buffer's
-      // element size at lowering. The firmware masks the address register
+      // as an offset. The value is an ELEMENT count (or a count of
+      // $offset_unit elements), scaled by the buffer's element size at
+      // lowering. The firmware masks the address register
       // with 0xFFFFFFFC, so on an element type narrower than 4 bytes a value
       // that is not a multiple of 4 / gcd(4, element_bytes) elements is
       // rounded DOWN to the 4-byte boundary below, silently. The static
       // offset is rejected in the same situation; this one cannot be, so it
       // only warns.
       OptionalAttr<FlatSymbolRefAttr>:$offset_parameter,
+      // If set, $offset_parameter counts units of this many elements rather
+      // than elements. See the "## Runtime offset unit" section above.
+      OptionalAttr<ConfinedAttr<AIEI32Attr, [IntMinValue<1>]>>:$offset_unit,
       // Set by --aie-lower-scratchpad-parameters from $offset_parameter: the
       // scratchpad state-table index whose value is used as the BD address
       // offset. After lowering, $offset_parameter is removed in favor of this

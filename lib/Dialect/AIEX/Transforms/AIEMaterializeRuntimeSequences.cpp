@@ -136,11 +136,22 @@ struct InsertLoadPdiForConfigurePattern : RewritePattern {
     }
 
     rewriter.setInsertionPointToStart(configureBlock);
-    AIEX::NpuLoadPdiOp::create(
+    // The array already holds the device's configuration: nothing to load.
+    // The runs still allocate their BDs around its static ones.
+    if (configureOp.getResident()) {
+      SetDeviceOp::create(
+          rewriter, configureOp.getLoc(),
+          FlatSymbolRefAttr::get(referencedDevice.getSymNameAttr()));
+      return success();
+    }
+    auto load = AIEX::NpuLoadPdiOp::create(
         rewriter, configureOp.getLoc(),
         FlatSymbolRefAttr::get(referencedDevice.getSymNameAttr()),
         /*id=*/nullptr, /*size=*/nullptr, /*address=*/nullptr,
         /*expand_mode=*/configureOp.getExpandModeAttr());
+    // aie-expand-load-pdi leaves a kept configuration on the array
+    if (configureOp.getKeep())
+      load->setAttr(AIEX::kKeepConfigurationAttr, rewriter.getUnitAttr());
 
     return success();
   }

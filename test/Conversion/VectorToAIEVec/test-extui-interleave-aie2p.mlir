@@ -22,6 +22,18 @@ func.func @zext32(%a: vector<32xi8>) -> vector<32xi16> {
 
 // -----
 
+// 16 lanes are an unpack.
+// CHECK-LABEL: func @zext16
+// CHECK-SAME: %[[A:.*]]: vector<16xi8>
+// CHECK: %[[R:.*]] = aievec.unpack %[[A]] : vector<16xi8>, vector<16xi16>
+// CHECK: return %[[R]] : vector<16xi16>
+func.func @zext16(%a: vector<16xi8>) -> vector<16xi16> {
+  %0 = arith.extui %a : vector<16xi8> to vector<16xi16>
+  return %0 : vector<16xi16>
+}
+
+// -----
+
 // 64 lanes take both halves of the interleave.
 // CHECK-LABEL: func @zext64
 // CHECK-SAME: %[[A:.*]]: vector<64xi8>
@@ -184,14 +196,14 @@ func.func @nibbles_off_half(%a: vector<16xbf16>) -> vector<32xi16> {
 // Other lane counts are left alone; an ori with a non-constant keeps the
 // ori over the interleave.
 // CHECK-LABEL: func @not_matched
-// CHECK: arith.extui %{{.*}} : vector<16xi8> to vector<16xi16>
+// CHECK: arith.extui %{{.*}} : vector<8xi8> to vector<8xi16>
 // CHECK: [t8_2x64_lo]
 // CHECK: arith.ori %{{.*}}, %{{.*}} : vector<32xi16>
-func.func @not_matched(%a: vector<16xi8>, %b: vector<32xi8>, %c: vector<32xi16>) -> (vector<16xi16>, vector<32xi16>) {
-  %0 = arith.extui %a : vector<16xi8> to vector<16xi16>
+func.func @not_matched(%a: vector<8xi8>, %b: vector<32xi8>, %c: vector<32xi16>) -> (vector<8xi16>, vector<32xi16>) {
+  %0 = arith.extui %a : vector<8xi8> to vector<8xi16>
   %1 = arith.extui %b : vector<32xi8> to vector<32xi16>
   %2 = arith.ori %1, %c : vector<32xi16>
-  return %0, %2 : vector<16xi16>, vector<32xi16>
+  return %0, %2 : vector<8xi16>, vector<32xi16>
 }
 
 // -----

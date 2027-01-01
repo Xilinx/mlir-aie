@@ -1393,7 +1393,10 @@ public:
       BF16_BF16_FP32_64x1x2x1, // 64-lane bf16 -> 64-lane f32
       FP32_FP32_FP32_16x1x1x1, // 16-lane f32 -> 16-lane f32, emulated
       FP32_FP32_FP32_32x1x2x1, // 32-lane f32 -> 32-lane f32, emulated
+      I8_I8_I32_32x1x1x1,      // 32-lane i8 -> 32-lane acc32
+      I16_I16_I32_32x1x1x1,    // 32-lane i16 -> 32-lane acc32
       I16_I16_I32_64x1x1x1,    // 64-lane i16 -> 64-lane acc32
+      I32_I32_I64_16x1x1x1,    // 16-lane i32 -> 16-lane acc64, emulated
       UNSUPPORTED
     };
     Kind kind;
@@ -1407,17 +1410,28 @@ public:
     unsigned lhsBitWidth = lhsScaTy.getIntOrFloatBitWidth();
     int lhsLanes = getVectorLaneSize(lhsVecTy);
 
-    // Integer types: 64 lanes of signed i16 into acc32, the multiply of
-    // aie::mul on int16 vectors (I1024.I1024.ACC2048 with the accumulator
-    // zeroed)
+    // Signed integers, on the multiplies of aie::mul: 64 lanes of i8 or i16
+    // into acc32 (I512.I512.ACC2048 and I1024.I1024.ACC2048 with the
+    // accumulator zeroed), of which 32 lanes use the lower half. i32 is
+    // emulated, with configurations of its own.
     if (llvm::isa<IntegerType>(lhsScaTy)) {
-      if (lhsBitWidth == 16 && lhsLanes == 64)
-        return {DecodedMulElemOp::Kind::I16_I16_I32_64x1x1x1,
+      if (lhsBitWidth == 8 && lhsLanes == 32)
+        return {DecodedMulElemOp::Kind::I8_I8_I32_32x1x1x1,
+                aiev2_vmac_compute_control(
+                    /*sgn_x=*/1, /*sgn_y=*/1, /*amode=*/0, /*bmode=*/1,
+                    /*variant=*/1, /*zero_acc=*/1, /*shift16=*/0,
+                    /*sub_mul=*/0, /*sub_acc1=*/0, /*sub_acc2=*/0,
+                    /*sub_mask=*/0)};
+      if (lhsBitWidth == 16 && (lhsLanes == 32 || lhsLanes == 64))
+        return {lhsLanes == 32 ? DecodedMulElemOp::Kind::I16_I16_I32_32x1x1x1
+                               : DecodedMulElemOp::Kind::I16_I16_I32_64x1x1x1,
                 aiev2_vmac_compute_control(
                     /*sgn_x=*/1, /*sgn_y=*/1, /*amode=*/0, /*bmode=*/3,
                     /*variant=*/1, /*zero_acc=*/1, /*shift16=*/0,
                     /*sub_mul=*/0, /*sub_acc1=*/0, /*sub_acc2=*/0,
                     /*sub_mask=*/0)};
+      if (lhsBitWidth == 32 && lhsLanes == 16)
+        return {DecodedMulElemOp::Kind::I32_I32_I64_16x1x1x1, -1};
       return {DecodedMulElemOp::Kind::UNSUPPORTED, -1};
     } // Float types
     if (lhsBitWidth == 16) {
@@ -1523,6 +1537,52 @@ public:
     return acc;
   }
 
+  // A 16-lane i32 multiply into acc64 from i16 multiplies, as aie::mul on int32
+  // vectors does it: each operand split into its upper, signed, and lower,
+  // unsigned, i16 halves,
+  //   x y = (((xh yh << 16) + xh yl + xl yh) << 16) + xl yl,
+  // where each `<< 16` is one of the accumulator in the multiply-accumulate
+  // that adds the next product. The multiplier takes 32 lanes; the upper 16 are
+  // unused.
+  static Value emulateI32Mul(ConversionPatternRewriter &rewriter, Location loc,
+                             Value x, Value y) {
+    Type i32Ty = rewriter.getI32Type();
+    auto v16i32Ty = VectorType::get({16}, i32Ty);
+    auto v32i16Ty = VectorType::get({32}, rewriter.getI16Type());
+    auto v32i64Ty = VectorType::get({32}, rewriter.getI64Type());
+    auto half = [&](Value v, bool upper) -> Value {
+      // T16_32x2_lo takes the even i16 lanes, T16_32x2_hi the odd ones
+      auto mode = LLVM::ConstantOp::create(
+          rewriter, loc, i32Ty, rewriter.getI32IntegerAttr(upper ? 3 : 2));
+      return xllvm::VectorShuffleAIE2pIntrOp::create(rewriter, loc, v16i32Ty, v,
+                                                     v, mode);
+    };
+    auto mac = [&](Value l, bool lSigned, Value r, bool rSigned, Value acc,
+                   bool zeroAcc, bool shift16) -> Value {
+      auto conf = LLVM::ConstantOp::create(
+          rewriter, loc, i32Ty,
+          rewriter.getI32IntegerAttr(aiev2_vmac_compute_control(
+              /*sgn_x=*/lSigned, /*sgn_y=*/rSigned, /*amode=*/1, /*bmode=*/3,
+              /*variant=*/2, /*zero_acc=*/zeroAcc, /*shift16=*/shift16,
+              /*sub_mul=*/0, /*sub_acc1=*/0, /*sub_acc2=*/0, /*sub_mask=*/0)));
+      return xllvm::MacConfI512ACC2048AIE2pIntrOp::create(
+          rewriter, loc, v32i64Ty, l,
+          forceCastValueToType(rewriter, loc, r, v32i16Ty), acc, conf);
+    };
+    x = forceCastValueToType(rewriter, loc, x, v16i32Ty);
+    y = forceCastValueToType(rewriter, loc, y, v16i32Ty);
+    Value xl = half(x, false), xh = half(x, true);
+    Value yl = half(y, false), yh = half(y, true);
+    Value acc = LLVM::ConstantOp::create(
+        rewriter, loc, v32i64Ty,
+        DenseElementsAttr::get(v32i64Ty, rewriter.getI64IntegerAttr(0)));
+    acc = mac(xh, true, yh, true, acc, /*zeroAcc=*/true, /*shift16=*/false);
+    acc = mac(xh, true, yl, false, acc, /*zeroAcc=*/false, /*shift16=*/true);
+    acc = mac(xl, false, yh, true, acc, /*zeroAcc=*/false, /*shift16=*/false);
+    acc = mac(xl, false, yl, false, acc, /*zeroAcc=*/false, /*shift16=*/true);
+    return extractLowerLanes(rewriter, loc, acc, 16);
+  }
+
   LogicalResult
   matchAndRewrite(aievec::MulElemOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
@@ -1533,6 +1593,14 @@ public:
       op.emitWarning() << "aievec.mul_elem conversion is not supported for "
                           "AIE2p.\n";
       return failure();
+    }
+
+    if (decodedMulElemOp.kind == DecodedMulElemOp::Kind::I32_I32_I64_16x1x1x1) {
+      Value product =
+          emulateI32Mul(rewriter, loc, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOp(op, forceCastValueToType(rewriter, loc, product,
+                                                  op.getResult().getType()));
+      return success();
     }
 
     // Create constant for config
@@ -1583,20 +1651,48 @@ public:
                VectorType::get({32}, rewriter.getBF16Type()),
                rewriter.getI32Type()}));
     } else if (decodedMulElemOp.kind ==
-               DecodedMulElemOp::Kind::I16_I16_I32_64x1x1x1) {
-      // <64 x i16> x <64 x i16> -> 64 lanes of acc32 (as <32 x i64>)
+                   DecodedMulElemOp::Kind::I8_I8_I32_32x1x1x1 ||
+               decodedMulElemOp.kind ==
+                   DecodedMulElemOp::Kind::I16_I16_I32_32x1x1x1 ||
+               decodedMulElemOp.kind ==
+                   DecodedMulElemOp::Kind::I16_I16_I32_64x1x1x1) {
+      // 64 lanes of i8 or i16 -> 64 lanes of acc32 (as <32 x i64>); 32 lanes
+      // are padded, and the lower half of the result kept
+      Value lhs = adaptor.getLhs();
+      Value rhs = adaptor.getRhs();
+      bool i8 =
+          decodedMulElemOp.kind == DecodedMulElemOp::Kind::I8_I8_I32_32x1x1x1;
+      bool pad =
+          decodedMulElemOp.kind != DecodedMulElemOp::Kind::I16_I16_I32_64x1x1x1;
+      if (pad) {
+        auto flatTy = getFlattenedVectorType(cast<VectorType>(lhs.getType()));
+        lhs = forceCastValueToType(rewriter, loc, lhs, flatTy);
+        rhs = forceCastValueToType(rewriter, loc, rhs, flatTy);
+        lhs = padVectorWithPoison(rewriter, loc, lhs, 32, 64);
+        rhs = padVectorWithPoison(rewriter, loc, rhs, 32, 64);
+      }
       auto v32i64Ty = VectorType::get({32}, rewriter.getI64Type());
       Value zeroAcc = LLVM::ConstantOp::create(
           rewriter, loc, v32i64Ty,
           DenseElementsAttr::get(v32i64Ty, rewriter.getI64IntegerAttr(0)));
-      mulElemOp = xllvm::MacConfI1024ACC2048AIE2pIntrOp::create(
-          rewriter, loc, v32i64Ty,
-          forceCastOperandsToSignature(
-              rewriter, loc,
-              {adaptor.getLhs(), adaptor.getRhs(), zeroAcc, confCst},
-              {VectorType::get({32}, rewriter.getI32Type()),
-               VectorType::get({64}, rewriter.getI16Type()), v32i64Ty,
-               rewriter.getI32Type()}));
+      if (i8)
+        mulElemOp = xllvm::MacConfI512ACC2048AIE2pIntrOp::create(
+            rewriter, loc, v32i64Ty,
+            forceCastOperandsToSignature(
+                rewriter, loc, {lhs, rhs, zeroAcc, confCst},
+                {VectorType::get({16}, rewriter.getI32Type()),
+                 VectorType::get({32}, rewriter.getI16Type()), v32i64Ty,
+                 rewriter.getI32Type()}));
+      else
+        mulElemOp = xllvm::MacConfI1024ACC2048AIE2pIntrOp::create(
+            rewriter, loc, v32i64Ty,
+            forceCastOperandsToSignature(
+                rewriter, loc, {lhs, rhs, zeroAcc, confCst},
+                {VectorType::get({32}, rewriter.getI32Type()),
+                 VectorType::get({64}, rewriter.getI16Type()), v32i64Ty,
+                 rewriter.getI32Type()}));
+      if (pad)
+        mulElemOp = extractLowerLanes(rewriter, loc, mulElemOp, 16);
     } else if (decodedMulElemOp.kind ==
                    DecodedMulElemOp::Kind::FP32_FP32_FP32_16x1x1x1 ||
                decodedMulElemOp.kind ==
@@ -3205,6 +3301,43 @@ public:
   }
 };
 
+// AIE2P unpack of 16 or 32 i8 lanes to i16, zero-extending: the 32-byte
+// llvm.aie2p.unpack.I512.I16.I8, 16 lanes padded to 32 and the low half kept.
+class UnpackI8I16OpAIE2pConversion
+    : public mlir::ConvertOpToLLVMPattern<aievec::UnpackOp> {
+public:
+  using ConvertOpToLLVMPattern<aievec::UnpackOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(aievec::UnpackOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    auto srcTy = op.getSource().getType();
+    auto dstTy = op.getResult().getType();
+    int64_t lanes = getVectorLaneSize(srcTy);
+    if (!srcTy.getElementType().isInteger(8) ||
+        !dstTy.getElementType().isInteger(16) || (lanes != 16 && lanes != 32))
+      return failure();
+    Value bytes = adaptor.getSource();
+    if (lanes == 16) {
+      SmallVector<int64_t> pad = llvm::to_vector(llvm::seq<int64_t>(0, 16));
+      pad.append(16, vector::ShuffleOp::kPoisonIndex);
+      bytes = vector::ShuffleOp::create(rewriter, loc, bytes, bytes, pad);
+    }
+    auto sign = LLVM::ConstantOp::create(rewriter, loc, rewriter.getI32Type(),
+                                         rewriter.getI32IntegerAttr(0));
+    Value wide = xllvm::UnpackI512I16I8AIE2pIntrOp::create(
+        rewriter, loc, VectorType::get({32}, rewriter.getI16Type()), bytes,
+        sign);
+    if (lanes == 16)
+      wide =
+          vector::ShuffleOp::create(rewriter, loc, wide, wide,
+                                    llvm::to_vector(llvm::seq<int64_t>(0, 16)));
+    rewriter.replaceOp(op, wide);
+    return success();
+  }
+};
+
 class BroadcastOpConversion
     : public mlir::ConvertOpToLLVMPattern<aievec::BroadcastOp> {
 public:
@@ -3644,16 +3777,20 @@ public:
   }
 };
 
-// The i32 bitmask of the lanes where `lhs rel rhs` holds, with `rel` one of
-// lt, ge, gt, le, eq and ne. `LtOp` and `GeOp` are vmax.lt and vmin.ge
-// intrinsics, which return the lanes where a < b and a >= b in field 1 of their
-// struct result. gt and le swap the operands; eq and ne combine the compares in
-// both directions. `extraOperands` follow the two vectors in each call.
+// The bitmask of the lanes where `lhs rel rhs` holds, with `rel` one of lt,
+// ge, gt, le, eq and ne: an i32, or a v2i32 for 64 lanes of 8 bits. `LtOp` and
+// `GeOp` are vmax.lt and vmin.ge intrinsics, which return the lanes where
+// a < b and a >= b in field 1 of their struct result. gt and le swap the
+// operands; eq and ne combine the compares in both directions.
+// `extraOperands` follow the two vectors in each call.
 template <typename LtOp, typename GeOp>
 static Value buildCmpBitmask(OpBuilder &builder, Location loc, StringRef rel,
-                             Value lhs, Value rhs, ValueRange extraOperands) {
-  auto structTy = LLVM::LLVMStructType::getLiteral(
-      builder.getContext(), {lhs.getType(), builder.getI32Type()});
+                             Value lhs, Value rhs, ValueRange extraOperands,
+                             Type maskTy = nullptr) {
+  if (!maskTy)
+    maskTy = builder.getI32Type();
+  auto structTy = LLVM::LLVMStructType::getLiteral(builder.getContext(),
+                                                   {lhs.getType(), maskTy});
   auto compare = [&](bool lessThan, Value a, Value b) -> Value {
     SmallVector<Value> operands{a, b};
     llvm::append_range(operands, extraOperands);
@@ -3715,7 +3852,8 @@ static Value replaceNegativeZeroBF16(OpBuilder &builder, Location loc,
 // compare, which follows the predicate.
 template <typename MaxLtBf16IntrOp, typename MinGeBf16IntrOp,
           typename MaxLt32IntrOp, typename MinGe32IntrOp,
-          typename MaxLt16IntrOp, typename MinGe16IntrOp, typename Sel16IntrOp>
+          typename MaxLt16IntrOp, typename MinGe16IntrOp, typename Sel16IntrOp,
+          typename MaxLt8IntrOp, typename MinGe8IntrOp>
 class CmpOpConversionBase : public mlir::ConvertOpToLLVMPattern<aievec::CmpOp> {
 public:
   using ConvertOpToLLVMPattern<aievec::CmpOp>::ConvertOpToLLVMPattern;
@@ -3776,11 +3914,38 @@ public:
                           rewriter, loc, rel, operands[0], operands[1], sign)
                     : buildCmpBitmask<MaxLt16IntrOp, MinGe16IntrOp>(
                           rewriter, loc, rel, operands[0], operands[1], sign);
+    } else if (isa<IntegerType>(elTy) && elWidth == 8 && lanes == 64) {
+      // v64i8: a 64-bit mask, which the intrinsics give as a v2i32 and the op
+      // as a ui64. eq and ne are one compare of the difference with 0
+      // (unsigned: 0 >= d where d is 0, 0 < d elsewhere), not two compares
+      // combined: the AIE2P backend allocates no register for a logical op
+      // on two such masks.
+      auto v64i8Ty = VectorType::get({64}, rewriter.getI8Type());
+      auto v2i32Ty = VectorType::get({2}, rewriter.getI32Type());
+      SmallVector<Value> operands = forceCastOperandsToSignature(
+          rewriter, loc, {lhs, rhs}, {v64i8Ty, v64i8Ty});
+      bool unsignedCmp = isUnsigned || rel == "eq" || rel == "ne";
+      Value sign = LLVM::ConstantOp::create(
+          rewriter, loc, rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(unsignedCmp ? 0 : 1));
+      if (rel == "eq" || rel == "ne") {
+        Value diff =
+            LLVM::SubOp::create(rewriter, loc, operands[0], operands[1]);
+        Value zero = LLVM::ConstantOp::create(
+            rewriter, loc, v64i8Ty,
+            DenseElementsAttr::get(v64i8Ty, rewriter.getI8IntegerAttr(0)));
+        operands = {zero, diff};
+        rel = rel == "eq" ? "ge" : "lt";
+      }
+      Value mask = buildCmpBitmask<MaxLt8IntrOp, MinGe8IntrOp>(
+          rewriter, loc, rel, operands[0], operands[1], sign, v2i32Ty);
+      bitmask =
+          LLVM::BitcastOp::create(rewriter, loc, rewriter.getI64Type(), mask);
     } else {
       return failure();
     }
 
-    // Cast i32 bitmask to the op's unsigned integer result type
+    // Cast the bitmask to the op's unsigned integer result type
     rewriter.replaceOpWithNewOp<UnrealizedConversionCastOp>(
         op, op.getResult().getType(), bitmask);
     return success();
@@ -3792,18 +3957,20 @@ using CmpOpConversion =
                         xllvm::VectorMinGeBf16IntrOp,
                         xllvm::VectorMaxLt32IntrOp, xllvm::VectorMinGe32IntrOp,
                         xllvm::VectorMaxLt16IntrOp, xllvm::VectorMinGe16IntrOp,
-                        xllvm::VectorSel16IntrOp>;
+                        xllvm::VectorSel16IntrOp, xllvm::VectorMaxLt8IntrOp,
+                        xllvm::VectorMinGe8IntrOp>;
 
 using CmpOpAIE2pConversion = CmpOpConversionBase<
     xllvm::VectorMaxLtBf16AIE2pIntrOp, xllvm::VectorMinGeBf16AIE2pIntrOp,
     xllvm::VectorMaxLt32AIE2pIntrOp, xllvm::VectorMinGe32AIE2pIntrOp,
     xllvm::VectorMaxLt16AIE2pIntrOp, xllvm::VectorMinGe16AIE2pIntrOp,
-    xllvm::VectorSel16AIE2pIntrOp>;
+    xllvm::VectorSel16AIE2pIntrOp, xllvm::VectorMaxLt8AIE2pIntrOp,
+    xllvm::VectorMinGe8AIE2pIntrOp>;
 
 // ----- SelOp conversion for AIE2/AIE2p -----
-// Implements aievec.sel using vsel16/vsel32 intrinsics.
+// Implements aievec.sel using vsel8/vsel16/vsel32 intrinsics.
 // For bf16 vectors, bitcasts to i16, calls vsel16, bitcasts back.
-template <typename Sel16IntrOp, typename Sel32IntrOp>
+template <typename Sel16IntrOp, typename Sel32IntrOp, typename Sel8IntrOp>
 class SelOpConversionBase : public mlir::ConvertOpToLLVMPattern<aievec::SelOp> {
 public:
   using ConvertOpToLLVMPattern<aievec::SelOp>::ConvertOpToLLVMPattern;
@@ -3817,6 +3984,39 @@ public:
     unsigned elWidth = elTy.getIntOrFloatBitWidth();
     unsigned lanes = getVectorLaneSize(resultType);
     auto i32Ty = rewriter.getI32Type();
+
+    // 64 lanes of 8 bits, integer or float, as v64i8: the 64-bit mask, as
+    // the v2i32 vsel8 takes
+    if (elWidth == 8 && lanes == 64) {
+      auto i64Ty = rewriter.getI64Type();
+      Value mask = adaptor.getSel();
+      if (mask.getType() != i64Ty)
+        mask = UnrealizedConversionCastOp::create(rewriter, loc, i64Ty, mask)
+                   .getResult(0);
+      auto v2i32Ty = VectorType::get({2}, i32Ty);
+      auto v64i8Ty = VectorType::get({64}, rewriter.getI8Type());
+      mask = LLVM::BitcastOp::create(rewriter, loc, v2i32Ty, mask);
+      // (8-bit floats, which LLVM has no type for, as their bytes by
+      // arith.bitcast: the lowering of arith converts their types)
+      auto bytesTy = resultType.clone(rewriter.getI8Type());
+      auto asBytes = [&](Value v) -> Value {
+        if (v.getType() == bytesTy)
+          return v;
+        return arith::BitcastOp::create(rewriter, loc, bytesTy, v);
+      };
+      Value result = Sel8IntrOp::create(rewriter, loc, v64i8Ty,
+                                        forceCastOperandsToSignature(
+                                            rewriter, loc,
+                                            {asBytes(adaptor.getLhs()),
+                                             asBytes(adaptor.getRhs()), mask},
+                                            {v64i8Ty, v64i8Ty, v2i32Ty}))
+                         ->getResult(0);
+      result = forceCastValueToType(rewriter, loc, result, bytesTy);
+      if (bytesTy != resultType)
+        result = arith::BitcastOp::create(rewriter, loc, resultType, result);
+      rewriter.replaceOp(op, result);
+      return success();
+    }
 
     // Cast the sel bitmask from unsigned integer to i32
     Value selMask = adaptor.getSel();
@@ -3899,7 +4099,9 @@ public:
           forceCastOperandsToSignature(
               rewriter, loc, {adaptor.getLhs(), adaptor.getRhs(), selMask},
               {v32i16Ty, v32i16Ty, i32Ty}));
-      rewriter.replaceOp(op, selResult->getResult(0));
+      rewriter.replaceOp(op, forceCastValueToType(rewriter, loc,
+                                                  selResult->getResult(0),
+                                                  resultType));
       return success();
     }
 
@@ -3908,10 +4110,12 @@ public:
 };
 
 using SelOpConversion =
-    SelOpConversionBase<xllvm::VectorSel16IntrOp, xllvm::VectorSel32IntrOp>;
+    SelOpConversionBase<xllvm::VectorSel16IntrOp, xllvm::VectorSel32IntrOp,
+                        xllvm::VectorSel8IntrOp>;
 
 using SelOpAIE2pConversion = SelOpConversionBase<xllvm::VectorSel16AIE2pIntrOp,
-                                                 xllvm::VectorSel32AIE2pIntrOp>;
+                                                 xllvm::VectorSel32AIE2pIntrOp,
+                                                 xllvm::VectorSel8AIE2pIntrOp>;
 
 class BroadcastScalarOpConversion
     : public mlir::ConvertOpToLLVMPattern<aievec::BroadcastScalarOp> {
@@ -6033,8 +6237,11 @@ class ParallelLookupOpAIE2pConversion
       return llvm::to_vector(llvm::seq<int64_t>(from, from + n));
     };
 
-    // An entry and its copy take four bytes; indices are byte offsets of
-    // the low 16 bits of the integer, shifted, wrapped to the table.
+    // An entry and its copy take four bytes (eight for i32 entries); indices
+    // are byte offsets of the low 16 bits of the integer, shifted, wrapped to
+    // the table.
+    bool wide = op.getLutAb().getType().getElementType().isInteger(32);
+    int32_t entryShift = wide ? 3 : 2;
     int64_t entries = op.getLutAb().getType().getNumElements() / 2;
     int32_t step = op.getStepBits();
     // The low 16 bits of each lane's integer: an i16 source is the integer.
@@ -6051,25 +6258,34 @@ class ParallelLookupOpAIE2pConversion
       low = vector::BitCastOp::create(rewriter, loc, v16i16, low);
     }
     // Only the bits that make the index, so that the shift below drops none
-    // and the rounding mode cannot move it.
-    auto bits = static_cast<int16_t>(((entries - 1) << step) & 0xFFFF);
-    Value index = LLVM::AndOp::create(
-        rewriter, loc, low,
-        LLVM::ConstantOp::create(rewriter, loc, v16i16,
-                                 DenseElementsAttr::get(v16i16, bits)));
+    // and the rounding mode cannot move it; a byte unpacked (zero-extended,
+    // as above) to index a table of 256 entries or more already is.
+    auto unpacked = op.getSource().getDefiningOp<aievec::UnpackOp>();
+    bool byteIndex =
+        unpacked &&
+        unpacked.getSource().getType().getElementType().isInteger(8);
+    Value index = low;
+    if (!byteIndex || step != 0 || entries < 256) {
+      auto bits = static_cast<int16_t>(((entries - 1) << step) & 0xFFFF);
+      index = LLVM::AndOp::create(
+          rewriter, loc, low,
+          LLVM::ConstantOp::create(rewriter, loc, v16i16,
+                                   DenseElementsAttr::get(v16i16, bits)));
+    }
     Value unsignedArg = constant(0);
     Value acc = xllvm::Acc64V16I256UpsAIE2pIntrOp::create(
         rewriter, loc, v16i64, index, constant(0), unsignedArg);
     index = xllvm::I512V16Acc64SrsAIE2pIntrOp::create(
-        rewriter, loc, v16i32, acc, constant(step - 2), unsignedArg);
+        rewriter, loc, v16i32, acc, constant(step - entryShift), unsignedArg);
 
     // The address of a table's first entry, in every lane.
     auto origin = [&](Value desc) -> Value {
       MemRefDescriptor d(desc);
       Value base = d.alignedPtr(rewriter, loc), off = d.offset(rewriter, loc);
-      Value ptr = LLVM::GEPOp::create(rewriter, loc, base.getType(),
-                                      rewriter.getBF16Type(), base, off,
-                                      LLVM::GEPNoWrapFlags::inbounds);
+      Value ptr =
+          LLVM::GEPOp::create(rewriter, loc, base.getType(),
+                              op.getLutAb().getType().getElementType(), base,
+                              off, LLVM::GEPNoWrapFlags::inbounds);
       Value addr = LLVM::PtrToIntOp::create(rewriter, loc, i32, ptr);
       return vector::BroadcastOp::create(rewriter, loc, v16i32, addr);
     };
@@ -6085,14 +6301,25 @@ class ParallelLookupOpAIE2pConversion
     auto lookup = [&](int64_t half) -> Value {
       Value ptrs = vector::ShuffleOp::create(rewriter, loc, address, address,
                                              lanes(half * 8, 8));
-      Value lo =
-          xllvm::Load4x16LoAIE2pIntrOp::create(rewriter, loc, v8i32, ptrs);
-      Value hi =
-          xllvm::Load4x16HiAIE2pIntrOp::create(rewriter, loc, v8i32, ptrs);
+      Value lo, hi;
+      if (wide) {
+        lo = xllvm::Load4x32LoAIE2pIntrOp::create(rewriter, loc, v8i32, ptrs);
+        hi = xllvm::Load4x32HiAIE2pIntrOp::create(rewriter, loc, v8i32, ptrs);
+      } else {
+        lo = xllvm::Load4x16LoAIE2pIntrOp::create(rewriter, loc, v8i32, ptrs);
+        hi = xllvm::Load4x16HiAIE2pIntrOp::create(rewriter, loc, v8i32, ptrs);
+      }
       return vector::ShuffleOp::create(rewriter, loc, lo, hi, lanes(0, 16));
     };
     Value first = lookup(0);
     Value second = lookup(1);
+    if (wide) {
+      Value m =
+          constant(static_cast<int32_t>(aievec::ShuffleMode::T32_16X2_LO));
+      rewriter.replaceOpWithNewOp<xllvm::VectorShuffleAIE2pIntrOp>(
+          op, v16i32, first, second, m);
+      return success();
+    }
     Value m = constant(static_cast<int32_t>(aievec::ShuffleMode::T16_16X4_LO));
     Value values = xllvm::VectorShuffleAIE2pIntrOp::create(
         rewriter, loc, v16i32, first, second, m);
@@ -6135,7 +6362,8 @@ void populateAIEVecToLLVMAIE2pConversionPatterns(
   patterns.add<ConcatOpAIE2pConversion>(converter);
   // Higher benefit so it matches before the generic stub UnpackOpConversion
   // returns failure for i4->i8 inputs.
-  patterns.add<UnpackI4OpAIE2pConversion>(converter, /*benefit=*/2);
+  patterns.add<UnpackI4OpAIE2pConversion, UnpackI8I16OpAIE2pConversion>(
+      converter, /*benefit=*/2);
   patterns.add<ExpOpAIE2pConversion>(converter);
   patterns.add<
       AccFloatUnaryOpAIE2pConversion<aievec::TanhOp, xllvm::TanhAIE2pIntrOp>,

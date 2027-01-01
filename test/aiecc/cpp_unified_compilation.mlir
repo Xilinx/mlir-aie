@@ -24,6 +24,18 @@
 // CHECK-DAG: exec:{{.*}}elfs_main_core_1_2.elf
 // CHECK: wrote edge 'insts_
 
+// A core's module is the lowered device without the other cores' functions,
+// nested modules included: core_0_2's keeps the public nested @helper but
+// neither @core_1_2 nor the public nested @core_9_9. LLVM IR translation skips
+// nested modules, so only the lowered MLIR shows a leftover @core_9_9.
+// RUN: rm -rf %t.prj
+// RUN: aiecc --unified --get-core-elfs --dump-intermediates --tmpdir=%t.prj %s
+// RUN: FileCheck %s --check-prefix=LOWERED --implicit-check-not=@core_1_2 \
+// RUN:   --implicit-check-not=@core_9_9 < %t.prj/lowered_main_core_0_2.mlir
+// LOWERED: llvm.func @core_0_2(
+// LOWERED: module @user
+// LOWERED: llvm.func @helper(
+
 module {
   aie.device(npu2_4col) {
     %tile_0_0 = aie.tile(0, 0)
@@ -90,6 +102,15 @@ module {
       aiex.dma_start_task(%mcpy_task_1)
       aiex.dma_await_task(%mcpy_task_0)
       aiex.dma_free_task(%mcpy_task_1)
+    }
+  }
+
+  module @user {
+    func.func @core_9_9() {
+      return
+    }
+    func.func @helper() {
+      return
     }
   }
 }

@@ -2033,11 +2033,17 @@ LogicalResult ParallelLookupOp::verify() {
   MemRefType ab = getLutAb().getType();
   if (ab != getLutCd().getType())
     return emitOpError("lut_ab and lut_cd must have the same type");
-  // Each 16 entries are stored twice; the index wraps to the entries.
+  Type entryTy = ab.getElementType();
+  if (getResult().getType().getElementType() != entryTy)
+    return emitOpError("result elements must be the tables' elements");
+  // Each 16 bf16 (8 i32) entries are stored twice; the index wraps to the
+  // entries.
+  int64_t block = entryTy.isInteger(32) ? 16 : 32;
   int64_t words = ab.hasStaticShape() ? ab.getNumElements() : 0;
-  if (words < 32 || words % 32 != 0 || !llvm::isPowerOf2_64(words / 2))
-    return emitOpError("tables must have a static number of bf16 that is "
-                       "twice a power of two, at least 32");
+  if (words < block || words % block != 0 || !llvm::isPowerOf2_64(words / 2))
+    return emitOpError("tables must have a static number of elements that is "
+                       "twice a power of two, at least ")
+           << block;
   if (!ab.isLastDimUnitStride())
     return emitOpError("tables must be contiguous");
   if (getStepBits() < 0 || getStepBits() > 15)

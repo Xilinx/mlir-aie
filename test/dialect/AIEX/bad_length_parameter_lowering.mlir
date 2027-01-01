@@ -14,11 +14,11 @@
 
 aiex.scratchpad_parameter @n : i32
 aie.device(npu2) {
-  %t = aie.tile(0, 1)
+  %t = aie.tile(0, 2)
   %buf = aie.buffer(%t) {address = 0 : i32} : memref<4096xi32>
   aie.runtime_sequence(%arg0 : memref<4096xi32>) {
     %task = aiex.dma_configure_task(%t, MM2S, 0) {
-      // expected-error @+1 {{'aie.dma_bd' op length_parameter is only supported on shim NOC tiles, got tile (0, 1)}}
+      // expected-error @+1 {{'aie.dma_bd' op length_parameter is only supported on shim NOC and mem tiles, got tile (0, 2)}}
       aie.dma_bd(%buf : memref<4096xi32> offset = 0 len = 64) {bd_id = 0 : i32, length_parameter = @n, length_unit = 4 : i32}
       aie.end
     }
@@ -130,6 +130,26 @@ aie.device(npu2) {
       aie.dma_bd(%arg0 : memref<4096xi32> offset = %off len = 32 sizes = [4, 8] strides = [16, 1]) {bd_id = 0 : i32, length_parameter = @n, length_unit = 8 : i32}
       aie.end
     }
+    aiex.dma_start_task(%task)
+  }
+}
+
+// -----
+
+// An offset in units of 64 i8 and a length that adds 16 i8 a unit: their
+// joint bound, kept in the offset's units, would need a fractional step.
+
+aiex.scratchpad_parameter @w : i32
+aiex.scratchpad_parameter @n : i32
+aie.device(npu2) {
+  %t = aie.tile(0, 1)
+  %buf = aie.buffer(%t) {address = 0 : i32} : memref<128xi8>
+  aie.runtime_sequence(%arg0 : memref<16xi32>) {
+    %task = aiex.dma_configure_task(%t, MM2S, 0) {
+      // expected-error @+1 {{an offset_unit of 64 elements must divide the 16 elements each unit of its length parameter moves the transfer's end by}}
+      aie.dma_bd(%buf : memref<128xi8> offset = 0 len = 0) {bd_id = 0 : i32, offset_parameter = @w, offset_unit = 64 : i32, length_parameter = @n, length_unit = 16 : i32}
+      aie.end
+    } {issue_token = true}
     aiex.dma_start_task(%task)
   }
 }

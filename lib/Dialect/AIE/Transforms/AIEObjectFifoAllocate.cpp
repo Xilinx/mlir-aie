@@ -1008,7 +1008,38 @@ struct AIEObjectFifoAllocatePass
   bool drawsOwnChannel(RouteEndpoint endpoint) {
     return endpoint.getRouteBundle() != WireBundle::Core &&
            !channelSharers.contains(endpoint.getOperation()) &&
-           !allocationSharers.contains(endpoint.getOperation());
+           !allocationSharers.contains(endpoint.getOperation()) &&
+           !takesTaskChannel(endpoint);
+  }
+
+  /// Whether `endpoint` receives a route on a channel that a runtime task
+  /// configures by index (an aiex.dma_configure_task of its tile): pinned to
+  /// that channel, with no aie.dma_start or task naming it and no static
+  /// program on the channel, the task is its program, so it draws no channel
+  /// of its own. (A sending task carries no route's packet header, so only
+  /// receiving endpoints qualify.)
+  bool takesTaskChannel(RouteEndpoint endpoint) {
+    auto route = dyn_cast<RouteEndpointOp>(endpoint.getOperation());
+    std::optional<int> channel = endpoint.getRouteChannel();
+    if (!route || !channel || route.getBundle() != WireBundle::DMA ||
+        endpoint.getRouteDirection() != DMAChannelDir::S2MM ||
+        endpointStarts.contains(route) || endpointTasks.contains(route))
+      return false;
+    for (auto program : device.getOps<DmaBody>())
+      for (Block &block : program.getDmaBody())
+        for (auto start : block.getOps<DMAStartOp>())
+          if (!start.getEndpoint() &&
+              start.getChannelDir() == DMAChannelDir::S2MM &&
+              start.getChannelIndex() == *channel &&
+              sameTile(program.getTile(), route.getTile()))
+            return false;
+    bool found = false;
+    device.walk([&](AIEX::DMAConfigureTaskOp task) {
+      found |= task.getDirection() == DMAChannelDir::S2MM &&
+               static_cast<int>(task.getChannel()) == *channel &&
+               sameTile(task.getTile(), route.getTile());
+    });
+    return found;
   }
 
   /// Whether this endpoint can share its pinned channel without a cyclic

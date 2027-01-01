@@ -9,7 +9,8 @@
 // (32, or 16 for an f32 compare, select, minimum or maximum) is computed at a
 // native width that is a multiple of its lanes: its operands repeated, its
 // result's first lanes kept, as AIE2P does. Between two such ops nothing is
-// narrowed and repeated again.
+// narrowed and repeated again. An f32 op on a multiple of 32 lanes is split
+// into 32-lane parts.
 
 // CHECK-LABEL: func.func @mulf_f32_16(
 // CHECK-SAME: %[[A:.*]]: vector<16xf32>, %[[B:.*]]: vector<16xf32>)
@@ -130,8 +131,40 @@ func.func @claimed_f32_16(%a: vector<16xf32>, %b: vector<16xf32>) -> vector<16xf
 
 // -----
 
-// Integer ops, one lane, 32 lanes or more, lane counts that do not divide 32,
-// and n-D vectors stay. So do ops computed one lane at a time.
+// An f32 op on a multiple of 32 lanes is computed in 32-lane parts.
+// CHECK-LABEL: func.func @mulf_f32_64(
+// CHECK-SAME: %[[A:.*]]: vector<64xf32>, %[[B:.*]]: vector<64xf32>)
+// CHECK: %[[A0:.*]] = vector.extract_strided_slice %[[A]] offsets = [0], sizes = [32], strides = [1] : vector<64xf32> to vector<32xf32>
+// CHECK: %[[B0:.*]] = vector.extract_strided_slice %[[B]] offsets = [0], sizes = [32], strides = [1] : vector<64xf32> to vector<32xf32>
+// CHECK: %[[M0:.*]] = aievec.aie4.mul_ewise_f32 %[[A0]], %[[B0]] : vector<32xf32>
+// CHECK: %[[A1:.*]] = vector.extract_strided_slice %[[A]] offsets = [32], sizes = [32], strides = [1] : vector<64xf32> to vector<32xf32>
+// CHECK: %[[B1:.*]] = vector.extract_strided_slice %[[B]] offsets = [32], sizes = [32], strides = [1] : vector<64xf32> to vector<32xf32>
+// CHECK: %[[M1:.*]] = aievec.aie4.mul_ewise_f32 %[[A1]], %[[B1]] : vector<32xf32>
+// CHECK: %[[R:.*]] = vector.shuffle %[[M0]], %[[M1]] [0, 1, {{.*}}, 62, 63] : vector<32xf32>, vector<32xf32>
+// CHECK: return %[[R]] : vector<64xf32>
+func.func @mulf_f32_64(%a: vector<64xf32>, %b: vector<64xf32>) -> vector<64xf32> {
+  %r = arith.mulf %a, %b : vector<64xf32>
+  return %r : vector<64xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @fma_f32_64(
+// CHECK-COUNT-4: aievec.aie4.conv_bf16_f32 %{{.*}} : vector<32xbf16>, vector<32xf32>
+// CHECK-COUNT-2: aievec.aie4.mac_ewise_f32 %{{.*}}, %{{.*}}, %{{.*}} : vector<32xf32>
+// CHECK-NOT: vector.fma
+// CHECK-NOT: arith.extf
+func.func @fma_f32_64(%a: vector<64xbf16>, %b: vector<64xbf16>, %c: vector<64xf32>) -> vector<64xf32> {
+  %x = arith.extf %a : vector<64xbf16> to vector<64xf32>
+  %y = arith.extf %b : vector<64xbf16> to vector<64xf32>
+  %r = vector.fma %x, %y, %c : vector<64xf32>
+  return %r : vector<64xf32>
+}
+
+// -----
+
+// Integer ops, one lane, bf16 on 32 lanes or more, lane counts that do not
+// divide 32, and n-D vectors stay. So do ops computed one lane at a time.
 // CHECK-LABEL: func.func @unchanged(
 // CHECK-NOT: vector.shuffle
 // CHECK: arith.addi %{{.*}}, %{{.*}} : vector<16xi32>

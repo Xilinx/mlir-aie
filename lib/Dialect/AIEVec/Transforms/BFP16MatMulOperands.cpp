@@ -14,6 +14,7 @@
 #include "BFP16MatMulOperands.h"
 
 #include "aie/Dialect/AIE/IR/AIEDialect.h"
+#include "aie/Dialect/AIE/Transforms/AIEBufferAllocation.h"
 #include "aie/Dialect/AIE/Transforms/AIECoreRounding.h"
 #include "aie/Dialect/AIE/Transforms/AIEFoldEvaluate.h"
 #include "aie/Dialect/AIEVec/IR/AIEVecOps.h"
@@ -33,6 +34,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <numeric>
 
@@ -48,6 +50,7 @@ Type fifoAddrType(MLIRContext *ctx) { return LLVM::LLVMPointerType::get(ctx); }
 
 constexpr int64_t kTile = 64;    // Values in an 8x8 tile.
 constexpr int64_t kExpBytes = 8; // Exponent bytes in a block.
+constexpr int64_t kFill = 64;    // Bytes a load FIFO fill reads.
 // Upper bound used for divisors, also standing for "divisible by anything".
 constexpr int64_t kMaxDiv = 1 << 30;
 
@@ -88,6 +91,17 @@ static AIE::BufferOp rootBuffer(Value v, bool subviews = true) {
 
 static int64_t mulCapped(int64_t a, int64_t b) {
   return (a >= kMaxDiv / std::max<int64_t>(b, 1)) ? kMaxDiv : a * b;
+}
+
+/// Returns a divisor, at most kMaxDiv, of every product of a multiple of `a`
+/// and a multiple of `b`: a * b, or only its power of two if that is larger.
+static int64_t mulDivisors(int64_t a, int64_t b) {
+  int64_t product;
+  if (!llvm::MulOverflow(a, b, product) && product <= kMaxDiv)
+    return product;
+  int twos = llvm::countr_zero(static_cast<uint64_t>(a)) +
+             llvm::countr_zero(static_cast<uint64_t>(b));
+  return std::min(kMaxDiv, int64_t(1) << std::min(twos, 62));
 }
 
 /// Where the memref a transfer accesses puts its elements in its buffer: the
@@ -136,7 +150,7 @@ static int64_t exprDivisor(AffineExpr e, ValueRange operands, unsigned nDims,
   case AffineExprKind::Add:
     return std::gcd(l, r);
   case AffineExprKind::Mul:
-    return mulCapped(l, r);
+    return mulDivisors(l, r);
   case AffineExprKind::Mod:
     // x mod c = x - c * (x floordiv c)
     if (auto c = dyn_cast<AffineConstantExpr>(bin.getRHS()))
@@ -177,8 +191,8 @@ static int64_t knownDivisor(Value v, int depth) {
     return std::gcd(knownDivisor(d->getOperand(0), depth + 1),
                     knownDivisor(d->getOperand(1), depth + 1));
   if (isa<arith::MulIOp>(d))
-    return mulCapped(knownDivisor(d->getOperand(0), depth + 1),
-                     knownDivisor(d->getOperand(1), depth + 1));
+    return mulDivisors(knownDivisor(d->getOperand(0), depth + 1),
+                       knownDivisor(d->getOperand(1), depth + 1));
   if (isa<arith::IndexCastOp, arith::IndexCastUIOp>(d))
     return knownDivisor(d->getOperand(0), depth + 1);
   if (auto ap = dyn_cast<affine::AffineApplyOp>(d))
@@ -228,7 +242,7 @@ static bool isTileTransfer(VectorTransferOpInterface op) {
                                 : kMaxDiv;
   for (int64_t i = mr - 1; i >= 0; --i)
     div = std::gcd(
-        div, mulCapped(knownDivisor(op.getIndices()[i]), view->strides[i]));
+        div, mulDivisors(knownDivisor(op.getIndices()[i]), view->strides[i]));
   return div % kTile == 0;
 }
 
@@ -402,6 +416,56 @@ static SmallVector<AIE::BufferOp> passedBuffers(BlockArgument arg) {
     out.push_back(buf);
   }
   return out;
+}
+
+/// Returns a divisor of what every call passes for `arg`, an index argument of
+/// a function, or 1.
+static int64_t knownArgDivisor(BlockArgument arg) {
+  auto fn = dyn_cast<func::FuncOp>(arg.getOwner()->getParentOp());
+  std::optional<SmallVector<func::CallOp>> calls =
+      fn && arg.getOwner() == &fn.front() ? callsOf(fn) : std::nullopt;
+  if (!calls)
+    return 1;
+  int64_t div = kMaxDiv;
+  for (func::CallOp call : *calls)
+    div = std::gcd(div, knownDivisor(call.getOperand(arg.getArgNumber())));
+  return div;
+}
+
+/// Whether the i8 memref `mem` is known to start at a multiple of kFill
+/// bytes: it does so in an aie.buffer that is at one, by its address or by
+/// the alignment it will be placed with, or in an argument that every call
+/// passes such a buffer for. A resident buffer without an address can still
+/// be given that of its twin in another device, which need not be a multiple.
+static bool isFillAligned(Value mem) {
+  std::optional<ViewLayout> view = viewLayout(mem);
+  if (!view)
+    return false;
+  int64_t offset =
+      view->dynOffset ? knownDivisor(view->dynOffset) : view->offset;
+  if (offset % kFill != 0)
+    return false;
+  while (Operation *d = mem.getDefiningOp()) {
+    if (!isViewOf(d))
+      break;
+    mem = d->getOperand(0);
+  }
+  SmallVector<AIE::BufferOp> bufs;
+  if (auto buf = mem.getDefiningOp<AIE::BufferOp>())
+    bufs.push_back(buf);
+  else if (auto arg = dyn_cast<BlockArgument>(mem))
+    bufs = passedBuffers(arg);
+  return !bufs.empty() && llvm::all_of(bufs, [](AIE::BufferOp buf) {
+    if (std::optional<uint32_t> address = buf.getAddress())
+      return *address % kFill == 0;
+    if (buf.getResidentAttr())
+      return false;
+    const AIE::AIETargetModel &tm = AIE::getTargetModel(buf);
+    int64_t align =
+        AIE::bufferAlignBytes(buf, tm.getComputeTileLoadStoreBusWidth(),
+                              tm.getComputeTileMaxVectorAlignBits());
+    return align % kFill == 0;
+  });
 }
 
 /// MLIR's local alias analysis, which also knows that aie.buffer ops (which
@@ -1021,8 +1085,8 @@ struct HoistBFP16ConversionPattern : public OpRewritePattern<ToBFP16Op> {
         }
     };
     // Read through load streams where possible, at most two per loop (one per
-    // load FIFO). The pops of an iteration are emitted together; a fill
-    // provides enough data for the next 8 pops.
+    // load FIFO). The pops of an iteration are emitted together, and
+    // all of them fill, as there are at most 4 (chooseLayout).
     SmallPtrSet<Operation *, 16> streamed;
     for (Stream &st : streams) {
       if (loadStreams(st.loop) >= 2)
@@ -2338,9 +2402,12 @@ outerIVs(scf::ForOp loop, ArrayRef<Value> vals,
 /// induction variables the offsets depend on: 72-byte blocks that follow each
 /// other from the first one's byte offset. Each offset is evaluated in every
 /// iteration. With `perIteration`, n may differ from one iteration to the
-/// next: only the r blocks of each iteration need be consecutive.
+/// next: only the r blocks of each iteration need be consecutive. Sets
+/// `aligned`, if given, to whether every such n is known to be at a multiple
+/// of kFill bytes.
 static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn,
-                              bool perIteration = false) {
+                              bool perIteration = false,
+                              bool *aligned = nullptr) {
   // Offsets that all add the same argument of the function they are in (a
   // decode in a called function adds its view's offset) are consecutive
   // whatever its value: check them without it.
@@ -2357,7 +2424,9 @@ static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn,
     }
     return {};
   };
+  bool atFill = true;
   if (auto [arg, rest] = funcArgAddend(offsets.front()); arg) {
+    atFill = knownArgDivisor(cast<BlockArgument>(arg)) % kFill == 0;
     for (Value &off : offsets) {
       auto [a, r] = funcArgAddend(off);
       if (a != arg)
@@ -2426,8 +2495,10 @@ static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn,
         std::optional<int64_t> off = ev.eval(offsets[j]);
         if (!off)
           return false;
-        if (!start || (perIteration && j == 0))
+        if (!start || (perIteration && j == 0)) {
           start = *off;
+          atFill &= *off % kFill == 0;
+        }
         int64_t block = perIteration ? j : r * k + j;
         if (*off != *start + (kTile + kExpBytes) * block)
           return false;
@@ -2437,6 +2508,8 @@ static bool consecutiveBlocks(scf::ForOp loop, ArrayRef<Value> offsetsIn,
         carried[i] = ev.eval(y);
     }
   }
+  if (aligned)
+    *aligned = atFill;
   return true;
 }
 
@@ -2463,15 +2536,18 @@ static Value firstOffset(RewriterBase &rewriter, scf::ForOp loop, Value v) {
 /// Replaces the r loads of one iteration of a load stream (in program order)
 /// with pops from the stream at (addr, state, count), and returns the stream
 /// after them. The pops go in groups of 8, each group at the first of its
-/// loads: a fill provides enough data for 8 pops, so with a multiple of 8
-/// blocks per iteration only every eighth pop fills (otherwise every pop
-/// fills, and every pop is a group). Grouping a fill's pops lets them issue
-/// back to back; keeping a group to one fill's blocks bounds the blocks held
-/// in registers (an iteration of 16 or more blocks does not hold them all).
-/// The loads are left for the caller to erase.
+/// loads. A fill reads the aligned 64 bytes around the stream's address. If
+/// the stream starts at a multiple of 64 bytes (`aligned`), one provides
+/// enough data for 8 pops, so with a multiple of 8 blocks per iteration only
+/// every eighth pop fills. Otherwise every pop fills: the first fill of a
+/// stream that starts m bytes after such a multiple provides 64 - m bytes, and
+/// each pop uses up 8 more than it loads. Grouping a fill's pops lets them
+/// issue back to back; keeping a group to one fill's blocks bounds the blocks
+/// held in registers (an iteration of 16 or more blocks does not hold them
+/// all). The loads are left for the caller to erase.
 static std::array<Value, 3> popBlocks(RewriterBase &rewriter,
-                                      ArrayRef<LoadBFP16Op> loads, Value addr,
-                                      Value state, Value count) {
+                                      ArrayRef<LoadBFP16Op> loads, bool aligned,
+                                      Value addr, Value state, Value count) {
   OpBuilder::InsertionGuard g(rewriter);
   int64_t r = loads.size();
   for (auto [j, load] : llvm::enumerate(loads)) {
@@ -2482,7 +2558,7 @@ static std::array<Value, 3> popBlocks(RewriterBase &rewriter,
         rewriter, ld.getLoc(), fifoAddrType(rewriter.getContext()),
         state.getType(), rewriter.getI32Type(), ld.getMantissas().getType(),
         ld.getExponents().getType(), addr, state, count,
-        r % 8 == 0 && j % 8 ? rewriter.getUnitAttr() : UnitAttr());
+        aligned && r % 8 == 0 && j % 8 ? rewriter.getUnitAttr() : UnitAttr());
     addr = pop.getNext();
     state = pop.getStateOut();
     count = pop.getCountOut();
@@ -2498,10 +2574,17 @@ static std::array<Value, 3> popBlocks(RewriterBase &rewriter,
 /// the loop; the order is checked for each of their values.
 /// The stream starts empty before the loop; its first pop fills it.
 /// Loads that are consecutive within each iteration only (a multiple of 8 of
-/// them, as a tile re-read for every output block) get a stream started in
-/// the body instead, at the first of them.
+/// them from a multiple of 64 bytes on, as a tile re-read for every output
+/// block) get a stream started in the body instead, at the first of them.
 struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
   using OpRewritePattern::OpRewritePattern;
+
+  /// The loads that become one stream; `aligned` as in consecutiveBlocks.
+  struct LoadStream {
+    Value base;
+    SmallVector<LoadBFP16Op> loads;
+    bool aligned;
+  };
 
   LogicalResult matchAndRewrite(scf::ForOp loop,
                                 PatternRewriter &rewriter) const override {
@@ -2520,9 +2603,9 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
     if (byBase.empty() || nested)
       return rewriter.notifyMatchFailure(loop, "no loads to stream");
 
-    SmallVector<std::pair<Value, SmallVector<LoadBFP16Op>>> streams;
+    SmallVector<LoadStream> streams;
     // Consecutive within each iteration only: a stream started in the body.
-    SmallVector<std::pair<Value, SmallVector<LoadBFP16Op>>> local;
+    SmallVector<LoadStream> local;
     for (auto &[base, loads] : byBase) {
       // The pops read ahead of the loads they replace, so the loop must not
       // change the buffer.
@@ -2537,12 +2620,15 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
       SmallVector<Value> offsets;
       for (LoadBFP16Op ld : loads)
         offsets.push_back(ld.getOffset());
-      if (consecutiveBlocks(loop, offsets))
-        streams.push_back({base, loads});
-      // (only where it saves fills: a fill serves 8 pops)
+      bool aligned = false;
+      if (consecutiveBlocks(loop, offsets, /*perIteration=*/false, &aligned))
+        streams.push_back({base, loads, aligned && isFillAligned(base)});
+      // (only where it saves fills: a fill serves 8 pops, if aligned)
       else if (loads.size() % 8 == 0 &&
-               consecutiveBlocks(loop, offsets, /*perIteration=*/true))
-        local.push_back({base, loads});
+               consecutiveBlocks(loop, offsets, /*perIteration=*/true,
+                                 &aligned) &&
+               aligned && isFillAligned(base))
+        local.push_back({base, loads, aligned});
     }
     // A core has two load FIFOs.
     if ((streams.empty() && local.empty()) ||
@@ -2550,7 +2636,7 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
       return rewriter.notifyMatchFailure(loop, "no streams, or too many");
 
     Location loc = loop.getLoc();
-    for (auto &[base, loads] : local) {
+    for (auto &[base, loads, aligned] : local) {
       Operation *first = loads.front();
       for (LoadBFP16Op ld : loads)
         if (ld->isBeforeInBlock(first))
@@ -2560,8 +2646,8 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
           rewriter, first->getLoc(), fifoAddrType(rewriter.getContext()),
           VectorType::get({32}, rewriter.getI32Type()), rewriter.getI32Type(),
           base, cast<LoadBFP16Op>(first).getOffset());
-      popBlocks(rewriter, loads, begin->getResult(0), begin->getResult(1),
-                begin->getResult(2));
+      popBlocks(rewriter, loads, aligned, begin->getResult(0),
+                begin->getResult(1), begin->getResult(2));
       for (LoadBFP16Op ld : loads)
         rewriter.eraseOp(ld);
     }
@@ -2569,11 +2655,11 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
       return success();
     rewriter.setInsertionPoint(loop);
     SmallVector<Value> inits;
-    for (auto &[base, loads] : streams) {
+    for (LoadStream &st : streams) {
       auto begin = FifoStartOp::create(
           rewriter, loc, fifoAddrType(rewriter.getContext()),
           VectorType::get({32}, rewriter.getI32Type()), rewriter.getI32Type(),
-          base, firstOffset(rewriter, loop, loads.front().getOffset()));
+          st.base, firstOffset(rewriter, loop, st.loads.front().getOffset()));
       inits.append(begin->getResults().begin(), begin->getResults().end());
     }
     (void)loop.replaceWithAdditionalYields(
@@ -2582,14 +2668,14 @@ struct BFP16LoadStreamPattern : public OpRewritePattern<scf::ForOp> {
           SmallVector<Value> yields;
           for (auto [s, entry] : llvm::enumerate(streams)) {
             std::array<Value, 3> next =
-                popBlocks(rewriter, entry.second, args[3 * s], args[3 * s + 1],
-                          args[3 * s + 2]);
+                popBlocks(rewriter, entry.loads, entry.aligned, args[3 * s],
+                          args[3 * s + 1], args[3 * s + 2]);
             yields.append(next.begin(), next.end());
           }
           return yields;
         });
-    for (auto &[base, loads] : streams)
-      for (LoadBFP16Op ld : loads)
+    for (LoadStream &st : streams)
+      for (LoadBFP16Op ld : st.loads)
         rewriter.eraseOp(ld);
     return success();
   }

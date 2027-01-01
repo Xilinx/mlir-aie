@@ -244,6 +244,59 @@ aie.device(npu2) {
 
 // -----
 
+// A mem tile BD's length is the low 17 bits of word 0, below the packet
+// fields. The update adds units of 1024 i8 (256 words, func_arg 256) to BD 0
+// of tile (0, 1), at 0x1A0000 = 1703936. The 512 KiB buffer would hold 512
+// units, but 511 already fill the field (2^17 - 1 words), so that is the
+// most.
+
+// CHECK-LABEL: module
+// CHECK: aiex.scratchpad_parameter @n : i32 {kind = 1 : i32, max_value = 511 : i32, min_value = 0 : i32, state_table_idx = 0 : ui8}
+// CHECK: aie.runtime_sequence @mem_tile
+// CHECK: aiex.npu.update_from_scratchpad<mul> {address = 1703936 : ui32, func_arg = 256 : ui32, state_table_idx = 0 : ui8}
+aiex.scratchpad_parameter @n : i32
+aie.device(npu2) {
+  %t = aie.tile(0, 1)
+  %buf = aie.buffer(%t) {address = 0 : i32, sym_name = "b"} : memref<524288xi8>
+  aie.runtime_sequence @mem_tile(%arg0 : memref<16xi32>) {
+    %task = aiex.dma_configure_task(%t, MM2S, 0) {
+      aie.dma_bd(%buf : memref<524288xi8> offset = 0 len = 0) {bd_id = 0 : i32, length_parameter = @n, length_unit = 1024 : i32}
+      aie.end
+    } {issue_token = true}
+    aiex.dma_start_task(%task)
+    aiex.dma_await_task(%task)
+  }
+}
+
+// -----
+
+// A mem tile BD with a length and an offset in 4-element units (one word of
+// i8 each, func_arg 1 into word 1). The joint bound is in the offset's units:
+// 4 * w + 1024 * n <= 8192 holds when w + 256 * n <= 2048.
+
+// CHECK-LABEL: module
+// CHECK: aiex.scratchpad_parameter @w : i32 {kind = 1 : i32, max_value = 2048 : i32, min_value = 0 : i32, offset_multiple = 4 : i32, state_table_idx = 0 : ui8}
+// CHECK: aiex.scratchpad_parameter @n : i32 {joint_bounds = [#aiex.joint_bound<offset = @w, length_step = 256, max = 2048>], kind = 1 : i32, max_value = 8 : i32, min_value = 0 : i32, state_table_idx = 1 : ui8}
+// CHECK: aie.runtime_sequence @mem_tile_offset
+// CHECK: aiex.npu.update_from_scratchpad<mul> {address = 1703940 : ui32, func_arg = 1 : ui32, state_table_idx = 0 : ui8}
+// CHECK: aiex.npu.update_from_scratchpad<mul> {address = 1703936 : ui32, func_arg = 256 : ui32, state_table_idx = 1 : ui8}
+aiex.scratchpad_parameter @w : i32
+aiex.scratchpad_parameter @n : i32
+aie.device(npu2) {
+  %t = aie.tile(0, 1)
+  %buf = aie.buffer(%t) {address = 0 : i32, sym_name = "b"} : memref<8192xi8>
+  aie.runtime_sequence @mem_tile_offset(%arg0 : memref<16xi32>) {
+    %task = aiex.dma_configure_task(%t, MM2S, 0) {
+      aie.dma_bd(%buf : memref<8192xi8> offset = 0 len = 0) {bd_id = 0 : i32, offset_parameter = @w, offset_unit = 4 : i32, length_parameter = @n, length_unit = 1024 : i32}
+      aie.end
+    } {issue_token = true}
+    aiex.dma_start_task(%task)
+    aiex.dma_await_task(%task)
+  }
+}
+
+// -----
+
 // An offset may also run backwards to the buffer's start, so its range starts
 // below 0, while a parameter only cores read has no range. With a length
 // parameter too, off + 16 * n <= 32 keeps the transfer within the buffer, and

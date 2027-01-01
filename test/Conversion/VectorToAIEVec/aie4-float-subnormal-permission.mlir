@@ -78,6 +78,55 @@ func.func @msc_contract(%a : vector<32xf32>, %b : vector<32xf32>,
 // -----
 
 // bf16 subnormals flush too. The exact widening still lowers natively.
+// An fma rounds once, so it needs no contract.
+// CHECK-LABEL: func.func @fma
+// STRICT: vector.fma %arg0, %arg1, %arg2 : vector<32xf32>
+// STRICT-NOT: aievec.aie4
+// FLUSH: aievec.aie4.mac_ewise_f32 %arg0, %arg1, %arg2 : vector<32xf32>
+// FLUSH-NOT: vector.fma
+func.func @fma(%a : vector<32xf32>, %b : vector<32xf32>, %c : vector<32xf32>) -> vector<32xf32> {
+  %0 = vector.fma %a, %b, %c : vector<32xf32>
+  return %0 : vector<32xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @fma_bf16_factors
+// STRICT: vector.fma %{{.*}}, %{{.*}}, %arg2 : vector<32xf32>
+// STRICT-NOT: aievec.aie4
+// FLUSH: aievec.aie4.mac_ewise_bf16_f32 %arg0, %arg1, %arg2 : vector<32xbf16>, vector<32xf32>
+// FLUSH-NOT: vector.fma
+func.func @fma_bf16_factors(%a : vector<32xbf16>, %b : vector<32xbf16>, %c : vector<32xf32>) -> vector<32xf32> {
+  %0 = arith.extf %a : vector<32xbf16> to vector<32xf32>
+  %1 = arith.extf %b : vector<32xbf16> to vector<32xf32>
+  %2 = vector.fma %0, %1, %c : vector<32xf32>
+  return %2 : vector<32xf32>
+}
+
+// -----
+
+// One factor from bf16 is not enough for the bf16 MAC.
+// CHECK-LABEL: func.func @fma_one_bf16_factor
+// FLUSH: %[[A:.*]] = aievec.aie4.conv_bf16_f32 %arg0
+// FLUSH: aievec.aie4.mac_ewise_f32 %[[A]], %arg1, %arg2 : vector<32xf32>
+func.func @fma_one_bf16_factor(%a : vector<32xbf16>, %b : vector<32xf32>, %c : vector<32xf32>) -> vector<32xf32> {
+  %0 = arith.extf %a : vector<32xbf16> to vector<32xf32>
+  %1 = vector.fma %0, %b, %c : vector<32xf32>
+  return %1 : vector<32xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @fma_16
+// FLUSH: %[[R:.*]] = aievec.aie4.mac_ewise_f32 %{{.*}}, %{{.*}}, %{{.*}} : vector<32xf32>
+// FLUSH: vector.extract_strided_slice %[[R]] offsets = [0], sizes = [16], strides = [1] : vector<32xf32> to vector<16xf32>
+func.func @fma_16(%a : vector<16xf32>, %b : vector<16xf32>, %c : vector<16xf32>) -> vector<16xf32> {
+  %0 = vector.fma %a, %b, %c : vector<16xf32>
+  return %0 : vector<16xf32>
+}
+
+// -----
+
 // CHECK-LABEL: func.func @bf16_mul
 // STRICT-DAG: %[[A:.*]] = aievec.aie4.conv_bf16_f32 %arg0
 // STRICT-DAG: %[[B:.*]] = aievec.aie4.conv_bf16_f32 %arg1

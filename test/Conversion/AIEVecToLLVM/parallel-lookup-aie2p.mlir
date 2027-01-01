@@ -88,3 +88,56 @@ func.func @by_index(%i: vector<16xi16>, %ab: memref<8192xbf16>, %cd: memref<8192
   %0 = aievec.parallel_lookup %i, %ab, %cd {fixed_bits = 0 : i32, step_bits = 0 : i32} : vector<16xi16>, memref<8192xbf16>, memref<8192xbf16> -> vector<16xbf16>
   return %0 : vector<16xbf16>
 }
+
+// -----
+
+// An i32 table, as aie::lut<4, uint32>: the index masked to the table,
+// shifted left by 3 (eight bytes an entry and its copy), two 8-lane 32-bit
+// lookups and their 16 entries.
+// CHECK-LABEL: @by_index_i32
+// CHECK-SAME: %[[I:[^:]*]]: vector<16xi16>, %[[ABM:[^:]*]]: memref<512xi32>
+// CHECK: %[[MASK:.*]] = llvm.mlir.constant(dense<255> : vector<16xi16>) : vector<16xi16>
+// CHECK: %[[IDX:.*]] = llvm.and %[[I]], %[[MASK]] : vector<16xi16>
+// CHECK: "xllvm.intr.aie2p.acc64.v16.I256.ups"(%[[IDX]],
+// CHECK: %[[SM3:.*]] = llvm.mlir.constant(-3 : i32) : i32
+// CHECK: "xllvm.intr.aie2p.I512.v16.acc64.srs"(%{{.*}}, %[[SM3]], %{{.*}})
+// CHECK: llvm.getelementptr inbounds %{{.*}}[%{{.*}}] : (!llvm.ptr, i64) -> !llvm.ptr, i32
+// CHECK: "xllvm.intr.aie2p.vsel32"
+// CHECK: "xllvm.intr.aie2p.load.4x32.lo"
+// CHECK: "xllvm.intr.aie2p.load.4x32.hi"
+// CHECK: "xllvm.intr.aie2p.load.4x32.lo"
+// CHECK: "xllvm.intr.aie2p.load.4x32.hi"
+// CHECK: %[[M4:.*]] = llvm.mlir.constant(4 : i32) : i32
+// CHECK: %[[R:.*]] = "xllvm.intr.aie2p.vshuffle"(%{{.*}}, %{{.*}}, %[[M4]])
+// CHECK: return %[[R]] : vector<16xi32>
+func.func @by_index_i32(%i: vector<16xi16>, %ab: memref<512xi32>, %cd: memref<512xi32>) -> vector<16xi32> {
+  %0 = aievec.parallel_lookup %i, %ab, %cd {fixed_bits = 0 : i32, step_bits = 0 : i32} : vector<16xi16>, memref<512xi32>, memref<512xi32> -> vector<16xi32>
+  return %0 : vector<16xi32>
+}
+
+// -----
+
+// A byte unpacked to index 256 entries or more needs no mask.
+// CHECK-LABEL: @by_byte
+// CHECK: %[[U:.*]] = "xllvm.intr.aie2p.unpack.I512.I16.I8"
+// CHECK-NOT: llvm.and
+// CHECK: "xllvm.intr.aie2p.acc64.v16.I256.ups"
+// CHECK: "xllvm.intr.aie2p.load.4x32.lo"
+func.func @by_byte(%b: vector<16xi8>, %ab: memref<512xi32>, %cd: memref<512xi32>) -> vector<16xi32> {
+  %i = aievec.unpack %b : vector<16xi8>, vector<16xi16>
+  %0 = aievec.parallel_lookup %i, %ab, %cd {fixed_bits = 0 : i32, step_bits = 0 : i32} : vector<16xi16>, memref<512xi32>, memref<512xi32> -> vector<16xi32>
+  return %0 : vector<16xi32>
+}
+
+// -----
+
+// A smaller table still masks the byte to its entries.
+// CHECK-LABEL: @by_byte_small
+// CHECK: "xllvm.intr.aie2p.unpack.I512.I16.I8"
+// CHECK: %[[MASK:.*]] = llvm.mlir.constant(dense<15> : vector<16xi16>) : vector<16xi16>
+// CHECK: llvm.and %{{.*}}, %[[MASK]] : vector<16xi16>
+func.func @by_byte_small(%b: vector<16xi8>, %ab: memref<32xi32>, %cd: memref<32xi32>) -> vector<16xi32> {
+  %i = aievec.unpack %b : vector<16xi8>, vector<16xi16>
+  %0 = aievec.parallel_lookup %i, %ab, %cd {fixed_bits = 0 : i32, step_bits = 0 : i32} : vector<16xi16>, memref<32xi32>, memref<32xi32> -> vector<16xi32>
+  return %0 : vector<16xi32>
+}

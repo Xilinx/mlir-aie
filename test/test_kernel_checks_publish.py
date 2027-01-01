@@ -12,18 +12,29 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "utils/kernel_checks/publish.py"
 
 
-@pytest.fixture(scope="module")
-def publish():
+# The runs below have fixed dates and publish.py prunes by age, so its clock is
+# fixed too.
+NOW = datetime.datetime(2026, 10, 1, tzinfo=datetime.timezone.utc)
+
+
+def load_publish():
     spec = importlib.util.spec_from_file_location("publish", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module.now_utc = lambda: NOW
     return module
+
+
+@pytest.fixture(scope="module")
+def publish():
+    return load_publish()
 
 
 META = {
@@ -122,12 +133,8 @@ def results_dir(tmp_path, name="results", meta=META, rows=ROWS, catalogue=CATALO
 
 
 def run_cli(args, sha="d53582d3e0f9"):
-    subprocess.run(
-        [sys.executable, SCRIPT, *map(str, args)],
-        check=True,
-        env={**os.environ, "GITHUB_SHA": sha},
-        capture_output=True,
-    )
+    with mock.patch.dict(os.environ, {"GITHUB_SHA": sha}):
+        assert load_publish().main([*map(str, args)]) == 0
 
 
 def test_a_perf_run_is_recorded_summarized_and_charted(publish, tmp_path):

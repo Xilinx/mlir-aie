@@ -1399,6 +1399,21 @@ struct AIENpuToCertPass
     : xilinx::AIEX::impl::AIENpuToCertBase<AIENpuToCertPass> {
   void runOnOperation() override {
     auto moduleOp = getOperation();
+    // A kept or resident configuration is an aie-expand-load-pdi expansion
+    // (control-packet teardown); a certificate loads every configuration.
+    WalkResult kept = moduleOp.walk([&](Operation *op) {
+      auto configure = dyn_cast<AIEX::ConfigureOp>(op);
+      if ((configure && (configure.getKeep() || configure.getResident())) ||
+          (isa<AIEX::NpuLoadPdiOp>(op) &&
+           op->hasAttr(AIEX::kKeepConfigurationAttr))) {
+        op->emitOpError("of a kept or resident configuration is not lowered "
+                        "to a certificate");
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    if (kept.wasInterrupted())
+      return signalPassFailure();
     // Checked before inlineWriteConfigs turns in-line configuration into
     // plain writes.
     auto entry = moduleOp.lookupSymbol<AIE::DeviceOp>(deviceName);

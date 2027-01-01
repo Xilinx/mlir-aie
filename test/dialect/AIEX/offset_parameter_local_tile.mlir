@@ -96,6 +96,49 @@ aie.device(npu2) @mem_i16 {
 
 // -----
 
+// With offset_unit = 4, an i8 offset counts whole words: func_arg 1, steps of
+// 4 units (16 bytes), and a range in units: 8192 i8 less the 1024 moved, in
+// 4-element units, is 1792.
+// CHECK-LABEL: aiex.scratchpad_parameter @off
+// CHECK-SAME: max_value = 1792 : i32, min_value = 0 : i32, offset_multiple = 4 : i32
+// CHECK-LABEL: aie.device(npu2) @mem_i8_unit
+// CHECK: aiex.npu.update_from_scratchpad<mul> {address = 1703940 : ui32, func_arg = 1 : ui32
+// CHECK-NOT: aiex.npu.maskwrite32
+// expected-remark@+1 {{takes offsets in multiples of 4 units of 4 elements}}
+aiex.scratchpad_parameter @off : i32
+aie.device(npu2) @mem_i8_unit {
+  %t = aie.tile(0, 1)
+  %buf = aie.buffer(%t) {address = 1024 : i32, sym_name = "b"} : memref<8192xi8>
+  aie.runtime_sequence(%a : memref<16xi32>) {
+    %ta = aiex.dma_configure_task(%t, MM2S, 0) {
+      aie.dma_bd(%buf : memref<8192xi8> offset = 0 len = 1024) {offset_parameter = @off, offset_unit = 4 : i32, bd_id = 0 : i32}
+      aie.end
+    } {issue_token = true}
+    aiex.dma_start_task(%ta)
+    aiex.dma_await_task(%ta)
+  }
+}
+
+// -----
+
+// A unit of 2^29 + 1 i64 is 2^32 + 8 bytes, more than the update's
+// multiplier holds.
+aiex.scratchpad_parameter @off : i32
+aie.device(npu2) @shim_huge_unit {
+  %t = aie.tile(0, 0)
+  aie.runtime_sequence(%a : memref<16xi64>) {
+    %ta = aiex.dma_configure_task(%t, MM2S, 0) {
+      // expected-error@+1 {{a runtime offset into 4294967304-byte elements cannot be added}}
+      aie.dma_bd(%a : memref<16xi64> offset = 0 len = 4) {offset_parameter = @off, offset_unit = 536870913 : i32, bd_id = 0 : i32}
+      aie.end
+    } {issue_token = true}
+    aiex.dma_start_task(%ta)
+    aiex.dma_await_task(%ta)
+  }
+}
+
+// -----
+
 // A core tile BD's word address sits at bit 14 of word 0, above its length,
 // so an i32 offset adds 1 << 14 per element and moves in whole elements; the
 // update clears the length's low two bits (13 = 0b1101), which a maskwrite

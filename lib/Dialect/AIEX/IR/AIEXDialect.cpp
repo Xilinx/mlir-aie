@@ -2246,6 +2246,9 @@ LogicalResult AIEX::ConfigureOp::verify() {
         << AIE::stringifyAIEDevice(referencedDev.getDevice()) << "'";
     return failure();
   }
+  if (getResident() && getExpandMode())
+    return emitOpError("with `resident` configures nothing, so it takes no "
+                       "`expand_mode`");
   return success();
 }
 
@@ -2437,6 +2440,22 @@ AIEX::NpuWriteConfigOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
 //===----------------------------------------------------------------------===//
 
 LogicalResult AIEX::NpuWriteTeardownOp::verify() {
+  // A resident configuration is the array's when the sequence starts: nothing
+  // of the sequence may configure it before.
+  if (getResident()) {
+    // Ops in a block before this one may run first: only the entry block's
+    // first config ops see the array as the sequence starts.
+    if ((*this)->getBlock() != &(*this)->getParentRegion()->front())
+      return emitOpError(
+          "with `resident` must be in its sequence's entry block");
+    for (Operation *prev = (*this)->getPrevNode(); prev;
+         prev = prev->getPrevNode())
+      if (writesConfig(prev))
+        return emitOpError("with `resident` must come before every load_pdi, "
+                           "write_config, write_teardown and write_reset of "
+                           "its sequence");
+    return success();
+  }
   Operation *prev = (*this)->getPrevNode();
   while (prev && !writesConfig(prev))
     prev = prev->getPrevNode();
