@@ -52,9 +52,16 @@ struct AIENormalizeAddressSpacesPass
   void runOnOperation() override {
     DeviceOp device = getOperation();
 
+    // Also reaches memrefs nested in other types, such as the element type of
+    // the slots that hold the objects of an object FIFO.
+    AttrTypeReplacer replacer;
+    replacer.addReplacement([](MemRefType type) -> std::optional<Type> {
+      return memRefToDefaultAddressSpace(type);
+    });
+
     TypeConverter converter;
     converter.addConversion([&](Type type) -> std::optional<Type> {
-      return memRefToDefaultAddressSpace(type);
+      return replacer.replace(type);
     });
 
     ConversionTarget target(getContext());
@@ -77,7 +84,7 @@ struct AIENormalizeAddressSpacesPass
     // Convert any output types to have the default address space
     device.walk([&](Operation *op) {
       for (Value r : op->getResults())
-        r.setType(memRefToDefaultAddressSpace(r.getType()));
+        r.setType(replacer.replace(r.getType()));
     });
   }
 };
