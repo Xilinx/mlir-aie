@@ -1,21 +1,21 @@
 {
  "schema": 1,
  "target": "allocator",
- "id": "53081702472",
- "url": "https://github.com/Xilinx/mlir-aie/actions/runs/53081702472",
- "date": "2027-01-01T03:22:48+00:00",
+ "id": "53241170299",
+ "url": "https://github.com/Xilinx/mlir-aie/actions/runs/53241170299",
+ "date": "2027-01-02T03:19:23+00:00",
  "commit": {
-  "id": "027de0edf3703ea16073a7a46e41c973b4ecfbad",
-  "url": "https://github.com/Xilinx/mlir-aie/commit/027de0edf3703ea16073a7a46e41c973b4ecfbad",
-  "message": "[AIEVec] AIE4: f32 fma, f32 ops wider than 32 lanes, mode-less 32-lane add/sub (#4294)",
-  "timestamp": "2026-12-31T22:03:49Z"
+  "id": "e78a20e2637cc267957109ad44680ac2841a7335",
+  "url": "https://github.com/Xilinx/mlir-aie/commit/e78a20e2637cc267957109ad44680ac2841a7335",
+  "message": "[AIE] A route endpoint pinned to a channel a runtime task configures by index takes that channel (#4295)",
+  "timestamp": "2027-01-01T07:28:31Z"
  },
  "event": "schedule",
  "pmode": null,
  "device": "AMD EPYC 9V74 80-Core Processor",
  "device_raw": null,
  "provenance": {
-  "commit": "027de0edf3",
+  "commit": "e78a20e263",
   "cpu": "AMD EPYC 9V74 80-Core Processor"
  },
  "sane": true,
@@ -47,7 +47,7 @@
     "unit": "fraction"
    },
    "wall_s": {
-    "value": 228.6,
+    "value": 138.6,
     "unit": "s"
    }
   }
@@ -102,7 +102,7 @@
   {
    "name": "stress",
    "ok": true,
-   "detail": "300/300 placed in 0.1s (max 30s)"
+   "detail": "300/300 placed in 0.0s (max 30s)"
   }
  ]
 }
